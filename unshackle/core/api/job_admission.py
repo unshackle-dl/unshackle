@@ -18,7 +18,6 @@ from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.run_plan import PlanError, api_plan
 from unshackle.core.services import ROUTING_PARAMS, Services
 from unshackle.core.utils.collections import as_list, ci_get
-from unshackle.core.utils.service_params import service_options
 
 ENVELOPE_KEYS = ("service", "title_id", "owner_key")
 log = logging.getLogger("api")
@@ -97,8 +96,9 @@ def job_spec(data: dict[str, Any], server: str | None, request: web.Request | No
     # when the worker builds the service. A remote service applies its own on the remote server.
     cli_params = None if server else getattr(getattr(Services.load(service), "cli", None), "params", None)
     if cli_params is not None:
-        options = service_options(data, {param.name for param in cli_params}, handlers.DL_TRANSPORT_KEYS)
+        options, ignored = handlers.requested_service_options(data, cli_params, handlers.DL_TRANSPORT_KEYS)
         handlers.cast_or_refuse(cli_params, click.Context(click.Command(service)), options)
+        handlers.warn_ignored(ignored)
         params["service_params"] = options
     params["server_proxy"] = handlers.request_policy(request).allows("server_proxy")
     return JobSpec(service, data["title_id"], params)

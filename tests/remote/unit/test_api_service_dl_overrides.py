@@ -156,6 +156,14 @@ def test_a_json_shape_click_cannot_convert_is_a_400(env, monkeypatch, name, valu
     assert name in exc_info.value.message
 
 
-def test_a_flat_dl_key_never_fills_a_service_option_of_the_same_name(env, monkeypatch):
+def test_a_flat_dl_key_never_fills_a_service_option_of_the_same_name(env, monkeypatch, caplog):
     use_cli(monkeypatch, click.Option(["--quality"], type=click.Choice(["SD", "HD"]), default="HD"))
-    assert env(body={"quality": [1080]})["service_params"] == {}
+    with caplog.at_level("WARNING", logger="api"):
+        assert env(body={"quality": [1080]})["service_params"] == {}
+    assert "Ignoring flat 'quality' as a service option" in caplog.text
+
+
+def test_a_flag_keyed_service_option_is_stored_under_its_dest_name(env, monkeypatch):
+    use_cli(monkeypatch, click.Option(["--zone", "zone_code"]), click.Option(["--2fa", "two_fa"]))
+    stored = env(body={"service_params": {"zone": "eu", "2fa": "123"}})["service_params"]
+    assert stored == {"zone_code": "eu", "two_fa": "123"}
