@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import inspect
-import logging
 
 import click
 import pytest
@@ -16,7 +15,6 @@ from unshackle.core.dl_options import (
     DL_OPTIONS,
     FORWARDED_DL_PARAMS,
     cast_dl_params,
-    forwarded_dl_params,
     remote_dl_params,
 )
 from unshackle.core.tracks import Audio, Subtitle, Video
@@ -37,19 +35,6 @@ def test_the_openapi_yaml_names_each_api_dl_option_and_no_other():
     properties = schema["requestBody"]["content"]["application/json"]["schema"]["properties"]
     assert DEFAULT_DOWNLOAD_PARAMS.keys() <= properties.keys()
     assert properties.keys() - DEFAULT_DOWNLOAD_PARAMS.keys() == {"service", "title_id", "remote", "client_name", "cdm"}
-
-
-def test_the_server_reads_back_what_a_remote_client_forwards():
-    params = {
-        "lang": ["orig", "es-419"],
-        "v_lang": [],
-        "a_lang": ["en"],
-        "s_lang": ["all"],
-        "acodec": [Audio.Codec.EC3],
-        "forced_subs": True,
-        "exact_lang": True,
-    }
-    assert forwarded_dl_params({"dl_params": remote_dl_params(params)}) == params
 
 
 def test_api_defaults_cast_to_the_dl_defaults():
@@ -119,26 +104,6 @@ def test_every_dl_option_reaches_dl_result():
         "cdm_name",
         "import_file",
     }
-
-
-def test_the_server_reads_the_forwarded_dl_params(caplog):
-    data = {
-        "dl_params": {"a_lang": "x", "acodec": ["ddp", "NOPE"], "exact_lang": 1, "forced_subs": True, "lang": ["en"]}
-    }
-    with caplog.at_level(logging.WARNING, logger="api"):
-        assert list(forwarded_dl_params(data).items()) == [
-            ("lang", ["en"]),
-            ("v_lang", []),
-            ("a_lang", []),
-            ("s_lang", ["all"]),
-            ("acodec", [Audio.Codec.EC3]),
-            ("forced_subs", True),
-            ("exact_lang", False),
-        ]
-    assert [(r.name, r.getMessage()) for r in caplog.records] == [
-        ("api", "Ignoring dl_params.a_lang: it must be an array of strings"),
-        ("api", "Ignoring unknown dl_params.acodec value: NOPE"),
-    ]
 
 
 @pytest.mark.parametrize(

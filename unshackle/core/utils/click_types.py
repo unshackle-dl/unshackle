@@ -342,6 +342,8 @@ class LanguageRange(click.ParamType):
         self, value: str | list, param: click.Parameter | None = None, ctx: click.Context | None = None
     ) -> list[str]:
         if isinstance(value, list):
+            if not all(isinstance(v, str) for v in value):
+                self.fail(f"{value!r} is not a list of language strings", param, ctx)
             return value
         if not value:
             return []

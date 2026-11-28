@@ -202,9 +202,9 @@ async def test_list_tracks_service_sees_dl_params(seen):
 
 
 @pytest.mark.asyncio
-async def test_search_service_gets_no_dl_params(seen):
+async def test_search_service_sees_dl_params(seen):
     await handlers.search_handler({"service": "EXAMPLE", "query": "q", "dl_params": {"a_lang": ["es-419"]}})
-    assert "a_lang" not in seen["parent_params"]
+    assert seen["parent_params"]["a_lang"] == ["es-419"]
 
 
 @pytest.mark.asyncio

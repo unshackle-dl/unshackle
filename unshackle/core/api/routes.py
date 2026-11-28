@@ -639,6 +639,9 @@ async def search(request: web.Request) -> web.Response:
               no_proxy:
                 type: boolean
                 description: Force disable all proxy use (default - false)
+              dl_params:
+                type: object
+                description: The dl track selection, in the same form as on `/api/session/create`.
               credentials:
                 type: object
                 additionalProperties: true
@@ -2000,8 +2003,8 @@ async def session_create(request: web.Request) -> web.Response:
                 type: object
                 description: |
                   The dl track selection. The service reads it from ctx.parent.params, never as
-                  service options. An absent or malformed value gets the dl default, and the
-                  server drops an unknown codec name.
+                  service options. An absent value gets the dl default; a malformed value or an
+                  unknown codec name is refused with INVALID_PARAMETERS.
                 properties:
                   lang:
                     type: array

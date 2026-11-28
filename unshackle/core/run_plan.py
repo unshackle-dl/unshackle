@@ -1,4 +1,4 @@
-"""The dl front door: one checked run plan from a dl click parse or a REST API job, and what the run gave back."""
+"""The dl front door: one run plan from a dl click parse, a REST API job or a served service, and what the run gave back."""
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
@@ -9,7 +9,7 @@ import click
 from click.core import ParameterSource
 
 from unshackle.core import providers
-from unshackle.core.dl_options import DL_OPTION_API_NAMES, cast_dl_params
+from unshackle.core.dl_options import DL_OPTION_API_NAMES, FORWARDED_DL_PARAMS, cast_dl_params
 from unshackle.core.downloaders import parse_speed_limit
 from unshackle.core.providers.anilist import parse_anilist_ref
 from unshackle.core.providers.tvdb import SEASON_TYPES
@@ -18,6 +18,7 @@ from unshackle.core.utilities import inherited_exclusions, kind_only_conflict, p
 
 ID_PROVIDER_KEYS = {"tmdb": "tmdb_api_key", "tvdb": "tvdb_api_key", "omdb": "omdb_api_key"}
 PLAN_API_NAMES = {**DL_OPTION_API_NAMES, "cdm_name": "cdm", "server": "remote"}
+SESSION_DL_KEYS = ("range_", "vcodec", "quality", "best_available", "generate_dv")
 
 
 class PlanError(click.ClickException):
@@ -50,7 +51,7 @@ class RunPlan:
     params: dict[str, Any]
     sources: dict[str, ParameterSource]
 
-    def context(self, cli: click.Command, service: str) -> click.Context:
+    def context(self, cli: click.Command, service: str | None = None) -> click.Context:
         """A dl context for this plan, so dl and a service read the values and sources as on the CLI."""
         ctx = click.Context(cli)
         ctx.invoked_subcommand = service
@@ -175,11 +176,10 @@ def check_options(params: Mapping[str, Any]) -> None:
             raise PlanError("Unable to run hybrid mode: dovi_tool not found")
 
 
-def api_plan(params: Mapping[str, Any], client_keys: Collection[str] | None = None) -> RunPlan:
-    """The checked run plan of a REST API job from its parameters, by API name.
+def cast_plan(params: Mapping[str, Any], sent: Collection[str]) -> RunPlan:
+    """The run plan of ``params`` by API name, cast by the dl click types but not checked by :func:`check_options`.
 
-    A value counts as typed on the command line when its API name is in ``client_keys`` (every parameter when None),
-    so a service's ``dl`` config replaces only the values the client did not send.
+    A value counts as typed on the command line when its API name is in ``sent``.
     """
     from unshackle.commands.dl import dl
 
@@ -188,10 +188,46 @@ def api_plan(params: Mapping[str, Any], client_keys: Collection[str] | None = No
     except click.BadParameter as e:
         raise PlanError(e.message) from None
     cast.update(cdm_name=params.get("cdm"), remote=bool(params.get("remote")), server=params.get("remote"))
-    check_options(cast)
-    sent = params.keys() if client_keys is None else client_keys
     sources = {
         name: ParameterSource.COMMANDLINE if PLAN_API_NAMES.get(name, name) in sent else ParameterSource.DEFAULT
         for name in cast
     }
     return RunPlan(cast, sources)
+
+
+def api_plan(params: Mapping[str, Any], client_keys: Collection[str] | None = None) -> RunPlan:
+    """The checked run plan of a REST API job from its parameters, by API name.
+
+    A value counts as typed on the command line when its API name is in ``client_keys`` (every parameter when None),
+    so a service's ``dl`` config replaces only the values the client did not send.
+    """
+    plan = cast_plan(params, params.keys() if client_keys is None else client_keys)
+    check_options(plan.params)
+    return plan
+
+
+def served_plan(
+    data: Mapping[str, Any], proxy: str | None = None, profile: str | None = None, flat: Collection[str] = ()
+) -> RunPlan:
+    """The run plan of a served service from a request in the remote session wire form, with the server's ``proxy``.
+
+    A flat ``SESSION_DL_KEYS`` key counts as :func:`service_options` reads it: with ``service_params``, or when in
+    ``flat``. ``no_proxy`` counts by truth value, as the server's proxy gate reads it. :func:`check_options` does not
+    run, because dl runs on the client.
+    """
+    forwarded = raw if isinstance(raw := data.get("dl_params"), dict) else {}
+    params = {key: forwarded[key] for key, _ in FORWARDED_DL_PARAMS if key in forwarded}
+    nested = isinstance(data.get("service_params"), dict)
+    params.update(
+        {DL_OPTION_API_NAMES.get(k, k): data[k] for k in SESSION_DL_KEYS if k in data and (nested or k in flat)}
+    )
+    if "no_proxy" in data:
+        params["no_proxy"] = bool(data["no_proxy"])
+    if proxy is not None:
+        params["proxy"] = proxy
+    if profile is not None:
+        params["profile"] = profile
+    plan = cast_plan(params, params.keys())
+    if any(height <= 0 for height in plan.params["quality"]):
+        raise PlanError(f"Invalid quality: every height must be above 0, not {data['quality']!r}")
+    return plan

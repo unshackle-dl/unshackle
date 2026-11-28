@@ -108,10 +108,10 @@ def test_above_the_cap_without_a_device_is_refused_at_create():
     assert ei.value.details == {"reason": "server_cdm_max_height", "max_height": 1080}
 
 
-def test_bad_quality_is_invalid_input():
+def test_bad_quality_is_invalid_parameters():
     with pytest.raises(APIError) as ei:
         handlers.choose_session_cdm(KeyPolicy(USERS["flat"]), "EXAMPLE1", {"quality": ["best"]})
-    assert ei.value.error_code is APIErrorCode.INVALID_INPUT
+    assert ei.value.error_code is APIErrorCode.INVALID_PARAMETERS
 
 
 @pytest.mark.parametrize(
@@ -249,10 +249,10 @@ def test_an_ultrawide_track_is_measured_as_the_smallest_quality_that_selects_it(
 
 
 @pytest.mark.parametrize("quality", [[-1], [0], [1080, 0]])
-def test_a_height_of_zero_or_less_is_invalid_input(quality):
+def test_a_height_of_zero_or_less_is_invalid_parameters(quality):
     with pytest.raises(APIError) as ei:
         job_admission.enforce_download_gates({"service": "EXAMPLE1", "quality": quality}, request("flat"))
-    assert ei.value.error_code is APIErrorCode.INVALID_INPUT
+    assert ei.value.error_code is APIErrorCode.INVALID_PARAMETERS
 
 
 def test_a_capped_download_job_cannot_set_best_available():

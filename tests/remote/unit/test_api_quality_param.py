@@ -74,4 +74,4 @@ def test_a_remote_session_gets_quality_as_heights(monkeypatch: pytest.MonkeyPatc
 def test_a_remote_session_refuses_a_malformed_quality(monkeypatch: pytest.MonkeyPatch, quality: str) -> None:
     with pytest.raises(handlers.APIError) as exc:
         session_params(monkeypatch, {"quality": quality})
-    assert exc.value.error_code == handlers.APIErrorCode.INVALID_INPUT
+    assert exc.value.error_code == handlers.APIErrorCode.INVALID_PARAMETERS

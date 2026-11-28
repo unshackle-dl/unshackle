@@ -2,13 +2,16 @@
 
 import copy
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import TYPE_CHECKING, TypedDict, cast
 
 import click
 
 from unshackle.core.config import config, load_yaml
 from unshackle.core.utils.click_types import ContextData
 from unshackle.core.utils.collections import ci_get, merge_dict
+
+if TYPE_CHECKING:
+    from unshackle.core.run_plan import RunPlan
 
 
 class LaunchKeys(TypedDict, total=False):
@@ -39,11 +42,9 @@ def launch(ctx: click.Context, keys: LaunchKeys, obj: ContextData | None = None)
         ctx.obj = obj
 
 
-def served_context(obj: ContextData, params: dict[str, Any], keys: LaunchKeys) -> click.Context:
-    """A new parent context for a service that a serve runs for an API client, with the dl options in ``params``."""
-    ctx = click.Context(click.Command("serve"))
-    # dl defaults -q to [], and services iterate it
-    ctx.params = {**params, "quality": params.get("quality") or []}
+def served_context(obj: ContextData, plan: "RunPlan", keys: LaunchKeys) -> click.Context:
+    """A new parent context for a service that a serve runs for an API client, with the dl options of ``plan``."""
+    ctx = plan.context(click.Command("serve"))
     launch(ctx, {**keys, "served": True}, obj)
     return ctx
 
