@@ -2543,29 +2543,34 @@ class dl:
                         self.completed_files.append(final_path)
                         self.log.debug(f"Saved: {final_path.name}")
                 elif isinstance(title, (Movie, Episode)):
-                    outputs, mux_sidecars = mux_title(
-                        title,
-                        placement,
-                        log=self.log,
-                        service_tag=self.service,
-                        split_audio=split_audio,
-                        merge_video=merge_video,
-                        audio_expected=not video_only and not no_audio,
-                        skip_subtitles=bool(skip_subtitle_mux),
-                        quality=quality,
-                        range_=range_,
-                        vcodec=vcodec,
-                        generate_dv=generate_dv,
-                        progress_sink=progress_sink,
-                        write_sidecars=partial(
-                            self.output_subtitle_sidecars,
-                            sidecar_subtitles,
-                            sidecar_format=sidecar_format,
-                            original_paths=sidecar_original_paths or None,
+                    try:
+                        outputs, mux_sidecars = mux_title(
+                            title,
+                            placement,
+                            log=self.log,
+                            service_tag=self.service,
+                            split_audio=split_audio,
+                            merge_video=merge_video,
+                            audio_expected=not video_only and not no_audio,
+                            skip_subtitles=bool(skip_subtitle_mux),
+                            quality=quality,
+                            range_=range_,
+                            vcodec=vcodec,
+                            generate_dv=generate_dv,
+                            progress_sink=progress_sink,
+                            write_sidecars=partial(
+                                self.output_subtitle_sidecars,
+                                sidecar_subtitles,
+                                sidecar_format=sidecar_format,
+                                original_paths=sidecar_original_paths or None,
+                            )
+                            if sidecar_subtitles
+                            else None,
                         )
-                        if sidecar_subtitles
-                        else None,
-                    )
+                    except RunStopped as stopped:
+                        stopped.reason += low_free_space(stopped)
+                        self.log.error(stopped.reason)
+                        raise
                     sidecar_files.update(mux_sidecars)
                     for temp_path in sidecar_original_paths.values():
                         temp_path.unlink(missing_ok=True)

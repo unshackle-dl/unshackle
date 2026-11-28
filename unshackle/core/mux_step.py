@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import shutil
-import sys
 from collections.abc import Callable, Sequence
 from concurrent import futures
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +20,7 @@ from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn, TimeRemai
 from unshackle.core.config import config
 from unshackle.core.console import GradientPulseBarColumn, SyncLive, console
 from unshackle.core.placement import Placement
+from unshackle.core.run_plan import RunStopped
 from unshackle.core.titles import Movie
 from unshackle.core.titles.episode import Episode
 from unshackle.core.tracks import Audio, Tracks, Video
@@ -28,6 +28,7 @@ from unshackle.core.tracks.dv_fixup import apply_dv_fixup
 from unshackle.core.tracks.hybrid import Hybrid
 from unshackle.core.tracks.selection import select_hybrid_bases
 from unshackle.core.utilities import standard_resolution
+from unshackle.core.utils.subprocess import tool_reason
 
 MuxOutput = tuple[Path, Audio.Codec | None]
 
@@ -113,7 +114,7 @@ def mux_title(
     """Mux the tracks of a title, then delete them; the muxed files and the sidecar files of each.
 
     Each output is a muxed file with the audio codec it holds when the audio is split by codec.
-    A failed mux exits the run.
+    A failed mux stops the run with RunStopped, whose reason names the muxer, its exit and its error.
     """
     outputs: list[MuxOutput] = []
     sidecars: dict[Path | None, list[Path]] = {}
@@ -232,7 +233,6 @@ def mux_title(
 
     try:
         with SyncLive(Padding(progress, (0, 5, 1, 5)), console=console, refresh_per_second=20):
-            mux_failed = False
             mux_concurrency = max(1, int(config.muxing.get("concurrency", 4)))
 
             with (
@@ -310,23 +310,29 @@ def mux_title(
                         mux_video_group(group)
 
             mux_results = [f.result() for f in mux_futures]
+            failure: str | None = None
             for (_, _, audio_codec), (muxed_path, return_code, errors) in zip(
                 multiplex_tasks, mux_results, strict=True
             ):
                 outputs.append((muxed_path, audio_codec))
-                if return_code >= 2:
-                    log.error(f"Failed to Mux video to Matroska file ({return_code}):")
-                elif return_code == 1 or errors:
+                failed = return_code >= 2 or return_code < 0
+                error_lines = [e for e in errors if not e.startswith("#GUI#warning")]
+                if failed and not failure:
+                    tool = "MP4Box" if muxed_path.suffix == ".mp4" else "mkvmerge"
+                    exit_text = f"signal {-return_code}" if return_code < 0 else f"exit {return_code}"
+                    reason = tool_reason("\n".join(e.removeprefix("#GUI#error") for e in error_lines))
+                    failure = f"{tool} failed ({exit_text}){f': {reason}' if reason else ''}"
+                elif not failed and (return_code == 1 or errors):
                     log.warning("mkvmerge had at least one warning or error, continuing anyway...")
                 for line in errors:
-                    if line.startswith("#GUI#error"):
+                    if failed and line in error_lines:
+                        log.debug(line)
+                    elif line.startswith("#GUI#error"):
                         log.error(line)
                     else:
                         log.warning(line)
-                if return_code >= 2:
-                    mux_failed = True
-            if mux_failed:
-                sys.exit(1)
+            if failure:
+                raise RunStopped(failure)
 
             if write_sidecars:
                 sidecar_targets: list[tuple[Path | None, str, Path]] = []

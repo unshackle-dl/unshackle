@@ -28,7 +28,7 @@ class PlanError(click.ClickException):
 
 
 class RunStopped(SystemExit):
-    """A run that a missing track or language stopped, with the reason dl logged."""
+    """A run that a missing track or language or a failed mux stopped, with the reason dl logged."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(1)

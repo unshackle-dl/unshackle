@@ -1361,8 +1361,8 @@ def mp_worker(queue: Any, kwargs: dict[str, Any]) -> None:
     """Child entry point (top-level so ``spawn`` can pickle it).
 
     Rebuilds the HTTP session, iterates ``requests()`` for its url slice, and relays every event
-    over the shared queue. Errors travel as a ``__mp_error__`` sentinel. This child always sends a
-    ``__mp_done__`` sentinel last, so the parent knows that this child is complete.
+    over the shared queue. Errors travel as a ``__mp_error__`` sentinel with the notes and API error code of the
+    error. This child always sends a ``__mp_done__`` sentinel last, so the parent knows that this child is complete.
     """
     try:
         # spawn re-imports this module, dropping any timing constants the bench patched in
@@ -1387,6 +1387,9 @@ def mp_worker(queue: Any, kwargs: dict[str, Any]) -> None:
                 "__mp_error__": " ".join(f"{type(exc).__name__}: {exc}".split()),
                 "__mp_traceback__": traceback.format_exc(),
                 "__mp_notes__": [str(note) for note in getattr(exc, "__notes__", ())],
+                "__mp_error_code__": code
+                if isinstance(code := getattr(exc, "error_code", None), APIErrorCode)
+                else None,
             }
         )
     finally:
@@ -1508,6 +1511,8 @@ def download_multiprocess(
                     child_error = RuntimeError(f"segment download child failed: {event['__mp_error__']}")
                     for note in event.get("__mp_notes__", ()):
                         child_error.add_note(note)
+                    if code := event.get("__mp_error_code__"):
+                        coded(child_error, code)
                     raise child_error
                 if "total" in event:
                     continue
