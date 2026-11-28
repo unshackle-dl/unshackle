@@ -244,6 +244,7 @@ class Subtitle(Track):
         proxy_download: str | None = None,
         adaptive_workers: bool = False,
         download_processes: int = 1,
+        on_segments: Callable[[Track, list[Any]], None] | None = None,
     ) -> None:
         super().download(
             session,
@@ -255,6 +256,7 @@ class Subtitle(Track):
             proxy_download=proxy_download,
             adaptive_workers=adaptive_workers,
             download_processes=download_processes,
+            on_segments=on_segments,
         )
         if not self.path:
             return

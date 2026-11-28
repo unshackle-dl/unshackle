@@ -110,7 +110,7 @@ from unshackle.core.utilities import (
     time_elapsed_since,
 )
 from unshackle.core.utils import tags
-from unshackle.core.utils.bitrate import apply_real_bitrates, manifest_seconds
+from unshackle.core.utils.bitrate import apply_real_bitrates, manifest_seconds, playlist_size
 from unshackle.core.utils.click_types import (
     AUDIO_CODEC_LIST,
     LANGUAGE_RANGE,
@@ -403,30 +403,55 @@ DISK_NEED_FACTOR = 2
 """Times its estimated track size that a title needs on the temp volume: each encrypted track and its decrypted copy."""
 
 
-def low_disk_warning(tracks: Tracks) -> str | None:
-    """The warning line when the temp volume has less free space than a title's video and audio need, else None.
+class DiskCheck:
+    """One title's free-space preflight against the free space when the title starts; it warns once.
 
-    The size of a track is its manifest bitrate times its playing time; a track without both counts as 0 bytes.
-    Any error gives None, because the check only advises and must never stop a download.
+    DASH and ISM tracks count at the start, an HLS track when the HLS step has read its media playlist. Any error
+    ends the check, because it only advises.
     """
-    playable: list[Video | Audio] = [*tracks.videos, *tracks.audio]
-    temp = temp_root()
-    try:
-        size = sum(
-            track.bitrate * seconds / 8 for track in playable if track.bitrate and (seconds := manifest_seconds(track))
-        )
-        if not size:
-            return None
-        need = int(size * DISK_NEED_FACTOR)
-        free = shutil.disk_usage(temp).free
-    except Exception as e:
-        logging.getLogger("download").debug(f"Free-space check skipped: {e!r}")
-        return None
-    if free >= need:
-        return None
-    return (
-        f"Temp volume {temp} has {filesize.decimal(free)} free, the selected tracks need about {filesize.decimal(need)}"
-    )
+
+    def __init__(self, tracks: Tracks, warn: Callable[[str], None]) -> None:
+        self.warn = warn
+        self.lock = Lock()
+        self.temp = temp_root()
+        self.need = 0.0
+        self.free = 0
+        self.done = False
+
+        def start() -> float:
+            self.free = shutil.disk_usage(self.temp).free
+            playable: list[Video | Audio] = [*tracks.videos, *tracks.audio]
+            return sum(
+                track.bitrate * seconds / 8
+                for track in playable
+                if track.bitrate and (seconds := manifest_seconds(track))
+            )
+
+        self.add(start)
+
+    def add_segments(self, track: Track, segments: list[Any]) -> None:
+        """Count the media segments of an HLS video or audio track; download workers call it."""
+        if isinstance(track, (Video, Audio)):
+            self.add(lambda: playlist_size(track.bitrate, segments))
+
+    def add(self, size: Callable[[], float]) -> None:
+        """Add the bytes that ``size`` gives and warn when the title now needs more than the free space."""
+        with self.lock:
+            if self.done:
+                return
+            try:
+                self.need += size()
+            except Exception as e:
+                logging.getLogger("download").debug(f"Free-space check skipped: {e!r}")
+                self.done = True
+                return
+            need = int(self.need * DISK_NEED_FACTOR)
+            if self.free < need:
+                self.done = True
+                self.warn(
+                    f"Temp volume {self.temp} has {filesize.decimal(self.free)} free, "
+                    f"the selected tracks need about {filesize.decimal(need)}"
+                )
 
 
 class dl:
@@ -2202,8 +2227,7 @@ class dl:
                         f"{self.service} gives each one as one file with no segment index."
                     )
 
-            if not skip_dl and not sample and (disk_warning := low_disk_warning(title.tracks)):
-                self.log.warning(disk_warning)
+            disk_check = None if skip_dl or sample else DiskCheck(title.tracks, self.log.warning)
 
             dl_start_time = time.time()
 
@@ -2217,6 +2241,7 @@ class dl:
                         title: Title_T,
                         prepare_drm_for: Callable[[AnyTrack], partial],
                         progress_callables: list[partial],
+                        disk_check: DiskCheck | None,
                     ) -> None:
                         track.download(
                             session=track.session or service.session,
@@ -2228,6 +2253,7 @@ class dl:
                             adaptive_workers=adaptive_workers,
                             download_processes=download_processes,
                             progress=progress_callables[i],
+                            on_segments=disk_check.add_segments if disk_check else None,
                         )
                         if (
                             track.path
@@ -2267,6 +2293,7 @@ class dl:
                             title=title,
                             prepare_drm_for=prepare_drm_for,
                             progress_callables=tracks_progress_callables,
+                            disk_check=disk_check,
                         ),
                         skip_subtitle_errors=skip_subtitle_errors,
                         on_subtitle_skipped=partial(on_subtitle_skipped, title=title),

@@ -8,7 +8,7 @@ from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin
 
 from requests import Session
@@ -301,6 +301,17 @@ def manifest_seconds(track: Track) -> float | None:
     return None
 
 
+def playlist_size(bitrate: int | None, segments: list[Any]) -> float:
+    """The bytes of HLS media segments from their playlist; it sends no request.
+
+    It is the sum of the EXT-X-BYTERANGE lengths when each segment has one, else the bitrate times the EXTINF time.
+    """
+    parsed = hls_segments(segments)
+    if parsed and all(segment.known_size is not None for segment in parsed):
+        return float(sum(segment.known_size or 0 for segment in parsed))
+    return (bitrate or 0) * sum(segment.duration for segment in parsed) / 8
+
+
 def extract_dash(track: Track, session: Session | RnetSession) -> list[Segment]:
     from unshackle.core.manifests import DASH
 
@@ -348,9 +359,13 @@ def extract_hls(track: Track, session: Session | RnetSession) -> list[Segment]:
     playlist_url = track.url if isinstance(track.url, str) else track.url[0]
     res = session.get(playlist_url, timeout=PROBE_TIMEOUT)
     playlist = m3u8.loads(utf8_text(res), uri=playlist_url)
+    return hls_segments(playlist.segments)
 
+
+def hls_segments(segments: list[Any]) -> list[Segment]:
+    """Parsed HLS media segments as Segments, each with its EXT-X-BYTERANGE length when it has one."""
     out: list[Segment] = []
-    for segment in playlist.segments:
+    for segment in segments:
         url = urljoin(segment.base_uri or "", segment.uri)
         byte_range = segment.byterange  # "<length>[@<offset>]"
         known_size: int | None = None
