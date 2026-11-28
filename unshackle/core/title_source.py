@@ -266,7 +266,8 @@ class TitleSource(metaclass=ABCMeta):
 
     def on_track_downloaded(self, track: AnyTrack) -> None:
         """
-        Called when a Track has finished downloading.
+        Called once when a Track has finished downloading, after unshackle decrypted its `drm`.
+        In a licence-only run the track has no file.
 
         Parameters:
             track: The downloaded Track object.

@@ -871,7 +871,6 @@ class HLS:
                 decrypt_output(track, ctx, session_drm, decrypt=not segment_decrypter)
             progress(downloaded="Downloaded", completed=100, total=100)
             track.path = save_path
-            events.emit(events.Types.TRACK_DOWNLOADED, track=track)
             return
 
         progress(total=total_segments, completed=0, downloaded="Merging")
@@ -1161,8 +1160,6 @@ class HLS:
 
         if session_drm:
             track.drm = None
-
-        events.emit(events.Types.TRACK_DOWNLOADED, track=track)
 
     @staticmethod
     def discontinuity_starts(wanted_segments: list[Any]) -> list[float]:

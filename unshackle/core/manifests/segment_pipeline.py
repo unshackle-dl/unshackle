@@ -253,9 +253,8 @@ def remove_segment_dir(save_dir: Path) -> None:
 
 
 def complete_track(track: AnyTrack, ctx: DownloadContext, drm: DRM_T | None, decrypt: bool = True) -> None:
-    """Hand the merged file to the track: TRACK_DOWNLOADED, then the decryption, then the segment directory cleanup."""
+    """Hand the merged file to the track, decrypt it, and remove the segment directory."""
     track.path = ctx.save_path
-    events.emit(events.Types.TRACK_DOWNLOADED, track=track)
 
     if drm:
         decrypt_output(track, ctx, drm, decrypt)
