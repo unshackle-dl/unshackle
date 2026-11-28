@@ -403,7 +403,7 @@ service to talk to the platform's license server. unshackle recognizes seven DRM
 |---|---|---|
 | `Widevine` | Widevine | CDM challenge → license server → content keys (`.wvd` device) |
 | `PlayReady` | PlayReady | CDM challenge (WRM header) → license server → content keys (`.prd` device) |
-| `ClearKeyCENC` | W3C `org.w3.clearkey` over CENC | JSON KID request → JWK set; no CDM |
+| `ClearKeyCENC` | W3C `org.w3.clearkey` or W3C common PSSH over CENC | JSON KID request → JWK set; no CDM |
 | `ClearKey` | HLS AES-128 | content key fetched directly from a URI; no CDM, no challenge |
 | `MonaLisa` | Proprietary WASM DRM | keys extracted locally; no license server |
 | `BlowfishStripe` | Blowfish CBC stripe cipher | the service gives the per-track key; no CDM, no license server |
