@@ -3016,10 +3016,10 @@ object the dashboard shows as sent), and the track-selection hints <code>range_<
 <code>EC3</code>), and <code>forced_subs</code> and <code>exact_lang</code> (booleans). The server gives these values to the
 service in <code>ctx.parent.params</code>, never as service options, so a service option
 with the same name, such as an own <code>--lang</code>, does not get them. The server uses
-the <code>dl</code> default for each absent or malformed value: <code>lang</code> is <code>["orig"]</code>,
+the <code>dl</code> default for each absent value: <code>lang</code> is <code>["orig"]</code>,
 <code>v_lang</code>, <code>a_lang</code> and <code>acodec</code> are <code>[]</code>, and <code>forced_subs</code> and <code>exact_lang</code> are <code>false</code>. The
-server drops an unknown codec name. An empty array is a valid value and stays
-empty.</p>
+server refuses a malformed value and an unknown codec or range name with
+<code>INVALID_PARAMETERS</code>. An empty array is a valid value and stays empty.</p>
 <p>The server does not forward the <code>dl</code> mode flags: <code>video_only</code>, <code>audio_only</code>,
 <code>subs_only</code>, <code>chapters_only</code>, <code>list_</code>, <code>skip_dl</code>, <code>sub_format</code>,
 <code>no_attachments</code>, <code>audio_description</code>, <code>audio_description_only</code> and

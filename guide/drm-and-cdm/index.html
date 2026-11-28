@@ -2669,7 +2669,7 @@ license-server handshake. The rest are special cases.</p>
 <td>shaka-packager / mp4decrypt</td>
 </tr>
 <tr>
-<td><strong>ClearKey (CENC)</strong>, W3C EME <code>org.w3.clearkey</code></td>
+<td><strong>ClearKey (CENC)</strong>, W3C EME <code>org.w3.clearkey</code> or the W3C common PSSH</td>
 <td>none</td>
 <td>JSON <code>{"kids":[...],"type":"temporary"}</code> → license server returns a JWK Set. No CDM.</td>
 <td>shaka-packager / mp4decrypt</td>
@@ -3063,6 +3063,11 @@ EME request of the form:</p>
 license hook returns) and reads the JSON Web Key set back. You do not need a device
 file. The decrypted file still goes through shaka-packager or mp4decrypt like any
 other CENC track, so the <code>decryption</code> setting applies.</p>
+<p>A DASH manifest can also give the KID of a ClearKey track with only the W3C common PSSH
+(<code>urn:uuid:1077efec-c0b2-4d02-ace3-3c1e52e2fb4b</code>). The common PSSH can name KIDs for any DRM
+system, so unshackle reads it as ClearKey (CENC) only when the manifest and the init segment
+give no other DRM system. This scheme has no license URL in the manifest, so the content key
+must come from the service's ClearKey license hook or from a key vault.</p>
 <h3 id="clearkey-over-a-whole-file-aes-ctr">ClearKey over a whole file (AES-CTR)<a class="headerlink" href="#clearkey-over-a-whole-file-aes-ctr" title="Permanent link">&para;</a></h3>
 <p>Some services encrypt one whole audio file with AES-128-CTR and give the content key and
 the IV with the track. unshackle decrypts the file in-process after the download. There is

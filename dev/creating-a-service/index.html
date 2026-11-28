@@ -3113,7 +3113,8 @@ flagged, banned, or downgraded.</p>
 <h2 id="optional-event-hooks">Optional event hooks<a class="headerlink" href="#optional-event-hooks" title="Permanent link">&para;</a></h2>
 <p>Override any of these to react to pipeline stages (all no-ops by default):
 <code>on_segment_downloaded</code>, <code>on_track_downloaded</code>, <code>on_track_decrypted</code>,
-<code>on_track_repacked</code>, <code>on_track_multiplex</code>. Also override <code>search()</code> to yield
+<code>on_track_repacked</code>, <code>on_track_multiplex</code>. <code>on_track_downloaded</code> runs once per track, after
+unshackle decrypted the <code>drm</code> of the track. Also override <code>search()</code> to yield
 <code>SearchResult</code> objects for <code>unshackle search</code>.</p>
 <div class="admonition warning">
 <p class="admonition-title">Set <code>ANONYMOUS_SEARCH</code> only for a search that needs no account</p>

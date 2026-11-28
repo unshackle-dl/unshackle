@@ -3094,6 +3094,9 @@ and you gave no valid fallback. Always pass the title's original recorded
 language. For HLS, <code>to_tracks</code> uses this fallback directly for the primary track,
 because HLS variants carry no language.</p>
 </div>
+<p>DASH and HLS <code>to_tracks</code> skip a Representation or variant whose codec unshackle does not
+know, and log one warning with its codec string. They raise <code>ValueError</code> only when they skip at
+least one and no track is left.</p>
 <h3 id="segment-filtering-hooks">Segment-filtering hooks<a class="headerlink" href="#segment-filtering-hooks" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>HLS</strong>: set <code>track.OnSegmentFilter(segment)</code> to drop unwanted segments (ads/bumpers).
@@ -3148,7 +3151,7 @@ service to talk to the platform's license server. unshackle recognizes seven DRM
 </tr>
 <tr>
 <td><code>ClearKeyCENC</code></td>
-<td>W3C <code>org.w3.clearkey</code> over CENC</td>
+<td>W3C <code>org.w3.clearkey</code> or W3C common PSSH over CENC</td>
 <td>JSON KID request → JWK set; no CDM</td>
 </tr>
 <tr>

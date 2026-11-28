@@ -2468,7 +2468,9 @@ applies to that service only.</p>
 <p>The <a href="../services/#serve"><code>serve</code></a> block accepts most of the same <code>dl</code> option keys at its top level
 to set server-wide download defaults for every request it handles. The API ignores the
 config keys it does not know there, <code>speed_limit</code> for example. <code>serve</code> has its own
-<code>global_speed_limit</code>.</p>
+<code>global_speed_limit</code>. A <code>serve</code> or <code>services.&lt;TAG&gt;.dl</code> value that the API refuses in a
+request body, <code>workers: 0</code> for example, makes each job that uses it fail at submit with
+<code>400 INVALID_PARAMETERS</code>.</p>
 </div>
 <h2 id="continue_downloads"><code>continue_downloads</code><a class="headerlink" href="#continue_downloads" title="Permanent link">&para;</a></h2>
 <ul>
