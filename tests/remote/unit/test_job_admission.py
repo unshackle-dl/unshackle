@@ -84,6 +84,50 @@ def test_a_serve_default_that_dl_refuses_with_the_request_is_refused_at_create(s
     assert "--include-sample" in ei.value.message
 
 
+@pytest.mark.parametrize(
+    ("serve", "services", "body", "prefix"),
+    [
+        ({"workers": 0}, {}, {}, "serve: workers"),
+        ({}, {"EXAMPLE": {"dl": {"imdb_id": "nope"}}}, {}, "services.EXAMPLE.dl: imdb_id"),
+        ({"no_subs": "maybe"}, {}, {}, "serve: Invalid no_subs"),
+        ({"wanted": "zz"}, {}, {}, "serve: Invalid wanted"),
+        ({"all_drm": True}, {}, {"cdm": "dev"}, "all_drm needs a CDM"),
+    ],
+)
+def test_a_bad_config_default_is_refused_at_admission(server, monkeypatch, serve, services, body, prefix):
+    monkeypatch.setattr(handlers.config, "serve", serve)
+    monkeypatch.setattr(handlers.config, "services", services)
+    with pytest.raises(APIError) as ei:
+        admit(body)
+    assert ei.value.error_code is APIErrorCode.INVALID_PARAMETERS
+    assert ei.value.message.startswith(prefix)
+
+
+def test_a_bad_config_default_that_a_later_layer_replaces_is_not_read(server, monkeypatch):
+    monkeypatch.setattr(handlers.config, "serve", {"workers": 0, "imdb_id": "nope"})
+    monkeypatch.setattr(handlers.config, "services", {"EXAMPLE": {"dl": {"workers": 4, "tmdb_id": -3}}})
+    params = admit({"imdb_id": "tt1", "tmdb_id": None}).params
+    assert (params["workers"], params["imdb_id"]) == (4, "tt1")
+
+
+def test_a_relayed_job_does_not_read_the_local_service_defaults(server, monkeypatch):
+    async def relay(data, request):
+        return "box", {"tag": "EXAMPLE"}, {**data, "service": "EXAMPLE"}
+
+    monkeypatch.setattr(handlers, "relay_target", relay)
+    monkeypatch.setattr(handlers.config, "services", {"EXAMPLE": {"dl": {"workers": 0}}})
+    assert admit({"remote": "box"}).params["workers"] is None
+
+
+def test_config_defaults_in_their_cli_form_pass_and_are_stored_raw(server, monkeypatch):
+    serve = {"lang": "en", "a_lang": "orig,-es", "latest_episodes": "3", "output_dir": "/elsewhere", "profile": "my p"}
+    monkeypatch.setattr(handlers.config, "serve", serve)
+    monkeypatch.setattr(handlers.config, "services", {"EXAMPLE": {"dl": {"quality": "1080p", "no_subs": "yes"}}})
+    params = admit({}).params
+    assert {k: params[k] for k in serve} == serve
+    assert (params["quality"], params["no_subs"]) == ("1080p", "yes")
+
+
 def test_a_relayed_retry_resubmits_only_what_the_client_sent(server, monkeypatch):
     async def relay(data, request):
         return "box", {"tag": "EXAMPLE"}, {**data, "service": "EXAMPLE"}

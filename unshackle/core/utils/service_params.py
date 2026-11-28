@@ -46,6 +46,9 @@ def cast_service_options(params: Iterable[click.Parameter], ctx: Any, options: d
             raise click.BadParameter("expected a number, not a boolean", ctx=ctx, param=param)
         try:
             cast[k] = param.type_cast_value(ctx, v)
+        except click.BadParameter as e:
+            e.param = e.param or param
+            raise
         except (TypeError, ValueError, AttributeError, OverflowError) as e:
             raise click.BadParameter(f"not a valid {param.type.name} value", ctx=ctx, param=param) from e
     return cast
