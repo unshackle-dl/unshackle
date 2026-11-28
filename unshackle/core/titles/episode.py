@@ -256,17 +256,12 @@ class Episode(Title):
                 derived_template = re.sub(r"\s{2,}", " ", derived_template)
                 derived_template = re.sub(r"^[\.\s]+|[\.\s]+$", "", derived_template)
 
-                formatter = TemplateFormatter(derived_template)
                 context = self.build_template_context(media_info, show_service, include_part=False)
                 context["season"] = self.folder_season()
                 # folders keep the year, unless the season label is already the air year
                 context["year"] = "" if str(self.year) == context["season"] else self.year or ""
 
-                folder_name = formatter.format(context)
-
-                separators = re.sub(r"\{[^}]*\}", "", derived_template)
-                spacer = "." if "." in separators and " " not in separators else " "
-                return sanitize_filename(folder_name, spacer)
+                return TemplateFormatter(derived_template).format(context)
             else:
                 name = f"{self.title}"
                 if self.year:

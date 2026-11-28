@@ -71,6 +71,12 @@ def default_codec_names(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_filename_replacements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep names as sanitize_filename makes them, whatever filename_replacements the local unshackle.yaml sets."""
+    monkeypatch.setattr(config, "filename_replacements", {})
+
+
+@pytest.fixture(autouse=True)
 def no_speed_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start with no speed limit, so a limit that an earlier test locked cannot block a later one."""
     monkeypatch.setattr(requests_downloader, "speed_limiter", None)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 import warnings
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,17 @@ def restore_bool_languages(data: Any) -> Any:
         fixed[key] = restore_bool_languages(value)
 
     return fixed
+
+
+def check_filename_replacements(value: Any) -> dict[str, str]:
+    """The ``filename_replacements`` map with NFC keys; exits with one line when it does not map text to text."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(
+        isinstance(k, str) and k and isinstance(v, str) for k, v in value.items()
+    ):
+        raise SystemExit(f"ERROR: filename_replacements must map text to text, not {value!r}")
+    return {unicodedata.normalize("NFC", k): v for k, v in value.items()}
 
 
 def resolve_decryption(decryption_map: dict, default: str, service: str) -> str:
@@ -229,6 +241,7 @@ class Config:
             self.validate_output_templates()
 
         self.unicode_filenames: bool = kwargs.get("unicode_filenames", False)
+        self.filename_replacements = check_filename_replacements(kwargs.get("filename_replacements"))
 
         self.title_cache_time: int = kwargs.get("title_cache_time", 1800)  # 30 minutes default
         self.title_cache_max_retention: int = kwargs.get("title_cache_max_retention", 86400)  # 24 hours default

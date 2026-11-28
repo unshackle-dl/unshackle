@@ -128,8 +128,13 @@ def sanitize_filename(filename: str, spacer: str = ".", unicode: bool | None = N
     transliterating them to ASCII equivalents. Pass ``unicode`` to decide that
     for one call instead of the config value. The name goes to NFC first, so
     composed and decomposed spellings of a title give the same name.
+    `filename_replacements` in config replaces text first. A word that replaces text with no letters
+    or digits gets a space on each side, so it stays a separate word.
     """
     filename = unicodedata.normalize("NFC", filename)
+    for old, new in config.filename_replacements.items():
+        word = any(c.isalnum() for c in new) and not any(c.isalnum() for c in old)
+        filename = filename.replace(old, f" {new} " if word else new)
     if not (config.unicode_filenames if unicode is None else unicode):
         filename = unidecode(filename)
         filename = re.sub(r"\[\(+", "[", filename)

@@ -31,7 +31,13 @@ from rich.table import Table
 from unshackle.core import __version__, binaries, login
 from unshackle.core.cdm.choice import choose_cdm
 from unshackle.core.cdm.detect import cdm_system, cdm_type_stub, is_playready_cdm, is_remote_cdm
-from unshackle.core.config import cdm_entry_names_device, config, resolve_cdm_name, resolve_decryption
+from unshackle.core.config import (
+    cdm_entry_names_device,
+    check_filename_replacements,
+    config,
+    resolve_cdm_name,
+    resolve_decryption,
+)
 from unshackle.core.console import SyncLive, console, listing_panel, print_listing
 from unshackle.core.constants import (
     DEFAULT_SAMPLE,
@@ -1330,6 +1336,7 @@ class dl:
                         self.log.debug(
                             f"Applied service-specific '{config_key}' overrides for {self.service}: {override_value}"
                         )
+            config.filename_replacements = check_filename_replacements(config.filename_replacements)
 
         self.cdm_override = ctx.params.get("cdm_name")
         cdm_only = ctx.params.get("cdm_only")
