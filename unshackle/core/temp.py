@@ -70,15 +70,19 @@ def sweep_task_dirs(root: Path) -> None:
                 entry.unlink(missing_ok=True)
 
 
+def temp_root() -> Path:
+    """The configured temp dir, also when config.directories.temp points at a task dir inside it."""
+    temp = config.directories.temp
+    return temp.parent if temp.name.startswith(TASK_PREFIX) else temp
+
+
 def resume_stash() -> Path | None:
     """The dir beside the task dirs that keeps a failed track's segments for the next run.
 
     None outside a task dir: there config.directories.temp itself outlives the run.
     """
-    temp = config.directories.temp
-    if not temp.name.startswith(TASK_PREFIX):
-        return None
-    return temp.parent / RESUME_STASH
+    root = temp_root()
+    return None if root == config.directories.temp else root / RESUME_STASH
 
 
 def _move_with_sidecar(source: Path, target: Path) -> bool:

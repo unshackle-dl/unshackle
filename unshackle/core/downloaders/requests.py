@@ -33,6 +33,7 @@ from rich import filesize
 
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utilities import get_debug_logger, get_extension, log_event
 from unshackle.core.utils import run_proxy
 
@@ -1205,6 +1206,8 @@ def download(
                 # so the caller fails fast instead of hitting a missing segment at merge time
                 if not cancelled:
                     exc.add_note(f"{GAVE_UP_NOTE} {failures} failed attempts over {_time() - started:.0f}s")
+                    if disk_error:
+                        coded(exc, APIErrorCode.DOWNLOAD_ERROR)
                     raise
                 return
             if not part_mode:
