@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Collection
-from difflib import SequenceMatcher
 from typing import Any
 
 import requests
 
 from unshackle.core.config import config
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, clean, strip_year
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, strip_year, title_ratio
 
 
 def primary_language(data: dict) -> str | None:
@@ -58,7 +57,7 @@ def pick_match(results: list[dict], search_title: str, year: int | None) -> tupl
         for candidate in [result.get("name"), *(result.get("aliases") or [])]:
             if not candidate:
                 continue
-            ratio = SequenceMatcher(None, clean(search_title), clean(candidate)).ratio()
+            ratio = title_ratio(search_title, candidate)
             if ratio > best_ratio:
                 best, best_title, best_ratio = result, candidate, ratio
     return best, best_title, best_ratio

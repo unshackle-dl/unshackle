@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from difflib import SequenceMatcher
 
 import requests
 
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, clean, fuzzy_match
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, fuzzy_match, title_ratio
 
 GRAPHQL_URL = "https://caching.graphql.imdb.com/"
 
@@ -144,7 +143,7 @@ class IMDBProvider(MetadataProvider):
 
 def match_ratio(node: dict, title: str) -> float:
     names = [(node.get("titleText") or {}).get("text"), (node.get("originalTitleText") or {}).get("text")]
-    return max((SequenceMatcher(None, clean(title), clean(n)).ratio() for n in names if n), default=0.0)
+    return max((title_ratio(title, n) for n in names if n), default=0.0)
 
 
 def persisted_query_missing(body: dict) -> bool:

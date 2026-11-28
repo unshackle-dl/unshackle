@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from difflib import SequenceMatcher
-
 import requests
 from langcodes import Language
 
 from unshackle.core.config import config
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, clean, fuzzy_match
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, fuzzy_match, title_ratio
 
 KIND_TO_TYPE: dict[str, str] = {
     "movie": "movie",
@@ -86,7 +84,7 @@ class OMDBProvider(MetadataProvider):
             name = candidate.get("Title") or ""
             if not name:
                 continue
-            ratio = SequenceMatcher(None, clean(title), clean(name)).ratio()
+            ratio = title_ratio(title, name)
             if ratio > best_ratio:
                 candidate_year = parse_year(candidate.get("Year"))
                 if year and candidate_year and abs(year - candidate_year) > 1:

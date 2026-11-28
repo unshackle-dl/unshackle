@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -13,7 +14,7 @@ log = logging.getLogger("METADATA")
 
 HEADERS = {"User-Agent": "unshackle-tags/1.0"}
 
-STRIP_RE = re.compile(r"[^a-z0-9]+", re.I)
+LATIN_ACCENT_RE = re.compile(r"[\u0300-\u036f]")
 YEAR_RE = re.compile(r"\s*\(?[12][0-9]{3}\)?$")
 
 
@@ -87,14 +88,24 @@ class MetadataProvider(metaclass=ABCMeta):
 
 
 def clean(s: str) -> str:
-    return STRIP_RE.sub("", s).lower()
+    """Fold case and Latin accents, and keep the letters, digits and combining marks of any script.
+
+    Marks outside the Latin accent block stay, so kana voicing and Thai or Indic vowel signs still tell titles apart.
+    """
+    s = LATIN_ACCENT_RE.sub("", unicodedata.normalize("NFKD", s).casefold())
+    return unicodedata.normalize("NFC", "".join(c for c in s if c.isalnum() or unicodedata.category(c)[0] == "M"))
 
 
 def strip_year(s: str) -> str:
     return YEAR_RE.sub("", s).strip()
 
 
+def title_ratio(a: str, b: str) -> float:
+    """Similarity of two cleaned titles from 0 to 1; a title with no letters or digits scores 0."""
+    a, b = clean(a), clean(b)
+    return SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+
 def fuzzy_match(a: str, b: str, threshold: float = 0.8) -> bool:
     """Return True if ``a`` and ``b`` match closely."""
-    ratio = SequenceMatcher(None, clean(a), clean(b)).ratio()
-    return ratio >= threshold
+    return title_ratio(a, b) >= threshold

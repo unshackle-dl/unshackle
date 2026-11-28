@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from difflib import SequenceMatcher
-
 import requests
 
 from unshackle.core.config import config
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, clean, strip_year
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, strip_year, title_ratio
 
 
 class TMDBProvider(MetadataProvider):
@@ -55,7 +53,7 @@ class TMDBProvider(MetadataProvider):
             candidates = [c for c in candidates if c]
 
             for candidate in candidates:
-                ratio = SequenceMatcher(None, clean(search_title), clean(candidate)).ratio()
+                ratio = title_ratio(search_title, candidate)
                 if ratio > best_ratio:
                     best_ratio = ratio
                     best_id = result.get("id")

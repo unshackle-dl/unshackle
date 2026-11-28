@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from difflib import SequenceMatcher
-
 import requests
 
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, clean
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, title_ratio
 
 GRAPHQL_URL = "https://graphql.anilist.co"
 
@@ -148,4 +146,4 @@ class AniListProvider(MetadataProvider):
 
 def match_ratio(node: dict, title: str) -> float:
     names = (node.get("title") or {}).values()
-    return max((SequenceMatcher(None, clean(title), clean(n)).ratio() for n in names if n), default=0.0)
+    return max((title_ratio(title, n) for n in names if n), default=0.0)
