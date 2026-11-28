@@ -57,8 +57,12 @@ def test_index_lists_every_known_failure() -> None:
 
 
 @pytest.mark.parametrize("entry", cases(INDEX))
-def test_manifest_parses_to_tracks(entry: dict[str, Any]) -> None:
+def test_manifest_parses_to_tracks(entry: dict[str, Any], caplog: pytest.LogCaptureFixture) -> None:
     tracks = parse(entry)
+
+    assert not [
+        r for r in caplog.records if r.getMessage().startswith(("Skipped DASH Representation", "Skipped HLS variant"))
+    ]
 
     assert tracks.videos or tracks.audio or tracks.subtitles
     for track in tracks:

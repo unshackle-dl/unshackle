@@ -227,6 +227,7 @@ class HLS:
                     }
                 )
         tracks = Tracks()
+        skipped = 0
 
         supplemental_codecs = self.supplemental_codecs_by_uri()
 
@@ -236,12 +237,22 @@ class HLS:
         ]
         for playlist, video_layout in zip(self.manifest.playlists, video_layouts, strict=False):
             video_codec: Video.Codec | None = None
+            audio_codec: Audio.Codec | None = None
             primary_track_type: type[Audio] | type[Video]
             try:
                 # TODO: Any better way to figure out the primary track type?
                 if playlist.stream_info.codecs:
                     video_codec = Video.Codec.from_codecs(playlist.stream_info.codecs)
             except ValueError:
+                with suppress(ValueError):
+                    audio_codec = Audio.Codec.from_codecs(playlist.stream_info.codecs)
+                if audio_codec is None or playlist.stream_info.resolution:
+                    logging.getLogger("HLS").warning(
+                        f"Skipped HLS variant '{safe_display_url(playlist.uri)}': "
+                        f"unsupported codec '{playlist.stream_info.codecs}'"
+                    )
+                    skipped += 1
+                    continue
                 primary_track_type = Audio
             else:
                 primary_track_type = Video
@@ -263,11 +274,7 @@ class HLS:
                 primary_track_type(
                     id_=hex(crc32(str(playlist).encode()))[2:],
                     url=urljoin(playlist.base_uri, playlist.uri),
-                    codec=(
-                        cast(Any, primary_track_type.Codec.from_codecs(playlist.stream_info.codecs))
-                        if playlist.stream_info.codecs
-                        else None
-                    ),
+                    codec=cast(Any, video_codec or audio_codec),
                     language=language,  # HLS manifests do not seem to have language info
                     is_original_lang=True,  # TODO: All we can do is assume Yes
                     bitrate=playlist.stream_info.average_bandwidth or playlist.stream_info.bandwidth,
@@ -372,6 +379,9 @@ class HLS:
             # best-effort probe over network + ffprobe; the track stays usable without it
             except Exception as e:
                 logging.getLogger("HLS").debug(f"TS probe failed for {video.url}: {e!r}")
+
+        if skipped and not tracks:
+            raise ValueError(f"No HLS variant has a supported codec: {skipped} skipped")
 
         if self.url:
             tracks.manifest_url = self.url
