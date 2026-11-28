@@ -104,7 +104,7 @@ from unshackle.core.utilities import (
     time_elapsed_since,
 )
 from unshackle.core.utils import tags
-from unshackle.core.utils.bitrate import apply_real_bitrates
+from unshackle.core.utils.bitrate import apply_real_bitrates, manifest_seconds
 from unshackle.core.utils.click_types import (
     AUDIO_CODEC_LIST,
     LANGUAGE_RANGE,
@@ -391,6 +391,36 @@ def low_free_space(e: BaseException) -> str:
     note = f", {filesize.decimal(free)} free on {temp}" if free < LOW_FREE_SPACE else ""
     e.free_space = note  # type: ignore[attr-defined]
     return note
+
+
+DISK_NEED_FACTOR = 2
+"""Times its estimated track size that a title needs on the temp volume: each encrypted track and its decrypted copy."""
+
+
+def low_disk_warning(tracks: Tracks) -> str | None:
+    """The warning line when the temp volume has less free space than a title's video and audio need, else None.
+
+    The size of a track is its manifest bitrate times its playing time; a track without both counts as 0 bytes.
+    Any error gives None, because the check only advises and must never stop a download.
+    """
+    playable: list[Video | Audio] = [*tracks.videos, *tracks.audio]
+    temp = temp_root()
+    try:
+        size = sum(
+            track.bitrate * seconds / 8 for track in playable if track.bitrate and (seconds := manifest_seconds(track))
+        )
+        if not size:
+            return None
+        need = int(size * DISK_NEED_FACTOR)
+        free = shutil.disk_usage(temp).free
+    except Exception as e:
+        logging.getLogger("download").debug(f"Free-space check skipped: {e!r}")
+        return None
+    if free >= need:
+        return None
+    return (
+        f"Temp volume {temp} has {filesize.decimal(free)} free, the selected tracks need about {filesize.decimal(need)}"
+    )
 
 
 class dl:
@@ -2164,6 +2194,9 @@ class dl:
                         f"--sample cannot cut {len(whole_files)} track(s) of {title}: "
                         f"{self.service} gives each one as one file with no segment index."
                     )
+
+            if not skip_dl and not sample and (disk_warning := low_disk_warning(title.tracks)):
+                self.log.warning(disk_warning)
 
             dl_start_time = time.time()
 
