@@ -1,8 +1,10 @@
 import json
+import re
 import subprocess
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from unshackle.core import binaries
 from unshackle.core.console import console
@@ -38,6 +40,61 @@ def log_tool_run(
             **context,
         },
     )
+
+
+GLOG_PREFIX = re.compile(r"^(?:\[\d{4}/\d{6}(?:\.\d+)?:[A-Z]+:[^\]]*\]|[IWEF]\d{4} [^\]]*\])\s*")
+REASON_LINES = 3
+REASON_LINE_CHARS = 200
+
+
+def tool_reason(text: str | bytes | None) -> str:
+    """The last REASON_LINES non-empty lines of a tool's output, glog prefixes removed, as one line.
+
+    A long line keeps its start and its end, where a tool puts the cause after a long path.
+    """
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    lines = [GLOG_PREFIX.sub("", line.strip()) for line in (text or "").splitlines() if line.strip()]
+    half = REASON_LINE_CHARS // 2
+    return "; ".join(
+        line if len(line) <= REASON_LINE_CHARS else f"{line[:half]} ... {line[-half:]}"
+        for line in lines[-REASON_LINES:]
+    )
+
+
+class ToolFailed(subprocess.CalledProcessError):
+    """A non-zero tool exit; its message names the tool, the exit code, the reason (stderr, else stdout) and the command.
+
+    A negative exit is the POSIX signal that stopped the tool; a Windows NTSTATUS code shows in hex.
+    """
+
+    def __init__(self, tool: str, returncode: int, cmd: Sequence[Any], output: Any = None, stderr: Any = None) -> None:
+        super().__init__(returncode, cmd, output, stderr)
+        self.tool = tool
+
+    @property
+    def reason(self) -> str:
+        return tool_reason(self.stderr) or tool_reason(self.output)
+
+    def __str__(self) -> str:
+        reason = self.reason
+        command = " ".join(str(arg) for arg in self.cmd)
+        code = self.returncode
+        exit_text = f"signal {-code}" if code < 0 else f"exit {code:#x}" if code > 0xFFFF else f"exit {code}"
+        return f"{self.tool} failed ({exit_text}){f': {reason}' if reason else ''}; command: {command}"
+
+
+def run_tool(tool: str, args: Sequence[str | Path], label: str, **context: object) -> subprocess.CompletedProcess:
+    """Run args with its output captured as bytes, log a tool_run entry under label, and raise ToolFailed on a non-zero exit."""
+    start = time.monotonic()
+    p = subprocess.run(args, capture_output=True)
+    error = ToolFailed(tool, p.returncode, args, p.stdout, p.stderr) if p.returncode else None
+    if error:
+        context["reason"] = error.reason
+    log_tool_run(label, tool, p.returncode, duration_ms=round((time.monotonic() - start) * 1000, 1), **context)
+    if error:
+        raise error
+    return p
 
 
 FFMPEG_INCONCLUSIVE = (

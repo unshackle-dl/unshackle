@@ -188,7 +188,7 @@ class ClearKeyCENC:
         keys = ",".join(
             f"label={i}:key_id={kid.hex}:key={key.lower()}" for i, (kid, key) in enumerate(self.content_keys.items())
         )
-        shaka_decrypt(path, keys, "ClearKey")
+        shaka_decrypt(path, keys)
 
     class Exceptions:
         class KIDNotFound(Exception):

@@ -18,8 +18,6 @@ import html
 import logging
 import math
 import re
-import subprocess
-import time
 from collections.abc import Mapping
 from itertools import pairwise
 from pathlib import Path
@@ -31,7 +29,7 @@ from subby import CommonIssuesFixer, SAMIConverter, WebVTTConverter, WVTTConvert
 
 from unshackle.core import binaries
 from unshackle.core.tracks.subtitle import Subtitle
-from unshackle.core.utils.subprocess import log_tool_run
+from unshackle.core.utils.subprocess import run_tool
 
 log = logging.getLogger("subtitle")
 
@@ -172,16 +170,7 @@ class SubtitleEditBackend:
             output_folder=out.parent,
             convert_colors=(target == Codec.SubRip),
         )
-        se_start = time.monotonic()
-        subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        log_tool_run(
-            "SubtitleEdit convert",
-            "SubtitleEdit",
-            0,
-            duration_ms=round((time.monotonic() - se_start) * 1000, 1),
-            source=str(source),
-            target=str(target),
-        )
+        run_tool("SubtitleEdit", args, "SubtitleEdit convert", source=str(source), target=str(target))
         # SE5 names the output <input-stem>.<format-ext>, which may differ from our target
         # suffix (e.g. timedtext1.0 -> .ttml). Normalise it onto `out`.
         if not out.exists():
@@ -503,4 +492,4 @@ def run_conversion(sub: Subtitle, target: Codec, *, pin: str | None = None, forc
         if sorted_src:
             sorted_src.unlink(missing_ok=True)
 
-    raise RuntimeError(f"All subtitle backends failed for {source.name}->{target.name}") from last_exc
+    raise RuntimeError(f"All subtitle backends failed for {source.name}->{target.name}: {last_exc}") from last_exc

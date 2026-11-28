@@ -19,7 +19,7 @@ from unshackle.core.drm.verify import has_second_view
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.tracks.track import Track
 from unshackle.core.utilities import FPS, get_boxes, log_event
-from unshackle.core.utils.subprocess import log_tool_run
+from unshackle.core.utils.subprocess import log_tool_run, run_tool
 
 
 class Video(Track):
@@ -409,14 +409,14 @@ class Video(Track):
         original_path = self.path
         output_path = original_path.with_stem(f"{original_path.stem}_{['limited', 'full'][range_]}_range")
 
-        range_start = time.monotonic()
-        subprocess.run(
+        run_tool(
+            "FFmpeg",
             [
                 binaries.FFMPEG,
                 "-nostdin",
                 "-hide_banner",
                 "-loglevel",
-                "panic",
+                "error",
                 "-i",
                 original_path,
                 "-codec",
@@ -427,13 +427,7 @@ class Video(Track):
                 f"{filter_key}=video_full_range_flag={range_}",
                 str(output_path),
             ],
-            check=True,
-        )
-        log_tool_run(
             "ffmpeg change range",
-            "ffmpeg",
-            0,
-            duration_ms=round((time.monotonic() - range_start) * 1000, 1),
             codec=str(self.codec),
             full_range=bool(range_),
         )
@@ -662,21 +656,14 @@ class Video(Track):
         ccextractor = binaries.CCExtractor
 
         def run_ccextractor(video_path: Path, fallback: str) -> bool:
-            cc_start = time.monotonic()
             try:
-                subprocess.run(
+                run_tool(
+                    "ccextractor",
                     [ccextractor, "-trim", "-nobom", "-noru", "-ru1", "-o", out_path, video_path],
-                    check=True,
-                    capture_output=True,
+                    "ccextractor",
                 )
             except subprocess.CalledProcessError as e:
                 out_path.unlink(missing_ok=True)
-                log_tool_run(
-                    "ccextractor",
-                    "ccextractor",
-                    e.returncode,
-                    duration_ms=round((time.monotonic() - cc_start) * 1000, 1),
-                )
                 if e.returncode < 0:
                     logging.getLogger("Video").warning(
                         f"ccextractor crashed (signal {-e.returncode}) on {video_path.name}; {fallback}"
@@ -685,12 +672,6 @@ class Video(Track):
                 if e.returncode != 10:  # 10 = No captions found
                     raise
                 return out_path.exists()
-            log_tool_run(
-                "ccextractor",
-                "ccextractor",
-                0,
-                duration_ms=round((time.monotonic() - cc_start) * 1000, 1),
-            )
             return out_path.exists()
 
         # Try on the original file first (preserves container-level CC data like c608 boxes),
@@ -786,14 +767,14 @@ class Video(Track):
 
         original_path = self.path
         cleaned_path = original_path.with_suffix(f".cleaned{original_path.suffix}")
-        eia_start = time.monotonic()
-        subprocess.run(
+        run_tool(
+            "FFmpeg",
             [
                 binaries.FFMPEG,
                 "-nostdin",
                 "-hide_banner",
                 "-loglevel",
-                "panic",
+                "error",
                 "-i",
                 original_path,
                 "-map_metadata",
@@ -806,13 +787,7 @@ class Video(Track):
                 "copy",
                 str(cleaned_path),
             ],
-            check=True,
-        )
-        log_tool_run(
             "ffmpeg remove EIA-CC",
-            "ffmpeg",
-            0,
-            duration_ms=round((time.monotonic() - eia_start) * 1000, 1),
         )
 
         log.info(" + Removed")

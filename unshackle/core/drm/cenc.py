@@ -266,4 +266,4 @@ class CencDrm:
 
     def decrypt_with_shaka_packager(self, path: Path) -> None:
         """Decrypt with shaka-packager."""
-        shaka_decrypt(path, drm_key_args.shaka_keys(self.content_keys, self.own_kids()), self.NAME)
+        shaka_decrypt(path, drm_key_args.shaka_keys(self.content_keys, self.own_kids()))
