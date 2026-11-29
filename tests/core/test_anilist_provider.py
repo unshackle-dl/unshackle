@@ -364,3 +364,87 @@ def test_western_ids_never_cross_the_kind(
     id_map: list[str], anilist_id: int, kind: str, expected: anilist.ExternalIds
 ) -> None:
     assert anilist.western_ids(anilist_id, kind) == expected
+
+
+def test_a_map_entry_keeps_its_season_numbers() -> None:
+    entry = {"themoviedb_id": {"tv": 1429}, "tvdb_id": 267440, "season": {"tvdb": 0, "tmdb": 2}}
+
+    assert anilist.reduce_map_entry(entry) == {"tmdb_tv": 1429, "tvdb": 267440, "tmdb_season": 2, "tvdb_season": 0}
+    assert anilist.reduce_map_entry({"season": {"tvdb": 1}}) == {}
+
+
+REVERSE_MAP = {
+    "21": {"imdb": "tt0388629", "tmdb_tv": 37854, "tvdb": 81797},
+    "459": {"tmdb_movie": 19576, "tvdb": 81797, "tvdb_season": 0},
+    "460": {"tmdb_movie": 23446, "tvdb": 81797},
+    "527": {"tmdb_tv": 60572},
+    "1564": {"tmdb_tv": 60572, "tmdb_season": 6},
+    "700": {"tmdb_tv": 7, "tvdb": 8, "tmdb_season": 1, "tvdb_season": 1},
+    "701": {"tmdb_tv": 7, "tvdb": 8, "tmdb_season": 1, "tvdb_season": 2},
+    "900": {"tmdb_tv": 9, "tvdb": 10, "tmdb_season": 2, "tvdb_season": 1},
+    "901": {"tmdb_tv": 9, "tvdb": 10, "tmdb_season": 1, "tvdb_season": 2},
+    "16498": {"tmdb_tv": 1429, "tvdb": 267440, "tmdb_season": 1, "tvdb_season": 1},
+    "20958": {"tmdb_tv": 1429, "tvdb": 267440, "tmdb_season": 2, "tvdb_season": 2},
+    "99147": {"tmdb_tv": 1429, "tvdb": 267440, "tmdb_season": 3, "tvdb_season": 3},
+    "104578": {"tmdb_tv": 1429, "tvdb": 267440, "tmdb_season": 3, "tvdb_season": 3},
+    "199": {"imdb": "tt0245429", "tmdb_movie": 129},
+}
+
+
+@pytest.mark.parametrize(
+    ("ids", "kind", "season", "expected"),
+    [
+        (anilist.ExternalIds(tmdb_id=37854), "tv", None, 21),
+        (anilist.ExternalIds(tvdb_id=81797), "tv", 1, 21),
+        (anilist.ExternalIds(tmdb_id=1429, tvdb_id=267440), "tv", 2, 20958),
+        (anilist.ExternalIds(tmdb_id=1429), "tv", None, None),
+        (anilist.ExternalIds(tmdb_id=1429), "tv", 3, None),
+        (anilist.ExternalIds(tmdb_id=1429), "tv", 5, None),
+        (anilist.ExternalIds(tmdb_id=37854, tvdb_id=1), "tv", None, None),
+        (anilist.ExternalIds(imdb_id="tt9", tmdb_id=37854), "tv", None, None),
+        (anilist.ExternalIds(tmdb_id=129), "movie", None, 199),
+        (anilist.ExternalIds(tmdb_id=37854), "movie", None, None),
+        (anilist.ExternalIds(tmdb_id=129), "tv", None, None),
+        (anilist.ExternalIds(tvdb_id=81797), "movie", None, None),
+        (anilist.ExternalIds(tvdb_id=81797), "tv", None, 21),
+        (anilist.ExternalIds(tmdb_id=19576), "movie", None, 459),
+        (anilist.ExternalIds(tmdb_id=60572), "tv", None, None),
+        (anilist.ExternalIds(tmdb_id=60572), "tv", 6, 1564),
+        (anilist.ExternalIds(tmdb_id=60572), "tv", 3, None),
+        (anilist.ExternalIds(tmdb_id=7, tvdb_id=8), "tv", 1, 700),
+        (anilist.ExternalIds(tmdb_id=7, tvdb_id=8), "tv", 2, 701),
+        (anilist.ExternalIds(tmdb_id=7), "tv", 1, None),
+        (anilist.ExternalIds(tmdb_id=9, tvdb_id=10), "tv", 1, None),
+        (anilist.ExternalIds(tmdb_id=9), "tv", 1, 901),
+    ],
+    ids=[
+        "series-entry",
+        "movie-entries-on-the-same-tvdb-drop-out",
+        "season-picks-one",
+        "several-seasons-without-a-season",
+        "two-entries-for-one-season",
+        "no-entry-for-the-season",
+        "tvdb-disagrees",
+        "imdb-disagrees",
+        "movie",
+        "tv-id-for-a-movie",
+        "movie-id-for-a-series",
+        "tvdb-id-for-a-movie",
+        "movie-entries-without-a-season-drop-out",
+        "movie-entry-with-a-season",
+        "whole-series-entry-beside-season-entries",
+        "season-entry-beside-a-whole-series-entry",
+        "whole-series-entry-of-a-split-series",
+        "tvdb-numbering-picks-season-1",
+        "tvdb-numbering-picks-season-2",
+        "tmdb-numbering-alone-is-ambiguous",
+        "tmdb-and-tvdb-numbering-disagree",
+        "tmdb-numbering-picks",
+    ],
+)
+def test_a_western_match_takes_the_one_anilist_entry_that_fits(
+    monkeypatch: pytest.MonkeyPatch, ids: anilist.ExternalIds, kind: str, season: int | None, expected: int | None
+) -> None:
+    monkeypatch.setattr(anilist, "western_id_map", lambda: REVERSE_MAP)
+
+    assert anilist.anilist_id_for(ids, kind, season) == expected

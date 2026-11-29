@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import functools
 import re
 
@@ -21,8 +22,9 @@ MAL_QUERY = f"query UnshackleAniListMal($idMal: Int) {{ Media(idMal: $idMal, typ
 TITLE_LANGUAGES: tuple[str, ...] = ("english", "romaji", "native")
 
 ID_MAP_URL = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-mini.json"
-ID_MAP_CACHE_KEY = "anilist_id_map"
+ID_MAP_CACHE_KEY = "anilist_id_map_v2"
 ID_MAP_LIFETIME = 7 * 24 * 3600
+SEASON_KEYS = ("tmdb_season", "tvdb_season")
 
 # AniList records where a title was produced, not what it is spoken in; these are the
 # production countries whose anime output is reliably in the country's own language
@@ -152,9 +154,9 @@ class AniListProvider(MetadataProvider):
         return result.external_ids if result else ExternalIds()
 
 
-def as_id(value: object) -> int | None:
-    """A positive integer ID, or None for anything else."""
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+def as_id(value: object, low: int = 1) -> int | None:
+    """An integer of at least ``low``, or None for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= low else None
 
 
 def single(values: object) -> object:
@@ -163,17 +165,22 @@ def single(values: object) -> object:
 
 
 def reduce_map_entry(entry: dict) -> dict[str, int | str]:
-    """The western IDs that one anime-lists entry sets; a list that holds several IDs gives none."""
+    """The western IDs and season numbers that one anime-lists entry sets; a list that holds several IDs gives none."""
     tmdb = entry.get("themoviedb_id")
     tmdb = tmdb if isinstance(tmdb, dict) else {}
+    season = entry.get("season")
+    season = season if isinstance(season, dict) else {}
     imdb = single(entry.get("imdb_id"))
-    ids = {
+    ids: dict[str, int | str | None] = {
         "imdb": imdb if isinstance(imdb, str) and re.fullmatch(r"tt\d+", imdb) else None,
         "tmdb_tv": as_id(tmdb.get("tv")),
         "tmdb_movie": as_id(single(tmdb.get("movie"))),
         "tvdb": as_id(entry.get("tvdb_id")),
     }
-    return {key: value for key, value in ids.items() if value}
+    if not any(ids.values()):
+        return {}
+    ids |= {"tmdb_season": as_id(season.get("tmdb"), 0), "tvdb_season": as_id(season.get("tvdb"), 0)}
+    return {key: value for key, value in ids.items() if value is not None}
 
 
 @functools.cache
@@ -221,6 +228,61 @@ def western_ids(anilist_id: int, kind: str) -> ExternalIds:
         tmdb_kind=kind if tmdb_id else None,
         tvdb_id=None if kind == "movie" else entry.get("tvdb"),
     )
+
+
+def fits(entry: dict, ids: ExternalIds, kind: str) -> bool:
+    """Whether a map entry is the entry of a western match of ``kind`` whose IDs all agree with it.
+
+    A movie entry fits only from its TMDB movie ID, and a series entry from its TMDB TV or TVDB ID.
+    """
+    if kind == "movie":
+        keys: tuple[tuple[object, str], ...] = ((ids.tmdb_id, "tmdb_movie"),)
+    elif "tmdb_movie" in entry:
+        return False
+    else:
+        keys = ((ids.tmdb_id, "tmdb_tv"), (ids.tvdb_id, "tvdb"))
+    if not any(have and entry.get(key) == have for have, key in keys):
+        return False
+    return not any(have and entry.get(key, have) != have for have, key in ((ids.imdb_id, "imdb"), *keys))
+
+
+def season_hits(hits: dict[str, dict], ids: ExternalIds, season: int | None) -> dict[str, dict]:
+    """The series entries that the TMDB or the TVDB season numbering picks for ``season`` on its own.
+
+    An entry without a season covers every season only when no entry of the series names a season past 0,
+    since anime-lists also leaves out the season of an entry in absolute numbering.
+    """
+    split = any(entry.get(key) for entry in hits.values() for key in SEASON_KEYS)
+
+    def covers(entry: dict, season_key: str) -> bool:
+        if season_key in entry:
+            return bool(entry[season_key] == season)
+        return not split and not any(key in entry for key in SEASON_KEYS)
+
+    picks: dict[str, dict] = {}
+    for have, id_key, season_key in ((ids.tmdb_id, "tmdb_tv", "tmdb_season"), (ids.tvdb_id, "tvdb", "tvdb_season")):
+        fit = {
+            key: entry
+            for key, entry in hits.items()
+            if have and entry.get(id_key) == have and covers(entry, season_key)
+        }
+        if len(fit) == 1:
+            picks |= fit
+    return picks
+
+
+def anilist_id_for(ids: ExternalIds, kind: str, season: int | None = None) -> int | None:
+    """The AniList ID that the ID map gives a western match of ``kind``, or None unless exactly one entry fits.
+
+    When the TMDB and the TVDB numbering each pick an entry, they must agree. Without a ``season``, a series
+    takes an ID only when the map holds one entry for it.
+    """
+    if ids.tmdb_kind not in (None, kind):
+        ids = dataclasses.replace(ids, tmdb_id=None, tmdb_kind=None)
+    hits = {key: entry for key, entry in western_id_map().items() if fits(entry, ids, kind)}
+    if kind != "movie":
+        hits = season_hits(hits, ids, season) if season is not None or len(hits) == 1 else {}
+    return int(next(iter(hits))) if len(hits) == 1 else None
 
 
 def media_names(node: dict) -> tuple[str, ...]:

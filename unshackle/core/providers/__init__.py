@@ -12,12 +12,19 @@ from unshackle.core.providers._base import (
     log,
     result_matches,
 )
-from unshackle.core.providers.anilist import AniListProvider, parse_anilist_ref, western_ids
+from unshackle.core.providers.anilist import (
+    COUNTRY_TO_LANGUAGE,
+    AniListProvider,
+    anilist_id_for,
+    parse_anilist_ref,
+    western_ids,
+)
 from unshackle.core.providers.imdb import IMDBProvider, title_to_result
 from unshackle.core.providers.omdb import OMDBProvider
 from unshackle.core.providers.simkl import SimklProvider
 from unshackle.core.providers.tmdb import TMDBProvider
 from unshackle.core.providers.tvdb import TVDBProvider
+from unshackle.core.utilities import spoken_language
 
 if TYPE_CHECKING:
     from unshackle.core.title_cacher import TitleCacher
@@ -292,6 +299,7 @@ def resolve_by_ids(
     cache_account_hash: str | None = None,
     anime: bool = False,
     prefer: str | None = None,
+    season: int | None = None,
 ) -> MetadataResult | None:
     """Get metadata from user-supplied external IDs, and find the title by name only without them.
 
@@ -313,9 +321,12 @@ def resolve_by_ids(
     if not supplied:
         if not title:
             return None
-        return search_metadata(
+        found = search_metadata(
             title, year, kind, title_cacher, cache_title_id, cache_region, cache_account_hash, anime, prefer=prefer
         )
+        if found:
+            fill_anilist_id(found, kind, anime, season)
+        return found
 
     result: MetadataResult | None = None
     for cls in provider_order(kind, anime, prefer):
@@ -357,6 +368,7 @@ def resolve_by_ids(
             ids.tvdb_id = ext.tvdb_id
     fill_anime_ids(result, kind)
     enrich_ids(result)
+    fill_anilist_id(result, kind, anime, season)
 
     return result
 
@@ -390,6 +402,19 @@ def fill_anime_ids(result: MetadataResult, kind: str) -> None:
     ids.tmdb_id = ids.tmdb_id or mapped.tmdb_id
     ids.tmdb_kind = ids.tmdb_kind or mapped.tmdb_kind
     ids.tvdb_id = ids.tvdb_id or mapped.tvdb_id
+
+
+def fill_anilist_id(result: MetadataResult, kind: str, anime: bool = False, season: int | None = None) -> None:
+    """Fill the AniList ID that a TMDB or TVDB match of ``kind`` lacks from the AniList ID map.
+
+    Only an anime lookup, or a match in Japanese, Korean or Chinese, reads the map, so a run outside them never downloads it.
+    """
+    ids = result.external_ids
+    if ids.anilist_id or not (ids.tmdb_id or ids.tvdb_id) or (result.kind or kind) != kind:
+        return
+    if not anime and spoken_language(result.original_language) not in COUNTRY_TO_LANGUAGE.values():
+        return
+    ids.anilist_id = anilist_id_for(ids, kind, season)
 
 
 def enrich_ids(result: MetadataResult) -> None:

@@ -147,7 +147,16 @@ def tag_file(
                 return
 
             result = resolve_by_ids(
-                tmdb_id, imdb_id, tvdb_id, anilist_id, title=name, year=year, kind=kind, anime=anime, prefer=prefer
+                tmdb_id,
+                imdb_id,
+                tvdb_id,
+                anilist_id,
+                title=name,
+                year=year,
+                kind=kind,
+                anime=anime,
+                prefer=prefer,
+                season=title.season if isinstance(title, Episode) else None,
             )
 
             if result and result.external_ids:

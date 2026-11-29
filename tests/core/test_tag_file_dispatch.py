@@ -152,3 +152,24 @@ def test_the_tag_lookup_passes_the_service_provider(calls: Calls, monkeypatch: p
     )
 
     assert seen and seen[0]["prefer"] == "tmdb"
+
+
+@pytest.mark.parametrize(
+    ("title", "season"),
+    [
+        (Episode(id_="episode-0001", service=DummyService, title="Some Show", season=3, number=2), 3),
+        (Movie(id_="movie-0001", service=DummyService, name="Some Movie"), None),
+    ],
+    ids=["episode", "movie"],
+)
+def test_the_tag_lookup_passes_the_season(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, title: Any, season: int | None
+) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(config, "tag_imdb_tmdb", True)
+    monkeypatch.setattr(tags_module, "get_available_providers", lambda: [object()])
+    monkeypatch.setattr(tags_module, "resolve_by_ids", lambda *a, **kw: seen.append(kw) or None)
+
+    tags_module.tag_file(Path("Some Title.mkv"), title)
+
+    assert seen and seen[0]["season"] == season
