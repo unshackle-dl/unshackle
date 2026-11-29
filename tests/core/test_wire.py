@@ -18,7 +18,6 @@ import pytest
 from pywidevine.pssh import PSSH as WidevinePSSH
 
 from tests.core.test_zero_kid_fallback import _playready_pssh
-from unshackle.commands.dl import dl
 from unshackle.core import wire
 from unshackle.core.config import config
 from unshackle.core.drm import BlowfishStripe, ClearKeyCENC, ClearKeyCTR, PlayReady, Widevine
@@ -715,13 +714,13 @@ def test_rest_title_key_order_is_stable() -> None:
 
 
 def test_export_episode_meta() -> None:
-    meta = dl.title_to_meta(full_episode())
+    meta = title_to_meta(full_episode())
     assert meta == META_EPISODE
     assert list(meta) == list(META_EPISODE)
 
 
 def test_export_movie_meta() -> None:
-    assert dl.title_to_meta(movie()) == {
+    assert title_to_meta(movie()) == {
         "id": "movie-0001",
         "language": "fr",
         "type": "movie",
@@ -731,7 +730,7 @@ def test_export_movie_meta() -> None:
 
 
 def test_export_meta_of_another_title_is_a_movie_named_by_str() -> None:
-    assert dl.title_to_meta(song()) == {
+    assert title_to_meta(song()) == {
         "id": "song-0001",
         "language": "en",
         "type": "movie",

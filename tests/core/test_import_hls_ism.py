@@ -6,7 +6,7 @@ re-parse path and needs ``track.data["ism"]["segments"]`` restored, because
 restored, because ``HLS.download_track`` re-fetches the variant from ``track.url``. That makes
 the stored per-track URL load-bearing for HLS in a way it is not for ISM.
 
-These drive the real ``dl.write_export`` rather than hand-written export dicts, so a change to
+These drive the real ``ExportWriter`` rather than hand-written export dicts, so a change to
 the export format fails here instead of silently invalidating the fixtures.
 """
 
@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from unshackle.commands.dl import dl
+from tests.core.test_export import make_writer, written
 from unshackle.core.import_service import ImportService
 from unshackle.core.manifests import HLS, ISM
 
@@ -63,12 +63,10 @@ def export_tracks(tmp_path: Path, tracks, manifest_url: str | None) -> Path:
         title.tracks.add(track)
     title.tracks.manifest_url = manifest_url
 
-    runner = dl.__new__(dl)
-    runner.service = "EXAMPLE"
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     for track in [*title.tracks.videos, *title.tracks.audio, *title.tracks.subtitles]:
-        runner.write_export(export, title, track)
-    return export
+        writer.record(title, track)
+    return written(writer)
 
 
 def import_tracks(export: Path):

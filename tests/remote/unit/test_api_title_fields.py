@@ -14,13 +14,12 @@ from typing import Any
 import pytest
 from langcodes import Language
 
-from unshackle.commands.dl import dl
 from unshackle.core.api import handlers
 from unshackle.core.titles.episode import Episode
 from unshackle.core.titles.movie import Movie
 from unshackle.core.titles.music import Song
 from unshackle.core.tracks import Tracks
-from unshackle.core.wire import build_title, serialize_title
+from unshackle.core.wire import build_title, serialize_title, title_to_meta
 
 pytestmark = pytest.mark.unit
 
@@ -142,7 +141,7 @@ def test_the_metadata_provider_survives_the_round_trip() -> None:
 def test_title_to_meta_round_trip_keeps_the_metadata_provider() -> None:
     movie = _movie()
     movie.metadata_provider = "tmdb"
-    assert build_title(dl.title_to_meta(movie), "FAKE", "fallback-id").metadata_provider == "tmdb"
+    assert build_title(title_to_meta(movie), "FAKE", "fallback-id").metadata_provider == "tmdb"
 
 
 def test_a_movie_is_never_stamped_daily() -> None:
@@ -228,7 +227,7 @@ def test_a_movie_round_trip_keeps_the_anime_flag() -> None:
 
 
 def test_title_to_meta_omits_the_new_keys_for_a_plain_episode() -> None:
-    meta = dl.title_to_meta(ep())
+    meta = title_to_meta(ep())
     assert not [k for k in ("absolute", "daily", "anime") if k in meta]
 
 
@@ -236,14 +235,14 @@ def test_title_to_meta_round_trip_keeps_the_new_fields() -> None:
     episode = ep(air_date=date(2026, 8, 11), absolute=57)
     episode.daily = True
     episode.anime = True
-    rebuilt = build_title(dl.title_to_meta(episode), "FAKE", "fallback-id")
+    rebuilt = build_title(title_to_meta(episode), "FAKE", "fallback-id")
     assert rebuilt.air_date == date(2026, 8, 11)
     assert rebuilt.absolute == 57
     assert (rebuilt.daily, rebuilt.anime) == (True, True)
 
 
 def test_title_to_meta_round_trip_leaves_unset_flags_inheriting() -> None:
-    rebuilt = build_title(dl.title_to_meta(ep()), "FAKE", "fallback-id")
+    rebuilt = build_title(title_to_meta(ep()), "FAKE", "fallback-id")
     assert rebuilt.absolute is None
     assert (rebuilt.daily, rebuilt.anime) == (None, None)
 
@@ -251,7 +250,7 @@ def test_title_to_meta_round_trip_leaves_unset_flags_inheriting() -> None:
 def test_title_to_meta_round_trip_keeps_the_movie_anime_flag() -> None:
     movie = _movie()
     movie.anime = True
-    rebuilt = build_title(dl.title_to_meta(movie), "FAKE", "fallback-id")
+    rebuilt = build_title(title_to_meta(movie), "FAKE", "fallback-id")
     assert rebuilt.anime is True
 
 

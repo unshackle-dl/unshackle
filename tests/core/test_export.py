@@ -1,6 +1,6 @@
-"""Tests for ``dl.write_export``, the ``--export`` mediaexport sidecar.
+"""Tests for ``ExportWriter.record``, the ``--export`` mediaexport sidecar.
 
-Regression: DRM-free tracks never pass through ``prepare_drm``, so ``write_export``
+Regression: DRM-free tracks never pass through ``prepare_drm``, so ``record``
 must accept ``drm=None`` (and DRM systems without ``to_dict``/``content_keys`` such
 as ClearKey) and still record the track/manifest/chapter/attachment info that
 ``unshackle import`` rebuilds a download from.
@@ -18,9 +18,9 @@ from uuid import UUID
 import click
 import pytest
 
-from unshackle.commands.dl import dl
 from unshackle.core.drm.clearkey import ClearKey
 from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
+from unshackle.core.export_writer import ExportWriter
 from unshackle.core.import_service import ImportService
 from unshackle.core.titles import Movie
 from unshackle.core.tracks import Audio, Chapter, Subtitle, Video
@@ -43,12 +43,21 @@ class StubDRM:
         return {"system": "Widevine", "pssh_b64": "AAAA"}
 
 
-def make_dl() -> dl:
-    # __new__ skips the CLI-driven __init__; write_export only needs `service` and `log`.
-    instance = dl.__new__(dl)
-    instance.service = "EXAMPLE"
-    instance.log = logging.getLogger("download")
-    return instance
+class StubSource:
+    """A title source with no session headers and no region."""
+
+    session = None
+    current_region = None
+
+
+def make_writer(tmp_path: Path, source: Any = None, proxy_requested: bool = False) -> ExportWriter:
+    return ExportWriter(tmp_path / "export_EXAMPLE_1.json", "EXAMPLE", source or StubSource(), proxy_requested)
+
+
+def written(writer: ExportWriter) -> Path:
+    """The export file after the writer named it."""
+    assert writer.namer.path is not None
+    return writer.namer.path
 
 
 def make_title() -> Movie:
@@ -100,11 +109,12 @@ def entry(path: Path) -> dict:
 
 def test_drm_free_track_exports(tmp_path: Path) -> None:
     """The reported bug: DRM-free downloads produced no usable export."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = make_title()
     video = title.tracks.videos[0]
 
-    make_dl().write_export(export, title, video)
+    writer.record(title, video)
+    export = written(writer)
 
     doc = read_export(export)
     assert doc["kind"] == "mediaexport" and doc["version"] == 1
@@ -119,11 +129,12 @@ def test_drm_free_track_exports(tmp_path: Path) -> None:
 
 def test_clearkey_drm_exports_track_without_keys(tmp_path: Path) -> None:
     """ClearKey has no to_dict/content_keys; the track info must still export."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = make_title()
     video = title.tracks.videos[0]
 
-    make_dl().write_export(export, title, video, ClearKey(key="bb" * 16))
+    writer.record(title, video, ClearKey(key="bb" * 16))
+    export = written(writer)
 
     tinfo = entry(export)
     assert "keys" not in tinfo and "drm" not in tinfo
@@ -132,13 +143,13 @@ def test_clearkey_drm_exports_track_without_keys(tmp_path: Path) -> None:
 
 def test_post_download_write_keeps_licensed_keys(tmp_path: Path) -> None:
     """The drm=None write after download must not clobber prepare_drm's DRM/keys."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = make_title()
     video = title.tracks.videos[0]
-    runner = make_dl()
 
-    runner.write_export(export, title, video, StubDRM())  # prepare_drm
-    runner.write_export(export, title, video)  # post-download hook
+    writer.record(title, video, StubDRM())  # prepare_drm
+    writer.record(title, video)  # post-download hook
+    export = written(writer)
 
     tinfo = entry(export)
     assert tinfo["drm"] == [{"system": "widevine", "pssh": "AAAA"}]
@@ -149,12 +160,12 @@ def test_post_download_write_keeps_licensed_keys(tmp_path: Path) -> None:
 def test_drm_free_export_roundtrips_through_import_service(tmp_path: Path) -> None:
     """A DRM-free export must rebuild via ImportService: titles, tracks (no DRM),
     empty key pool (resolve_server_keys no-op) and chapters."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = make_title()
     title.tracks.chapters.add(Chapter("00:00:10.000", "Intro"))
-    runner = make_dl()
     for track in [*title.tracks.videos, *title.tracks.audio, *title.tracks.subtitles]:
-        runner.write_export(export, title, track)
+        writer.record(title, track)
+    export = written(writer)
 
     svc = ImportService(import_ctx(), "EXAMPLE", "movie-1", str(export))
 
@@ -181,12 +192,13 @@ def test_drm_free_export_roundtrips_through_import_service(tmp_path: Path) -> No
 def test_clearkey_cenc_exports_drm_and_keys(tmp_path: Path) -> None:
     """A licensed ClearKeyCENC exports its system dict and KID:KEY map, and the
     exported DRM dict plus keys rebuild a decrypt-ready instance via drm_from_dict."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = make_title()
     video = title.tracks.videos[0]
     drm = ClearKeyCENC(kids=[KID], laurl="https://license.example.test/ck", content_keys={KID: "cc" * 16})
 
-    make_dl().write_export(export, title, video, drm)
+    writer.record(title, video, drm)
+    export = written(writer)
 
     tinfo = entry(export)
     assert tinfo["drm"] == [{"system": "clearkey"}]
@@ -201,13 +213,14 @@ def test_clearkey_cenc_exports_drm_and_keys(tmp_path: Path) -> None:
 
 def test_keyless_content_keys_writes_no_keys_entry(tmp_path: Path) -> None:
     """A DRM object with empty content_keys must not create an empty keys map."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = make_title()
     video = title.tracks.videos[0]
     drm = StubDRM()
     drm.content_keys = {}
 
-    make_dl().write_export(export, title, video, drm)
+    writer.record(title, video, drm)
+    export = written(writer)
 
     tinfo = entry(export)
     assert tinfo["drm"] == [{"system": "widevine", "pssh": "AAAA"}]
@@ -313,14 +326,13 @@ class KeyDRM:
 
 def test_export_drops_session_headers(tmp_path: Path) -> None:
     """The file travels between people: the session cookie and bearer token must not go with it."""
-    export = tmp_path / "export.json"
     title = make_title()
     title.tracks.manifest_url = "https://example.test/m.mpd"
-    runner = make_dl()
     headers = {"User-Agent": "example-ua", "Cookie": "session=secret", "Authorization": "Bearer secret"}
-    runner.export_service = cast(Any, SimpleNamespace(session=SimpleNamespace(headers=headers)))
+    writer = make_writer(tmp_path, SimpleNamespace(session=SimpleNamespace(headers=headers)))
 
-    runner.write_export(export, title, title.tracks.videos[0])
+    writer.record(title, title.tracks.videos[0])
+    export = written(writer)
 
     assert entry(export)["manifests"][0]["headers"] == {"User-Agent": "example-ua"}
     assert "secret" not in export.read_text(encoding="utf8")
@@ -328,14 +340,14 @@ def test_export_drops_session_headers(tmp_path: Path) -> None:
 
 def test_second_key_for_one_kid_keeps_the_first(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Two titles that license one KID to different keys: the file keeps the first key and stays readable."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     first, second = make_title(), make_title()
     second.id = "movie-2"
-    runner = make_dl()
 
-    runner.write_export(export, first, first.tracks.videos[0], KeyDRM("aa" * 16))
+    writer.record(first, first.tracks.videos[0], KeyDRM("aa" * 16))
     with caplog.at_level(logging.WARNING, logger="download"):
-        runner.write_export(export, second, second.tracks.videos[0], KeyDRM("bb" * 16))
+        writer.record(second, second.tracks.videos[0], KeyDRM("bb" * 16))
+    export = written(writer)
 
     titles = read_export(export)["titles"]
     assert titles[0]["keys"] == {KID.hex: "aa" * 16}
@@ -345,14 +357,14 @@ def test_second_key_for_one_kid_keeps_the_first(tmp_path: Path, caplog: pytest.L
 
 def test_uppercase_content_key_is_stored_lowercase(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """A licence server that sends uppercase hex still gives one key, not a conflict with itself."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     first, second = make_title(), make_title()
     second.id = "movie-2"
-    runner = make_dl()
 
-    runner.write_export(export, first, first.tracks.videos[0], KeyDRM("AA" * 16))
+    writer.record(first, first.tracks.videos[0], KeyDRM("AA" * 16))
     with caplog.at_level(logging.WARNING, logger="download"):
-        runner.write_export(export, second, second.tracks.videos[0], KeyDRM("AA" * 16))
+        writer.record(second, second.tracks.videos[0], KeyDRM("AA" * 16))
+    export = written(writer)
 
     titles = read_export(export)["titles"]
     assert titles[0]["keys"] == {KID.hex: "aa" * 16}
@@ -364,13 +376,13 @@ def test_malformed_content_key_skips_the_key_not_the_download(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, key: str
 ) -> None:
     """A key that is not 16 bytes of hex, as a new DRM system's tool might return, must not stop licensing."""
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = make_title()
     title.tracks.manifest_url = "https://example.test/m.mpd"
-    runner = make_dl()
 
     with caplog.at_level(logging.WARNING, logger="download"):
-        runner.write_export(export, title, title.tracks.videos[0], KeyDRM(key))
+        writer.record(title, title.tracks.videos[0], KeyDRM(key))
+    export = written(writer)
 
     assert "keys" not in entry(export)
     assert f"Not exporting the key for KID {KID.hex}" in caplog.text
@@ -412,8 +424,9 @@ def export_service_filtered_title(tmp_path: Path, manifest_url: str | None) -> P
     assert video.data["dash"]["filtered_period_ids"] == ["ad-1"]
     title.tracks.add(video)
     title.tracks.manifest_url = manifest_url
-    export = tmp_path / "export.json"
-    make_dl().write_export(export, title, video)
+    writer = make_writer(tmp_path)
+    writer.record(title, video)
+    export = written(writer)
     doc = read_export(export)
     doc["titles"][0]["x-unshackle"].pop("snapshot", None)
     export.write_text(json.dumps(doc), encoding="utf8")
@@ -479,12 +492,12 @@ def test_import_keeps_every_period_when_no_exported_period_is_left(
 
 
 def test_a_3d_video_stays_3d_through_export_and_import(tmp_path: Path) -> None:
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = make_title()
     title.tracks.videos[0].stereo = True
-    runner = make_dl()
     for track in [*title.tracks.videos, *title.tracks.audio]:
-        runner.write_export(export, title, track)
+        writer.record(title, track)
+    export = written(writer)
     assert [row.get("stereo") for row in entry(export)["tracks"]][0] is True
     svc = ImportService(import_ctx(), "EXAMPLE", "movie-1", str(export))
     movie = next(iter(svc.get_titles()))
@@ -498,12 +511,48 @@ class ProviderService:
 
 
 def test_the_service_metadata_provider_survives_export_and_import(tmp_path: Path) -> None:
-    export = tmp_path / "export.json"
     title = make_title()
-    runner = make_dl()
-    runner.export_service = cast(Any, ProviderService())
+    writer = make_writer(tmp_path, ProviderService())
 
-    runner.write_export(export, title, title.tracks.videos[0])
+    writer.record(title, title.tracks.videos[0])
+    export = written(writer)
 
     movie = list(ImportService(import_ctx(), "EXAMPLE", "movie-1", str(export)).get_titles())[0]
     assert (movie.metadata_provider, movie.anime) == ("tmdb", True)
+
+
+@pytest.mark.parametrize("proxy_requested, region", [(True, "us"), (False, None)])
+def test_the_region_is_recorded_only_for_a_proxy_run(tmp_path: Path, proxy_requested: bool, region: str | None) -> None:
+    writer = make_writer(tmp_path, SimpleNamespace(session=None, current_region="us"), proxy_requested)
+    title = make_title()
+
+    writer.record(title, title.tracks.videos[0])
+
+    assert read_export(written(writer)).get("region") == region
+
+
+def test_the_log_lines_read_the_named_file(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    writer = make_writer(tmp_path)
+    title = make_title()
+    with caplog.at_level(logging.INFO, logger="download"):
+        writer.log_summary()
+        writer.record(title, title.tracks.videos[0], StubDRM())
+        writer.log_title(title)
+        writer.log_summary()
+
+    assert caplog.messages[0] == "Nothing was exported"
+    assert f"Saved the export to {written(writer)}: 1 title, 1 key" in caplog.messages
+    assert "The export holds content keys: keep it private" in caplog.messages
+
+
+def test_a_title_with_no_record_logs_that_nothing_was_exported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    writer = make_writer(tmp_path)
+    first, second = make_title(), make_title()
+    second.id = "movie-2"
+    writer.record(first, first.tracks.videos[0])
+    with caplog.at_level(logging.WARNING, logger="download"):
+        writer.log_title(second)
+
+    assert caplog.messages == ["Exported nothing for 'Example Movie' (2024)"]

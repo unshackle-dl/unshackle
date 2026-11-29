@@ -79,17 +79,16 @@ def detach_video(tracks: Tracks, track_id: str | None = None) -> Track:
 
 
 def export_and_import(tmp_path: Any, tracks: Tracks) -> Tracks:
-    from tests.core.test_export import StubService, import_ctx, make_dl
+    from tests.core.test_export import StubService, import_ctx, make_writer, written
     from unshackle.core.import_service import ImportService
     from unshackle.core.titles import Movie
 
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = Movie(id_="movie-1", service=StubService, name="Example Movie", year=2024, language="en")
     title.tracks = tracks
-    runner = make_dl()
     for track in title.tracks:
-        runner.write_export(export, title, track)
-    service = ImportService(import_ctx(), "EXAMPLE", "movie-1", str(export))
+        writer.record(title, track)
+    service = ImportService(import_ctx(), "EXAMPLE", "movie-1", str(written(writer)))
     return service.get_tracks(next(iter(service.get_titles())))
 
 

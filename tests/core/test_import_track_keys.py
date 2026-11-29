@@ -8,7 +8,6 @@ the fallback for a track that declares no KID.
 from __future__ import annotations
 
 import json
-import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -18,7 +17,7 @@ from uuid import UUID
 import click
 from pywidevine.pssh import PSSH
 
-from unshackle.commands.dl import dl
+from tests.core.test_export import make_writer, written
 from unshackle.core.drm import ClearKey, Widevine
 from unshackle.core.drm.key_args import ZERO_KID
 from unshackle.core.import_service import ImportService
@@ -85,13 +84,11 @@ def write_export(tmp_path: Path, kids: bool = True) -> Path:
     for track in DASH.from_text(MPD, MPD_URL).to_tracks(language="en"):
         title.tracks.add(track)
     title.tracks.manifest_url = MPD_URL
-    runner = dl.__new__(dl)
-    runner.service = "EXAMPLE"
-    runner.log = logging.getLogger("download")
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     drm = {"video": widevine(VIDEO_KID, VIDEO_KEY), "en": widevine(AUDIO_KID, AUDIO_KEY)}
     for track in [*title.tracks.videos, *title.tracks.audio]:
-        runner.write_export(export, title, track, drm.get(label(track)))
+        writer.record(title, track, drm.get(label(track)))
+    export = written(writer)
     if not kids:
         doc = json.loads(export.read_text(encoding="utf8"))
         for row in doc["titles"][0]["tracks"]:
@@ -220,13 +217,11 @@ def hls_import(
     for track in HLS.from_text(HLS_MASTER, HLS_URL).to_tracks(language="en"):
         title.tracks.add(track)
     title.tracks.manifest_url = HLS_URL
-    runner = dl.__new__(dl)
-    runner.service = "EXAMPLE"
-    runner.log = logging.getLogger("download")
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     drm = {"video": widevine(VIDEO_KID, VIDEO_KEY), "en": audio_drm, "es": subtitle_drm}
     for track in [*title.tracks.videos, *title.tracks.audio, *title.tracks.subtitles]:
-        runner.write_export(export, title, track, drm.get(label(track)))
+        writer.record(title, track, drm.get(label(track)))
+    export = written(writer)
     if not kids:
         doc = json.loads(export.read_text(encoding="utf8"))
         for row in doc["titles"][0]["tracks"]:
