@@ -13,7 +13,9 @@ from aiohttp_swagger3 import SwaggerDocs, SwaggerInfo, SwaggerUiSettings
 
 from unshackle.core import __code_hash__, __version__
 from unshackle.core import services as services_module
+from unshackle.core.api.download_manager import shutdown_download_manager
 from unshackle.core.api.errors import APIError, build_error_response, categorize_exception, handle_api_exception
+from unshackle.core.api.events import close_event_streams
 from unshackle.core.api.handlers import (
     CORS_HEADERS,
     DASHBOARD_EVENTS_ROUTE,
@@ -3571,6 +3573,8 @@ def setup_routes(
     app.on_response_prepare.append(generic_server_header)
     app.on_shutdown.append(close_tunnels)
     app.on_shutdown.append(close_channels)
+    app.on_shutdown.append(shutdown_download_manager)
+    app.on_shutdown.append(close_event_streams)
 
 
 async def generic_server_header(request: web.Request, response: web.StreamResponse) -> None:

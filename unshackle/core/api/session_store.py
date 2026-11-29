@@ -341,13 +341,18 @@ class SessionStore:
             self._cleanup_task = None
 
     async def cancel_all_bridges(self) -> None:
-        """Cancel all active input bridges and close every remote session channel (called on server shutdown)."""
+        """End every remote session and remove its cache directory (called on server shutdown).
+
+        The store forgets the sessions too, so a login task that ends after this removes the directory again.
+        """
         async with self._lock:
-            for entry in self._sessions.values():
-                entry.end()
-            count = len(self._sessions)
-        if count:
-            log.info(f"Cancelled bridges for {count} active session(s)")
+            entries = list(self._sessions.values())
+            self._sessions.clear()
+        for entry in entries:
+            entry.end()
+        if entries:
+            log.info(f"Cancelled bridges for {len(entries)} active session(s)")
+        await self.remove_cache_dirs([entry.cache_tag for entry in entries])
 
     @classmethod
     async def remove_cache_dirs(cls, cache_tags: builtins.list[str | None]) -> None:

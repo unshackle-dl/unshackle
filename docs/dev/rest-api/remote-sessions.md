@@ -617,8 +617,9 @@ Source: `unshackle/core/api/session_store.py`. A singleton you get from
   `ttl`, in-flight-auth remote sessions expire at `AUTH_INPUT_TIMEOUT`. The removal of
   a remote session cancels its `InputBridge` and deletes its cache directory (pruning
   empty parent dirs up to, but not including, the cache root).
-- The server calls **`cancel_all_bridges()`** on shutdown, to unblock any waiting
-  auth threads.
+- The server calls **`cancel_all_bridges()`** on shutdown. It ends each open remote session, which
+  unblocks any waiting auth threads, and deletes the cache directory of each one. The server then waits up
+  to 5 seconds for each login that still runs, and deletes its cache directory again when it ends.
 
 `SessionEntry` fields:
 

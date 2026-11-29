@@ -72,8 +72,8 @@ characters of the API key.
 ## Event stream
 
 `/api/dashboard/events` sends a `stats` event (the same body as `/status`) on connect and
-then every 5 seconds, so the connection stays alive and the counters stay current. Between
-those it sends:
+then every 5 seconds, so the connection stays alive and the counters stay current. The server
+closes the connection when it stops. Between those it sends:
 
 | Event | Data |
 |-------|------|

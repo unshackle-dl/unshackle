@@ -31,6 +31,11 @@ class EventBus:
         with suppress(ValueError):
             self._subs.remove(queue)
 
+    def close(self) -> None:
+        """End every subscriber's stream with a None item."""
+        for queue in list(self._subs):
+            put_latest(queue, None)
+
     def since(self, seq: int) -> list[dict[str, Any]]:
         """Return the history after ``seq``.
 
@@ -67,7 +72,23 @@ def _put_drop(queue: asyncio.Queue, item: dict[str, Any]) -> None:
         queue.put_nowait(item)
 
 
+def put_latest(queue: asyncio.Queue, item: dict[str, Any] | None) -> None:
+    """Enqueue an item, discarding the oldest when a slow listener has filled the queue."""
+    try:
+        queue.put_nowait(item)
+    except asyncio.QueueFull:
+        with suppress(asyncio.QueueEmpty):
+            queue.get_nowait()
+        with suppress(asyncio.QueueFull):
+            queue.put_nowait(item)
+
+
 bus = EventBus()
+
+
+async def close_event_streams(_app: object) -> None:
+    """End the dashboard event streams at serve shutdown, so none holds the exit for the shutdown timeout."""
+    bus.close()
 
 
 def publish_service_event(action: str, tags: list[str], errors: list[str] | None = None) -> None:

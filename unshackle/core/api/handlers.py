@@ -1032,6 +1032,12 @@ _account_counters: dict[str, int] = {}
 _auth_tasks: set["asyncio.Task[None]"] = set()
 
 
+async def wait_for_logins(timeout: float) -> None:
+    """Wait up to ``timeout`` seconds for the remote session logins that still run, at serve shutdown."""
+    if _auth_tasks:
+        await asyncio.wait(set(_auth_tasks), timeout=timeout)
+
+
 def validate_server_accounts() -> dict[str, Any]:
     """Check ``serve.server_accounts`` at startup; raise ValueError on a bad shape or unknown profile."""
     accounts = config.serve.get("server_accounts") or {}
@@ -2275,6 +2281,8 @@ async def dashboard_events_handler(request: web.Request) -> web.StreamResponse:
                 continue
             item = get_task.result()
             get_task = None
+            if item is None:
+                break
             await send(item["event"], item["data"], item["seq"])
     except (ConnectionResetError, asyncio.CancelledError):
         log.debug("SSE dashboard client disconnected")

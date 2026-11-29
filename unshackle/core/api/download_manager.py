@@ -17,7 +17,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from unshackle.core.api.events import bus, publish_service_event
+from unshackle.core.api.events import bus, publish_service_event, put_latest
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.credential import Credential
 from unshackle.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_path, redact_text
@@ -531,9 +531,15 @@ class DownloadQueueManager:
 
     def create_job(self, service: str, title_id: str, owner_key: str | None = None, **parameters: Any) -> DownloadJob:
         """Make a new download job and add it to the queue."""
+        from unshackle.core.api.errors import APIError
         from unshackle.core.api.session_store import refuse_while_draining
+        from unshackle.core.remote_protocol import APIErrorCode
 
         refuse_while_draining()
+        if self._shutdown_event.is_set():
+            raise APIError(
+                APIErrorCode.SERVER_DRAINING, "This server is stopping and starts no new downloads", retryable=True
+            )
         job_id = str(uuid.uuid4())
         job = DownloadJob(
             job_id=job_id,
@@ -585,13 +591,13 @@ class DownloadQueueManager:
             return
         payload = {"event": event, "data": data}
         for queue in queues:
-            self.put(queue, payload)
+            put_latest(queue, payload)
 
     def publish_terminal(self, job: DownloadJob) -> None:
         """Publish a job's final state, close every listener's event stream, then apply staged service reloads."""
         self.publish(job, job.status.value)
         for queue in self._subscribers.pop(job.job_id, []):
-            self.put(queue, None)
+            put_latest(queue, None)
         self.schedule_pending_reload()
 
     def busy_services(self) -> set[str]:
@@ -601,17 +607,6 @@ class DownloadQueueManager:
     def schedule_pending_reload(self) -> None:
         """Swap in staged service updates whose last job has finished, off the event loop."""
         schedule_pending_reload()
-
-    @staticmethod
-    def put(queue: asyncio.Queue, item: dict[str, Any] | None) -> None:
-        """Enqueue an item, discarding the oldest when a slow listener has filled the queue."""
-        try:
-            queue.put_nowait(item)
-        except asyncio.QueueFull:
-            with suppress(asyncio.QueueEmpty):
-                queue.get_nowait()
-            with suppress(asyncio.QueueFull):
-                queue.put_nowait(item)
 
     def cancel_job(self, job_id: str) -> bool:
         """Cancel a job that has the queued or the downloading status."""
@@ -734,32 +729,20 @@ class DownloadQueueManager:
         log.info(f"Started {self.max_concurrent_downloads} download workers")
 
     async def shutdown(self) -> None:
-        """Shutdown the queue manager and cancel all active downloads."""
+        """Cancel every queued and downloading job, so each job event stream ends on its terminal event."""
         log.info("Shutting down download queue manager")
         self._shutdown_event.set()
 
-        for queues in list(self._subscribers.values()):
-            for queue in queues:
-                self.put(queue, None)
-        self._subscribers.clear()
-
-        # Cancel all active downloads
-        for task in self._active_downloads.values():
-            task.cancel()
-
-        # Terminate worker processes
-        for job_id, process in list(self._download_processes.items()):
-            try:
-                process.terminate()
-            except ProcessLookupError:
-                log.debug(f"Worker process for job {job_id} already exited during shutdown")
+        for job_id in list(self._jobs):
+            self.cancel_job(job_id)
 
         for job_id, process in list(self._download_processes.items()):
             try:
                 await asyncio.wait_for(process.wait(), timeout=5)
             except TimeoutError:
                 log.warning(f"Worker process for job {job_id} did not exit, killing")
-                process.kill()
+                with suppress(ProcessLookupError):
+                    process.kill()
                 await process.wait()
             finally:
                 self._download_processes.pop(job_id, None)
@@ -777,8 +760,16 @@ class DownloadQueueManager:
         if self._active_downloads:
             await asyncio.gather(*self._active_downloads.values(), return_exceptions=True)
 
+        for queues in list(self._subscribers.values()):
+            for queue in queues:
+                put_latest(queue, None)
+        self._subscribers.clear()
+
     async def download_worker(self, worker_name: str) -> None:
-        """Job worker task that processes jobs from the queue."""
+        """Job worker task that processes jobs from the queue.
+
+        A cancel of one job's download task keeps the worker running; a cancel of the worker task itself ends it.
+        """
         log.debug(f"Download worker {worker_name} started")
 
         while not self._shutdown_event.is_set():
@@ -811,6 +802,8 @@ class DownloadQueueManager:
                 except asyncio.CancelledError:
                     job.status = JobStatus.CANCELLED
                     log.info(f"Job {job.job_id} was cancelled")
+                    if (worker := asyncio.current_task()) is not None and worker.cancelling():
+                        raise
                 except Exception as e:
                     job.status = JobStatus.FAILED
                     job.error_message = str(e)
@@ -828,6 +821,7 @@ class DownloadQueueManager:
                 continue
             except Exception as e:
                 log.error(f"Worker {worker_name} error: {e}")
+                await asyncio.sleep(1)
 
     async def execute_download(self, job: DownloadJob) -> None:
         """Do the actual download for a job."""
@@ -1085,6 +1079,12 @@ def get_download_manager() -> DownloadQueueManager:
         download_manager = DownloadQueueManager(max_concurrent, retention_hours)
 
     return download_manager
+
+
+async def shutdown_download_manager(_app: object) -> None:
+    """Stop the download manager at serve shutdown, when this process made one."""
+    if download_manager is not None:
+        await download_manager.shutdown()
 
 
 def busy_services() -> set[str]:
