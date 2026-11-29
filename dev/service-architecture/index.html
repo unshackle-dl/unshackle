@@ -2738,6 +2738,11 @@ Two kinds of members matter: <strong>class variables</strong> that give the deta
 <td>The catalogue is anime, so metadata lookups prefer AniList. A title's own <code>anime</code> flag overrides it.</td>
 </tr>
 <tr>
+<td><code>METADATA_PROVIDER</code></td>
+<td><code>Optional[str]</code></td>
+<td>The metadata provider the catalogue resolves through, such as <code>"tmdb"</code>. Lookups try it first. It only reorders <code>metadata_providers</code> and never adds a provider the user left out. A title's own <code>metadata_provider</code> overrides it.</td>
+</tr>
+<tr>
 <td><code>DAILY</code></td>
 <td><code>bool</code></td>
 <td>The catalogue is daily/date-based, so unshackle names episodes by air date. A title's own <code>daily</code> flag overrides it.</td>

@@ -4540,7 +4540,7 @@ operates when you set its config key:</p>
 <td><em>(no config key needed)</em></td>
 <td>yes</td>
 <td>yes, worked out from the country of origin, such as <code>ja</code></td>
-<td>AniList</td>
+<td>AniList, and TMDB, IMDb and TVDB from an ID map</td>
 </tr>
 </tbody>
 </table>
@@ -4555,6 +4555,9 @@ download anime. <a href="../../reference/configuration/misc/#external-api-keys">
 sets which of the three AniList title variants unshackle uses.</p>
 <p>A service can also mark its titles as anime. For those titles unshackle tries AniList
 first. When AniList has no match, it falls through to the normal order.</p>
+<p>A service can also name the metadata provider its catalogue resolves through. unshackle
+tries that provider first, also before AniList for an anime title, but never adds one that
+<code>metadata_providers</code> leaves out.</p>
 </div>
 <p>Each ID goes to the providers that read that kind of ID, in
 <a href="../../reference/configuration/misc/#external-api-keys"><code>metadata_providers</code></a> order:</p>
@@ -4564,14 +4567,26 @@ first. When AniList has no match, it falls through to the normal order.</p>
   out of the box, and an OMDb API key only matters when IMDb has no answer.</li>
 <li><code>--tvdb</code> reads TVDB. It needs <code>tvdb_api_key</code>.</li>
 <li><code>--anilist</code> reads AniList, which needs no API key. It supplies the title, the year and the
-  original language, and writes an AniList tag. It knows no TMDB, IMDB or TVDB ID, so pair it
-  with <code>--tmdb</code>, <code>--imdb</code> or <code>--tvdb</code> when you want those tags as well.</li>
+  original language, and writes an AniList tag. AniList knows no TMDB, IMDB or TVDB ID, so
+  unshackle takes them from the <a href="https://github.com/Fribb/anime-lists">anime-lists</a> ID map.
+  Pair it with <code>--tmdb</code>, <code>--imdb</code> or <code>--tvdb</code> when the map has no entry for the title, or
+  a wrong one. An ID that you give always wins over the map.</li>
 </ul>
 <p>Give <strong>one</strong> of <code>--tmdb</code>, <code>--imdb</code> and <code>--tvdb</code>. You cannot combine them, because one ID
 does the job on its own: unshackle finds the other two from it and writes all three to the
 tags.
 Passing two is an error rather than a silent choice between them. <code>--anilist</code> is the exception
-and still pairs with one of the three, which is how you tag an anime title with a western ID.</p>
+and still pairs with one of the three, which is how you set the western ID of an anime title
+yourself.</p>
+<div class="admonition note">
+<p class="admonition-title">The AniList ID map</p>
+<p>An AniList match, from a search or from <code>--anilist</code>, has no TMDB, IMDb or TVDB ID. unshackle
+then looks the AniList ID up in the anime-lists ID map. It downloads the map (about 7 MB) the
+first time that it needs it, and keeps it in the cache for a week. When the match already has a
+western ID that differs from the map, unshackle does not use the map. A movie takes only a TMDB movie ID, and a series takes the
+IDs of the whole series, also for a later season. When the map cannot download, the match
+keeps only its AniList ID.</p>
+</div>
 <p>The ID you give must have a metadata provider that can find it, so unshackle makes sure of
 that before it downloads anything. <code>--tmdb</code> without <code>tmdb_api_key</code>, or an ID whose metadata
 providers your <code>metadata_providers</code> list leaves out, fails immediately with a message naming

@@ -2504,6 +2504,11 @@ Click <code>cli</code> entry point plus three abstract methods.</p>
 <td>Set <code>True</code> when the catalogue is anime, so metadata lookups prefer AniList. A title's own <code>anime</code> flag overrides it.</td>
 </tr>
 <tr>
+<td><code>METADATA_PROVIDER</code></td>
+<td><code>Optional[str]</code></td>
+<td>Set it, such as to <code>"tmdb"</code>, when an index keeps your catalogue's titles only in a form your service does not use (romanized, for one), and another provider finds them by the name your service gives. Lookups try that provider first. It only reorders <code>metadata_providers</code> and never adds a provider the user left out. A title's own <code>metadata_provider</code> overrides it.</td>
+</tr>
+<tr>
 <td><code>DAILY</code></td>
 <td><code>bool</code></td>
 <td>Set <code>True</code> when the catalogue is daily/date-based (talk shows, news, sports), so unshackle names episodes by air date. A title's own <code>daily</code> flag overrides it.</td>
