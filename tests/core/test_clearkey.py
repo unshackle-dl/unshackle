@@ -13,6 +13,7 @@ Covers the correctness guards on the whole-segment AES-128-CBC path:
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import m3u8
 import pytest
@@ -46,6 +47,22 @@ def test_valid_encrypted_segment_decrypts(tmp_path) -> None:
     ClearKey(key=KEY, iv=IV).decrypt(seg)
 
     assert seg.read_bytes() == plaintext
+
+
+def test_a_failed_swap_keeps_the_input(tmp_path, monkeypatch) -> None:
+    def refuse(self, target):
+        raise PermissionError(target)
+
+    seg = tmp_path / "0.ts"
+    seg.write_bytes(encrypt(b"the quick brown fox jumps over" * 4))
+    original = seg.read_bytes()
+    monkeypatch.setattr(Path, "replace", refuse)
+
+    with pytest.raises(PermissionError):
+        ClearKey(key=KEY, iv=IV).decrypt(seg)
+
+    assert seg.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [seg]
 
 
 def test_clear_ts_passes_through(tmp_path) -> None:

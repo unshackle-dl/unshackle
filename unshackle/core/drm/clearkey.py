@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import logging
-import shutil
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -104,10 +104,12 @@ class ClearKey:
                 self._warned_unpad = True
 
         decrypted_path = path.with_suffix(f".decrypted{path.suffix}")
-        decrypted_path.write_bytes(decrypted)
-
-        path.unlink()
-        shutil.move(decrypted_path, path)
+        try:
+            decrypted_path.write_bytes(decrypted)
+            decrypted_path.replace(path)
+        finally:
+            with contextlib.suppress(OSError):
+                decrypted_path.unlink(missing_ok=True)
 
     @classmethod
     def from_m3u_key(cls, m3u_key: Key, session: AnySession | None = None) -> ClearKey:

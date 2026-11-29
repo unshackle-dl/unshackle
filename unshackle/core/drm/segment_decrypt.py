@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.verify import kidless_track_kids
 from unshackle.core.drm.widevine import Widevine
 from unshackle.core.remote_protocol import APIErrorCode, coded
+from unshackle.core.utils.subprocess import ToolFailed
 
 SEGMENT_DRM_T = Widevine | PlayReady | ClearKeyCENC
 
@@ -71,11 +73,13 @@ class SegmentDecrypter:
 
     def decrypt_segment(self, segment: Path) -> None:
         output = segment.with_suffix(segment.suffix + ".dec")
+        output.unlink(missing_ok=True)
         try:
             self.run(["--fragments-info", str(self.init_path), str(segment), str(output)])
             os.replace(output, segment)
         finally:
-            output.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                output.unlink(missing_ok=True)
 
     def init_bytes(self) -> bytes:
         """Decrypt the init segment on first call and return its bytes.
@@ -107,9 +111,13 @@ class SegmentDecrypter:
         shutil.rmtree(self.work_dir, ignore_errors=True)
 
     def run(self, args: list[str]) -> None:
+        """Run mp4decrypt with the track keys and check its output.
+
+        mp4decrypt exits 0 after it fails to process a file, so this also reads its stderr.
+        """
         cmd = [str(binaries.Mp4decrypt), *self.key_args, *args]
         try:
-            subprocess.run(
+            p = subprocess.run(
                 cmd,
                 check=True,
                 capture_output=True,
@@ -121,3 +129,8 @@ class SegmentDecrypter:
             raise RuntimeError(
                 f"mp4decrypt failed on {args[-2]}: {e.stderr.strip() if e.stderr else f'exit code {e.returncode}'}"
             ) from e
+        if "failed to process" in p.stderr:
+            raise coded(ToolFailed("mp4decrypt", p.returncode, cmd, p.stdout, p.stderr), APIErrorCode.DRM_ERROR)
+        output = Path(args[-1])
+        if not output.exists() or not output.stat().st_size:
+            raise RuntimeError(f"mp4decrypt failed on {args[-2]}: output file {output.name} is missing or empty")

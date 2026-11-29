@@ -15,6 +15,7 @@ keys per sample group needs an external decrypter.
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import struct
 from collections.abc import Callable, Iterator
@@ -484,28 +485,31 @@ def decrypt_file(path: Path, key_for: KeyResolver) -> None:
             keys[(track.track_id, entry.index)] = resolved
 
     work_path = path.with_stem(f"{path.stem}_decrypted")
-    shutil.copyfile(path, work_path)
-    with work_path.open("r+b") as fh:
-        for box_type, _header, start, size in list(_top_level(fh)):
-            if box_type == b"moov":
-                fh.seek(start)
-                moov = bytearray(fh.read(size))
-                strip_moov_protection(moov, parse_moov(moov))
-                fh.seek(start)
-                fh.write(moov)
-            elif box_type == b"moof":
-                fh.seek(start)
-                moof = bytearray(fh.read(size))
-                fragments = _parse_moof(moof, start, layout)
-                for fragment in fragments:
-                    for offset in fragment.neutralise:
-                        _rename_box(moof, offset, b"free")
-                fh.seek(start)
-                fh.write(moof)
-                for fragment in fragments:
-                    _decrypt_fragment(fh, fragment, layout, keys)
-    path.unlink()
-    shutil.move(work_path, path)
+    try:
+        shutil.copyfile(path, work_path)
+        with work_path.open("r+b") as fh:
+            for box_type, _header, start, size in list(_top_level(fh)):
+                if box_type == b"moov":
+                    fh.seek(start)
+                    moov = bytearray(fh.read(size))
+                    strip_moov_protection(moov, parse_moov(moov))
+                    fh.seek(start)
+                    fh.write(moov)
+                elif box_type == b"moof":
+                    fh.seek(start)
+                    moof = bytearray(fh.read(size))
+                    fragments = _parse_moof(moof, start, layout)
+                    for fragment in fragments:
+                        for offset in fragment.neutralise:
+                            _rename_box(moof, offset, b"free")
+                    fh.seek(start)
+                    fh.write(moof)
+                    for fragment in fragments:
+                        _decrypt_fragment(fh, fragment, layout, keys)
+        work_path.replace(path)
+    finally:
+        with contextlib.suppress(OSError):
+            work_path.unlink(missing_ok=True)
 
 
 def _decrypt_fragment(
