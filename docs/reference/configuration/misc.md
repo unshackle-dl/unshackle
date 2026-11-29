@@ -61,6 +61,9 @@ each metadata provider can answer with, see
     side, unshackle falls back in the order english → romaji → native. It takes the first one
     that is set, so you always get a title.
 
+    A title search compares your query with all three titles. A romaji query thus finds a work
+    when the title that this option picks is the English one.
+
 !!! note "What `disable_metadata` turns off"
     With `disable_metadata: true`, unshackle never contacts a metadata provider on its own.
     The title search is dead, and that includes the keyless `imdb` metadata provider. Titles, years and

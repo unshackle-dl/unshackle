@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import requests
 
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, title_ratio
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, best_ratio
 
 GRAPHQL_URL = "https://graphql.anilist.co"
 
@@ -88,6 +88,7 @@ class AniListProvider(MetadataProvider):
             original_language=COUNTRY_TO_LANGUAGE.get(node.get("countryOfOrigin") or ""),
             source="anilist",
             raw=node,
+            names=media_names(node),
         )
 
     def search(self, title: str, year: int | None, kind: str) -> MetadataResult | None:
@@ -107,7 +108,7 @@ class AniListProvider(MetadataProvider):
             dated = [n for n in nodes if (n.get("startDate") or {}).get("year") == year]
             nodes = dated or nodes
 
-        best = max(nodes, key=lambda n: match_ratio(n, title))
+        best = max(nodes, key=lambda n: best_ratio(title, media_names(n)))
         result = self.to_result(best)
         if result:
             self.log.debug("AniList -> %s (ID %s)", result.title, result.external_ids.anilist_id)
@@ -144,6 +145,6 @@ class AniListProvider(MetadataProvider):
         return result.external_ids if result else ExternalIds()
 
 
-def match_ratio(node: dict, title: str) -> float:
-    names = (node.get("title") or {}).values()
-    return max((title_ratio(title, n) for n in names if n), default=0.0)
+def media_names(node: dict) -> tuple[str, ...]:
+    """Every title variant of an AniList media node that is set."""
+    return tuple(str(n) for n in (node.get("title") or {}).values() if n)

@@ -166,7 +166,7 @@ class TitleMetadata:
                     tmdb_title = result.title
                     if not self.tmdb_id:
                         self.tmdb_id = result.external_ids.tmdb_id
-                elif result.title and providers.fuzzy_match(result.title, title.title):
+                elif providers.result_matches(result, title.title):
                     self.tmdb_id = result.external_ids.tmdb_id
                     tmdb_title = result.title
                     self.search_source = result.source

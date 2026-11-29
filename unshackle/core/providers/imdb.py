@@ -5,7 +5,7 @@ import json
 
 import requests
 
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, fuzzy_match, title_ratio
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, best_ratio, result_matches
 
 GRAPHQL_URL = "https://caching.graphql.imdb.com/"
 
@@ -39,18 +39,25 @@ def primary_language(data: dict) -> str | None:
     return langs[0].get("id") if langs else None
 
 
+def node_names(node: dict) -> tuple[str, ...]:
+    """The display title, then the original title, of an IMDb title node."""
+    names = ((node.get("titleText") or {}).get("text"), (node.get("originalTitleText") or {}).get("text"))
+    return tuple(n for n in names if n)
+
+
 def title_to_result(node: dict, kind: str) -> MetadataResult | None:
-    title = (node.get("titleText") or {}).get("text") or (node.get("originalTitleText") or {}).get("text")
-    if not title:
+    names = node_names(node)
+    if not names:
         return None
     return MetadataResult(
-        title=title,
+        title=names[0],
         year=(node.get("releaseYear") or {}).get("year"),
         kind=kind,
         external_ids=ExternalIds(imdb_id=node.get("id")),
         original_language=primary_language(node),
         source="imdb",
         raw=node,
+        names=names,
     )
 
 
@@ -115,9 +122,9 @@ class IMDBProvider(MetadataProvider):
             self.log.debug("IMDb returned no results for %r", title)
             return None
 
-        best = max(nodes, key=lambda n: match_ratio(n, title))
+        best = max(nodes, key=lambda n: best_ratio(title, node_names(n)))
         result = title_to_result(best, kind)
-        if not result or not result.title or not fuzzy_match(result.title, title):
+        if not result or not result_matches(result, title):
             self.log.debug("IMDb title mismatch: searched %r, got %r", title, result.title if result else None)
             return None
 
@@ -139,11 +146,6 @@ class IMDBProvider(MetadataProvider):
     def get_external_ids(self, provider_id: int | str, kind: str) -> ExternalIds:
         """Return external IDs. For IMDB, the provider_id IS the IMDB ID."""
         return ExternalIds(imdb_id=str(provider_id))
-
-
-def match_ratio(node: dict, title: str) -> float:
-    names = [(node.get("titleText") or {}).get("text"), (node.get("originalTitleText") or {}).get("text")]
-    return max((title_ratio(title, n) for n in names if n), default=0.0)
 
 
 def persisted_query_missing(body: dict) -> bool:

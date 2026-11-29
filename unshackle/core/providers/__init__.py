@@ -4,9 +4,16 @@ from typing import TYPE_CHECKING
 
 import requests
 
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, fuzzy_match, log
+from unshackle.core.providers._base import (
+    ExternalIds,
+    MetadataProvider,
+    MetadataResult,
+    fuzzy_match,
+    log,
+    result_matches,
+)
 from unshackle.core.providers.anilist import AniListProvider, parse_anilist_ref
-from unshackle.core.providers.imdb import IMDBProvider
+from unshackle.core.providers.imdb import IMDBProvider, title_to_result
 from unshackle.core.providers.omdb import OMDBProvider
 from unshackle.core.providers.simkl import SimklProvider
 from unshackle.core.providers.tmdb import TMDBProvider
@@ -92,7 +99,7 @@ def search_metadata(
             cached = title_cacher.get_cached_provider(p.NAME, cache_title_id, kind, cache_region, cache_account_hash)
             if cached:
                 result = cached_to_result(cached, p.NAME, kind)
-                if result and result.title and fuzzy_match(result.title, title):
+                if result and result_matches(result, title):
                     log.debug("Using cached %s data for %r", p.NAME, title)
                     return result
 
@@ -105,7 +112,7 @@ def search_metadata(
         except (requests.RequestException, ValueError, KeyError) as exc:
             log.debug("%s search failed: %s", p.NAME, exc)
             continue
-        if result and result.title and fuzzy_match(result.title, title):
+        if result and result_matches(result, title):
             enrich_ids(result)
             if title_cacher and cache_title_id and result.raw:
                 try:
@@ -542,27 +549,13 @@ def cached_to_result(cached: dict, provider_name: str, kind: str) -> MetadataRes
     elif provider_name == "anilist":
         return AniListProvider().to_result(cached)
     elif provider_name == "imdb":
-        from unshackle.core.providers.imdb import primary_language
-
-        title = (cached.get("titleText") or {}).get("text") or (cached.get("originalTitleText") or {}).get("text")
-        year = (cached.get("releaseYear") or {}).get("year")
-        imdb_id = cached.get("id")
-        # Restore enriched IDs that were saved alongside the raw data
-        enriched = cached.get("_enriched_ids", {})
-        return MetadataResult(
-            title=title,
-            year=year,
-            kind=kind,
-            external_ids=ExternalIds(
-                imdb_id=imdb_id,
-                tmdb_id=enriched.get("tmdb_id"),
-                tmdb_kind=enriched.get("tmdb_kind"),
-                tvdb_id=enriched.get("tvdb_id"),
-            ),
-            original_language=primary_language(cached),
-            source="imdb",
-            raw=cached,
-        )
+        result = title_to_result(cached, kind)
+        if result:
+            enriched = cached.get("_enriched_ids", {})
+            result.external_ids.tmdb_id = enriched.get("tmdb_id")
+            result.external_ids.tmdb_kind = enriched.get("tmdb_kind")
+            result.external_ids.tvdb_id = enriched.get("tvdb_id")
+        return result
     return None
 
 
@@ -581,5 +574,6 @@ __all__ = [
     "get_year_by_id",
     "provider_order",
     "resolve_by_ids",
+    "result_matches",
     "search_metadata",
 ]

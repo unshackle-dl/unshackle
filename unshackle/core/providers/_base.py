@@ -40,6 +40,7 @@ class MetadataResult:
     original_language: str | None = None  # alpha-2 or alpha-3, whichever the provider speaks
     source: str = ""
     raw: dict | None = None
+    names: tuple[str, ...] = ()
 
 
 class MetadataProvider(metaclass=ABCMeta):
@@ -106,6 +107,16 @@ def title_ratio(a: str, b: str) -> float:
     return SequenceMatcher(None, a, b).ratio() if a and b else 0.0
 
 
+def best_ratio(title: str, names: tuple[str, ...]) -> float:
+    """The highest ``title_ratio`` of ``title`` against one of ``names``; 0 when there is no name."""
+    return max((title_ratio(title, n) for n in names), default=0.0)
+
+
 def fuzzy_match(a: str, b: str, threshold: float = 0.8) -> bool:
     """Return True if ``a`` and ``b`` match closely."""
     return title_ratio(a, b) >= threshold
+
+
+def result_matches(result: MetadataResult, title: str) -> bool:
+    """Return True if ``title`` matches the title of ``result`` or one of its ``names``."""
+    return any(fuzzy_match(name, title) for name in (result.title, *result.names) if name)
