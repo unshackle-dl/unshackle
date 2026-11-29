@@ -50,7 +50,7 @@ from unshackle.core.drm import cbcs, real_kids, whole_file_cipher
 from unshackle.core.drm.cenc import drm_stub
 from unshackle.core.drm.discovery import track_pssh
 from unshackle.core.launch import launch_keys
-from unshackle.core.manifests.snapshot import match_track, restore
+from unshackle.core.manifests.snapshot import match_track
 from unshackle.core.proxies.resolve import is_loopback
 from unshackle.core.remote_protocol import (
     BAD_KEY_ROUTE,
@@ -95,14 +95,14 @@ from unshackle.core.titles import Title_T, Titles_T, remap_titles
 from unshackle.core.titles.episode import Episode, Series
 from unshackle.core.titles.movie import Movies
 from unshackle.core.titles.music import Album, Song
-from unshackle.core.tracks import Chapter, Chapters, Tracks
+from unshackle.core.tracks import Chapters, Tracks
 from unshackle.core.tracks.track import Track
 from unshackle.core.tunnel import PROXY_PORTS, TunnelClient, parse_retry_after
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.collections import ci_get
 from unshackle.core.utils.redact import redact_path, redact_text, safe_display_url
 from unshackle.core.utils.service_params import service_options
-from unshackle.core.wire import apply_title_fields, build_title, build_tracks
+from unshackle.core.wire import apply_tracks_reply, build_chapters, build_title
 
 if TYPE_CHECKING:
     from unshackle.core.remote_channel import Channel
@@ -427,42 +427,6 @@ def sample_batches(samples: list[bytes]) -> Iterator[list[bytes]]:
         size += len(sample)
     if batch:
         yield batch
-
-
-def apply_service_track_data(tracks: Tracks, data: dict[str, Any]) -> None:
-    """Overlay the service-set ``track.data`` the server sent.
-
-    Runs after the manifest re-parse so a service value wins over the parser's own for
-    the same key, as it does on the server.
-    """
-    by_id = {str(t.id): t for t in list(tracks.videos) + list(tracks.audio) + list(tracks.subtitles)}
-    for key in ("video", "audio", "subtitles"):
-        for entry in data.get(key, []):
-            track = by_id.get(str(entry.get("id")))
-            extra = entry.get("data")
-            if track is not None and isinstance(extra, dict):
-                track.data.update(extra)
-
-
-def apply_session_cookies(session: requests.Session, result: dict) -> None:
-    """Copy the server's session cookies into ``session``, each scoped to its own domain.
-
-    An older server sends only ``session_cookies`` names and values, so those cookies go to every host.
-    It skips malformed entries.
-    """
-    jar = result.get("session_cookie_jar")
-    if not isinstance(jar, list):
-        old = result.get("session_cookies")
-        jar = [{"name": k, "value": v} for k, v in old.items()] if isinstance(old, dict) else []
-    for c in jar:
-        if isinstance(c, dict) and isinstance(c.get("name"), str) and isinstance(c.get("value"), str):
-            session.cookies.set(
-                c["name"],
-                c["value"],
-                domain=str(c.get("domain") or ""),
-                path=str(c.get("path") or "/"),
-                secure=bool(c.get("secure")),
-            )
 
 
 def segment_uri_filter(uris: Iterable[Any]) -> Callable[[Any], bool]:
@@ -1428,21 +1392,8 @@ class RemoteService(TitleSource):
         finally:
             self.drain_server_logs()
         with malformed_answer("tracks"):
-            tracks = build_tracks(result)
-
-            remote_title = result.get("title") or {}
-            if remote_title:
-                apply_title_fields(title, remote_title)
-
-            session_fields = cast(TracksReply, result)
-            for k, v in session_fields.get("session_headers", {}).items():
-                if k.lower() not in ("host", "content-length", "content-type"):
-                    self.session.headers[k] = v
-            apply_session_cookies(self.session, result)
-
-            restore(tracks, result)
-            apply_service_track_data(tracks, result)
-
+            tracks = apply_tracks_reply(result, title, self.session)
+        session_fields = cast(TracksReply, result)
         server_cdm = bool(session_fields.get("server_cdm", False))
         if self.licensing is None:
             request = self._server_cdm_request
@@ -1721,7 +1672,7 @@ class RemoteService(TitleSource):
             self.get_tracks(title)
         raw = self._chapters_by_title.get(title_id, [])
         with malformed_answer("chapters"):
-            return Chapters([Chapter(ch["timestamp"], ch.get("name")) for ch in raw])
+            return build_chapters(raw)
 
     def get_widevine_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes | str | None:
         return self.proxy_license(challenge, track, "widevine")

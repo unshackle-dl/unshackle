@@ -25,13 +25,15 @@ from unshackle.core.drm import BlowfishStripe, ClearKeyCENC, ClearKeyCTR, PlayRe
 from unshackle.core.import_service import ImportService
 from unshackle.core.titles import Episode, Movie, Song
 from unshackle.core.titles.music import SONG_FIELDS
-from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
+from unshackle.core.tracks import Audio, Chapter, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.track import Track
 from unshackle.core.wire import (
     apply_title_fields,
+    apply_tracks_reply,
     attachment_to_dict,
     build_attachment,
+    build_chapters,
     build_title,
     build_tracks,
     deserialize_audio,
@@ -46,6 +48,7 @@ from unshackle.core.wire import (
     serialize_subtitle_track,
     serialize_title,
     serialize_tracks,
+    serialize_tracks_reply,
     serialize_video_track,
     title_to_meta,
     track_from_dict,
@@ -666,11 +669,11 @@ EPISODE_FIELDS = {
 
 
 def test_rest_episode() -> None:
-    assert serialize_title(full_episode()) == REST_EPISODE
+    assert serialize_title(full_episode(), None) == REST_EPISODE
 
 
 def test_rest_episode_without_a_name_gets_a_placeholder_and_no_optional_keys() -> None:
-    assert serialize_title(episode(name=None)) == {
+    assert serialize_title(episode(name=None), None) == {
         "type": "episode",
         "name": "Episode 05",
         "id": "ep-0001",
@@ -687,15 +690,15 @@ def test_rest_episode_without_a_name_gets_a_placeholder_and_no_optional_keys() -
 
 
 def test_rest_movie() -> None:
-    assert serialize_title(movie()) == REST_MOVIE
+    assert serialize_title(movie(), None) == REST_MOVIE
 
 
 def test_rest_song() -> None:
-    assert serialize_title(song()) == REST_SONG
+    assert serialize_title(song(), None) == REST_SONG
 
 
 def test_rest_title_of_no_known_kind() -> None:
-    assert serialize_title(OtherTitle()) == {
+    assert serialize_title(OtherTitle(), None) == {
         "type": "other",
         "name": "Other Thing",
         "id": "other-0001",
@@ -707,8 +710,8 @@ def test_rest_title_of_no_known_kind() -> None:
 
 
 def test_rest_title_key_order_is_stable() -> None:
-    assert list(serialize_title(full_episode())) == list(REST_EPISODE)
-    assert list(serialize_title(song())) == list(REST_SONG)
+    assert list(serialize_title(full_episode(), None)) == list(REST_EPISODE)
+    assert list(serialize_title(song(), None)) == list(REST_SONG)
 
 
 def test_export_episode_meta() -> None:
@@ -741,7 +744,7 @@ def test_build_title_from_rest_episode() -> None:
 
 
 def test_build_title_drops_the_placeholder_name() -> None:
-    title = build_title(json_copy(serialize_title(episode(name=None))), "EXAMPLE", "fallback-id")
+    title = build_title(json_copy(serialize_title(episode(name=None), None)), "EXAMPLE", "fallback-id")
     assert title_fields(title) == {
         **EPISODE_FIELDS,
         "name": None,
@@ -810,7 +813,7 @@ def test_build_title_from_a_bare_episode_uses_the_fallbacks() -> None:
 
 def test_build_title_refuses_an_unknown_kind() -> None:
     with pytest.raises(click.ClickException, match="unknown title type 'other'"):
-        build_title(json_copy(serialize_title(OtherTitle())), "EXAMPLE", "fallback-id")
+        build_title(json_copy(serialize_title(OtherTitle(), None)), "EXAMPLE", "fallback-id")
 
 
 def test_apply_title_fields_keeps_season_and_number() -> None:
@@ -1149,10 +1152,10 @@ def test_build_attachment_by_url_and_with_nothing() -> None:
 
 def test_rest_titles_round_trip() -> None:
     for title in (full_episode(), movie()):
-        assert title_fields(build_title(json_copy(serialize_title(title)), "EXAMPLE", "fallback-id")) == title_fields(
-            title
-        )
-    rebuilt = title_fields(build_title(json_copy(serialize_title(song())), "EXAMPLE", "fallback-id"))
+        assert title_fields(
+            build_title(json_copy(serialize_title(title, None)), "EXAMPLE", "fallback-id")
+        ) == title_fields(title)
+    rebuilt = title_fields(build_title(json_copy(serialize_title(song(), None)), "EXAMPLE", "fallback-id"))
     assert {**rebuilt, "data": None} == {**title_fields(song()), "data": None}
 
 
@@ -1285,6 +1288,10 @@ NOT_SENT = {"session", "downloader", "downloader_args", "from_file", "extra", "s
 NOT_EXPORTED = NOT_SENT | {"closed_captions", "drm", "description"}
 
 
+def rest_title(title: Any) -> dict[str, Any]:
+    return serialize_title(title, None)
+
+
 def constructor_fields(cls: type) -> set[str]:
     """The constructor parameters of a track or title class, under the name its wire form uses."""
     classes = [cls, Track] if issubclass(cls, Track) else [cls]
@@ -1298,9 +1305,9 @@ def constructor_fields(cls: type) -> set[str]:
         (video, lambda t: serialize_video_track(t, include_url=True), track_to_dict),
         (audio, lambda t: serialize_audio_track(t, include_url=True), track_to_dict),
         (subtitle, lambda t: serialize_subtitle_track(t, include_url=True), track_to_dict),
-        (full_episode, serialize_title, title_to_meta),
-        (movie, serialize_title, title_to_meta),
-        (song, serialize_title, None),
+        (full_episode, rest_title, title_to_meta),
+        (movie, rest_title, title_to_meta),
+        (song, rest_title, None),
     ],
     ids=["video", "audio", "subtitle", "episode", "movie", "song"],
 )
@@ -1322,3 +1329,71 @@ def test_each_module_imports_first_in_a_new_interpreter(module: str) -> None:
     root = Path(__file__).resolve().parents[2]
     result = subprocess.run([sys.executable, "-c", f"import {module}"], cwd=root, capture_output=True, check=False)
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+
+
+class FLAGGED:
+    ANIME = True
+    METADATA_PROVIDER = "tmdb"
+
+
+def tracks_reply(scrub_data: Any = lambda data: data) -> dict[str, Any]:
+    tracks = Tracks([video(), audio(), subtitle()])
+    tracks.attachments.append(Attachment(url="https://img.example/p.jpg", name="P"))
+    chapters = [Chapter("00:00:00.000"), Chapter("00:05:00.000", "Story")]
+    reply = serialize_tracks_reply(movie(), tracks, chapters, FLAGGED(), scrub_data)
+    return json_copy(
+        {
+            **reply,
+            "session_headers": {"X-Token": "t", "Host": "h"},
+            "session_cookie_jar": [{"name": "sid", "value": "s", "domain": ".example.com", "path": "/"}],
+        }
+    )
+
+
+def test_the_tracks_reply_carries_the_title_with_the_service_flags_and_no_parser_data() -> None:
+    reply = tracks_reply()
+    assert list(reply)[:6] == ["title", "video", "audio", "subtitles", "attachments", "chapters"]
+    assert (reply["title"]["anime"], reply["title"]["metadata_provider"]) == (True, "tmdb")
+    assert reply["video"][0]["data"] == {"service_value": {"a": 1}}
+    assert reply["video"][0]["url"] == "https://cdn.example/video.mpd"
+    assert reply["chapters"] == [
+        {"timestamp": "00:00:00.000", "name": None},
+        {"timestamp": "00:05:00.000", "name": "Story"},
+    ]
+
+
+def test_the_tracks_reply_scrubs_each_track_data() -> None:
+    reply = tracks_reply(lambda data: None)
+    assert [d["data"] for d in reply["video"] + reply["audio"] + reply["subtitles"]] == [None, None, None]
+
+
+def test_the_tracks_reply_round_trips() -> None:
+    import requests
+
+    reply = tracks_reply()
+    title = build_title({"type": "movie", "id": "movie-0001"}, "EXAMPLE", "movie-0001")
+    session = requests.Session()
+    tracks = apply_tracks_reply(reply, title, session)
+    assert [str(t.id) for t in tracks] == ["video-0001", "audio-0001", "sub-0001"]
+    assert tracks.videos[0].data == {"service_value": {"a": 1}}
+    assert [(a.name, a.url) for a in tracks.attachments] == [("P", "https://img.example/p.jpg")]
+    assert (title.anime, title.metadata_provider) == (True, "tmdb")
+    assert session.headers["X-Token"] == "t"
+    assert session.headers.get("Host") is None
+    assert session.cookies.get("sid", domain=".example.com") == "s"
+    assert [(c.timestamp, c.name) for c in build_chapters(reply["chapters"])] == [
+        ("00:00:00.000", None),
+        ("00:05:00.000", "Story"),
+    ]
+
+
+def test_the_tracks_reply_restores_the_manifest_snapshot() -> None:
+    import requests
+
+    from tests.core.test_manifest_snapshot import service_tracks
+    from unshackle.core.manifests.snapshot import capture
+
+    tracks = service_tracks()
+    reply = json_copy({**serialize_tracks_reply(movie(), tracks, [], None, lambda data: data), **capture(tracks)})
+    decoded = apply_tracks_reply(reply, movie(), requests.Session())
+    assert [str(t.id) for t in decoded if "dash" in t.data] == [str(t.id) for t in tracks]

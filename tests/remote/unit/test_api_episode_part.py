@@ -84,7 +84,7 @@ def selected(result: dict[str, Any]) -> list[str]:
 
 
 def test_partless_episode_json_has_no_part_key() -> None:
-    d = serialize_title(ep(part=None))
+    d = serialize_title(ep(part=None), None)
     assert "part" not in d
     assert list(d.keys()) == [
         "type",
@@ -103,24 +103,24 @@ def test_partless_episode_json_has_no_part_key() -> None:
 
 
 def test_partful_episode_json_carries_part_last() -> None:
-    d = serialize_title(ep(part=2))
+    d = serialize_title(ep(part=2), None)
     assert d["part"] == 2
     # additive: `part` is appended, every pre-existing key keeps its position
-    assert list(d.keys())[:11] == list(serialize_title(ep(part=None)).keys())
+    assert list(d.keys())[:11] == list(serialize_title(ep(part=None), None).keys())
     assert list(d.keys())[11] == "part"
 
 
 def test_part_stays_out_of_the_name_field() -> None:
     """`name` is a reconstruction input for build_title, not a display string."""
-    assert serialize_title(ep(part=2))["name"] == "Pilot"
-    assert serialize_title(ep(part=3, name=None))["name"] == "Episode 01"
+    assert serialize_title(ep(part=2), None)["name"] == "Pilot"
+    assert serialize_title(ep(part=3, name=None), None)["name"] == "Episode 01"
 
 
 def test_remote_build_title_round_trip() -> None:
-    rebuilt = build_title(serialize_title(ep(1, 4, 2)), "FAKE", "fallback-id")
+    rebuilt = build_title(serialize_title(ep(1, 4, 2), None), "FAKE", "fallback-id")
     assert (rebuilt.season, rebuilt.number, rebuilt.part, rebuilt.name) == (1, 4, 2, "Pilot")
 
-    partless = build_title(serialize_title(ep(1, 4, None)), "FAKE", "fallback-id")
+    partless = build_title(serialize_title(ep(1, 4, None), None), "FAKE", "fallback-id")
     assert partless.part is None
 
 
@@ -129,7 +129,9 @@ def test_movie_json_unaffected() -> None:
 
     from unshackle.core.titles.movie import Movie
 
-    d = serialize_title(Movie(id_="movie-0001", service=_FakeSvc, name="Film", year=2024, language=Language.get("en")))
+    d = serialize_title(
+        Movie(id_="movie-0001", service=_FakeSvc, name="Film", year=2024, language=Language.get("en")), None
+    )
     assert "part" not in d
 
 

@@ -102,7 +102,7 @@ def test_sanitize_log(raw, expected: str) -> None:
 
 def test_serialize_title_movie() -> None:
     movie = Movie(id_="movie-0001", service=_FakeSvc, name="Title X", year=2024, language=Language.get("en"))
-    d = serialize_title(movie)
+    d = serialize_title(movie, None)
     assert d["type"] == "movie"
     assert d["name"] == "Title X"
     assert d["year"] == 2024
@@ -121,7 +121,7 @@ def test_serialize_title_episode_named() -> None:
         year=2024,
         language=Language.get("en"),
     )
-    d = serialize_title(ep)
+    d = serialize_title(ep, None)
     assert d["type"] == "episode"
     assert d["series_title"] == "My Show"
     assert d["season"] == 2
@@ -140,7 +140,7 @@ def test_serialize_title_episode_unnamed_falls_back_to_number() -> None:
         year=None,
         language=Language.get("en"),
     )
-    d = serialize_title(ep)
+    d = serialize_title(ep, None)
     assert d["name"] == "Episode 05"
 
 

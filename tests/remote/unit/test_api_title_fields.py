@@ -19,7 +19,8 @@ from unshackle.core.api import handlers
 from unshackle.core.titles.episode import Episode
 from unshackle.core.titles.movie import Movie
 from unshackle.core.titles.music import Song
-from unshackle.core.wire import build_title, serialize_title, stamp_service_flags
+from unshackle.core.tracks import Tracks
+from unshackle.core.wire import build_title, serialize_title
 
 pytestmark = pytest.mark.unit
 
@@ -53,25 +54,25 @@ NEW_KEYS = ("air_date", "absolute", "daily", "anime", "metadata_provider")
 
 
 def test_a_plain_episode_gains_no_new_keys() -> None:
-    d = serialize_title(ep())
+    d = serialize_title(ep(), None)
     assert not [k for k in NEW_KEYS if k in d]
 
 
 def test_a_plain_movie_gains_no_new_keys() -> None:
-    d = serialize_title(_movie())
+    d = serialize_title(_movie(), None)
     assert not [k for k in NEW_KEYS if k in d]
 
 
 def test_air_date_is_serialized_as_an_iso_string() -> None:
-    assert serialize_title(ep(air_date=date(2026, 8, 11)))["air_date"] == "2026-08-11"
+    assert serialize_title(ep(air_date=date(2026, 8, 11)), None)["air_date"] == "2026-08-11"
 
 
 def test_an_unparseable_air_date_is_serialized_as_text() -> None:
-    assert serialize_title(ep(air_date="soon"))["air_date"] == "soon"
+    assert serialize_title(ep(air_date="soon"), None)["air_date"] == "soon"
 
 
 def test_absolute_is_serialized() -> None:
-    assert serialize_title(ep(absolute=57))["absolute"] == 57
+    assert serialize_title(ep(absolute=57), None)["absolute"] == 57
 
 
 @pytest.mark.parametrize("value", [True, False])
@@ -79,14 +80,14 @@ def test_per_title_daily_and_anime_are_serialized_both_ways(value: bool) -> None
     episode = ep()
     episode.daily = value
     episode.anime = value
-    d = serialize_title(episode)
+    d = serialize_title(episode, None)
     assert (d["daily"], d["anime"]) == (value, value)
 
 
 def test_a_movie_carries_the_anime_flag_but_never_daily() -> None:
     movie = _movie()
     movie.anime = True
-    d = serialize_title(movie)
+    d = serialize_title(movie, None)
     assert d["anime"] is True
     assert "daily" not in d
 
@@ -101,7 +102,7 @@ class _PlainSvc:
 
 
 def test_the_stamp_fills_both_flags_from_the_service_class() -> None:
-    d = stamp_service_flags(serialize_title(ep()), _AnimeDailySvc())
+    d = serialize_title(ep(), _AnimeDailySvc())
     assert (d["anime"], d["daily"]) == (True, True)
 
 
@@ -109,12 +110,12 @@ def test_the_stamp_never_overrides_a_per_title_false() -> None:
     episode = ep()
     episode.anime = False
     episode.daily = False
-    d = stamp_service_flags(serialize_title(episode), _AnimeDailySvc())
+    d = serialize_title(episode, _AnimeDailySvc())
     assert (d["anime"], d["daily"]) == (False, False)
 
 
 def test_a_plain_service_stamps_nothing() -> None:
-    d = stamp_service_flags(serialize_title(ep()), _PlainSvc())
+    d = serialize_title(ep(), _PlainSvc())
     assert not [k for k in NEW_KEYS if k in d]
 
 
@@ -124,13 +125,13 @@ class _ProviderSvc:
 
 @pytest.mark.parametrize("make", [ep, _movie], ids=["episode", "movie"])
 def test_the_stamp_fills_the_metadata_provider_from_the_service_class(make: Any) -> None:
-    assert stamp_service_flags(serialize_title(make()), _ProviderSvc())["metadata_provider"] == "tmdb"
+    assert serialize_title(make(), _ProviderSvc())["metadata_provider"] == "tmdb"
 
 
 def test_the_stamp_keeps_a_per_title_metadata_provider() -> None:
     episode = ep()
     episode.metadata_provider = "tvdb"
-    assert stamp_service_flags(serialize_title(episode), _ProviderSvc())["metadata_provider"] == "tvdb"
+    assert serialize_title(episode, _ProviderSvc())["metadata_provider"] == "tvdb"
 
 
 def test_the_metadata_provider_survives_the_round_trip() -> None:
@@ -145,7 +146,7 @@ def test_title_to_meta_round_trip_keeps_the_metadata_provider() -> None:
 
 
 def test_a_movie_is_never_stamped_daily() -> None:
-    d = stamp_service_flags(serialize_title(_movie()), _AnimeDailySvc())
+    d = serialize_title(_movie(), _AnimeDailySvc())
     assert d["anime"] is True
     assert "daily" not in d
 
@@ -160,6 +161,20 @@ class _FakeService:
     def get_titles(self) -> list[Episode]:
         return self._titles
 
+    def get_tracks(self, title: Episode) -> Tracks:
+        return Tracks()
+
+
+@pytest.mark.parametrize("wanted", [None, "S01"], ids=["one-title", "episodes"])
+def test_list_tracks_stamps_the_service_flags(monkeypatch: pytest.MonkeyPatch, wanted: str | None) -> None:
+    monkeypatch.setattr(handlers, "validate_service", lambda tag, request=None: "FAKE")
+    monkeypatch.setattr(handlers, "setup_list_service", lambda *a, **kw: _FakeService([ep(), ep(number=2)]))
+    response = asyncio.run(handlers.list_tracks_handler({"service": "FAKE", "title_id": "t1", "wanted": wanted}))
+    body = json.loads(response.body)
+    titles = [e["title"] for e in body["episodes"]] if wanted else [body["title"]]
+    assert len(titles) == (2 if wanted else 1)
+    assert all((t["anime"], t["daily"]) == (True, True) for t in titles)
+
 
 def test_list_titles_stamps_the_service_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(handlers, "validate_service", lambda tag, request=None: "FAKE")
@@ -170,10 +185,7 @@ def test_list_titles_stamps_the_service_flags(monkeypatch: pytest.MonkeyPatch) -
 
 
 def round_trip(episode: Episode, stamp: Any | None = None) -> Episode:
-    info = serialize_title(episode)
-    if stamp is not None:
-        info = stamp_service_flags(info, stamp)
-    return build_title(info, "FAKE", "fallback-id")
+    return build_title(serialize_title(episode, stamp), "FAKE", "fallback-id")
 
 
 def test_serialize_round_trip_keeps_the_new_fields() -> None:
@@ -208,7 +220,7 @@ def test_a_per_title_false_survives_the_round_trip() -> None:
 def test_a_movie_round_trip_keeps_the_anime_flag() -> None:
     movie = _movie()
     movie.anime = True
-    rebuilt = build_title(serialize_title(movie), "FAKE", "fallback-id")
+    rebuilt = build_title(serialize_title(movie, None), "FAKE", "fallback-id")
     assert isinstance(rebuilt, Movie)
     assert rebuilt.anime is True
 
@@ -259,7 +271,7 @@ def test_song_tag_data_survives_the_remote_round_trip() -> None:
         },
     )
 
-    rebuilt = build_title(json.loads(json.dumps(serialize_title(song))), "EXAMPLE", "song-0001")
+    rebuilt = build_title(json.loads(json.dumps(serialize_title(song, None))), "EXAMPLE", "song-0001")
 
     assert rebuilt.data["release_date"] == "2020-01-02"
     assert rebuilt.data["composer"] == "C"
@@ -275,7 +287,7 @@ def test_song_tag_data_survives_the_remote_round_trip() -> None:
 )
 def test_the_client_keeps_only_known_music_data_keys(music_data: Any) -> None:
     song = Song(id_="song-0001", service=_FakeSvc, name="Track 1", artist="A", album="B", track=1)
-    info = json.loads(json.dumps(serialize_title(song)))
+    info = json.loads(json.dumps(serialize_title(song, None)))
     info["music_data"] = music_data
 
     rebuilt = build_title(info, "EXAMPLE", "song-0001")

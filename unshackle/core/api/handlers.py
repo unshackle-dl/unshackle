@@ -96,12 +96,13 @@ from unshackle.core.utils.hdr10plus import probed_tracks
 from unshackle.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_secrets, redact_text
 from unshackle.core.utils.service_params import FLAT_DL_KEYS, cast_service_options, service_options
 from unshackle.core.wire import (
-    serialize_attachment,
+    cookie_values,
     serialize_drm,
     serialize_title,
+    serialize_track_data,
     serialize_tracks,
+    serialize_tracks_reply,
     served_url,
-    stamp_service_flags,
 )
 
 log = logging.getLogger("api")
@@ -1380,7 +1381,7 @@ async def list_titles_handler(data: dict[str, Any], request: web.Request | None 
             )
             titles = await asyncio.to_thread(service_instance.get_titles)
 
-        title_list = [stamp_service_flags(serialize_title(t), service_instance) for t in listed_titles(titles)]
+        title_list = [serialize_title(t, service_instance) for t in listed_titles(titles)]
 
         return await request_cache.json_response({"titles": title_list})
 
@@ -1497,7 +1498,9 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
                     for title in sorted_titles:
                         try:
                             tracks = await call(probed_tracks, service_instance, title)
-                            episodes_data.append({"title": serialize_title(title), **serialize_tracks(tracks, title)})
+                            episodes_data.append(
+                                {"title": serialize_title(title, service_instance), **serialize_tracks(tracks, title)}
+                            )
                             log.debug(f"Successfully got tracks for {title.season}x{title.number}")
                         except SystemExit:
                             # Service calls sys.exit() for unavailable episodes - catch and skip
@@ -1532,7 +1535,7 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
             first_title = titles
 
         tracks = await call(probed_tracks, service_instance, first_title)
-        response = {"title": serialize_title(first_title), **serialize_tracks(tracks, first_title)}
+        response = {"title": serialize_title(first_title, service_instance), **serialize_tracks(tracks, first_title)}
 
         return await request_cache.json_response(response)
 
@@ -2984,7 +2987,7 @@ async def session_titles_handler(session_id: str, request: web.Request | None = 
         for t in titles_list:
             tid = str(t.id) if hasattr(t, "id") else str(id(t))
             session.title_map[tid] = t
-            serialized_titles.append(stamp_service_flags(serialize_title(t), service_instance))
+            serialized_titles.append(serialize_title(t, service_instance))
         SessionStore.publish_update(session)
 
         return web.json_response(TitlesReply(session_id=session_id, titles=serialized_titles))
@@ -3027,11 +3030,6 @@ def client_session_auth(session: Any) -> tuple[dict[str, str], list[dict[str, An
     if not session.client_auth:
         cookies = []
     return headers, cookies
-
-
-def cookie_values(cookies: list[dict[str, Any]]) -> dict[str, str]:
-    """The ``{name: value}`` form of :func:`client_session_auth` cookies, for clients that predate the jar."""
-    return {c["name"]: c["value"] for c in cookies}
 
 
 def session_policy(session: Any, request: web.Request | None) -> KeyPolicy:
@@ -3131,13 +3129,6 @@ async def session_tracks_handler(
         )
         server_cdm_type = candidates[0] if candidates else "playready"
 
-        def serialize() -> dict[str, list]:
-            """The track and attachment lists, off the event loop: an attachment can be a 20 MB file."""
-            lists = serialize_tracks(tracks, title, include_url=True)
-            for d in lists["video"] + lists["audio"] + lists["subtitles"]:
-                d["data"] = scrub_track_data(d.get("data"), session)
-            return {**lists, "attachments": [a for a in map(serialize_attachment, tracks.attachments) if a]}
-
         session_fields = TracksReply(
             session_headers=session_headers,
             session_cookies=cookie_values(session_cookies),
@@ -3149,18 +3140,15 @@ async def session_tracks_handler(
             ],
         )
 
-        return web.json_response(
-            {
-                "title": stamp_service_flags(serialize_title(title), service_instance),
-                **await asyncio.to_thread(serialize),
-                "chapters": [
-                    {"timestamp": ch.timestamp, "name": ch.name}
-                    for ch in session.chapters_by_title.get(str(title_id), [])
-                ],
-                **snapshot,
-                **session_fields,
-            }
+        reply = await asyncio.to_thread(
+            serialize_tracks_reply,
+            title,
+            tracks,
+            session.chapters_by_title.get(str(title_id), []),
+            service_instance,
+            lambda data: scrub_track_data(data, session),
         )
+        return web.json_response({**reply, **snapshot, **session_fields})
 
     except (Exception, SystemExit) as e:
         log.exception(f"Error getting tracks for title {sanitize_log(title_id)}")
@@ -3219,14 +3207,7 @@ async def session_segments_handler(
                 "cookie_jar": cookies,
             }
 
-            # Include manifest-specific data for segment resolution. Round-trip through
-            # JSON so any non-serializable value becomes its str() (default=str).
-            if hasattr(track, "data") and track.data:
-                import json
-
-                track_info["data"] = scrub_track_data(json.loads(json.dumps(track.data, default=str)), session)
-            else:
-                track_info["data"] = {}
+            track_info["data"] = scrub_track_data(serialize_track_data(track), session) or {}
 
             result[track_id] = track_info
 
