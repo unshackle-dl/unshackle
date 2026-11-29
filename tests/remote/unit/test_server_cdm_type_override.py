@@ -13,7 +13,6 @@ import json
 from types import SimpleNamespace
 from uuid import UUID
 
-import pyplayready.system.pssh as pr_pssh_mod
 import pytest
 import pywidevine.pssh as wv_pssh_mod
 
@@ -51,6 +50,10 @@ class _FakePlayReady:
         self.pssh_b64 = pssh_b64
         self.data = {"pssh_b64": pssh_b64} if pssh_b64 else {}
 
+    @classmethod
+    def from_pssh_b64(cls, pssh_b64, kid=None):
+        return cls(pssh_b64=pssh_b64, kid=kid)
+
     def absorb(self, *others):
         pass
 
@@ -86,7 +89,6 @@ def env(monkeypatch):
     """Fake DRM classes and PSSH parsers; the CDM is a namespace that names its device."""
     monkeypatch.setattr(drm_mod, "Widevine", _FakeWidevine)
     monkeypatch.setattr(drm_mod, "PlayReady", _FakePlayReady)
-    monkeypatch.setattr(pr_pssh_mod, "PSSH", lambda data: SimpleNamespace(data=data))
     monkeypatch.setattr(wv_pssh_mod, "PSSH", lambda data: SimpleNamespace(data=data))
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda name, **k: SimpleNamespace(device=name))
     monkeypatch.setattr(detect_mod, "is_widevine_cdm", lambda cdm: cdm.device.startswith("wv"))

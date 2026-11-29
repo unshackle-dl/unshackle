@@ -13,7 +13,6 @@ import json
 from types import SimpleNamespace
 from uuid import UUID
 
-import pyplayready.system.pssh as pr_pssh_mod
 import pytest
 from pyplayready.system.pssh import PSSH as RealPSSH
 
@@ -46,17 +45,16 @@ def _kidless_pro_b64() -> str:
     return base64.b64encode(pro).decode()
 
 
-class _FakePRPSSH:
-    def __init__(self, data):
-        self.data = data
-
-
 class _FakePlayReady:
     def __init__(self, pssh=None, pssh_b64=None, kid=None, **kwargs):
         self.kids = [kid] if kid else [KID_A]
         self.content_keys: dict = {}
         self.pssh_b64 = pssh_b64
         self.data = {"pssh_b64": pssh_b64} if pssh_b64 else {}
+
+    @classmethod
+    def from_pssh_b64(cls, pssh_b64, kid=None):
+        return cls(pssh_b64=pssh_b64, kid=kid)
 
     @property
     def kid(self):
@@ -97,7 +95,6 @@ def server_env(monkeypatch):
 
 @pytest.fixture
 def fake_playready(monkeypatch):
-    monkeypatch.setattr(pr_pssh_mod, "PSSH", _FakePRPSSH)
     monkeypatch.setattr(drm_mod, "PlayReady", _FakePlayReady)
 
 
