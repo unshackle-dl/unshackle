@@ -42,7 +42,7 @@ from unshackle.core.remote_protocol import (
     SessionInfo,
 )
 from unshackle.core.remote_service import RemoteError, quiet, ws_headers
-from unshackle.core.tunnel import HEARTBEAT, retry_after
+from unshackle.core.tunnel import HEARTBEAT, retry_after, run_loop
 
 if TYPE_CHECKING:
     from unshackle.core.remote_service import RemoteService
@@ -326,9 +326,7 @@ class WebSocketChannel:
         self.ws: aiohttp.ClientWebSocketResponse | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.task: asyncio.Task[None] | None = None
-        self.thread = Thread(
-            target=lambda: asyncio.run(self.run()), name=f"{self.service.service_tag}-channel", daemon=True
-        )
+        self.thread = Thread(target=run_loop, args=(self.run,), name=f"{self.service.service_tag}-channel", daemon=True)
 
     def open(self, timeout: float = CONNECT_TIMEOUT) -> bool:
         """Connect once; False when the server or a gateway refuses the channel, or the connection fails."""

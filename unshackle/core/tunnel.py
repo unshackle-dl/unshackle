@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import functools
 import ipaddress
 import itertools
@@ -21,6 +22,7 @@ import socket
 import ssl
 import struct
 import threading
+from collections.abc import Callable, Coroutine
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -509,6 +511,25 @@ def refusal(e: aiohttp.WSServerHandshakeError) -> str:
     return "HTTP 429, the API key already has the maximum number of tunnels open"
 
 
+def run_loop(main: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    """Run ``main()`` on an event loop of its own, for a daemon thread that an atexit handler stops.
+
+    Python 3.12.0 to 3.12.2 refuse a new thread from the start of interpreter shutdown, and asyncio.run starts one to
+    shut its default executor down; loop.close shuts the executor down without one.
+    """
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(main())
+    finally:
+        left = asyncio.all_tasks(loop)
+        for task in left:
+            task.cancel()
+        if left:
+            loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.close()
+
+
 class TunnelClient:
     """The client side: a background thread that keeps the tunnel's WebSocket open and dials for the server."""
 
@@ -525,7 +546,7 @@ class TunnelClient:
         self.ready = threading.Event()
         self.relays: set[asyncio.Task[None]] = set()
         self.refused: set[str] = set()
-        self.thread = threading.Thread(target=lambda: asyncio.run(self.run()), name="tunnel", daemon=True)
+        self.thread = threading.Thread(target=run_loop, args=(self.run,), name="tunnel", daemon=True)
         self.loop: asyncio.AbstractEventLoop | None = None
         self.task: asyncio.Task[None] | None = None
 
@@ -540,7 +561,8 @@ class TunnelClient:
     def stop(self) -> None:
         """Close the tunnel and wait for its connections to end, so none is left pending at exit."""
         if self.loop and self.task and self.thread.is_alive():
-            self.loop.call_soon_threadsafe(self.task.cancel)
+            with contextlib.suppress(RuntimeError):  # the loop closes before its thread ends
+                self.loop.call_soon_threadsafe(self.task.cancel)
             self.thread.join(5)
 
     async def run(self) -> None:
