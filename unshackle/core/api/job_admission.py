@@ -21,7 +21,7 @@ from unshackle.core.utils.collections import as_list, ci_get
 
 ENVELOPE_KEYS = ("service", "title_id", "owner_key")
 log = logging.getLogger("api")
-SERVER_STAMPS = ("client_keys", "server_proxy")
+SERVER_STAMPS = ("client_keys", "server_proxy", "local_proxy")
 LANGUAGE_LIST_KEYS = (
     "lang",
     "v_lang",
@@ -103,7 +103,9 @@ def job_spec(data: dict[str, Any], server: str | None, request: web.Request | No
         handlers.cast_or_refuse(cli_params, click.Context(click.Command(service)), options)
         handlers.warn_ignored(ignored)
         params["service_params"] = options
-    params["server_proxy"] = handlers.request_policy(request).allows("server_proxy")
+    policy = handlers.request_policy(request)
+    params["server_proxy"] = policy.allows("server_proxy")
+    params["local_proxy"] = policy.local_proxy
     return JobSpec(service, data["title_id"], params)
 
 
@@ -283,6 +285,20 @@ def enforce_download_gates(params: dict[str, Any], request: web.Request | None =
         "allow_job_credentials"
     ):
         raise APIError(APIErrorCode.FORBIDDEN, "Per-request credentials are not permitted for API downloads.")
+
+
+def check_job_start(service: str, params: dict[str, Any]) -> None:
+    """INVALID_PROXY when a queued job's proxy now reaches the server's own network.
+
+    Admission resolved the proxy host when the client submitted the job, so the job runs the same check again when it
+    starts. The ``local_proxy`` stamp keeps the API key's right of admission, which a later config reload cannot widen.
+    """
+    if params.get("no_proxy") or params.get("local_proxy"):
+        return
+    for key in ("proxy", "proxy_download"):
+        value = params.get(key)
+        if isinstance(value, str) and (refusal := handlers.local_proxy_refusal(value)):
+            raise APIError(APIErrorCode.INVALID_PROXY, refusal, details={"service": service})
 
 
 def service_dl_defaults(service: str) -> dict[str, Any]:

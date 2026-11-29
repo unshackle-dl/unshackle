@@ -3277,7 +3277,7 @@ async def session_segments_handler(
 
     The client calls this after selecting which tracks to download.
     Returns segment URLs, init data, DRM info, and any headers/cookies
-    needed for CDN download.
+    needed for CDN download. The headers and cookies are read after the URL lookups, which can set them.
     """
     session = await get_validated_session(session_id, request)
     require_authenticated(session)
@@ -3290,8 +3290,7 @@ async def session_segments_handler(
 
     try:
         result: dict[str, Any] = {}
-        headers, cookies = client_session_auth(session)
-
+        tracks = {}
         for track_id in track_ids:
             track = session.tracks.get(track_id)
             if not track:
@@ -3300,12 +3299,18 @@ async def session_segments_handler(
                     f"Track not found in session: {track_id}",
                     details={"track_id": track_id, "session_id": session_id},
                 )
+            tracks[track_id] = track
 
+        async with session.lock:
+            urls = await asyncio.to_thread(lambda: {track_id: served_url(t) for track_id, t in tracks.items()})
+            headers, cookies = client_session_auth(session)
+
+        for track_id, track in tracks.items():
             descriptor_name = track.descriptor.name if hasattr(track.descriptor, "name") else str(track.descriptor)
 
             track_info: dict[str, Any] = {
                 "descriptor": descriptor_name,
-                "url": await asyncio.to_thread(served_url, track),
+                "url": urls[track_id],
                 "drm": serialize_drm(track.drm) if hasattr(track, "drm") and track.drm else None,
                 "headers": headers,
                 "cookies": cookie_values(cookies),
@@ -3516,7 +3521,10 @@ def local_proxy_refusal(proxy: str) -> str | None:
         try:
             addresses = {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
         except (socket.gaierror, UnicodeError):
-            return None  # an unresolvable proxy fails at connect time anyway
+            return f"Proxy host {sanitize_log(host)} does not resolve"
+        # shortcut: the HTTP client resolves the name again when it connects, so a name whose answer changes after this
+        # check still reaches a local address; pin the checked IP into http and socks URIs (an https proxy needs its name
+        # for TLS) when a client that controls its own DNS is in scope.
     if not all(is_public_ip(address) for address in addresses):
         return f"Proxy host {sanitize_log(host)} is not a public address"
     return None
@@ -3554,7 +3562,7 @@ def resolve_handler_proxy(
             details={"service": normalized_service},
         )
 
-    if isinstance(proxy_param, str) and not no_proxy and not (allowed or policy.admin):
+    if isinstance(proxy_param, str) and not no_proxy and not policy.local_proxy:
         refusal = local_proxy_refusal(proxy_param)
         if refusal:
             raise APIError(APIErrorCode.INVALID_PROXY, refusal, details={"service": normalized_service})

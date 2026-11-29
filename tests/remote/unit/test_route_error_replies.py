@@ -190,6 +190,14 @@ def fault_cases() -> dict[str, Case]:
                 session=Faulty(),
                 patch={"fetch_init_segment": Faulty(kind, late).fail, **heartbeat},
             )
+            if kind != "api":
+                cases[f"segments url {kind}{when}"] = Case(
+                    "POST",
+                    fill(SEGMENTS_ROUTE),
+                    BODIES[SEGMENTS_ROUTE],
+                    session=Faulty(),
+                    patch={"served_url": Faulty(kind, late).fail, **heartbeat},
+                )
         cases[f"license proxy {kind}"] = Case("POST", fill(LICENSE_ROUTE), BODIES[LICENSE_ROUTE], session=Faulty(kind))
         cases[f"segments {kind}"] = Case(
             "POST",

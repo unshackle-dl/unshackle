@@ -2260,6 +2260,7 @@ async def session_tracks(request: web.Request) -> web.Response:
 
 
 @api_handler
+@heartbeat
 @categorized
 async def session_segments(request: web.Request) -> web.Response:
     """
@@ -2289,7 +2290,10 @@ async def session_segments(request: web.Request) -> web.Response:
                 description: List of track IDs to get segment URLs for
     responses:
       '200':
-        description: Segment URLs and DRM info for each track
+        description: >-
+          Segment URLs and DRM info for each track.
+          After 30 s the route sends 200 and a newline every 30 s. A failure after that time
+          arrives as the error body with status 200.
       '404':
         description: Remote session or track not found
     """

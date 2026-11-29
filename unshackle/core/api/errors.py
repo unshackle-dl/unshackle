@@ -101,13 +101,13 @@ def build_error_response(
     """
     if isinstance(error, APIError):
         error_code = error.error_code.value
-        message = error.message
+        message = redact_secrets(error.message) or ""
         details = error.details
         http_status = error.http_status
         retryable = error.retryable
     else:
         error_code = APIErrorCode.INTERNAL_ERROR.value
-        message = str(error) or "An unexpected error occurred"
+        message = redact_secrets(str(error)) or "An unexpected error occurred"
         details = {}
         http_status = APIError.default_http_status(APIErrorCode.INTERNAL_ERROR)
         retryable = False

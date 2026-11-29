@@ -133,6 +133,11 @@ class KeyPolicy:
             return list(value)
         return bool(value)
 
+    @property
+    def local_proxy(self) -> bool:
+        """Whether the API key may send a proxy URI on the server's own machine or network."""
+        return self.allows("server_proxy") or self.admin
+
     def allows(self, name: Grant, service: str | None = None) -> bool:
         """Whether the API key holds ``name`` for ``service``; ``server_cdm`` gives ``server_vault`` too."""
         if name == "server_vault" and self.allows("server_cdm", service):

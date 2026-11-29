@@ -3688,6 +3688,116 @@
   },
   "status": 422
  },
+ "segments url exit": {
+  "body": {
+   "details": {
+    "operation": "session_segments",
+    "reason": "service_exit",
+    "session_id": "pinned-session"
+   },
+   "error_code": "SERVICE_ERROR",
+   "message": "Service exited (ref REF)",
+   "ref": "REF",
+   "status": "error",
+   "timestamp": "TIMESTAMP"
+  },
+  "content_type": "application/json",
+  "leading_newlines": false,
+  "log": [
+   "Error ref REF: SERVICE_ERROR 422 POST /api/session/pinned-session/segments service=EXAMPLE user=test\u2026: Service exited"
+  ],
+  "stats": {
+   "error": {
+    "code": "SERVICE_ERROR",
+    "message": "Service exited",
+    "ref": "REF"
+   },
+   "late_status": null
+  },
+  "status": 422
+ },
+ "segments url exit late": {
+  "body": {
+   "details": {
+    "operation": "session_segments",
+    "reason": "service_exit",
+    "session_id": "pinned-session"
+   },
+   "error_code": "SERVICE_ERROR",
+   "message": "Service exited (ref REF)",
+   "ref": "REF",
+   "status": "error",
+   "timestamp": "TIMESTAMP"
+  },
+  "content_type": "application/json",
+  "leading_newlines": true,
+  "log": [
+   "Error ref REF: SERVICE_ERROR 422 POST /api/session/pinned-session/segments service=EXAMPLE user=test\u2026: Service exited"
+  ],
+  "stats": {
+   "error": {
+    "code": "SERVICE_ERROR",
+    "message": "Service exited",
+    "ref": "REF"
+   },
+   "late_status": 422
+  },
+  "status": 200
+ },
+ "segments url plain": {
+  "body": {
+   "details": {
+    "operation": "session_segments",
+    "session_id": "pinned-session"
+   },
+   "error_code": "INTERNAL_ERROR",
+   "message": "An unexpected error occurred: pinned failure (ref REF)",
+   "ref": "REF",
+   "status": "error",
+   "timestamp": "TIMESTAMP"
+  },
+  "content_type": "application/json",
+  "leading_newlines": false,
+  "log": [
+   "Error ref REF: INTERNAL_ERROR 422 POST /api/session/pinned-session/segments service=EXAMPLE user=test\u2026: An unexpected error occurred: pinned failure"
+  ],
+  "stats": {
+   "error": {
+    "code": "INTERNAL_ERROR",
+    "message": "An unexpected error occurred: pinned failure",
+    "ref": "REF"
+   },
+   "late_status": null
+  },
+  "status": 422
+ },
+ "segments url plain late": {
+  "body": {
+   "details": {
+    "operation": "session_segments",
+    "session_id": "pinned-session"
+   },
+   "error_code": "INTERNAL_ERROR",
+   "message": "An unexpected error occurred: pinned failure (ref REF)",
+   "ref": "REF",
+   "status": "error",
+   "timestamp": "TIMESTAMP"
+  },
+  "content_type": "application/json",
+  "leading_newlines": true,
+  "log": [
+   "Error ref REF: INTERNAL_ERROR 422 POST /api/session/pinned-session/segments service=EXAMPLE user=test\u2026: An unexpected error occurred: pinned failure"
+  ],
+  "stats": {
+   "error": {
+    "code": "INTERNAL_ERROR",
+    "message": "An unexpected error occurred: pinned failure",
+    "ref": "REF"
+   },
+   "late_status": 422
+  },
+  "status": 200
+ },
  "services plain": {
   "body": {
    "details": {

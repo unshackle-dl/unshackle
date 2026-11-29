@@ -251,3 +251,42 @@ async def test_each_session_entry_gets_its_own_lock() -> None:
     finally:
         await store.delete(first.session_id)
         await store.delete(second.session_id)
+
+
+class LookupTrack:
+    """A track whose URL costs a service request, as one sent with ``resolve_url``."""
+
+    def __init__(self, track_id: str, overlap: Overlap) -> None:
+        self.id = track_id
+        self.url: str | None = None
+        self.descriptor = SimpleNamespace(name="URL")
+        self.drm = None
+        self.data: dict = {}
+        self.overlap = overlap
+
+    def ensure_url(self) -> None:
+        with self.overlap.call(f"url:{self.id}"):
+            self.url = f"https://cdn.example.com/{self.id}.mp4"
+
+
+@pytest.mark.asyncio
+async def test_two_segment_requests_never_share_the_service() -> None:
+    """The client asks the segments route for each lookup track's URL in parallel."""
+    overlap = Overlap()
+    store = get_session_store()
+    session = await store.create("EXAMPLE", ServiceProbe(overlap), session_id="lock-test-segments")
+    session.authenticated = True
+    session.tracks = {tid: LookupTrack(tid, overlap) for tid in ("v-1", "a-1")}
+    try:
+        responses = list(
+            await asyncio.gather(
+                handlers.session_segments_handler({"track_ids": ["v-1"]}, session.session_id),
+                handlers.session_segments_handler({"track_ids": ["a-1"]}, session.session_id),
+            )
+        )
+    finally:
+        await store.delete(session.session_id)
+
+    urls = [body["tracks"][tid]["url"] for body, tid in zip(bodies(responses), ("v-1", "a-1"), strict=True)]
+    assert urls == ["https://cdn.example.com/v-1.mp4", "https://cdn.example.com/a-1.mp4"]
+    assert overlap.max_active == 1, overlap.trace

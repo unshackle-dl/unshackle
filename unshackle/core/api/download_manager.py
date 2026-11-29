@@ -828,6 +828,9 @@ class DownloadQueueManager:
         log.info(f"Executing download for job {job.job_id}")
 
         try:
+            from unshackle.core.api.job_admission import check_job_start
+
+            await asyncio.to_thread(check_job_start, job.service, job.parameters)
             output_files = await self.run_download_async(job)
             job.status = JobStatus.COMPLETED
             job.output_files = output_files
