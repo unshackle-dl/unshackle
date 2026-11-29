@@ -1034,14 +1034,6 @@ def session_licensing(policy: KeyPolicy, service: str, data: dict[str, Any]) -> 
 
 
 _account_counters: dict[str, int] = {}
-# the event loop holds only weak references to tasks, so a running login task needs a strong one
-_auth_tasks: set["asyncio.Task[None]"] = set()
-
-
-async def wait_for_logins(timeout: float) -> None:
-    """Wait up to ``timeout`` seconds for the remote session logins that still run, at serve shutdown."""
-    if _auth_tasks:
-        await asyncio.wait(set(_auth_tasks), timeout=timeout)
 
 
 def validate_server_accounts() -> dict[str, Any]:
@@ -2882,9 +2874,7 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
                 if store.peek(session_id) is not session:
                     SessionStore.cleanup_cache_dir(session_cache_tag)
 
-        auth_task = asyncio.create_task(run_auth())
-        _auth_tasks.add(auth_task)
-        auth_task.add_done_callback(_auth_tasks.discard)
+        store.track_login(asyncio.create_task(run_auth()))
 
         return web.json_response(
             SessionCreated(

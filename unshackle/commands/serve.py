@@ -58,12 +58,7 @@ class _MaskAccessKey(logging.Filter):
 
 
 def _install_session_store(app: web.Application) -> None:
-    """Start the remote session store's idle sweep with the app and stop it, bridges included, on cleanup.
-
-    A login thread can still write the remote session cache after its bridge ends, so cleanup waits for the
-    logins, and each login that ends removes that cache directory again.
-    """
-    from unshackle.core.api.handlers import wait_for_logins
+    """Start the remote session store's idle sweep with the app and close the store on cleanup."""
     from unshackle.core.api.session_store import get_session_store
 
     session_store = get_session_store()
@@ -72,9 +67,7 @@ def _install_session_store(app: web.Application) -> None:
         await session_store.start_cleanup_loop()
 
     async def stop(_app: web.Application) -> None:
-        await session_store.cancel_all_bridges()
-        await wait_for_logins(5)
-        await session_store.stop_cleanup_loop()
+        await session_store.close()
 
     app.on_startup.append(start)
     app.on_cleanup.append(stop)
