@@ -58,11 +58,11 @@ from unshackle.core.downloaders import (
 from unshackle.core.drm import (
     WHOLE_FILE_DRM,
     MonaLisa,
-    cbcs,
     own_kids,
     verify,
 )
 from unshackle.core.drm.key_resolution import ContentKeyResolver
+from unshackle.core.drm.verify import has_encrypted_sample_entry
 from unshackle.core.events import events
 from unshackle.core.export_name import ExportNamer, move_export, plural, season_episodes, title_label
 from unshackle.core.launch import LaunchKeys, launch, load_service_config
@@ -90,12 +90,7 @@ from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.selection import Skip, TrackSelection, generated_dv_ranges
 from unshackle.core.tracks.subtitle_convert import PYCAPTION_WRITERS, SUBSTATION, build_ass_style
-from unshackle.core.tracks.track import (
-    Track,
-    assert_fragments_decrypted,
-    fix_data_reference_indexes,
-    has_encrypted_sample_entry,
-)
+from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_data_reference_indexes
 from unshackle.core.utilities import (
     find_font_with_fallbacks,
     get_debug_logger,
@@ -2267,20 +2262,8 @@ class dl:
                             download_processes=download_processes,
                             progress=progress_callables[i],
                             on_segments=disk_check.add_segments if disk_check else None,
+                            sample_decrypter=service.sample_decrypter(track),
                         )
-                        if (
-                            track.path
-                            and service.decrypts_samples(track)
-                            and not DOWNLOAD_CANCELLED.is_set()
-                            and not DOWNLOAD_LICENCE_ONLY.is_set()
-                        ):
-                            progress = progress_callables[i]
-                            progress(downloaded="Decrypting", completed=0, total=None)
-                            cbcs.decrypt_file(
-                                track.path, lambda _l, entry: service.get_sample_decrypter(track, entry.index)
-                            )
-                            assert_fragments_decrypted(track.path)
-                            progress(downloaded="Decrypted", completed=100, total=100)
                         # DRM-free and HLS-ClearKey tracks never reach prepare_drm, so export here.
                         # drm=None on purpose: licensed tracks already recorded their DRM/keys
                         # in prepare_drm, and write_export merges via setdefault.

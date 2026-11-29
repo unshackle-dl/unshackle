@@ -689,7 +689,7 @@ See the [DRM & CDM reference](../guide/drm-and-cdm.md) for the full picture.
 Override any of these to react to pipeline stages (all no-ops by default):
 `on_segment_downloaded`, `on_track_downloaded`, `on_track_decrypted`,
 `on_track_repacked`, `on_track_multiplex`. `on_track_downloaded` runs once per track, after
-unshackle decrypted the `drm` of the track. Also override `search()` to yield
+unshackle decrypted the track and after `on_track_decrypted`. Also override `search()` to yield
 `SearchResult` objects for `unshackle search`.
 
 !!! warning "Set `ANONYMOUS_SEARCH` only for a search that needs no account"

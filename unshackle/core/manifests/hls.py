@@ -39,8 +39,9 @@ from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
 from unshackle.core.manifests.segment_pipeline import (
     append_segment,
+    check_decrypted,
     check_merged,
-    decrypt_output,
+    complete_track,
     fetch_segments,
     license_drm,
     licensing,
@@ -48,7 +49,7 @@ from unshackle.core.manifests.segment_pipeline import (
 from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
-from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, assert_fragments_decrypted
+from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track
 from unshackle.core.utilities import get_extension, is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
@@ -871,10 +872,7 @@ class HLS:
                     "downloader": "requests",
                 },
             )
-            if session_drm:
-                decrypt_output(track, ctx, session_drm, decrypt=not segment_decrypter)
-            progress(downloaded="Downloaded", completed=100, total=100)
-            track.path = save_path
+            complete_track(track, ctx, session_drm, decrypt=not segment_decrypter)
             return
 
         progress(total=total_segments, completed=0, downloaded="Merging")
@@ -969,7 +967,7 @@ class HLS:
                     map_data = (map_data[0], decrypted_init)
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
                 decrypt_track(drm, merged_path, license_widevine, decrypt=not segment_decrypter, track=track)
-                assert_fragments_decrypted(merged_path)
+                check_decrypted(track, merged_path, drm)
                 merged_path.rename(decrypted_path)
             else:
                 # AES segments must be decrypted individually before merging: each segment
@@ -1161,12 +1159,9 @@ class HLS:
 
         store.complete()
 
-        progress(downloaded="Downloaded", completed=100, total=100)
-
-        track.path = save_path
-
         if session_drm:
             track.drm = None
+        complete_track(track, ctx, None)
 
     @staticmethod
     def discontinuity_starts(wanted_segments: list[Any]) -> list[float]:

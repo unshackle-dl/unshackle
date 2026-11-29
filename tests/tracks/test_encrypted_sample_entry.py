@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from unshackle.core.tracks.track import has_encrypted_sample_entry
+from unshackle.core.drm.verify import has_encrypted_sample_entry
 
 
 def box(fmt: bytes, payload: bytes = b"") -> bytes:

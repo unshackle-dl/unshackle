@@ -1,5 +1,4 @@
 import contextlib
-import html
 import logging
 import re
 import shutil
@@ -25,15 +24,14 @@ from requests.adapters import HTTPAdapter, Retry
 from unshackle.core import binaries
 from unshackle.core.cdm.detect import is_playready_cdm, is_widevine_cdm
 from unshackle.core.config import config
-from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, DownloadCancelled
+from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, DownloadCancelled
 from unshackle.core.downloaders.requests import requests
-from unshackle.core.drm import DRM_T, WHOLE_FILE_DRM, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, PlayReady, Widevine
+from unshackle.core.drm.cbcs import SampleDecrypter
 from unshackle.core.drm.cenc import cenc_key, init_kid
 from unshackle.core.drm.verify import (
     children,
-    decrypt_track,
     find_child_box,
-    has_encrypted_sample_entry,
     read_top_level_box,
     senc_protects_samples,
     walk,
@@ -41,7 +39,7 @@ from unshackle.core.drm.verify import (
 from unshackle.core.events import events
 from unshackle.core.session import MAX_BACKOFF, AnySession, RnetSession, unrecorded, utf8_text
 from unshackle.core.tracks.segment_store import SegmentStore
-from unshackle.core.utilities import language_name, log_event, try_ensure_utf8
+from unshackle.core.utilities import language_name, log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.subprocess import run_tool
 
@@ -401,6 +399,8 @@ class DownloadContext:
     cdm: object | None = None
     on_segments: Callable[["Track", list[Any]], None] | None = None
     """Called by the HLS step with a track and its wanted media segments, before they download."""
+    sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None
+    """The service's key or `cbcs.SampleDecrypter` for a 1-based `stsd` entry, for a track it decrypts itself."""
 
     def ensure_session(self) -> AnySession:
         """Return the HTTP session, or a new ``Session`` if none was set."""
@@ -729,14 +729,16 @@ class Track:
         adaptive_workers: bool = False,
         download_processes: int = 1,
         on_segments: Callable[["Track", list[Any]], None] | None = None,
+        sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None,
     ) -> None:
-        """Download and optionally Decrypt this Track.
+        """Download and optionally Decrypt this Track, then emit TRACK_DOWNLOADED.
 
         For a URL-descriptor Video or Audio track with no `drm` set, unshackle probes the DRM from the
         track's init data and stores it on the track, so a service need not declare `drm` itself.
+        `sample_decrypter` decrypts a track the service decrypts itself (see DownloadContext).
         """
-        from unshackle.core.manifests import DASH, HLS, ISM
-        from unshackle.core.manifests.segment_pipeline import license_drm, licensing
+        from unshackle.core.manifests import DASH, HLS, ISM, url
+        from unshackle.core.manifests.segment_pipeline import licensing
         from unshackle.core.tracks.audio import Audio
         from unshackle.core.tracks.subtitle import Subtitle
         from unshackle.core.tracks.video import Video
@@ -748,8 +750,6 @@ class Track:
         if DOWNLOAD_CANCELLED.is_set():
             progress(downloaded="[yellow]SKIPPED")
             return
-
-        log = logging.getLogger("track")
 
         proxy = next(iter(session.proxies.values()), None)
 
@@ -811,106 +811,12 @@ class Track:
                 license_widevine=prepare_drm,
                 cdm=cdm,
                 on_segments=on_segments,
+                sample_decrypter=sample_decrypter,
             )
             if self.descriptor in manifest_parsers:
                 manifest_parsers[self.descriptor].download_track(track=self, ctx=ctx)
             elif self.descriptor == self.Descriptor.URL:
-                try:
-                    self.ensure_url()
-                    if (
-                        DOWNLOAD_ALL_DRM.is_set()
-                        and track_type in ("Video", "Audio")
-                        and not {Widevine, PlayReady} <= {type(d) for d in self.drm or []}
-                        and all(type(d) in (Widevine, PlayReady) for d in self.drm or [])
-                    ):
-                        self.add_init_drm(self.get_init_segment(session=session), cdm)
-                    elif not self.drm and track_type in ("Video", "Audio"):
-                        self.drm_from_pssh(cdm, lambda system: system.from_track(self, session), log)
-
-                    if self.drm:
-                        drm = self.get_drm_for_cdm(cdm)
-                        track_kid = None if isinstance(drm, WHOLE_FILE_DRM) else self.get_key_id(session=session)
-                        license_drm(self, drm, ctx, track_kid)
-                    else:
-                        drm = None
-
-                    if DOWNLOAD_LICENCE_ONLY.is_set():
-                        progress(downloaded="[yellow]SKIPPED")
-                    else:
-                        sample_range = None
-                        if config.sample and track_type in ("Video", "Audio"):
-                            sample_range = self.sample_byte_range(dl_session)
-                            if not sample_range:
-                                raise click.ClickException(
-                                    "--sample cannot cut this track: it is one file with no segment index."
-                                )
-                        for status_update in self.downloader(
-                            urls=[{"url": self.url, "headers": {"Range": f"bytes={sample_range[1]}"}}]
-                            if sample_range
-                            else self.url,
-                            output_dir=save_path.parent,
-                            filename=save_path.name,
-                            headers=dl_session.headers,
-                            cookies=dl_session.cookies,
-                            proxy=proxy,
-                            max_workers=max_workers,
-                            session=dl_session,
-                            adaptive=adaptive_workers,
-                            processes=download_processes,
-                        ):
-                            file_downloaded = status_update.get("file_downloaded")
-                            if not file_downloaded:
-                                downloaded = status_update.get("downloaded")
-                                if downloaded and downloaded.endswith("/s"):
-                                    status_update["downloaded"] = f"URL {downloaded}"
-                                progress(**status_update)
-
-                        if sample_range:
-                            media_path = save_path.with_name(f"{save_path.name}.media")
-                            save_path.replace(media_path)
-                            with save_path.open("wb") as joined, media_path.open("rb") as media:
-                                joined.write(sample_range[0])
-                                shutil.copyfileobj(media, joined)
-                            with contextlib.suppress(OSError):
-                                media_path.unlink()
-
-                        self.path = save_path
-
-                        if drm:
-                            progress(downloaded="Decrypting", completed=0, total=None)
-                            decrypt_track(drm, save_path, prepare_drm, track_kid, track=self)
-                            if not isinstance(drm, WHOLE_FILE_DRM):
-                                assert_fragments_decrypted(save_path)
-                            self.drm = None
-                            events.emit(events.Types.TRACK_DECRYPTED, track=self, drm=drm, segment=None)
-                            progress(downloaded="Decrypted", completed=100, total=100)
-                            # residual encv/enca => decrypt tool skipped/failed; force a repack so the
-                            # muxer isn't first-FourCC-locked to a generic (encrypted) codec. OR-in only.
-                            if has_encrypted_sample_entry(save_path):
-                                self.needs_repack = True
-
-                        if isinstance(self, Subtitle) and self.codec and self.codec.name not in ("fVTT", "fTTML"):
-                            track_data = self.path.read_bytes()
-                            track_data = try_ensure_utf8(track_data)
-                            track_data = (
-                                track_data.decode("utf8")
-                                .replace("&lrm;", html.unescape("&lrm;"))
-                                .replace("&rlm;", html.unescape("&rlm;"))
-                                .encode("utf8")
-                            )
-                            self.path.write_bytes(track_data)
-
-                        progress(downloaded="Downloaded")
-                except KeyboardInterrupt:
-                    DOWNLOAD_CANCELLED.set()
-                    progress(downloaded="[yellow]CANCELLED")
-                    raise
-                except DownloadCancelled:
-                    raise
-                except Exception:
-                    DOWNLOAD_CANCELLED.set()
-                    progress(downloaded="[red]FAILED")
-                    raise
+                url.download_track(self, ctx, session)
 
             if DOWNLOAD_CANCELLED.is_set():
                 return
