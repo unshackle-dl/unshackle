@@ -53,13 +53,15 @@ MP4BOX_PROGRESS = re.compile(r"\((\d{1,3})/100\)")
 MP4BOX_OPEN_FAILED = re.compile(r"error while opening|Error opening file|Invalid IsoMedia File", re.I)
 
 
+def quality_heights(video: Video) -> set[int]:
+    """Every ``-q`` height that selects a track: its height, the height from a 16:9 width, its standard resolution."""
+    width_height = int(video.width * 9 / 16) if video.width else None
+    return {r for r in (video.height, width_height, standard_resolution(video.width, video.height)) if r}
+
+
 def at_resolution(video: Video, res: int) -> bool:
-    """Whether a track has this height, this height from a 16:9 width, or this standard resolution (a padded encode)."""
-    return (
-        video.height == res
-        or bool(video.width and int(video.width * 9 / 16) == res)
-        or standard_resolution(video.width, video.height) == res
-    )
+    """Whether ``-q res`` selects a track; a padded encode matches by its standard resolution."""
+    return video.height == res or res in quality_heights(video)
 
 
 def video_rank(video: Video) -> tuple[int, bool, float, int]:

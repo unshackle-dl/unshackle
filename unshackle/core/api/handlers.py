@@ -24,10 +24,12 @@ import click
 from aiohttp import web
 
 from unshackle.core import login
+from unshackle.core.api import licence_cap
 from unshackle.core.api.compression import InflateLimitError, safe_inflate
 from unshackle.core.api.errors import APIError, categorize_exception, handle_api_exception
 from unshackle.core.api.input_bridge import InputBridge, NoUserBridge
-from unshackle.core.api.key_policy import KeyPolicy, api_keys, is_whole_number, named_services
+from unshackle.core.api.key_policy import KeyPolicy, api_keys, named_services
+from unshackle.core.api.licence_cap import is_whole_number
 from unshackle.core.api.progress import track_log_label
 from unshackle.core.api.sanitize import (
     MAX_SESSION_CACHE_BYTES,
@@ -76,7 +78,6 @@ from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
 from unshackle.core.services import Services
 from unshackle.core.session import RnetSession, utf8_text
 from unshackle.core.titles import Episode, Song
-from unshackle.core.tracks import Video
 from unshackle.core.tunnel import (
     HEARTBEAT,
     MAX_MESSAGE,
@@ -88,7 +89,7 @@ from unshackle.core.tunnel import (
     tunnel_proxy,
 )
 from unshackle.core.utilities import declared_kwargs
-from unshackle.core.utils.click_types import QUALITY_LIST, SEASON_RANGE, ContextData
+from unshackle.core.utils.click_types import SEASON_RANGE, ContextData
 from unshackle.core.utils.hdr10plus import probed_tracks
 from unshackle.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_secrets, redact_text
 from unshackle.core.utils.service_params import FLAT_DL_KEYS, cast_service_options, service_options
@@ -942,29 +943,6 @@ def drop_identity_cache(api_keys: Iterable[str]) -> None:
             SessionStore.cleanup_cache_dir(f"_identity/{key_namespace(api_key)}")
 
 
-def capped_error(message: str, cap: int | None = None) -> APIError:
-    """The SERVER_CDM_CAPPED refusal; a client reads ``details`` to license the track itself."""
-    details = {"reason": "server_cdm_max_height", "max_height": cap} if cap is not None else {"reason": "client_device"}
-    return APIError(APIErrorCode.SERVER_CDM_CAPPED, message, details=details)
-
-
-def requested_heights(quality: Any) -> list[int]:
-    """The heights a client asked for with ``-q``, as the dl option gives them; empty for the best there is."""
-    try:
-        heights = QUALITY_LIST.convert(quality or [])
-    except click.BadParameter as e:
-        raise APIError(APIErrorCode.INVALID_PARAMETERS, f"quality: {e.message}") from e
-    if any(height <= 0 for height in heights):
-        raise APIError(APIErrorCode.INVALID_PARAMETERS, f"quality: every height must be above 0, not {quality!r}")
-    return heights
-
-
-def requested_height(quality: Any) -> int | None:
-    """The tallest height a client asked for with ``-q``; None when it asked for the best there is."""
-    heights = requested_heights(quality)
-    return max(heights) if heights else None
-
-
 def server_device_requested(service_module: Any, data: dict[str, Any]) -> bool:
     """True when the request sets one of the service's ``SERVER_DEVICE_OPTIONS``, cast as the service's own options cast it."""
     options = service_options(data, getattr(service_module, "SERVER_DEVICE_OPTIONS", ()))
@@ -989,22 +967,13 @@ def choose_session_cdm(policy: KeyPolicy, service: str, data: dict[str, Any]) ->
         if not server_device_requested(Services.load(service), data):
             return False, None
     cap = policy.max_height(service)
-    wanted = requested_height(data.get("quality"))
-    if cap is None or wanted is None or wanted <= cap:
-        return True, cap
-    if data.get("cdm_type"):
-        return False, cap
-    raise capped_error(
-        f"The server CDM licenses {service} up to {cap}p for this API key, {wanted}p needs a local CDM",
-        cap,
-    )
+    return licence_cap.session_fits(cap, service, data.get("quality"), bool(data.get("cdm_type"))), cap
 
 
 def live_licence_refusal(session: SessionEntry, track: Any) -> APIError | None:
     """Why the server CDM must not make a live licence for ``track`` in ``session``; None when it may.
 
-    Only a live licence spends the server's device, so a vault hit always passes. A track measures as the
-    smallest ``-q`` that selects it: the lower of its height and the 16:9 height of its width.
+    Only a live licence spends the server's device, so a vault hit always passes.
     """
     if session.server_device:
         return APIError(
@@ -1013,18 +982,10 @@ def live_licence_refusal(session: SessionEntry, track: Any) -> APIError | None:
             details={"reason": "server_device"},
         )
     if not session.server_cdm:
-        return capped_error("This session licenses with your own device, so the server CDM makes no licence for it.")
-    cap = session.server_cdm_max_height
-    height = getattr(track, "height", None) if isinstance(track, Video) else None
-    width = getattr(track, "width", None) if isinstance(track, Video) else None
-    measures = [m for m in (height, int(width * 9 / 16) if width else None) if m]
-    height = min(measures) if measures else None
-    if cap is None or not height or height <= cap:
-        return None
-    return capped_error(
-        f"The server CDM licenses up to {cap}p for this API key; license this {height}p track with your own device.",
-        cap,
-    )
+        return licence_cap.capped_error(
+            "This session licenses with your own device, so the server CDM makes no licence for it."
+        )
+    return licence_cap.track_refusal(session.server_cdm_max_height, track)
 
 
 _account_counters: dict[str, int] = {}

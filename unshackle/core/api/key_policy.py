@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from unshackle.core.api import licence_cap
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.config import config
 from unshackle.core.launch import load_service_config
@@ -43,11 +44,6 @@ def named_services(serve: dict[str, Any] | None = None) -> list[str]:
         return list({Services.get_tag(s) for s in serve["services"]})
     lists = [entry.get("services") for entry in users_table(serve).values() if isinstance(entry, dict)]
     return [Services.get_tag(s) for names in lists if isinstance(names, list) for s in names if isinstance(s, str)]
-
-
-def is_whole_number(value: Any) -> bool:
-    """True for a non-negative int that is not a bool."""
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def rate_limit_error(where: str, value: Any) -> str | None:
@@ -155,15 +151,8 @@ class KeyPolicy:
         return self._entry.get("server_cdm_max_height")
 
     def max_height(self, service: str | None) -> int | None:
-        """The tallest video track the server CDM licenses live for ``service``; None for no cap.
-
-        In a map, ``default`` covers a missing or null tag.
-        """
-        cap = self.max_height_setting
-        if isinstance(cap, dict):
-            own = ci_get(cap, Services.get_tag(service)) if service else None
-            cap = own if own is not None else ci_get(cap, "default")
-        return cap if is_whole_number(cap) else None
+        """The licence cap of ``service``, as :func:`licence_cap.cap_for` reads the setting; None for no cap."""
+        return licence_cap.cap_for(self.max_height_setting, Services.get_tag(service) if service else None)
 
     def devices(self, kind: Literal["devices", "playready_devices"]) -> list[str]:
         """The API key's device names of ``kind``; every device the server loaded for an API key with no entry."""
@@ -253,26 +242,9 @@ class KeyPolicy:
             return f"{where}.tier: no such tier '{tier}' under serve.tiers"
         return (
             rate_limit_error(where, entry.get("rate_limit"))
-            or _max_height_error(where, entry.get("server_cdm_max_height"))
+            or licence_cap.setting_error(where, entry.get("server_cdm_max_height"))
             or _identity_error(where, entry, app_config or config)
         )
-
-
-def _max_height_error(where: str, value: Any) -> str | None:
-    """Why *value* cannot serve as ``server_cdm_max_height``, or None when it can (unset included)."""
-
-    def bad(height: Any) -> bool:
-        return height is not None and not is_whole_number(height)
-
-    if isinstance(value, dict):
-        if any(bad(height) for height in value.values()):
-            return f"{where}.server_cdm_max_height values must be whole numbers of pixels, not {value!r}"
-        return None
-    if bad(value):
-        return (
-            f"{where}.server_cdm_max_height must be a whole number of pixels or a map of service to one, not {value!r}"
-        )
-    return None
 
 
 def _identity_error(where: str, entry: dict[str, Any], app_config: Any) -> str | None:

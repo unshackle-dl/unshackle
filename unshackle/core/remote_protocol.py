@@ -77,6 +77,11 @@ class APIErrorCode(str, Enum):
 E = TypeVar("E", bound=BaseException)
 
 
+def cap_note(cap: int) -> str:
+    """The sentence that names a ``server_cdm_max_height`` cap, on the server and on the client."""
+    return f"The server CDM licenses up to {cap}p for this API key"
+
+
 def coded(exc: E, code: APIErrorCode) -> E:
     """``exc`` with the API error code that ``categorize_exception`` reports for it, whatever its message says."""
     exc.error_code = code  # type: ignore[attr-defined]

@@ -9,7 +9,7 @@ from typing import Any
 import click
 from aiohttp import web
 
-from unshackle.core.api import handlers
+from unshackle.core.api import handlers, licence_cap
 from unshackle.core.api.download_manager import plan_keys, stamped_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.config import config
@@ -17,7 +17,7 @@ from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS, DL_OPTION_ALIASES
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.run_plan import PlanError, api_plan, cast_plan
 from unshackle.core.services import ROUTING_PARAMS, Services
-from unshackle.core.utils.collections import as_list, ci_get
+from unshackle.core.utils.collections import ci_get
 
 ENVELOPE_KEYS = ("service", "title_id", "owner_key")
 log = logging.getLogger("api")
@@ -160,7 +160,7 @@ def check_parameters(data: dict[str, Any]) -> dict[str, Any]:
 
     if data.get("quality") is not None:
         try:
-            handlers.requested_heights(data["quality"])
+            licence_cap.requested_heights(data["quality"])
         except APIError as e:
             raise invalid(e.message, data) from None
 
@@ -242,16 +242,7 @@ def enforce_download_gates(params: dict[str, Any], request: web.Request | None =
             APIErrorCode.FORBIDDEN,
             "Download jobs run on the server's own device config, and this API key has its own for this service",
         )
-    cap = policy.max_height(service)
-    if cap is not None:
-        capped = f"Download jobs license with the server CDM, up to {cap}p for this API key"
-        wanted = handlers.requested_height(params.get("quality"))
-        if wanted is None or wanted > cap:
-            raise handlers.capped_error(f"{capped}: pass a quality", cap)
-        if params.get("best_available"):
-            raise handlers.capped_error(f"{capped}: drop best_available", cap)
-        if any(str(getattr(r, "value", r)).upper() == "HYBRID" for r in as_list(params.get("range") or [])):
-            raise handlers.capped_error(f"{capped}: drop HYBRID", cap)
+    licence_cap.check_job(policy.max_height(service), params)
 
     if params.get("proxy_download") is not None and not isinstance(params["proxy_download"], str):
         raise APIError(APIErrorCode.INVALID_INPUT, "proxy_download must be a string.")
