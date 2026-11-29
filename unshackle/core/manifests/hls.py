@@ -805,6 +805,11 @@ class HLS:
             map_data = (init_section, init_content)
             use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
 
+        segment_decrypter: SegmentDecrypter | None = None
+        if use_segment_decrypt:
+            assert isinstance(session_drm, (Widevine, PlayReady, ClearKeyCENC))
+            segment_decrypter = SegmentDecrypter(session_drm, init_content, save_dir.parent, ctx.max_workers)
+
         store = SegmentStore(track, save_dir)
         store.open(
             track.url,
@@ -812,7 +817,7 @@ class HLS:
             # media_sequence feeds AES IVs; total_segments pins the OnSegmentFilter verdict (shifts every index)
             extra=[str(getattr(master, "media_sequence", None) or 0), str(total_segments)],
             mode=DownloadMode(
-                segment_decrypt=use_segment_decrypt,
+                segment_keys=segment_decrypter.track_keys if segment_decrypter else (),
                 rolling_merge=use_rolling_merge,
                 drm=session_drm,
                 aes128=any(key and key.method == "AES-128" for key in (master.keys or [])),
@@ -834,11 +839,6 @@ class HLS:
             },
         )
 
-        segment_decrypter: SegmentDecrypter | None = None
-        if use_segment_decrypt:
-            assert isinstance(session_drm, (Widevine, PlayReady, ClearKeyCENC))
-            segment_decrypter = SegmentDecrypter(session_drm, init_content, save_dir.parent, ctx.max_workers)
-
         merger, decrypted_init = fetch_segments(
             track,
             ctx,
@@ -847,6 +847,7 @@ class HLS:
             urls,
             segment_save_dir,
             f"{{i:0{len(str(len(urls)))}}}{{ext}}",
+            store,
             rolling=use_rolling_merge,
             init=map_data[1] if map_data else None,
             decrypter=segment_decrypter,

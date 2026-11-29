@@ -101,7 +101,7 @@ def mp4decrypt(path: Path, key_args_for: Callable[[dict[int, UUID]], list[str]])
         if output_path.stat().st_size == 0:
             raise RuntimeError(f"mp4decrypt failed: output file {output_path} is empty")
         output_path.replace(path)
-    except ToolFailed as e:
+    except (ToolFailed, RuntimeError) as e:
         raise coded(e, APIErrorCode.DRM_ERROR) from None
     finally:
         with contextlib.suppress(OSError):

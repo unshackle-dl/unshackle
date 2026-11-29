@@ -39,6 +39,7 @@ from unshackle.core.manifests.segment_pipeline import (
 from unshackle.core.session import RnetSession
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Track, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
+from unshackle.core.tracks.track import iter_top_level_boxes
 from unshackle.core.utilities import log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
@@ -49,6 +50,16 @@ AUDIO_TAG_FOURCC = {"255": "AACL", "65534": "EC-3"}
 
 # Smooth FourCCs that Codec.from_mime (RFC 6381 names) doesn't know directly.
 FOURCC_MIME = {"H264": "avc1", "H265": "hvc1", "HEVC": "hvc1", "AACL": "mp4a", "AACH": "mp4a", "AACP": "mp4a"}
+
+
+def first_iv_size(path: Path) -> int:
+    """The per-sample IV size of the first fragment of a merged output, which the merge read from fragment 0."""
+    for box_type, offset, size in iter_top_level_boxes(path):
+        if box_type == b"moof":
+            with path.open("rb") as f:
+                f.seek(offset)
+                return read_per_sample_iv_size(f.read(size)) or 8
+    return 8
 
 
 class ISM:
@@ -447,7 +458,7 @@ class ISM:
             },
         )
 
-        iv_size = 8
+        iv_size = first_iv_size(save_path) if store.cursor and session_drm else 8
 
         def append_ism(dst: BinaryIO, segment_file: Path) -> None:
             """Write one fragment; segment 0 also synthesises the init box the fragments lack."""
@@ -472,6 +483,7 @@ class ISM:
             [{"url": url} for url in segments],
             save_dir,
             f"{{i:0{len(str(len(segments)))}}}.mp4",
+            store,
             rolling=use_rolling_merge,
             append=append_ism,
         )

@@ -220,13 +220,15 @@ class FakeDRM:
 class FakeSegmentDecrypter:
     """Per-segment decryption that hands each segment straight back, with a fixed decrypted init."""
 
+    track_keys: list[str] = []
+
     def __init__(self, drm, init_content, workdir, max_workers):
         self.submitted: list = []
 
     def init_bytes(self) -> bytes:
         return DECRYPTED_INIT
 
-    def submit(self, segment) -> Future:
+    def submit(self, segment, output) -> Future:
         self.submitted.append(segment)
         future: Future = Future()
         future.set_result(segment)

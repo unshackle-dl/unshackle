@@ -23,7 +23,7 @@ from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
 from unshackle.core.tracks import DownloadContext, Track
-from unshackle.core.tracks.segment_store import SegmentStore
+from unshackle.core.tracks.segment_store import SegmentStore, decrypted
 from unshackle.core.tracks.track import assert_fragments_decrypted
 from unshackle.core.utilities import log_event, try_ensure_utf8
 
@@ -49,17 +49,24 @@ class RollingMerge:
 
     A cursor holds the next expected index; every `add` records one ready segment and then drains
     every contiguous ready segment from the cursor onward. A segment that carries a future (per-segment
-    decryption) waits for that future before the append, so the output never holds raw bytes.
+    decryption) appends the file that future gives, so the output never holds raw bytes. A merge that
+    resumes a checkpoint starts at its cursor, with dst at the checkpoint length.
 
     `append(dst, segment_file)` writes one segment; the default is a plain byte copy. A parser
     whose merge needs a per-segment transform, or a head that only exists once segment 0 has
     landed (ISM), passes its own.
     """
 
-    def __init__(self, dst: BinaryIO, append: Callable[[BinaryIO, Path], None] | None = None) -> None:
+    def __init__(
+        self,
+        dst: BinaryIO,
+        append: Callable[[BinaryIO, Path], None] | None = None,
+        cursor: int = 0,
+    ) -> None:
         self.dst = dst
         self.append = append or (lambda dst, path: append_segment(dst, path, is_text_subtitle=False))
-        self.cursor = 0
+        self.cursor = cursor
+        self.length = dst.tell()
         self.ready: dict[int, tuple[Path, Future | None]] = {}
 
     def add(self, index: int, segment_file: Path, future: Future | None = None) -> None:
@@ -69,9 +76,9 @@ class RollingMerge:
         while self.cursor in self.ready:
             path, pending = self.ready.pop(self.cursor)
             if pending is not None:
-                pending.result()
+                path = pending.result()
             self.append(self.dst, path)
-            self.cursor += 1
+            self.cursor, self.length = self.cursor + 1, self.dst.tell()
             # the bytes are already in the output; a handle another process still holds on
             # the just-replaced file (Windows) must not fail the track, the segment dir sweep
             # after the download removes any leftover
@@ -146,6 +153,7 @@ def fetch_segments(
     urls: list[dict[str, Any]],
     output_dir: Path,
     filename: str,
+    store: SegmentStore,
     *,
     rolling: bool = False,
     init: bytes | None = None,
@@ -154,19 +162,31 @@ def fetch_segments(
 ) -> tuple[RollingMerge | None, bytes | None]:
     """Download the segment requests and return the rolling merge, if any, and the init that heads the output.
 
-    With `rolling`, the init (or the decrypter's decrypted init) and each segment go into ctx.save_path
-    as they land. A decrypter gets every segment before its SEGMENT_DOWNLOADED event. Any failure closes
-    the decrypter and removes a rolling output. The returned init is the decrypter's decrypted init, else `init`.
+    With rolling, the init (or the decrypter's decrypted init) and each segment go into ctx.save_path
+    as they land, from the checkpoint of the store when it kept one. The download skips each segment the
+    store already holds. Each segment gets its SEGMENT_DOWNLOADED event before the decrypter gets it. Any
+    failure closes the decrypter, and a rolling output stays for the next run only when the store records
+    its checkpoint. The returned init is the decrypter's decrypted init, else init.
     """
     merger: RollingMerge | None = None
+    skip = store.skip
+    skipping: dict[str, Any] = {"skip": skip} if skip else {}
+    output: BinaryIO
     try:
         with ExitStack() as stack:
             if rolling:
-                output = stack.enter_context(open(ctx.save_path, "wb"))
-                head = decrypter.init_bytes() if decrypter else init
-                if head:
-                    output.write(head)
-                merger = RollingMerge(output, append)
+                if store.cursor:
+                    output = stack.enter_context(open(ctx.save_path, "r+b"))
+                    output.truncate(store.length)
+                    output.seek(store.length)
+                else:
+                    output = stack.enter_context(open(ctx.save_path, "wb"))
+                    head = decrypter.init_bytes() if decrypter else init
+                    if head:
+                        output.write(head)
+                merger = RollingMerge(output, append, store.cursor)
+                for index, path in sorted(store.clear.items()):
+                    merger.add(index, path)
 
             # an exception raised in this body (a decrypt failure re-raised by the merge)
             # must close the generator now, so its finally aborts the workers
@@ -183,15 +203,19 @@ def fetch_segments(
                         session=session,
                         adaptive=ctx.adaptive_workers,
                         processes=ctx.download_processes,
+                        **skipping,
                     )
                 )
             )
             for status_update in stream:
                 file_downloaded = status_update.get("file_downloaded")
                 if file_downloaded:
-                    future = decrypter.submit(file_downloaded) if decrypter else None
-                    # listeners get the segment while it still exists; the merge unlinks it
+                    if skip and int(file_downloaded.stem) in skip:
+                        # a service downloader that ignores skip fetched a segment the store holds
+                        file_downloaded.unlink(missing_ok=True)
+                        continue
                     events.emit(events.Types.SEGMENT_DOWNLOADED, track=track, segment=file_downloaded)
+                    future = decrypter.submit(file_downloaded, decrypted(file_downloaded)) if decrypter else None
                     if merger:
                         merger.add(int(file_downloaded.stem), file_downloaded, future)
                 else:
@@ -204,7 +228,7 @@ def fetch_segments(
     except BaseException:
         if decrypter:
             decrypter.close()
-        if merger:
+        if merger and not store.checkpoint(merger.cursor, merger.length):
             ctx.save_path.unlink(missing_ok=True)
         raise
     return merger, head_init

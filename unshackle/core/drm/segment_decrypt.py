@@ -11,7 +11,9 @@ from typing import Any
 
 from unshackle.core import binaries
 from unshackle.core.config import config
+from unshackle.core.drm import real_kids
 from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
+from unshackle.core.drm.key_args import _hex
 from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.verify import kidless_track_kids
 from unshackle.core.drm.widevine import Widevine
@@ -54,7 +56,13 @@ class SegmentDecrypter:
             raise coded(OSError("mp4decrypt executable not found but is required."), APIErrorCode.DRM_ERROR)
 
         self.drm = drm
-        self.key_args = drm.mp4decrypt_key_args(kidless_track_kids(init_data))
+        track_kids = kidless_track_kids(init_data)
+        self.key_args = drm.mp4decrypt_key_args(track_kids)
+        keys = drm.content_keys
+        self.track_keys = sorted(
+            f"{_hex(kid)}:{_hex(keys[kid])}" for kid in {*real_kids(drm), *track_kids.values()} if kid in keys
+        )
+        """The KID:KEY pairs of the KIDs this track names: a licence can return keys for other tracks too."""
 
         work_dir.mkdir(parents=True, exist_ok=True)
         self.work_dir = Path(tempfile.mkdtemp(prefix="segdec-", dir=work_dir))
@@ -65,21 +73,29 @@ class SegmentDecrypter:
         self.futures: list[Future] = []
         self._init_bytes: bytes | None = None
 
-    def submit(self, segment: Path) -> Future:
-        """Queue one downloaded segment for decryption and return its future."""
-        future = self.pool.submit(self.decrypt_segment, segment)
+    def submit(self, segment: Path, output: Path) -> Future:
+        """Queue one downloaded segment for decryption to output; the future gives output."""
+        future = self.pool.submit(self.decrypt_segment, segment, output)
         self.futures.append(future)
         return future
 
-    def decrypt_segment(self, segment: Path) -> None:
-        output = segment.with_suffix(segment.suffix + ".dec")
-        output.unlink(missing_ok=True)
+    def decrypt_segment(self, segment: Path, output: Path) -> Path:
+        """Decrypt segment to output, then remove segment.
+
+        The output appears only once it is complete, so a segment file and its output never hold the same
+        bytes in two states. A segment file that Windows still locks stays; the segment store removes it.
+        """
+        partial = output.with_name(output.name + ".!dev")
+        partial.unlink(missing_ok=True)
         try:
-            self.run(["--fragments-info", str(self.init_path), str(segment), str(output)])
-            os.replace(output, segment)
+            self.run(["--fragments-info", str(self.init_path), str(segment), str(partial)])
+            os.replace(partial, output)
         finally:
             with contextlib.suppress(OSError):
-                output.unlink(missing_ok=True)
+                partial.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            segment.unlink()
+        return output
 
     def init_bytes(self) -> bytes:
         """Decrypt the init segment on first call and return its bytes.
@@ -126,11 +142,11 @@ class SegmentDecrypter:
                 errors="replace",
             )
         except subprocess.CalledProcessError as e:
-            raise RuntimeError(
-                f"mp4decrypt failed on {args[-2]}: {e.stderr.strip() if e.stderr else f'exit code {e.returncode}'}"
-            ) from e
+            error = f"mp4decrypt failed on {args[-2]}: {e.stderr.strip() if e.stderr else f'exit code {e.returncode}'}"
+            raise coded(RuntimeError(error), APIErrorCode.DRM_ERROR) from e
         if "failed to process" in p.stderr:
             raise coded(ToolFailed("mp4decrypt", p.returncode, cmd, p.stdout, p.stderr), APIErrorCode.DRM_ERROR)
         output = Path(args[-1])
         if not output.exists() or not output.stat().st_size:
-            raise RuntimeError(f"mp4decrypt failed on {args[-2]}: output file {output.name} is missing or empty")
+            error = f"mp4decrypt failed on {args[-2]}: output file {output.name} is missing or empty"
+            raise coded(RuntimeError(error), APIErrorCode.DRM_ERROR)

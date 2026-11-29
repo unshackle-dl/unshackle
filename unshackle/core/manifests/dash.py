@@ -691,14 +691,25 @@ class DASH:
         known = timed and len(period_starts) > 1
         rebase_vtt = known and is_text_subtitle and track.codec == Subtitle.Codec.WebVTT
 
+        decrypter: SegmentDecrypter | None = None
+        if use_segment_decrypt and init_data:
+            decrypter = SegmentDecrypter(cast(SEGMENT_DRM_T, drm), init_data, save_dir.parent, ctx.max_workers)
+
+        rebase: PeriodRebase | None = None
+        timescale = mdhd_timescale(init_data) if known and init_data and not is_text_subtitle else None
+        if timescale:
+            rebase = PeriodRebase(period_starts, timescale)
+        append = rebase.append if rebase else partial(append_segment, is_text_subtitle=is_text_subtitle)
+
         store = SegmentStore(track, save_dir)
         if not collapse_single_url:
             store.open(
                 track.url,
                 segments,
                 mode=DownloadMode(
-                    segment_decrypt=use_segment_decrypt,
+                    segment_keys=decrypter.track_keys if decrypter else (),
                     rolling_merge=use_rolling_merge,
+                    stateful_merge=rebase is not None,
                     merge_rewrites=rebase_vtt,
                 ),
             )
@@ -729,16 +740,6 @@ class DASH:
             },
         )
 
-        decrypter: SegmentDecrypter | None = None
-        if use_segment_decrypt and init_data:
-            decrypter = SegmentDecrypter(cast(SEGMENT_DRM_T, drm), init_data, save_dir.parent, ctx.max_workers)
-
-        rebase: PeriodRebase | None = None
-        timescale = mdhd_timescale(init_data) if known and init_data and not is_text_subtitle else None
-        if timescale:
-            rebase = PeriodRebase(period_starts, timescale)
-        append = rebase.append if rebase else partial(append_segment, is_text_subtitle=is_text_subtitle)
-
         merger, init_data = fetch_segments(
             track,
             ctx,
@@ -747,6 +748,7 @@ class DASH:
             urls,
             output_dir,
             filename,
+            store,
             rolling=use_rolling_merge,
             init=init_data,
             append=append,

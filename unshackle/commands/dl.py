@@ -348,7 +348,8 @@ def download_tracks_in_passes(
     concurrently first. The subtitles then download one at a time (a concurrent pass would let one
     failure's cancel silently drop the others, unrecorded), with the event cleared before each.
     Video/audio failures stay fatal. This function clears the event on entry (stale cancel from a
-    prior title) and in ``finally`` (never leave it set for later code).
+    prior title) and on exit (never leave it set for later code). A Ctrl+C leaves it set: a second
+    Ctrl+C while the pool waits must not let the tracks that still run carry on.
 
     ``run_one(track, index)`` downloads a single track. ``on_subtitle_skipped(track)`` records a
     subtitle whose download raised (handled here).
@@ -361,11 +362,21 @@ def download_tracks_in_passes(
     else:
         primary, skippable = indexed, []
 
+    interrupted = False
     try:
         with ThreadPoolExecutor(max_concurrent) as pool:
-            future_to_track = {pool.submit(run_one, track, i): track for i, track in primary}
-            for download in futures.as_completed(future_to_track):
-                download.result()  # a video/audio failure is fatal
+            pending = {pool.submit(run_one, track, i) for i, track in primary}
+            try:
+                # timed: on Windows an untimed wait holds Ctrl+C back until a track ends
+                while pending:
+                    done, pending = futures.wait(pending, timeout=0.5, return_when=futures.FIRST_COMPLETED)
+                    for download in done:
+                        download.result()  # a video/audio failure is fatal
+            except KeyboardInterrupt:
+                # Ctrl+C reaches only this thread; the pool exit waits for the tracks unless they see the cancel
+                interrupted = True
+                DOWNLOAD_CANCELLED.set()
+                raise
 
         for i, track in skippable:
             DOWNLOAD_CANCELLED.clear()
@@ -374,7 +385,8 @@ def download_tracks_in_passes(
             except Exception:
                 on_subtitle_skipped(track)
     finally:
-        DOWNLOAD_CANCELLED.clear()  # never leave a failed track's cancel set for later code
+        if not interrupted:
+            DOWNLOAD_CANCELLED.clear()  # never leave a failed track's cancel set for later code
 
 
 LOW_FREE_SPACE = 1024**3
