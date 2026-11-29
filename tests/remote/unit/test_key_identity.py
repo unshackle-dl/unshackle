@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from unshackle.core.api import handlers, job_admission, key_policy
+from unshackle.core.api import handlers, job_admission, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.api.session_store import get_session_store
@@ -27,13 +27,13 @@ def server(monkeypatch, tmp_path):
 def test_a_key_entry_replaces_the_whole_server_entry(server):
     user = KeyPolicy({"cdm": {"example": "own_pr"}})
     assert user.cdm_config().cdm == {"OTHER": "x", "example": "own_pr"}
-    assert handlers.resolve_device_name(user, "widevine", "EXAMPLE") == "own_pr"
+    assert server_keys.resolve_device_name(user, "widevine", "EXAMPLE") == "own_pr"
     assert KeyPolicy({}).cdm_config() is config
 
 
 def test_licence_device_comes_from_the_key_entry(server):
-    assert handlers.resolve_device_name(KeyPolicy({"cdm": {"EXAMPLE": "own"}}), "playready", "EXAMPLE") == "own"
-    assert handlers.resolve_device_name(KeyPolicy({}), "playready", "EXAMPLE") == "shared_pr"
+    assert server_keys.resolve_device_name(KeyPolicy({"cdm": {"EXAMPLE": "own"}}), "playready", "EXAMPLE") == "own"
+    assert server_keys.resolve_device_name(KeyPolicy({}), "playready", "EXAMPLE") == "shared_pr"
 
 
 def test_a_session_keeps_the_policy_it_was_created_with(server, monkeypatch):

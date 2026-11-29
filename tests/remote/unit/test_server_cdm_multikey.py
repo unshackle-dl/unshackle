@@ -19,7 +19,8 @@ import unshackle.core.cdm as cdm_mod
 import unshackle.core.cdm.detect as detect_mod
 import unshackle.core.drm as drm_mod
 from tests.remote.sessions import session_entry
-from unshackle.core.api import handlers
+from unshackle.core.api import handlers, server_keys
+from unshackle.core.api.key_policy import KeyPolicy
 
 pytestmark = pytest.mark.unit
 
@@ -54,24 +55,25 @@ def playready_env(monkeypatch):
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda *a, **k: object())
     monkeypatch.setattr(detect_mod, "is_playready_cdm", lambda cdm: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
 
 def test_playready_multikey_not_shortcircuited_by_vault(playready_env, monkeypatch):
     # The vault holds only the PSSH KID (a stale subset). The old code returned it and skipped
     # the license, hiding REAL and OTHER; the fix licenses and returns the whole bundle.
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: {PSSH_KID.hex: "STALE"})
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: {PSSH_KID.hex: "STALE"})
     cached: dict = {}
-    monkeypatch.setattr(handlers, "cache_to_vaults", lambda keys, name, **_: cached.update(keys))
+    monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: cached.update(keys))
 
-    keys = handlers.handle_single_server_cdm(
+    keys = server_keys.handle_single_server_cdm(
         service=SimpleNamespace(),
         title=SimpleNamespace(),
         track=SimpleNamespace(),
         pssh_b64=PSSH_B64,
         drm_type="playready",
-        request=None,
+        policy=KeyPolicy(),
     )
 
     assert set(keys) == {REAL.hex, PSSH_KID.hex, OTHER.hex}
@@ -98,12 +100,15 @@ def test_widevine_still_uses_vault_shortcut(monkeypatch):
     monkeypatch.setattr(wv_pssh_mod, "PSSH", _FakeWvPSSH)
     monkeypatch.setattr(drm_mod, "Widevine", _FakeWidevine)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: ({kid.hex: "vaultkey"}, {kid.hex: "sqlite"}))
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(
+        server_keys, "check_vaults", lambda kids, name, **_: ({kid.hex: "vaultkey"}, {kid.hex: "sqlite"})
+    )
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
     sources: dict = {}
-    keys = handlers.handle_single_server_cdm(
+    keys = server_keys.handle_single_server_cdm(
         SimpleNamespace(), SimpleNamespace(), SimpleNamespace(), PSSH_B64, "widevine", None, sources
     )
     assert keys == {kid.hex: "vaultkey"}
@@ -143,12 +148,13 @@ async def test_batch_shares_full_bundle_per_pssh(monkeypatch):
 
     monkeypatch.setattr(handlers, "get_validated_session", fake_get_session)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "playready")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "drm_preference_name", lambda track: None)
-    monkeypatch.setattr(handlers, "track_pssh", lambda track, drm: track_pssh[track.id])
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", fake_single)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "playready")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "drm_preference_name", lambda track: None)
+    monkeypatch.setattr(server_keys, "track_pssh", lambda track, drm: track_pssh[track.id])
+    monkeypatch.setattr(server_keys, "handle_single_server_cdm", fake_single)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
     resp = await handlers.session_license_handler(

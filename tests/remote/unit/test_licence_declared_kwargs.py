@@ -21,7 +21,8 @@ import pywidevine.pssh as wv_pssh_mod
 import unshackle.core.cdm as cdm_mod
 import unshackle.core.cdm.detect as detect_mod
 import unshackle.core.drm as drm_mod
-from unshackle.core.api import handlers
+from unshackle.core.api import handlers, server_keys
+from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.drm import PlayReady, Widevine
 from unshackle.core.service import Service
 
@@ -156,9 +157,10 @@ def widevine_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda *a, **k: FakeWidevineCdm())
     monkeypatch.setattr(detect_mod, "is_widevine_cdm", lambda cdm: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: None)
-    monkeypatch.setattr(handlers, "cache_to_vaults", lambda keys, name, **_: None)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
+    monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
 
@@ -169,19 +171,20 @@ def playready_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda *a, **k: FakePlayReadyCdm())
     monkeypatch.setattr(detect_mod, "is_playready_cdm", lambda cdm: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "cache_to_vaults", lambda keys, name, **_: None)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
 
 def _server_cdm(service: Any, drm_type: str) -> dict[str, str]:
-    return handlers.handle_single_server_cdm(
+    return server_keys.handle_single_server_cdm(
         service=service,
         title=SimpleNamespace(),
         track=SimpleNamespace(),
         pssh_b64=PSSH_B64,
         drm_type=drm_type,
-        request=None,
+        policy=KeyPolicy(),
     )
 
 

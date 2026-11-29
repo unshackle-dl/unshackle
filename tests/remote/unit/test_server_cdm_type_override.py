@@ -21,7 +21,7 @@ import unshackle.core.cdm as cdm_mod
 import unshackle.core.cdm.detect as detect_mod
 import unshackle.core.drm as drm_mod
 from tests.remote.sessions import session_entry
-from unshackle.core.api import handlers, key_policy
+from unshackle.core.api import handlers, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.cdm.choice import choose_cdm
@@ -92,13 +92,14 @@ def env(monkeypatch):
     monkeypatch.setattr(detect_mod, "is_widevine_cdm", lambda cdm: cdm.device.startswith("wv"))
     monkeypatch.setattr(detect_mod, "is_playready_cdm", lambda cdm: cdm.device.startswith("pr"))
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: None)
-    monkeypatch.setattr(handlers, "cache_to_vaults", lambda keys, name, **_: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
+    monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
     # the device name says what the device is, in place of the .wvd / .prd file on disk
     monkeypatch.setattr(
-        handlers, "device_system", lambda name, cfg: {"wv": "widevine", "pr": "playready"}.get(name[:2])
+        server_keys, "device_system", lambda name, cfg: {"wv": "widevine", "pr": "playready"}.get(name[:2])
     )
 
 
@@ -115,7 +116,7 @@ async def _license(monkeypatch, track, body):
 
 async def test_server_type_wins_over_client_request(env, monkeypatch):
     monkeypatch.setattr(handlers.config, "cdm", {"EXAMPLE": "wv_dev"}, raising=False)
-    monkeypatch.setattr(handlers, "require_track_pssh", lambda track, pssh, drm_type: None)
+    monkeypatch.setattr(server_keys, "require_track_pssh", lambda track, pssh, drm_type: None)
 
     track = SimpleNamespace(id="vid", drm=[_pr_drm(), _wv_drm()])
     body = await _license(monkeypatch, track, {"drm_type": "playready", "pssh": PR_PSSH})
@@ -178,7 +179,7 @@ async def test_quality_keyed_mapping_resolves_to_the_device_it_loads(env, monkey
 
 
 async def test_both_systems_mapped_follow_the_client(env, monkeypatch):
-    """A mapping with a device per system settles nothing, so the client's choice goes first."""
+    """A mapping with a device per system settles nothing, so with no loaded device the client's choice goes first."""
     monkeypatch.setattr(
         handlers.config, "cdm", {"EXAMPLE": {"widevine": "wv_dev", "playready": "pr_dev"}}, raising=False
     )
@@ -304,3 +305,76 @@ def test_a_cdm_type_that_is_not_a_string_takes_the_first_listed_device(monkeypat
     monkeypatch.setattr(handlers.config, "cdm", BOTH, raising=False)
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda name, **k: name)
     assert handlers.load_full_cdm("EXAMPLE1", None, cdm_type) == "wv_device"
+
+
+def _reply_then_licence(monkeypatch, track, drm_type, loaded=None):
+    """The tracks reply's server_cdm_type, then the system the single route licenses ``track`` with for ``drm_type``."""
+    from unshackle.core.api import session_store as store_mod
+    from unshackle.core.tracks import Tracks
+
+    monkeypatch.setattr(store_mod.bus, "publish", lambda topic, data: None)
+    service = type(
+        "EXAMPLE",
+        (),
+        {
+            "session": SimpleNamespace(headers={}, cookies=[]),
+            "ctx": SimpleNamespace(obj=SimpleNamespace(cdm=loaded)),
+            "get_tracks": lambda self, title: Tracks([track]),
+            "get_chapters": lambda self, title: [],
+            "decrypts_samples": lambda self, track: False,
+            "get_widevine_service_certificate": lambda self, **k: None,
+            "get_widevine_license": lambda self, **k: b"",
+            "get_playready_license": lambda self, **k: b"",
+        },
+    )()
+
+    async def run():
+        store = store_mod.get_session_store()
+        entry = await store.create(service_tag="EXAMPLE", service_instance=service, session_id="head", owner_key=None)
+        entry.title_map = {"t1": "Title"}
+        entry.licensing = LicensingMode(Licensor.SERVER_CDM)
+        try:
+            reply = json.loads((await handlers.session_tracks_handler({"title_id": "t1"}, "head")).body)
+            body = {"track_id": str(track.id), "mode": "server_cdm", "drm_type": drm_type}
+            licence = json.loads((await handlers.session_license_handler(body, "head")).body)
+            return reply["server_cdm_type"], licence["drm_type"]
+        finally:
+            await store.delete("head")
+
+    return asyncio.run(run())
+
+
+def _video(*drm):
+    from langcodes import Language
+
+    from unshackle.core.tracks import Track, Video
+
+    return Video(
+        url="https://example.com/v.mpd",
+        language=Language.get("en"),
+        descriptor=Track.Descriptor.URL,
+        codec=Video.Codec.AVC,
+        range_=Video.Range.SDR,
+        width=1920,
+        height=1080,
+        id_="vid",
+        drm=list(drm),
+    )
+
+
+def test_the_tracks_reply_names_the_licence_head_of_a_dual_entry_against_the_client(env, monkeypatch):
+    monkeypatch.setattr(
+        handlers.config, "cdm", {"EXAMPLE": {"widevine": "wv_dev", "playready": "pr_dev"}}, raising=False
+    )
+    loaded = SimpleNamespace(is_playready=True)
+
+    assert _reply_then_licence(monkeypatch, _video(_pr_drm(), _wv_drm()), "widevine", loaded) == ("playready",) * 2
+
+
+def test_the_tracks_reply_names_the_licence_head_without_a_mapping_against_the_client(env, monkeypatch):
+    """With no mapping a system the tracks carry goes before a client choice they do not carry."""
+    monkeypatch.setattr(handlers.config, "cdm", {}, raising=False)
+    tier = KeyPolicy({"server_cdm": True, "devices": ["wv_dev"], "playready_devices": ["pr_dev"]})
+    monkeypatch.setattr(handlers, "request_policy", lambda request: tier)
+
+    assert _reply_then_licence(monkeypatch, _video(_pr_drm()), "widevine") == ("playready",) * 2

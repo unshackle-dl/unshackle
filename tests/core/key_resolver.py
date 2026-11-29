@@ -126,3 +126,25 @@ def key_table() -> Table:
     table = Table.grid()
     table.add_row("")
     return table
+
+
+class StandInCdm:
+    """A Widevine CDM that cannot parse the service's stand-in licence, like pywidevine or decrypt-labs."""
+
+    is_playready = False
+    service_certificate_challenge = b"cert"
+
+    def open(self) -> bytes:
+        return b"sid"
+
+    def close(self, session_id: bytes) -> None:
+        pass
+
+    def get_license_challenge(self, session_id: bytes, pssh: Any) -> bytes:
+        return b"challenge"
+
+    def parse_license(self, session_id: bytes, licence: Any) -> None:
+        raise ValueError(f"not a licence: {licence!r}")
+
+    def get_keys(self, session_id: bytes, type_: Any = None) -> list:
+        return []

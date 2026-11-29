@@ -15,7 +15,7 @@ from pyplayready.system.pssh import PSSH
 from pyplayready.system.wrmheader import WRMHeader
 from pywidevine.pssh import PSSH as WV_PSSH
 
-from unshackle.core.api.handlers import pssh_kids
+from unshackle.core.api.server_keys import pssh_kids
 from unshackle.core.drm import PlayReady, Widevine
 from unshackle.core.manifests.dash import DASH
 from unshackle.core.manifests.hls import HLS

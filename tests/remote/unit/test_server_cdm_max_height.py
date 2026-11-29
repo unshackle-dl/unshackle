@@ -17,14 +17,14 @@ from tests.remote.key_source import CAPPED, PR_DEVICE, MemoryKeySource, one_titl
 from tests.remote.sessions import session_entry
 from unshackle.commands.dl import dl
 from unshackle.core import remote_channel
-from unshackle.core.api import handlers, job_admission, key_policy
+from unshackle.core.api import handlers, job_admission, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.config import cdm_entry_names_device
 from unshackle.core.drm import Widevine
 from unshackle.core.remote_protocol import APIErrorCode, LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteClient, RemoteService
-from unshackle.core.tracks import Audio, Video
+from unshackle.core.tracks import Video
 
 pytestmark = pytest.mark.unit
 
@@ -118,7 +118,7 @@ def test_above_the_cap_without_a_device_is_refused_at_create():
     ],
 )
 def test_live_licence_refusal(session, track, refused):
-    assert (handlers.live_licence_refusal(session, track) is not None) is refused
+    assert (server_keys.live_licence_refusal(session, track) is not None) is refused
 
 
 @pytest.fixture
@@ -130,7 +130,8 @@ def widevine_env(monkeypatch):
     monkeypatch.setattr(wv_pssh_mod, "PSSH", lambda b64: b64)
     monkeypatch.setattr(drm_mod, "Widevine", _FakeWidevine)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
 
     def no_device(*a, **k):
         raise AssertionError("a refused track must not load the server's device")
@@ -139,22 +140,24 @@ def widevine_env(monkeypatch):
 
 
 def single(refusal):
-    return handlers.handle_single_server_cdm(
+    return server_keys.handle_single_server_cdm(
         SimpleNamespace(), SimpleNamespace(), video(2160), "cHNzaA==", "widevine", None, {}, refusal
     )
 
 
 def test_a_vault_hit_is_served_above_the_cap(widevine_env, monkeypatch):
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: ({"11" * 16: "key"}, {"11" * 16: "sqlite"}))
-    refusal = handlers.live_licence_refusal(
+    monkeypatch.setattr(
+        server_keys, "check_vaults", lambda kids, name, **_: ({"11" * 16: "key"}, {"11" * 16: "sqlite"})
+    )
+    refusal = server_keys.live_licence_refusal(
         session_entry(licensing=LicensingMode(Licensor.SERVER_CDM, 1080)), video(2160)
     )
     assert single(refusal) == {"11" * 16: "key"}
 
 
 def test_a_vault_miss_raises_the_refusal_before_the_device_loads(widevine_env, monkeypatch):
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: None)
-    refusal = handlers.live_licence_refusal(
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
+    refusal = server_keys.live_licence_refusal(
         session_entry(licensing=LicensingMode(Licensor.SERVER_CDM, 1080)), video(2160)
     )
     with pytest.raises(APIError) as ei:
@@ -287,7 +290,8 @@ def playready_env(monkeypatch):
     monkeypatch.setattr(pr_pssh_mod, "PSSH", lambda data: data)
     monkeypatch.setattr(drm_mod, "PlayReady", _FakePlayReady)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
 
     def no_device(*a, **k):
         raise AssertionError("a refused track must not load the server's device")
@@ -296,120 +300,35 @@ def playready_env(monkeypatch):
 
 
 def test_playready_raises_the_refusal_before_the_device_loads(playready_env):
-    refusal = handlers.live_licence_refusal(
+    refusal = server_keys.live_licence_refusal(
         session_entry(licensing=LicensingMode(Licensor.SERVER_CDM, 1080)), video(2160)
     )
     with pytest.raises(APIError) as ei:
-        handlers.handle_single_server_cdm(
+        server_keys.handle_single_server_cdm(
             SimpleNamespace(), SimpleNamespace(), video(2160), "cHNzaA==", "playready", None, {}, refusal
         )
     assert ei.value is refusal
 
 
 KID = UUID("161219ec3df64e0eadbb3827c0ccc46d")
-INIT_KID = UUID("75982fac2cd8412a990a59c0ef2d4bb1")
 CAP_DETAILS = {"reason": "server_cdm_max_height", "max_height": 1080}
 
 
-class _PSSHDrm:
-    def __init__(self, b64, kids):
-        self.pssh = SimpleNamespace(dumps=lambda: b64)
-        self.kids = kids
-
-
-_PSSHDrm.__name__ = "Widevine"
-
-
-def media(kind, tid, drm, **attrs):
-    track = kind.__new__(kind)
-    track.id = tid
-    track.drm = drm
-    track.drm_preference = None
-    for name, value in attrs.items():
-        setattr(track, name, value)
-    return track
-
-
-@pytest.fixture
-def licence_env(monkeypatch):
-    """A capped remote session and a stand-in server licence that honours the refusal like the real one."""
-    session = session_entry(service_tag="EXAMPLE1", licensing=LicensingMode(Licensor.SERVER_CDM, 1080))
-    calls: list = []
-    vault = {}
-
-    def fake_single(
-        service,
-        title,
-        track,
-        pssh_str,
-        drm_type,
-        request,
-        sources=None,
-        refusal=None,
-        **_,
-    ):
-        calls.append((track.id, pssh_str))
-        if pssh_str in vault:
-            return dict(vault[pssh_str])
-        if refusal:
-            raise refusal
-        return {KID.hex: "k"}
-
+def test_single_licence_refuses_a_capped_track_with_details(monkeypatch):
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: None)
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", fake_single)
-    return SimpleNamespace(session=session, calls=calls, vault=vault)
-
-
-def batch(env, *tracks):
-    env.session.tracks = {t.id: t for t in tracks}
-    data = {"mode": "server_cdm", "track_ids": [t.id for t in tracks], "drm_type": "widevine"}
-    return json.loads(handlers.license_response(data, env.session, "sess", None).body)
-
-
-def test_batch_hands_back_a_capped_track_and_still_licenses_its_pssh_sibling(licence_env):
-    shared = [_PSSHDrm("manifest", [KID])]
-    payload = batch(licence_env, media(Video, "vid", shared, height=2160, width=3840), media(Audio, "aud", shared))
-    assert payload["capped_tracks"] == {"vid": CAP_DETAILS}
-    assert payload["keys"] == {"aud": {KID.hex: "k"}}
-    assert licence_env.calls == [("vid", "manifest"), ("aud", "manifest")]
-
-
-@pytest.fixture
-def init_segment(monkeypatch):
-    init_drm = [_PSSHDrm("init", [INIT_KID])]
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: b"init")
-    monkeypatch.setattr(handlers, "drm_from_init_segment", lambda track, session=None, init_data=None: init_drm)
-
-
-def test_batch_restores_the_manifest_drm_on_a_track_refused_twice(licence_env, init_segment):
-    manifest = [_PSSHDrm("manifest", [KID])]
-    track = media(Video, "vid", manifest, height=2160, width=3840, get_key_id=lambda init: INIT_KID)
-    payload = batch(licence_env, track)
-    assert payload["capped_tracks"] == {"vid": CAP_DETAILS}
-    assert track.drm is manifest
-    assert licence_env.calls == [("vid", "manifest"), ("vid", "init")]
-
-
-def test_batch_serves_a_capped_track_from_a_vault_hit_on_its_init_pssh(licence_env, init_segment):
-    licence_env.vault["init"] = {INIT_KID.hex: "v"}
-    track = media(
-        Video, "vid", [_PSSHDrm("manifest", [KID])], height=2160, width=3840, get_key_id=lambda init: INIT_KID
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
+    track = video(2160, 3840)
+    pssh = wv_pssh_mod.PSSH.new(system_id=wv_pssh_mod.PSSH.SystemId.Widevine, key_ids=[KID])
+    track.id, track.drm, track.drm_preference = "vid", [Widevine(pssh=pssh)], None
+    session = session_entry(
+        service_tag="EXAMPLE1", licensing=LicensingMode(Licensor.SERVER_CDM, 1080), tracks={"vid": track}
     )
-    payload = batch(licence_env, track)
-    assert "capped_tracks" not in payload
-    assert payload["keys"] == {"vid": {INIT_KID.hex: "v"}}
-
-
-def test_single_licence_refuses_a_capped_track_with_details(licence_env):
-    track = media(Video, "vid", [_PSSHDrm("manifest", [KID])], height=2160, width=3840)
-    licence_env.session.tracks = {"vid": track}
     data = {"mode": "server_cdm", "track_id": "vid", "drm_type": "widevine"}
     with pytest.raises(APIError) as ei:
-        handlers.license_response(data, licence_env.session, "sess", None)
+        handlers.license_response(data, session, "sess", None)
     assert ei.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
     assert ei.value.details == CAP_DETAILS
 

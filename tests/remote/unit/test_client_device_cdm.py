@@ -15,7 +15,7 @@ from pywidevine import DeviceTypes
 from pywidevine.pssh import PSSH
 
 from tests.remote.sessions import session_entry
-from unshackle.core.api import handlers, key_policy
+from unshackle.core.api import handlers, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.input_bridge import InputBridge
 from unshackle.core.cdm.client_relay import ClientDeviceCdm, answer_cdm_call
@@ -244,17 +244,18 @@ def test_a_lent_server_device_marks_the_stand_in() -> None:
 
 
 def test_a_lent_device_session_never_licenses_live() -> None:
-    refusal = handlers.live_licence_refusal(session_entry(licensing=LicensingMode(Licensor.LENT_DEVICE)), object())
+    refusal = server_keys.live_licence_refusal(session_entry(licensing=LicensingMode(Licensor.LENT_DEVICE)), object())
     assert refusal is not None
     assert refusal.details == {"reason": "server_device"}
 
 
 def test_a_vault_only_miss_raises_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, service, **_: None)
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, service, **_: None)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda *a, **k: None)
-    refusal = handlers.live_licence_refusal(session_entry(licensing=LicensingMode(Licensor.LENT_DEVICE)), object())
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda *a, **k: None)
+    refusal = server_keys.live_licence_refusal(session_entry(licensing=LicensingMode(Licensor.LENT_DEVICE)), object())
     with pytest.raises(APIError) as caught:
-        handlers.handle_single_server_cdm(
+        server_keys.handle_single_server_cdm(
             SimpleNamespace(),
             None,
             SimpleNamespace(drm=[]),
@@ -269,14 +270,15 @@ def test_a_vault_only_miss_raises_the_refusal(monkeypatch: pytest.MonkeyPatch) -
 
 def test_a_vault_only_hit_needs_no_server_device(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        handlers, "check_vaults", lambda kids, service, **_: ({SESSION_KID.hex: "k"}, {SESSION_KID.hex: "v"})
+        server_keys, "check_vaults", lambda kids, service, **_: ({SESSION_KID.hex: "k"}, {SESSION_KID.hex: "v"})
     )
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda *a, **k: None)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda *a, **k: None)
     monkeypatch.setattr(
-        handlers, "resolve_device_name", lambda *a, **k: pytest.fail("a vault-only lookup loads no device")
+        server_keys, "resolve_device_name", lambda *a, **k: pytest.fail("a vault-only lookup loads no device")
     )
     sources: dict = {}
-    keys = handlers.handle_single_server_cdm(
+    keys = server_keys.handle_single_server_cdm(
         SimpleNamespace(), None, SimpleNamespace(drm=[]), MSL_PSSH.dumps(), "widevine", None, sources, vault_only=True
     )
     assert keys == {SESSION_KID.hex: "k"} and sources == {SESSION_KID.hex: "v"}
@@ -376,6 +378,7 @@ def test_a_server_device_option_takes_the_first_listed_device_of_a_dual_entry(
     devices: list = []
     monkeypatch.setattr(handlers.config, "cdm", {"EXAMPLE1": entry}, raising=False)
     monkeypatch.setattr(handlers, "device_system", lambda name, cfg: {"wv": "widevine", "pr": "playready"}[name])
+    monkeypatch.setattr(server_keys, "device_system", lambda name, cfg: {"wv": "widevine", "pr": "playready"}[name])
     monkeypatch.setattr("unshackle.core.cdm.load_cdm", lambda name, **k: devices.append(name))
     monkeypatch.setattr(handlers, "served_context", lambda obj, *a: built.update(cdm=obj.cdm))
     monkeypatch.setattr(handlers.Services, "load", lambda tag: ServerSideService)

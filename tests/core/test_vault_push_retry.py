@@ -11,7 +11,7 @@ import requests
 
 from tests.core.key_resolver import PARKED_PAGE, BrokenVault, MemoryVault, fake_response, vaults_of
 from unshackle.commands.kv import copy_service_data
-from unshackle.core.api import handlers
+from unshackle.core.api import server_keys
 from unshackle.core.vault import RateLimited, json_body
 from unshackle.core.vaults import Vaults
 from unshackle.vaults.API import API
@@ -231,23 +231,23 @@ def test_a_query_push_counts_the_keys_the_vault_inserted(
 
 def test_server_does_not_push_a_pair_it_already_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     vault = MemoryVault()
-    monkeypatch.setattr(handlers, "load_server_vaults", lambda name: vaults_of(vault, service="SVC"))
-    monkeypatch.setattr(handlers, "CACHED_PAIRS", set())
-    handlers.cache_to_vaults({KID.hex: KEY}, "SVC")
-    handlers.cache_to_vaults({KID.hex: KEY}, "SVC")
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda name: vaults_of(vault, service="SVC"))
+    monkeypatch.setattr(server_keys, "CACHED_PAIRS", set())
+    server_keys.cache_to_vaults({KID.hex: KEY}, "SVC")
+    server_keys.cache_to_vaults({KID.hex: KEY}, "SVC")
     assert vault.pushes == [{KID: KEY}]
 
 
 def test_server_pushes_again_after_one_vault_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     vault = MemoryVault()
     monkeypatch.setattr(
-        handlers,
+        server_keys,
         "load_server_vaults",
         lambda name: vaults_of(vault, BrokenVault(OSError("EXAMPLE vault down")), service="SVC"),
     )
-    monkeypatch.setattr(handlers, "CACHED_PAIRS", set())
-    handlers.cache_to_vaults({KID.hex: KEY}, "SVC")
-    handlers.cache_to_vaults({KID.hex: KEY}, "SVC")
+    monkeypatch.setattr(server_keys, "CACHED_PAIRS", set())
+    server_keys.cache_to_vaults({KID.hex: KEY}, "SVC")
+    server_keys.cache_to_vaults({KID.hex: KEY}, "SVC")
     assert len(vault.pushes) == 2
 
 
@@ -259,10 +259,10 @@ def test_one_licence_request_builds_the_server_vaults_once(monkeypatch: pytest.M
         builds.append(name)
         return vaults_of(down, service="SVC")
 
-    monkeypatch.setattr(handlers, "load_server_vaults", build)
-    monkeypatch.setattr(handlers, "CACHED_PAIRS", set())
+    monkeypatch.setattr(server_keys, "load_server_vaults", build)
+    monkeypatch.setattr(server_keys, "CACHED_PAIRS", set())
     shared: dict = {}
-    handlers.cache_to_vaults({KID.hex: KEY}, "SVC", shared=shared)
-    handlers.cache_to_vaults({KID.hex: KEY}, "SVC", shared=shared)
+    server_keys.cache_to_vaults({KID.hex: KEY}, "SVC", shared=shared)
+    server_keys.cache_to_vaults({KID.hex: KEY}, "SVC", shared=shared)
     assert len(builds) == 1
     assert len(down.pushes) == 2

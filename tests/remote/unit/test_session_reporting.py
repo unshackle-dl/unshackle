@@ -8,7 +8,8 @@ from typing import Any
 import pytest
 
 from unshackle.core.api import session_store as store_mod
-from unshackle.core.api.handlers import find_title_for_track, session_tracks_handler
+from unshackle.core.api.handlers import session_tracks_handler
+from unshackle.core.api.server_keys import find_title_for_track
 from unshackle.core.api.session_store import SessionEntry
 from unshackle.core.tracks import Tracks
 from unshackle.core.utils.redact import redact_text

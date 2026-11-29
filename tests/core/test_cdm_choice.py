@@ -13,7 +13,7 @@ import pytest
 
 import unshackle.core.cdm as cdm_mod
 from unshackle.commands.dl import dl
-from unshackle.core.api import handlers
+from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.cdm.choice import choose_cdm, drm_system
 from unshackle.core.cdm.detect import is_playready_cdm
@@ -22,6 +22,7 @@ pytestmark = pytest.mark.unit
 
 LOCAL = (None, "widevine", "playready", "pr")
 SERVER = ("widevine", "playready", "wv")
+LOADED = (None, "widevine", "playready")
 TIER = {"devices": ["wv_tier"], "playready_devices": ["pr_tier"]}
 DUAL = {"widevine": "wv_dev", "playready": "pr_dev"}
 
@@ -73,6 +74,9 @@ def devices(monkeypatch: pytest.MonkeyPatch) -> None:
     """A device loads as its own name, and its name says its DRM system in place of a device file."""
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda name, **_: name)
     monkeypatch.setattr(handlers, "device_system", lambda name, _: {"wv": "widevine", "pr": "playready"}.get(name[:2]))
+    monkeypatch.setattr(
+        server_keys, "device_system", lambda name, _: {"wv": "widevine", "pr": "playready"}.get(name[:2])
+    )
 
 
 def shown(value: Any) -> Any:
@@ -96,7 +100,11 @@ def each(systems: tuple, answer: Callable[[Any], Any]) -> tuple:
 
 
 def answers(monkeypatch: pytest.MonkeyPatch, cdm: dict, profile: str | None, key_cdm: dict | None) -> dict:
-    """What every ladder answers for one config row."""
+    """What every ladder answers for one config row.
+
+    ``carried`` and ``reply`` order the systems for a track that carries PlayReady: per client system, and for
+    the tracks reply per loaded device system, None being a session the server CDM does not license.
+    """
     monkeypatch.setattr(handlers.config, "cdm", cdm, raising=False)
     user = {**TIER, **({"cdm": key_cdm} if key_cdm else {})}
     policy = KeyPolicy(user)
@@ -104,14 +112,17 @@ def answers(monkeypatch: pytest.MonkeyPatch, cdm: dict, profile: str | None, key
     cmd = dl.__new__(dl)
     cmd.vaults = None
     track = SimpleNamespace(drm_preference=None)
+    playready_track = SimpleNamespace(drm=[type("PlayReady", (), {})()])
     return {
         "dl": each(LOCAL, lambda s: cmd.get_cdm("EXAMPLE", profile, drm=s)),
         "load": each(LOCAL, lambda s: handlers.load_full_cdm("EXAMPLE", profile, s, view)),
         "stub": each(LOCAL, lambda s: handlers.resolve_server_cdm("EXAMPLE", profile, s, view)),
-        "device": each(SERVER, lambda s: handlers.resolve_device_name(policy, s, "EXAMPLE")),
-        "settled": attempt(lambda: handlers.detect_cdm_type_for_service("EXAMPLE", view)),
+        "device": each(SERVER, lambda s: server_keys.resolve_device_name(policy, s, "EXAMPLE")),
+        "settled": attempt(lambda: server_keys.detect_cdm_type_for_service("EXAMPLE", view)),
         "both": attempt(lambda: choose_cdm(view.cdm, "EXAMPLE").both),
-        "candidates": each(SERVER, lambda s: handlers.server_drm_candidates("EXAMPLE", policy, s, track)),
+        "candidates": each(SERVER, lambda s: server_keys.server_drm_candidates("EXAMPLE", policy, s, [track])),
+        "carried": each(SERVER, lambda s: server_keys.server_drm_candidates("EXAMPLE", policy, s, [playready_track])),
+        "reply": each(LOADED, lambda s: server_keys.server_drm_candidates("EXAMPLE", policy, "", [playready_track], s)),
     }
 
 
@@ -124,6 +135,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "widevine",
         "both": False,
         "candidates": (["widevine"], ["widevine"], ["widevine"]),
+        "carried": (["widevine"], ["widevine"], ["widevine"]),
+        "reply": (["widevine"], ["widevine"], ["widevine"]),
     },
     "string playready": {
         "dl": ("pr_dev", "pr_dev", "pr_dev", "pr_dev"),
@@ -133,6 +146,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "playready",
         "both": False,
         "candidates": (["playready"], ["playready"], ["playready"]),
+        "carried": (["playready"], ["playready"], ["playready"]),
+        "reply": (["playready"], ["playready"], ["playready"]),
     },
     "profile mapping, no profile": {
         "dl": ("wv_dev", "wv_dev", "wv_dev", "wv_dev"),
@@ -142,6 +157,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "widevine",
         "both": False,
         "candidates": (["widevine"], ["widevine"], ["widevine"]),
+        "carried": (["widevine"], ["widevine"], ["widevine"]),
+        "reply": (["widevine"], ["widevine"], ["widevine"]),
     },
     "profile mapping, named profile": {
         "dl": ("pr_alice", "pr_alice", "pr_alice", "pr_alice"),
@@ -151,6 +168,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "widevine",
         "both": False,
         "candidates": (["widevine"], ["widevine"], ["widevine"]),
+        "carried": (["widevine"], ["widevine"], ["widevine"]),
+        "reply": (["widevine"], ["widevine"], ["widevine"]),
     },
     "profile mapping, other profile, cdm.default": {
         "dl": ("wv_def", "wv_def", "wv_def", "wv_def"),
@@ -160,6 +179,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "widevine",
         "both": False,
         "candidates": (["widevine"], ["widevine"], ["widevine"]),
+        "carried": (["widevine"], ["widevine"], ["widevine"]),
+        "reply": (["widevine"], ["widevine"], ["widevine"]),
     },
     "widevine only": {
         "dl": ("wv_dev", "wv_dev", None, None),
@@ -169,6 +190,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "widevine",
         "both": False,
         "candidates": (["widevine", "playready"], ["widevine", "playready"], ["widevine", "playready"]),
+        "carried": (["widevine", "playready"], ["widevine", "playready"], ["widevine", "playready"]),
+        "reply": (["widevine", "playready"], ["widevine", "playready"], ["widevine", "playready"]),
     },
     "playready only": {
         "dl": ("pr_dev", "pr_dev", "pr_dev", "pr_dev"),
@@ -178,6 +201,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "playready",
         "both": False,
         "candidates": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
+        "carried": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
     },
     "dual, widevine first": {
         "dl": ("wv_dev", "wv_dev", "pr_dev", "pr_dev"),
@@ -187,6 +212,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": True,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["widevine", "playready"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["widevine", "playready"], ["playready", "widevine"]),
     },
     "dual, playready first": {
         "dl": ("pr_dev", "wv_dev", "pr_dev", "pr_dev"),
@@ -196,6 +223,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": True,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["widevine", "playready"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["widevine", "playready"], ["playready", "widevine"]),
     },
     "dual, keys in mixed case": {
         "dl": ("pr_dev", "wv_dev", "pr_dev", "pr_dev"),
@@ -205,6 +234,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": True,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["widevine", "playready"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["widevine", "playready"], ["playready", "widevine"]),
     },
     "dual, playready empty": {
         "dl": ("wv_dev", "wv_dev", None, None),
@@ -214,6 +245,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": False,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
     },
     "dual, playready first and empty": {
         "dl": (None, "wv_dev", None, None),
@@ -223,6 +256,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": False,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
     },
     "widevine and a default device": {
         "dl": ("wv_dev", "wv_dev", None, None),
@@ -232,6 +267,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "widevine",
         "both": False,
         "candidates": (["widevine", "playready"], ["widevine", "playready"], ["widevine", "playready"]),
+        "carried": (["widevine", "playready"], ["widevine", "playready"], ["widevine", "playready"]),
+        "reply": (["widevine", "playready"], ["widevine", "playready"], ["widevine", "playready"]),
     },
     "default entry string": {
         "dl": ("pr_def", "pr_def", "pr_def", "pr_def"),
@@ -241,6 +278,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": False,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
     },
     "default entry dual": {
         "dl": ("wv_def", "wv_def", "pr_def", "pr_def"),
@@ -250,6 +289,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": True,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["widevine", "playready"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["widevine", "playready"], ["playready", "widevine"]),
     },
     "default entry widevine only": {
         "dl": ("wv_def", "wv_def", None, None),
@@ -259,6 +300,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": False,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
     },
     "quality tiers, cdm.default": {
         "dl": ("pr_def", "pr_def", "pr_def", "pr_def"),
@@ -268,6 +311,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "playready",
         "both": False,
         "candidates": (["playready"], ["playready"], ["playready"]),
+        "carried": (["playready"], ["playready"], ["playready"]),
+        "reply": (["playready"], ["playready"], ["playready"]),
     },
     "quality tiers, no default": {
         "dl": (None, None, None, None),
@@ -277,6 +322,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": False,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
     },
     "quality key read as a number": {
         "dl": ("AttributeError", "AttributeError", "AttributeError", "AttributeError"),
@@ -286,6 +333,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "AttributeError",
         "both": "AttributeError",
         "candidates": ("AttributeError", "AttributeError", "AttributeError"),
+        "carried": ("AttributeError", "AttributeError", "AttributeError"),
+        "reply": ("AttributeError", "AttributeError", "AttributeError"),
     },
     "missing entry": {
         "dl": (None, None, None, None),
@@ -295,6 +344,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": False,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
     },
     "per-key view replaces the entry": {
         "dl": ("wv_dev", "wv_dev", "pr_dev", "pr_dev"),
@@ -304,6 +355,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "playready",
         "both": False,
         "candidates": (["playready"], ["playready"], ["playready"]),
+        "carried": (["playready"], ["playready"], ["playready"]),
+        "reply": (["playready"], ["playready"], ["playready"]),
     },
     "per-key view, other service": {
         "dl": ("wv_dev", "wv_dev", "wv_dev", "wv_dev"),
@@ -313,6 +366,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": "widevine",
         "both": False,
         "candidates": (["widevine"], ["widevine"], ["widevine"]),
+        "carried": (["widevine"], ["widevine"], ["widevine"]),
+        "reply": (["widevine"], ["widevine"], ["widevine"]),
     },
     "per-key view, dual": {
         "dl": ("wv_dev", "wv_dev", "wv_dev", "wv_dev"),
@@ -322,6 +377,8 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "settled": None,
         "both": True,
         "candidates": (["widevine", "playready"], ["playready", "widevine"], ["widevine", "playready"]),
+        "carried": (["widevine", "playready"], ["playready", "widevine"], ["playready", "widevine"]),
+        "reply": (["playready", "widevine"], ["widevine", "playready"], ["playready", "widevine"]),
     },
 }
 

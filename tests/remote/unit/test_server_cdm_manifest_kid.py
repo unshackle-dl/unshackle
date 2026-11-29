@@ -21,13 +21,13 @@ import unshackle.core.cdm as cdm_mod
 import unshackle.core.cdm.detect as detect_mod
 import unshackle.core.drm as drm_mod
 from tests.remote.sessions import session_entry
-from unshackle.core.api import handlers
+from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.session_log import SessionLogBuffer
 from unshackle.core.drm import PlayReady
 
 pytestmark = pytest.mark.unit
 
-REAL_CHECK_VAULTS = handlers.check_vaults
+REAL_CHECK_VAULTS = server_keys.check_vaults
 
 KID_A = UUID("161219ec3df64e0eadbb3827c0ccc46d")
 KID_B = UUID("43de497c6d1945f49acc2951696ec628")
@@ -84,13 +84,14 @@ def server_env(monkeypatch):
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda *a, **k: object())
     monkeypatch.setattr(detect_mod, "is_playready_cdm", lambda cdm: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: None)
-    monkeypatch.setattr(handlers, "cache_to_vaults", lambda keys, name, **_: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "playready")
-    monkeypatch.setattr(handlers, "drm_preference_name", lambda track: None)
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: None)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
+    monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "playready")
+    monkeypatch.setattr(server_keys, "drm_preference_name", lambda track: None)
+    monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: None)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
 
@@ -121,7 +122,7 @@ def test_manifest_kid_survives_the_rebuild(server_env, monkeypatch):
         id="vid", drm=[PlayReady(pssh=RealPSSH(base64.b64decode(pro_b64)), kid=KID_A, pssh_b64=pro_b64)]
     )
 
-    keys = handlers.handle_single_server_cdm(SimpleNamespace(), SimpleNamespace(), track, pro_b64, "playready", None)
+    keys = server_keys.handle_single_server_cdm(SimpleNamespace(), SimpleNamespace(), track, pro_b64, "playready", None)
 
     assert set(keys) == {KID_A.hex}
 
@@ -147,8 +148,8 @@ async def test_uncovered_kid_reaches_the_client(server_env, fake_playready, monk
     buf = SessionLogBuffer()
     track = SimpleNamespace(id="vid", drm=[_FakePlayReady(pssh_b64=PSSH, kid=KID_A)], get_key_id=lambda init: KID_B)
     monkeypatch.setattr(handlers, "get_validated_session", _session({"vid": track}, buf))
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: b"init")
-    monkeypatch.setattr(handlers, "drm_from_init_segment", lambda track, session=None, init_data=None: [])
+    monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: b"init")
+    monkeypatch.setattr(server_keys, "drm_from_init_segment", lambda track, session=None, init_data=None: [])
 
     await handlers.session_license_handler(
         {"mode": "server_cdm", "track_ids": ["vid"], "drm_type": "playready"}, "sess", None
@@ -172,17 +173,17 @@ class _VaultsHolding:
     ("track_kid", "found"), [(None, None), (KID_A, {KID_A.hex}), (KID_B, None)], ids=["every-kid", "held", "not-held"]
 )
 def test_check_vaults_answers_for_the_track_kid(monkeypatch, track_kid, found):
-    monkeypatch.setattr(handlers, "load_server_vaults", lambda name: _VaultsHolding(KID_A))
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda name: _VaultsHolding(KID_A))
 
-    hit = handlers.check_vaults([KID_A, KID_B], "SVC", track_kid=track_kid)
+    hit = server_keys.check_vaults([KID_A, KID_B], "SVC", track_kid=track_kid)
 
     assert (set(hit[0]) if hit else None) == found
 
 
 @pytest.mark.parametrize("track_kid", [KID_A, None], ids=["track-kid-held", "track-kid-unknown"])
 def test_a_playready_track_takes_the_vault_key_only_for_its_known_kid(server_env, monkeypatch, track_kid):
-    monkeypatch.setattr(handlers, "check_vaults", REAL_CHECK_VAULTS)
-    monkeypatch.setattr(handlers, "load_server_vaults", lambda name: _VaultsHolding(KID_A))
+    monkeypatch.setattr(server_keys, "check_vaults", REAL_CHECK_VAULTS)
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda name: _VaultsHolding(KID_A))
     licensed: list = []
     monkeypatch.setattr(
         PlayReady,
@@ -195,7 +196,7 @@ def test_a_playready_track_takes_the_vault_key_only_for_its_known_kid(server_env
     )
     sources: dict = {}
 
-    keys = handlers.handle_single_server_cdm(
+    keys = server_keys.handle_single_server_cdm(
         SimpleNamespace(), SimpleNamespace(), track, pro_b64, "playready", None, sources, track_kid=track_kid
     )
 
@@ -207,7 +208,7 @@ def test_a_playready_track_takes_the_vault_key_only_for_its_known_kid(server_env
 def test_the_client_kid_counts_only_when_the_track_drm_names_it():
     track = SimpleNamespace(drm=[SimpleNamespace(kids=[KID_A])])
 
-    assert handlers.client_track_kid(KID_A.hex, track) == KID_A
-    assert handlers.client_track_kid(KID_B.hex, track) is None
-    assert handlers.client_track_kid("not-hex", track) is None
-    assert handlers.client_track_kid(None, track) is None
+    assert server_keys.client_track_kid(KID_A.hex, track) == KID_A
+    assert server_keys.client_track_kid(KID_B.hex, track) is None
+    assert server_keys.client_track_kid("not-hex", track) is None
+    assert server_keys.client_track_kid(None, track) is None

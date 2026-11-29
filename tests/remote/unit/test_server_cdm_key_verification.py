@@ -16,7 +16,7 @@ import pytest
 from tests.core.key_resolver import vaults_of
 from tests.remote.key_source import one_title, remote_keys
 from tests.remote.sessions import session_entry
-from unshackle.core.api import handlers
+from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.drm import BlowfishStripe, ClearKeyCTR
 from unshackle.core.drm.cenc import drm_stub
@@ -72,7 +72,7 @@ class _Vault:
 @pytest.fixture
 def session(monkeypatch):
     entry = session_entry(service_tag="SVC")
-    handlers.note_served_keys(entry, {KID.hex: "v", CDM_KID.hex: "c"}, {KID.hex: "sqlite"})
+    server_keys.note_served_keys(entry, {KID.hex: "v", CDM_KID.hex: "c"}, {KID.hex: "sqlite"})
     assert entry.served_keys == {KID.hex: ("v", "sqlite"), CDM_KID.hex: ("c", "cdm")}
 
     async def validated(session_id, request):
@@ -81,18 +81,18 @@ def session(monkeypatch):
     monkeypatch.setattr(handlers, "get_validated_session", validated)
     monkeypatch.setattr(handlers, "require_authenticated", lambda s: None)
     vault = _Vault()
-    monkeypatch.setattr(handlers, "load_server_vaults", lambda name: vaults_of(vault, service="SVC"))
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda name: vaults_of(vault, service="SVC"))
     return entry, vault
 
 
 async def test_server_flags_a_served_pair_with_its_own_vault_name(session, monkeypatch):
     entry, vault = session
-    monkeypatch.setattr(handlers, "CACHED_PAIRS", {("SimpleNamespace", KID.hex, "v")})
+    monkeypatch.setattr(server_keys, "CACHED_PAIRS", {("SimpleNamespace", KID.hex, "v")})
     resp = await handlers.session_bad_key_handler({"kid": KID.hex, "key": "v"}, "sess")
     assert resp.status == 200
     assert vault.flagged == [("SVC", KID, "v", "sqlite")]
     assert KID.hex not in entry.served_keys
-    assert not handlers.CACHED_PAIRS
+    assert not server_keys.CACHED_PAIRS
 
     with pytest.raises(APIError):
         await handlers.session_bad_key_handler({"kid": CDM_KID.hex, "key": "nope"}, "sess")
@@ -147,14 +147,15 @@ async def test_batch_reports_vault_keys_from_the_init_segment_pssh(monkeypatch):
 
     monkeypatch.setattr(handlers, "get_validated_session", validated)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: b"init")
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: b"init")
     monkeypatch.setattr(
-        handlers, "drm_from_init_segment", lambda track, session=None, init_data=None: [_WV("init", [CDM_KID])]
+        server_keys, "drm_from_init_segment", lambda track, session=None, init_data=None: [_WV("init", [CDM_KID])]
     )
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", fake_single)
+    monkeypatch.setattr(server_keys, "handle_single_server_cdm", fake_single)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
     resp = await handlers.session_license_handler(
@@ -194,11 +195,12 @@ async def test_batch_asks_again_when_a_cached_vault_answer_lacks_the_track_kid(m
 
     monkeypatch.setattr(handlers, "get_validated_session", validated)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: b"init")
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", fake_single)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: b"init")
+    monkeypatch.setattr(server_keys, "handle_single_server_cdm", fake_single)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
     resp = await handlers.session_license_handler(
@@ -227,7 +229,7 @@ def test_the_server_reads_the_head_of_a_one_file_track_with_drm(drm, head):
         get_init_segment=lambda session: fetched.append(session) or b"head",
     )
 
-    assert (handlers.fetch_init_segment(track, "svc-session"), fetched) == (
+    assert (server_keys.fetch_init_segment(track, "svc-session"), fetched) == (
         (head, ["svc-session"]) if head else (None, [])
     )
 
@@ -412,10 +414,10 @@ def test_a_cdm_licence_unflags_a_pair_a_client_reported(monkeypatch, tmp_path):
     vaults = Vaults("SVC")
     vaults.vaults = [local]
     vaults.flag_bad_key(KID, "ab" * 16)
-    monkeypatch.setattr(handlers, "load_server_vaults", lambda service: vaults)
-    monkeypatch.setattr(handlers, "CACHED_PAIRS", set())
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda service: vaults)
+    monkeypatch.setattr(server_keys, "CACHED_PAIRS", set())
 
-    handlers.cache_to_vaults({KID.hex: "ab" * 16}, "SVC")
+    server_keys.cache_to_vaults({KID.hex: "ab" * 16}, "SVC")
     assert not local.is_bad_key(KID, "ab" * 16)
     assert local.get_key(KID, "SVC") == "ab" * 16
 
@@ -430,11 +432,12 @@ async def batch_answer(monkeypatch, track, request=None, licensing=None):
 
     monkeypatch.setattr(handlers, "get_validated_session", validated)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: None)
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", lambda *a, **k: pytest.fail("licensed a clear track"))
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: None)
+    monkeypatch.setattr(server_keys, "handle_single_server_cdm", lambda *a, **k: pytest.fail("licensed a clear track"))
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
     resp = await handlers.session_license_handler(
         request or {"mode": "server_cdm", "track_ids": ["aud"], "drm_type": "widevine"}, "sess", None
@@ -528,4 +531,4 @@ def test_the_server_licence_drops_a_null_key():
         def get_content_keys(self, **kwargs):
             self.content_keys = {kid: "ab" * 16, null: "0" * 32}
 
-    assert handlers.license_with_track_fallback(Licensed(), SimpleNamespace(drm=None)) == {kid.hex: "ab" * 16}
+    assert server_keys.license_with_track_fallback(Licensed(), SimpleNamespace(drm=None)) == {kid.hex: "ab" * 16}

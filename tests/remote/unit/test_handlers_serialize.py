@@ -11,12 +11,12 @@ from langcodes import Language
 from tests.admission import refusal
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.handlers import (
-    drm_preference_name,
     listed_titles,
     sanitize_log,
     search_handler,
     validate_service,
 )
+from unshackle.core.api.server_keys import drm_preference_name
 from unshackle.core.config import config
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.titles.episode import Episode
