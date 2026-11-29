@@ -1178,7 +1178,7 @@ async def download(request: web.Request) -> web.Response:
                 oneOf:
                   - type: integer
                   - type: string
-                description: AniList ID for tagging instead of a title search, or a MyAnimeList ID as the string mal:21. Combines with one of tmdb_id, imdb_id and tvdb_id, which AniList does not know (default - None)
+                description: AniList ID for tagging instead of a title search, or a MyAnimeList ID as the string mal:21. Combines with one of tmdb_id, imdb_id and tvdb_id, which wins over the IDs mapped from AniList (default - None)
               enrich:
                 type: boolean
                 description: Overwrite show title, year and original language with the external source's. Requires one of tmdb_id, imdb_id, tvdb_id or anilist_id (default - false)

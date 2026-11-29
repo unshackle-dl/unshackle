@@ -12,7 +12,7 @@ from unshackle.core.providers._base import (
     log,
     result_matches,
 )
-from unshackle.core.providers.anilist import AniListProvider, parse_anilist_ref
+from unshackle.core.providers.anilist import AniListProvider, parse_anilist_ref, western_ids
 from unshackle.core.providers.imdb import IMDBProvider, title_to_result
 from unshackle.core.providers.omdb import OMDBProvider
 from unshackle.core.providers.simkl import SimklProvider
@@ -125,11 +125,12 @@ def search_metadata(
             log.debug("%s search failed: %s", p.NAME, exc)
             continue
         if result and result_matches(result, title):
+            fill_anime_ids(result, kind)
             enrich_ids(result)
             if title_cacher and cache_title_id and result.raw:
                 try:
                     cache_data = result.raw
-                    if result.external_ids.tmdb_id or result.external_ids.tvdb_id:
+                    if result.external_ids.tmdb_id or result.external_ids.imdb_id or result.external_ids.tvdb_id:
                         cache_data = {
                             **result.raw,
                             "_enriched_ids": external_ids_to_dict(result.external_ids),
@@ -354,6 +355,7 @@ def resolve_by_ids(
             ids.imdb_id = ext.imdb_id
         if ext.tvdb_id and not ids.tvdb_id:
             ids.tvdb_id = ext.tvdb_id
+    fill_anime_ids(result, kind)
     enrich_ids(result)
 
     return result
@@ -368,6 +370,26 @@ def enrichment_providers(kind: str | None = None) -> list[str]:
     """Names of the configured metadata providers that can find a title by IMDB ID, most trusted first."""
     configured = {cls.NAME for cls in provider_order(kind) if hasattr(cls, "find_by_imdb_id")}
     return [name for name in ENRICHMENT_AUTHORITY if name in configured]
+
+
+def fill_anime_ids(result: MetadataResult, kind: str) -> None:
+    """Fill the western IDs that an AniList match of ``kind`` lacks from the AniList ID map.
+
+    The map is used only when every western ID the match already has agrees with it, and never
+    when AniList gives the match another kind, so a mapped ID never replaces or mixes with another one.
+    """
+    ids = result.external_ids
+    complete = ids.tmdb_id and ids.imdb_id and (ids.tvdb_id or kind == "movie")
+    if not ids.anilist_id or complete or (result.kind or kind) != kind:
+        return
+    mapped = western_ids(ids.anilist_id, kind)
+    pairs = ((ids.imdb_id, mapped.imdb_id), (ids.tmdb_id, mapped.tmdb_id), (ids.tvdb_id, mapped.tvdb_id))
+    if any(have and have != got for have, got in pairs):
+        return
+    ids.imdb_id = ids.imdb_id or mapped.imdb_id
+    ids.tmdb_id = ids.tmdb_id or mapped.tmdb_id
+    ids.tmdb_kind = ids.tmdb_kind or mapped.tmdb_kind
+    ids.tvdb_id = ids.tvdb_id or mapped.tvdb_id
 
 
 def enrich_ids(result: MetadataResult) -> None:
@@ -561,12 +583,11 @@ def cached_to_result(cached: dict, provider_name: str, kind: str) -> MetadataRes
             source="tvdb",
             raw=cached,
         )
-    elif provider_name == "anilist":
-        return AniListProvider().to_result(cached)
-    elif provider_name == "imdb":
-        result = title_to_result(cached, kind)
+    elif provider_name in ("anilist", "imdb"):
+        result = AniListProvider().to_result(cached) if provider_name == "anilist" else title_to_result(cached, kind)
         if result:
             enriched = cached.get("_enriched_ids", {})
+            result.external_ids.imdb_id = result.external_ids.imdb_id or enriched.get("imdb_id")
             result.external_ids.tmdb_id = enriched.get("tmdb_id")
             result.external_ids.tmdb_kind = enriched.get("tmdb_kind")
             result.external_ids.tvdb_id = enriched.get("tvdb_id")

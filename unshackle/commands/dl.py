@@ -910,7 +910,7 @@ class dl:
         default=None,
         help="Use this AniList ID for tagging instead of an automatic search, or a MyAnimeList ID as mal:12345. "
         "Add --enrich to also take its title, year and original language. Combines with one of "
-        "--tmdb, --imdb or --tvdb, which AniList does not know.",
+        "--tmdb, --imdb or --tvdb, which wins over the IDs mapped from AniList.",
     )
     @click.option(
         "--enrich",

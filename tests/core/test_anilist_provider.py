@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+import requests
 
+from unshackle.core.cacher import Cacher
 from unshackle.core.config import config
+from unshackle.core.providers import anilist
 from unshackle.core.providers.anilist import AniListProvider, parse_anilist_ref
+
+real_id_map = anilist.western_id_map
 
 ONE_PIECE = {
     "id": 21,
@@ -29,10 +37,13 @@ ONE_PIECE_MOVIE = {
 
 
 class FakeResponse:
-    def __init__(self, body: dict) -> None:
+    def __init__(self, body: Any) -> None:
         self._body = body
 
-    def json(self) -> dict:
+    def raise_for_status(self) -> None:
+        pass
+
+    def json(self) -> Any:
         return self._body
 
 
@@ -258,3 +269,98 @@ def test_a_cached_node_rebuilds_with_the_read_time_title_language(monkeypatch: p
     assert result.kind == "tv"
     assert result.external_ids.anilist_id == 21
     assert result.original_language == "ja"
+
+
+def test_a_cached_node_keeps_the_ids_enrichment_filled() -> None:
+    from unshackle.core.providers import cached_to_result
+
+    enriched = {"imdb_id": "tt0388629", "tmdb_id": 37854, "tmdb_kind": "tv", "tvdb_id": 81797, "anilist_id": 21}
+    result = cached_to_result({**ONE_PIECE, "_enriched_ids": enriched}, "anilist", "tv")
+
+    assert result is not None
+    assert result.external_ids == anilist.ExternalIds("tt0388629", 37854, "tv", 81797, 21)
+
+
+MAP_ENTRIES: list[Any] = [
+    {"anilist_id": 21, "imdb_id": ["tt0388629"], "themoviedb_id": {"tv": 37854}, "tvdb_id": 81797},
+    {"anilist_id": 199, "imdb_id": ["tt0245429"], "themoviedb_id": {"movie": [129]}},
+    {"anilist_id": 3269, "imdb_id": ["tt1164545"], "themoviedb_id": {"tv": 8864}, "tvdb_id": 79099},
+    {"anilist_id": 500, "imdb_id": ["tt1", "tt2"], "themoviedb_id": {"movie": [1, 2]}},
+    {"anilist_id": 600, "tvdb_id": "81797", "themoviedb_id": [37854], "imdb_id": ["tt12x"]},
+    {"mal_id": 7, "tvdb_id": 1},
+]
+
+
+@pytest.fixture
+def id_map(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list[str]]:
+    """The real ID map loader with its cache in tmp_path and its download stubbed; returns the fetched URLs."""
+    fetched: list[str] = []
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    monkeypatch.setattr(
+        requests.Session, "get", lambda self, url, **kwargs: fetched.append(url) or FakeResponse(MAP_ENTRIES)
+    )
+    monkeypatch.setattr(anilist, "western_id_map", real_id_map)
+    real_id_map.cache_clear()
+    yield fetched
+    real_id_map.cache_clear()
+
+
+def test_the_id_map_keeps_only_unambiguous_western_ids(id_map: list[str]) -> None:
+    assert anilist.western_id_map() == {
+        "21": {"imdb": "tt0388629", "tmdb_tv": 37854, "tvdb": 81797},
+        "199": {"imdb": "tt0245429", "tmdb_movie": 129},
+        "3269": {"imdb": "tt1164545", "tmdb_tv": 8864, "tvdb": 79099},
+    }
+
+
+def test_the_id_map_downloads_once_and_then_reads_the_cache(id_map: list[str]) -> None:
+    first = anilist.western_id_map()
+    real_id_map.cache_clear()
+
+    assert anilist.western_id_map() == first
+    assert id_map == [anilist.ID_MAP_URL]
+
+
+def test_a_failed_download_gives_an_empty_map(monkeypatch: pytest.MonkeyPatch, id_map: list[str]) -> None:
+    def down(self: requests.Session, url: str, **kwargs: Any) -> FakeResponse:
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(requests.Session, "get", down)
+
+    assert anilist.western_id_map() == {}
+
+
+def test_an_expired_map_still_answers_when_the_download_fails(
+    monkeypatch: pytest.MonkeyPatch, id_map: list[str]
+) -> None:
+    stale = {"21": {"imdb": "tt0388629", "tmdb_tv": 37854, "tvdb": 81797}}
+    Cacher("global", anilist.ID_MAP_CACHE_KEY).set(stale, expiration=datetime.now() - timedelta(days=1))
+    monkeypatch.setattr(requests.Session, "get", lambda self, url, **kwargs: FakeResponse("not a list"))
+
+    assert anilist.western_id_map() == stale
+
+
+def test_a_damaged_map_cache_is_downloaded_again(id_map: list[str]) -> None:
+    path = Cacher("global", anilist.ID_MAP_CACHE_KEY).path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+
+    assert "21" in anilist.western_id_map()
+    assert id_map == [anilist.ID_MAP_URL]
+
+
+@pytest.mark.parametrize(
+    ("anilist_id", "kind", "expected"),
+    [
+        (21, "tv", anilist.ExternalIds("tt0388629", 37854, "tv", 81797)),
+        (199, "movie", anilist.ExternalIds("tt0245429", 129, "movie")),
+        (199, "tv", anilist.ExternalIds("tt0245429")),
+        (3269, "movie", anilist.ExternalIds("tt1164545")),
+        (500, "movie", anilist.ExternalIds()),
+        (999, "tv", anilist.ExternalIds()),
+    ],
+)
+def test_western_ids_never_cross_the_kind(
+    id_map: list[str], anilist_id: int, kind: str, expected: anilist.ExternalIds
+) -> None:
+    assert anilist.western_ids(anilist_id, kind) == expected

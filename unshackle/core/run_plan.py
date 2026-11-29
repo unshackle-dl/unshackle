@@ -69,8 +69,8 @@ def validate_metadata_ids(
 ) -> None:
     """Reject ID flags that conflict, or that no configured metadata provider could ever find.
 
-    --anilist stays outside the mutual exclusion: AniList knows no western IDs, so pairing
-    it with one of the other three is how an anime title gets both.
+    --anilist stays outside the mutual exclusion: a western ID given with it wins over the
+    IDs mapped from AniList.
     """
     if anilist_id and not parse_anilist_ref(anilist_id):
         raise PlanError("--anilist takes an AniList ID like 21, or a MyAnimeList ID like mal:21.")

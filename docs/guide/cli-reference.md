@@ -179,7 +179,7 @@ Keep only certain track types, or skip certain track types.
 !!! note "One ID at a time"
     You cannot combine `--tmdb`, `--imdb` and `--tvdb`. Give one and unshackle finds the
     others from it, and writes all three to the tags. `--anilist` is outside that rule and pairs
-    with one of them, which is how you attach a western ID to an anime title.
+    with one of them, which is how you set the western ID of an anime title yourself.
     An ID with no metadata provider that can find it, such as `--tmdb` with no `tmdb_api_key`,
     fails before the download starts. `--anilist` needs no API key, so it never fails this check.
 

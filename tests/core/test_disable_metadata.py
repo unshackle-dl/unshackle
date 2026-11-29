@@ -6,6 +6,7 @@ import pytest
 
 from unshackle.core import providers
 from unshackle.core.config import config
+from unshackle.core.providers import anilist
 from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult
 
 
@@ -63,3 +64,16 @@ def test_no_ids_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(providers, "get_provider", lambda name: FakeProvider(name))
 
     assert providers.resolve_by_ids(title="Futurama", year=1999, kind="tv") is None
+
+
+def test_a_supplied_anilist_id_still_takes_the_mapped_western_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    anilist_provider = FakeProvider("anilist", MetadataResult(kind="tv", external_ids=ExternalIds(anilist_id=21)))
+    monkeypatch.setattr(providers, "get_provider", lambda name: {"anilist": anilist_provider}.get(name))
+    monkeypatch.setattr(
+        anilist, "western_id_map", lambda: {"21": {"imdb": "tt0388629", "tmdb_tv": 37854, "tvdb": 81797}}
+    )
+
+    result = providers.resolve_by_ids(anilist_id=21, kind="tv")
+
+    assert result is not None
+    assert result.external_ids == ExternalIds("tt0388629", 37854, "tv", 81797, 21)

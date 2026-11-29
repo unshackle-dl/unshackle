@@ -175,6 +175,7 @@ class TitleMetadata:
                         self.tmdb_id = result.external_ids.tmdb_id
                 elif providers.result_matches(result, title.title):
                     self.tmdb_id = result.external_ids.tmdb_id
+                    self.anilist_id = result.external_ids.anilist_id
                     tmdb_title = result.title
                     self.search_source = result.source
             if listing:

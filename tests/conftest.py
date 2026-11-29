@@ -14,6 +14,7 @@ import pytest
 from unshackle.core import binaries
 from unshackle.core import session as http_session
 from unshackle.core.config import config
+from unshackle.core.providers import anilist
 from unshackle.core.proxies.proxy import CATALOGUES
 from unshackle.core.update_checker import UpdateChecker
 
@@ -44,6 +45,12 @@ def no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the release lookup of the health route off the network."""
 
     monkeypatch.setattr(UpdateChecker, "check_for_updates_sync", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
+def no_anime_id_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the AniList ID map download and its cache file out of every test."""
+    monkeypatch.setattr(anilist, "western_id_map", dict)
 
 
 @pytest.fixture(autouse=True)

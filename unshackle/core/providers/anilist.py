@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import functools
+import re
+
 import requests
 
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, best_ratio
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, best_ratio, log
 
 GRAPHQL_URL = "https://graphql.anilist.co"
 
@@ -16,6 +19,10 @@ MEDIA_QUERY = f"query UnshackleAniListMedia($id: Int) {{ Media(id: $id, type: AN
 MAL_QUERY = f"query UnshackleAniListMal($idMal: Int) {{ Media(idMal: $idMal, type: ANIME) {{ {MEDIA_FIELDS} }} }}"
 
 TITLE_LANGUAGES: tuple[str, ...] = ("english", "romaji", "native")
+
+ID_MAP_URL = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-mini.json"
+ID_MAP_CACHE_KEY = "anilist_id_map"
+ID_MAP_LIFETIME = 7 * 24 * 3600
 
 # AniList records where a title was produced, not what it is spoken in; these are the
 # production countries whose anime output is reliably in the country's own language
@@ -134,7 +141,7 @@ class AniListProvider(MetadataProvider):
         return self.to_result(node)
 
     def get_external_ids(self, provider_id: int | str, kind: str) -> ExternalIds:
-        """Return external IDs. AniList knows no western IDs, so only its own."""
+        """Return the AniList ID only; ``fill_anime_ids`` adds the western IDs from the AniList ID map."""
         ref = parse_anilist_ref(provider_id)
         if not ref:
             return ExternalIds()
@@ -143,6 +150,77 @@ class AniListProvider(MetadataProvider):
             return ExternalIds(anilist_id=number)
         result = self.get_by_id(provider_id, kind)
         return result.external_ids if result else ExternalIds()
+
+
+def as_id(value: object) -> int | None:
+    """A positive integer ID, or None for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def single(values: object) -> object:
+    """The one item of a list, or None for an empty or ambiguous list."""
+    return values[0] if isinstance(values, list) and len(values) == 1 else None
+
+
+def reduce_map_entry(entry: dict) -> dict[str, int | str]:
+    """The western IDs that one anime-lists entry sets; a list that holds several IDs gives none."""
+    tmdb = entry.get("themoviedb_id")
+    tmdb = tmdb if isinstance(tmdb, dict) else {}
+    imdb = single(entry.get("imdb_id"))
+    ids = {
+        "imdb": imdb if isinstance(imdb, str) and re.fullmatch(r"tt\d+", imdb) else None,
+        "tmdb_tv": as_id(tmdb.get("tv")),
+        "tmdb_movie": as_id(single(tmdb.get("movie"))),
+        "tvdb": as_id(entry.get("tvdb_id")),
+    }
+    return {key: value for key, value in ids.items() if value}
+
+
+@functools.cache
+def western_id_map() -> dict[str, dict]:
+    """The anime-lists map from AniList ID to western IDs, downloaded once a week; empty when it cannot load."""
+    from unshackle.core.cacher import Cacher
+
+    cache = Cacher("global", ID_MAP_CACHE_KEY)
+    try:
+        cache = cache.get(ID_MAP_CACHE_KEY)
+    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+        log.debug("Ignoring the unreadable AniList ID map cache: %s", exc)
+    if cache.data and not cache.expired:
+        return cache.data
+
+    try:
+        r = AniListProvider().session.get(ID_MAP_URL, timeout=30)
+        r.raise_for_status()
+        id_map: dict[str, dict] = {}
+        for entry in r.json():
+            anilist_id = as_id(entry.get("anilist_id"))
+            ids = reduce_map_entry(entry)
+            if anilist_id and ids:
+                id_map[str(anilist_id)] = ids
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+        log.debug("AniList ID map download failed: %s", exc)
+        return cache.data or {}
+    try:
+        cache.set(id_map, expiration=ID_MAP_LIFETIME)
+    except OSError as exc:
+        log.debug("AniList ID map not cached: %s", exc)
+    return id_map
+
+
+def western_ids(anilist_id: int, kind: str) -> ExternalIds:
+    """The TMDB, IMDb and TVDB IDs that the ID map gives an AniList ID of ``kind`` ("movie" or "tv").
+
+    A movie takes only a TMDB movie ID, and a series only a TMDB TV ID and the TVDB series ID.
+    """
+    entry = western_id_map().get(str(anilist_id)) or {}
+    tmdb_id = entry.get("tmdb_movie") if kind == "movie" else entry.get("tmdb_tv")
+    return ExternalIds(
+        imdb_id=entry.get("imdb"),
+        tmdb_id=tmdb_id,
+        tmdb_kind=kind if tmdb_id else None,
+        tvdb_id=None if kind == "movie" else entry.get("tvdb"),
+    )
 
 
 def media_names(node: dict) -> tuple[str, ...]:
