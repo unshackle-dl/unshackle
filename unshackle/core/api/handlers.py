@@ -60,6 +60,8 @@ from unshackle.core.remote_protocol import (
     BadKeyReport,
     LicenseReply,
     LicenseRequest,
+    LicensingMode,
+    Licensor,
     LogsReply,
     PromptAnswer,
     PromptReply,
@@ -971,22 +973,36 @@ def choose_session_cdm(policy: KeyPolicy, service: str, data: dict[str, Any]) ->
     return licence_cap.session_fits(cap, service, data.get("quality"), bool(data.get("cdm_type"))), cap
 
 
+def session_licensing(policy: KeyPolicy, service: str, data: dict[str, Any]) -> LicensingMode:
+    """The licensing mode of a new remote session, before the service is built.
+
+    An older client that sends no ``cdm_relay`` gets no client device outside a capped session.
+    """
+    use_server_cdm, max_height = choose_session_cdm(policy, service, data)
+    if use_server_cdm:
+        return LicensingMode(Licensor.SERVER_CDM, max_height)
+    if data.get("cdm_type") and (max_height is not None or data.get("cdm_relay") is True):
+        return LicensingMode(Licensor.CLIENT_DEVICE, max_height, policy.allows("server_vault", service))
+    return LicensingMode(Licensor.NO_DEVICE, max_height)
+
+
 def live_licence_refusal(session: SessionEntry, track: Any) -> APIError | None:
     """Why the server CDM must not make a live licence for ``track`` in ``session``; None when it may.
 
     Only a live licence spends the server's device, so a vault hit always passes.
     """
-    if session.server_device:
+    licensing = session.licensing
+    if licensing.server_device:
         return APIError(
             APIErrorCode.SERVER_CDM_CAPPED,
             "This session runs on the server's device, so its keys come only from a vault.",
             details={"reason": "server_device"},
         )
-    if not session.server_cdm:
+    if not licensing.server_cdm:
         return licence_cap.capped_error(
             "This session licenses with your own device, so the server CDM makes no licence for it."
         )
-    return licence_cap.track_refusal(session.server_cdm_max_height, track)
+    return licence_cap.track_refusal(licensing.max_height, track)
 
 
 _account_counters: dict[str, int] = {}
@@ -2861,13 +2877,7 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
             profile = next_server_profile(normalized_service, region)
             log.info(f"Using server account '{sanitize_log(profile or 'default')}' for {normalized_service}")
 
-        use_server_cdm, max_height = choose_session_cdm(policy, normalized_service, data)
-        # an old client without cdm_relay keeps the server's device outside a capped session
-        client_device = (
-            not use_server_cdm
-            and bool(data.get("cdm_type"))
-            and (max_height is not None or data.get("cdm_relay") is True)
-        )
+        licensing = session_licensing(policy, normalized_service, data)
         bridge = InputBridge()
         log_buffer = None if server_account else SessionLogBuffer()
         service_class_name = getattr(Services.load(normalized_service), "__name__", normalized_service)
@@ -2882,8 +2892,8 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
                     proxy_providers,
                     profile,
                     server_account=server_account,
-                    server_cdm=use_server_cdm,
-                    client_device=client_device,
+                    server_cdm=licensing.server_cdm,
+                    client_device=licensing.client_device,
                     input_bridge=bridge,
                     policy=policy,
                 )
@@ -2894,7 +2904,8 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
 
         # the service asked for the server's device in __init__, so the session never licenses live
         stand_in = getattr(getattr(getattr(service_instance, "ctx", None), "obj", None), "cdm", None)
-        server_device = getattr(stand_in, "lent", False) is True
+        if getattr(stand_in, "lent", False) is True:
+            licensing = licensing.lent()
         cache_tag = f"_accounts/{normalized_service}/{profile or 'default'}" if server_account else session_cache_dir
         if server_account:
             session_cache_tag = None
@@ -2905,7 +2916,7 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
             api_key,
             policy,
             temporary=not server_account,
-            client_identity=client_device and not server_device,
+            client_identity=licensing.client_identity,
         )
 
         cache_data = data.get("cache", {})
@@ -2924,10 +2935,7 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
                 server_account=(profile or "default") if server_account else None,
                 cache_tag=session_cache_tag,
                 policy=policy,
-                server_cdm=use_server_cdm,
-                server_cdm_max_height=max_height,
-                server_vault=client_device and policy.allows("server_vault", normalized_service),
-                server_device=server_device,
+                licensing=licensing,
                 client_auth=not server_account
                 and (cookies is not None or credential is not None or bool(cache_data and session_cache_tag)),
                 # Echoed to every dashboard viewer, so cap what an arbitrary client can push into it.
@@ -2965,10 +2973,7 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
                 service=normalized_service,
                 status=AuthStatus.AUTHENTICATING,
                 server_account=server_account,
-                server_cdm=use_server_cdm,
-                server_cdm_max_height=max_height,
-                server_vault=session.server_vault,
-                server_device=session.server_device,
+                **licensing.created_fields(),
             )
         )
 
@@ -3073,7 +3078,7 @@ def client_owns_login(session: SessionEntry) -> bool:
 
     A remote session on the server's lent device logs in with the server's device identity, so its tokens stay there.
     """
-    return bool(session.client_auth) and not session.server_device
+    return bool(session.client_auth) and not session.licensing.server_device
 
 
 def scrub_secret_keys(value: Any) -> Any:
@@ -3152,7 +3157,7 @@ async def session_tracks_handler(
 
         service_tag = session.service_tag
         config_cdm_type = detect_cdm_type_for_service(service_tag, app_config)
-        if not config_cdm_type and session.server_cdm and choose_cdm(app_config.cdm, service_tag).both:
+        if not config_cdm_type and session.licensing.server_cdm and choose_cdm(app_config.cdm, service_tag).both:
             loaded = getattr(getattr(getattr(service_instance, "ctx", None), "obj", None), "cdm", None)
             config_cdm_type = cdm_system(loaded) or "widevine"
 
@@ -3188,7 +3193,7 @@ async def session_tracks_handler(
             session_headers=session_headers,
             session_cookies=cookie_values(session_cookies),
             session_cookie_jar=session_cookies,
-            server_cdm=session.server_cdm,
+            server_cdm=session.licensing.server_cdm,
             server_cdm_type=server_cdm_type,
             sample_decrypt_tracks=[
                 str(t.id) for t in [*tracks.videos, *tracks.audio] if service_instance.decrypts_samples(t)
@@ -4175,10 +4180,10 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
     drm_type = data.get("drm_type", "widevine")
     mode = data.get("mode", "proxy")
 
-    # a session the client's device licenses reaches the server vault only; its live licences stay client-side
-    vault_only = not session.server_cdm
+    licensing = session.licensing
+    vault_only = licensing.vault_only
     if mode == "server_cdm" and not (
-        session.server_vault if vault_only else request_policy(request).allows("server_cdm", session.service_tag)
+        licensing.server_vault if vault_only else request_policy(request).allows("server_cdm", session.service_tag)
     ):
         raise APIError(
             APIErrorCode.FORBIDDEN,
@@ -4284,7 +4289,7 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             ensure_track_drm(track, svc_session, init_data)
             cipher = whole_file_cipher(track)
             if cipher is not None:
-                if not (vault_only or session.server_device):
+                if not vault_only:
                     try:
                         file_keys[tid] = cipher.content_key().hex()
                     except (Exception, SystemExit) as e:
@@ -4377,7 +4382,7 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
 
         cipher = whole_file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):
-            if (vault_only or session.server_device) and cipher.key is None:
+            if vault_only and cipher.key is None:
                 raise APIError(
                     APIErrorCode.FORBIDDEN, "Server licensing is not enabled for this session on this service"
                 )
@@ -4444,7 +4449,7 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
                 track.pr_pssh = pssh_b64
 
         certificate = data.get("is_certificate") is True
-        if session.server_device and not certificate:
+        if licensing.server_device and not certificate:
             denied = live_licence_refusal(session, track)
             if denied:
                 raise denied

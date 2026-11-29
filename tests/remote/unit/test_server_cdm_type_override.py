@@ -25,6 +25,7 @@ from unshackle.core.api import handlers, key_policy
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.cdm.choice import choose_cdm
+from unshackle.core.remote_protocol import LicensingMode, Licensor
 
 pytestmark = pytest.mark.unit
 
@@ -273,7 +274,7 @@ def test_the_tracks_response_names_the_system_of_the_loaded_device(monkeypatch, 
             service_tag="EXAMPLE1", service_instance=StubService(), session_id="both", owner_key=None
         )
         entry.title_map = {"t1": "Title"}
-        entry.server_cdm = True
+        entry.licensing = LicensingMode(Licensor.SERVER_CDM)
         try:
             resp = await handlers.session_tracks_handler({"title_id": "t1"}, "both")
             return json.loads(resp.body)

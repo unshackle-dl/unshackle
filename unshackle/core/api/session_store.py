@@ -22,13 +22,14 @@ from unshackle.core.api.input_bridge import AUTH_INPUT_TIMEOUT, InputBridge
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.api.session_channel import SessionChannel, drain_message
 from unshackle.core.config import config
-from unshackle.core.remote_protocol import AuthStatus
+from unshackle.core.remote_protocol import AuthStatus, LicensingMode, Licensor
 from unshackle.core.tracks import Track, Tracks
 
 if TYPE_CHECKING:
     from unshackle.core.api.key_policy import KeyPolicy
 
 log = logging.getLogger("api.session")
+NO_DEVICE = LicensingMode(Licensor.NO_DEVICE)
 
 DRAIN_WARNING = "This server restarts for an update after the open downloads finish; this download continues"
 
@@ -54,10 +55,7 @@ class SessionEntry:
     owner_key: str | None = None  # X-Secret-Key that owns this session
     cache_tag: str | None = None
     server_account: str | None = None  # profile name when the server lent its own account
-    server_cdm: bool = False  # False: the client's own device licenses this session
-    server_cdm_max_height: int | None = None
-    server_vault: bool = False  # a session the client's device licenses may still take keys from the server vault
-    server_device: bool = False  # its service runs on the server's lent device, so keys come only from a vault
+    licensing: LicensingMode = NO_DEVICE
     client_auth: bool = False  # the login is the client's: it succeeded without a server account
     policy: KeyPolicy | None = field(default=None, repr=False)  # the API key policy the session was created with
     input_bridge: InputBridge | None = None
@@ -126,8 +124,8 @@ class SessionEntry:
             "auth_status": self.auth_status.value,
             "auth_error": self.auth_error,
             "server_account": self.server_account,
-            "server_cdm": self.server_cdm,
-            "server_cdm_max_height": self.server_cdm_max_height,
+            "server_cdm": self.licensing.server_cdm,
+            "server_cdm_max_height": self.licensing.max_height,
             "log_seq": self.log_buffer.last_seq if self.log_buffer else 0,
             "client": self.client,
             **({"actions": list(self.actions)} if include_actions else {}),
@@ -194,10 +192,7 @@ class SessionStore:
         server_account: str | None = None,
         cache_tag: str | None = None,
         policy: KeyPolicy | None = None,
-        server_cdm: bool = False,
-        server_cdm_max_height: int | None = None,
-        server_vault: bool = False,
-        server_device: bool = False,
+        licensing: LicensingMode = NO_DEVICE,
         client_auth: bool = False,
         client: dict[str, Any] | None = None,
         input_bridge: InputBridge | None = None,
@@ -231,10 +226,7 @@ class SessionStore:
                 server_account=server_account,
                 cache_tag=cache_tag,
                 policy=policy,
-                server_cdm=server_cdm,
-                server_cdm_max_height=server_cdm_max_height,
-                server_vault=server_vault,
-                server_device=server_device,
+                licensing=licensing,
                 client_auth=client_auth,
                 client=client or {},
                 input_bridge=input_bridge,

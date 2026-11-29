@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from unshackle.core.api.session_store import SessionEntry
+from unshackle.core.remote_protocol import LicensingMode, Licensor
 
 
 def session_entry(**fields: Any) -> SessionEntry:
@@ -13,7 +14,7 @@ def session_entry(**fields: Any) -> SessionEntry:
             "session_id": "sess",
             "service_tag": "EXAMPLE",
             "service_instance": SimpleNamespace(),
-            "server_cdm": True,
+            "licensing": LicensingMode(Licensor.SERVER_CDM),
             **fields,
         }
     )

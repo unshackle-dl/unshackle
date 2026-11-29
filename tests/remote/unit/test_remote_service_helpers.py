@@ -724,7 +724,7 @@ def _remote_service(parent_params: dict, service_params: dict) -> RemoteService:
     svc.service_tag = "EXAMPLE"
     svc.title_id = "t1"
     svc._server_accounts = {"global": True}
-    svc._server_cdm = True
+    svc._server_cdm_request = True
     svc._service_params = service_params
     svc.session = requests.Session()
     svc.log = logging.getLogger("test")

@@ -20,6 +20,7 @@ from unshackle.core.api import handlers
 from unshackle.core.api.errors import APIError
 from unshackle.core.drm import BlowfishStripe, ClearKeyCTR
 from unshackle.core.drm.cenc import drm_stub
+from unshackle.core.remote_protocol import LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteError, RemoteService
 
 pytestmark = pytest.mark.unit
@@ -237,7 +238,7 @@ def test_resolve_server_keys_does_not_warn_for_clear_tracks(monkeypatch):
     svc = remote_service()
     warnings: list = []
     svc.log = SimpleNamespace(warning=lambda msg, *a, **k: warnings.append(msg), debug=lambda *a, **k: None)
-    svc._server_cdm = True
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
     svc.drain_server_logs = lambda: None
     svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {}, "clear_tracks": ["a-1"]})
 
@@ -257,7 +258,7 @@ def test_resolve_server_keys_takes_the_key_of_a_whole_file_cipher():
     """The server licensed the track's whole-file cipher: the client takes its key and keeps the cipher."""
     svc = remote_service()
     svc.log = SimpleNamespace(warning=lambda msg, *a, **k: pytest.fail(msg), debug=lambda *a, **k: None)
-    svc._server_cdm = True
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
     svc.drain_server_logs = lambda: None
     svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {}, "file_keys": {"v-1": "aa" * 16}})
     cipher = ClearKeyCTR(None, bytes(range(16)), b"OggS")
@@ -272,7 +273,7 @@ def test_license_file_asks_the_server_for_the_key_of_a_whole_file_cipher():
     """A whole-file cipher can only be licensed by the service on the server."""
     svc = remote_service()
     svc.log = SimpleNamespace(warning=lambda *a, **k: None, debug=lambda *a, **k: None)
-    svc._server_cdm = True
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
     sent = []
     svc.client = SimpleNamespace(post=lambda ep, data, **kw: sent.append(data) or {"file_keys": {"v-1": "bb" * 16}})
     cipher = ClearKeyCTR(None, bytes(range(16)), b"OggS")
@@ -286,8 +287,8 @@ def test_license_file_asks_the_server_for_the_key_of_a_whole_file_cipher():
 @pytest.mark.parametrize(
     ("grants", "answer", "message"),
     [
-        ({"_server_cdm": False}, None, "needs a server licence"),
-        ({"_local_vaults_only": True}, None, "needs a server licence"),
+        ({"licensing": LicensingMode(Licensor.CLIENT_DEVICE)}, None, "needs a server licence"),
+        ({"licensing": LicensingMode(Licensor.LENT_DEVICE)}, None, "needs a server licence"),
         ({}, {"keys": {}}, "sent no content key"),
         ({}, RemoteError("Content key tool not found: tool", "SERVICE_ERROR"), "Content key tool not found"),
     ],
@@ -296,7 +297,7 @@ def test_license_file_asks_the_server_for_the_key_of_a_whole_file_cipher():
 def test_a_cipher_the_server_does_not_license_raises(grants, answer, message):
     """A whole-file cipher the server gives no key for stops the track with one DRM error before its download."""
     svc = remote_service()
-    svc._server_cdm = True
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
     for name, value in grants.items():
         setattr(svc, name, value)
 
@@ -358,7 +359,7 @@ def resolve(manifest_drm, drm_type="widevine"):
     """Run resolve_server_keys for one track the server answers with its own key and a sibling."""
     svc = remote_service()
     svc.log = SimpleNamespace(warning=lambda *a, **k: None, debug=lambda *a, **k: None)
-    svc._server_cdm = True
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
     svc.drain_server_logs = lambda: None
     keys = {CDM_KID.hex: "bb" * 16, KID.hex: "aa" * 16}
     svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {"v-1": keys}, "drm_type": drm_type})
@@ -419,11 +420,10 @@ def test_a_cdm_licence_unflags_a_pair_a_client_reported(monkeypatch, tmp_path):
     assert local.get_key(KID, "SVC") == "ab" * 16
 
 
-async def batch_answer(monkeypatch, track, vault_only=False, request=None, server_device=False):
+async def batch_answer(monkeypatch, track, request=None, licensing=None):
     """The server's licence answer for one track, with every CDM call stubbed out."""
-    session = session_entry(service_tag="SVC", tracks={"aud": track})
-    session.server_cdm, session.server_vault = not vault_only, vault_only
-    session.server_device = server_device
+    licensing = licensing or LicensingMode(Licensor.SERVER_CDM)
+    session = session_entry(service_tag="SVC", tracks={"aud": track}, licensing=licensing)
 
     async def validated(sid, req):
         return session
@@ -475,26 +475,33 @@ async def test_the_server_batch_answers_a_cipher_that_already_holds_its_key(monk
     assert (body["file_keys"], "clear_tracks" in body) == ({"aud": "dd" * 16}, False)
 
 
-@pytest.mark.parametrize("refusal", ["vault_only", "server_device"])
-async def test_a_session_without_live_licences_licenses_no_cipher(monkeypatch, refusal):
+NO_LIVE_LICENCES = pytest.mark.parametrize(
+    "licensing",
+    [LicensingMode(Licensor.CLIENT_DEVICE, server_vault=True), LicensingMode(Licensor.LENT_DEVICE, server_vault=True)],
+    ids=["vault_only", "server_device"],
+)
+
+
+@NO_LIVE_LICENCES
+async def test_a_session_without_live_licences_licenses_no_cipher(monkeypatch, licensing):
     """A session the server makes no live licence for gets no key of a whole-file cipher and no clear mark."""
     cipher = ClearKeyCTR(lambda: pytest.fail("licensed a cipher"), bytes(range(16)), b"OggS")
     track = SimpleNamespace(id="aud", drm=[cipher])
 
-    body = await batch_answer(monkeypatch, track, **{refusal: True})
+    body = await batch_answer(monkeypatch, track, licensing=licensing)
 
     assert body == {"keys": {}}
 
 
-@pytest.mark.parametrize("refusal", ["vault_only", "server_device"])
-async def test_one_licence_request_refuses_a_cipher_without_live_licences(monkeypatch, refusal):
+@NO_LIVE_LICENCES
+async def test_one_licence_request_refuses_a_cipher_without_live_licences(monkeypatch, licensing):
     """The single-track route answers FORBIDDEN for a cipher with no key in a session without live licences."""
     cipher = ClearKeyCTR(lambda: pytest.fail("licensed a cipher"), bytes(range(16)), b"OggS")
     track = SimpleNamespace(id="aud", drm=[cipher])
     request = {"mode": "server_cdm", "track_id": "aud", "drm_type": "clearkeyctr"}
 
     with pytest.raises(APIError) as refused:
-        await batch_answer(monkeypatch, track, request=request, **{refusal: True})
+        await batch_answer(monkeypatch, track, request=request, licensing=licensing)
 
     assert refused.value.error_code == "FORBIDDEN"
 

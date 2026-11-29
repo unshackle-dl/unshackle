@@ -124,7 +124,7 @@ def test_remote_get_tracks_scopes_server_cookies():
         _chapters_by_title={},
         _title_alias={},
         _sample_decrypt_tracks=set(),
-        _server_cdm=None,
+        _server_cdm_request=None,
         session=requests.Session(),
         _session_id="s",
         service_tag="EXAMPLE",

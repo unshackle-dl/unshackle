@@ -12,6 +12,7 @@ import requests
 import responses
 from langcodes import Language
 
+from unshackle.core.remote_protocol import LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteClient, RemoteError, RemoteService, quiet
 from unshackle.core.tracks import Audio
 from unshackle.core.tracks.track import Track
@@ -49,7 +50,7 @@ def make_service() -> RemoteService:
     service._title_alias = {}
     service._track_alias = {}
     service._current_title = None
-    service._server_cdm = service._server_device = service._server_vault = False
+    service.licensing = LicensingMode(Licensor.CLIENT_DEVICE)
     return service
 
 
