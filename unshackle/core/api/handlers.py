@@ -99,6 +99,7 @@ from unshackle.core.wire import (
     serialize_title,
     serialize_tracks,
     served_url,
+    stamp_service_flags,
 )
 
 if TYPE_CHECKING:
@@ -1314,20 +1315,6 @@ def listed_titles(titles: Any) -> list[Any]:
     if titles is None:
         raise APIError(APIErrorCode.SERVICE_ERROR, "The service returned no titles.")
     return list(titles) if hasattr(titles, "__iter__") and not isinstance(titles, str) else [titles]
-
-
-def stamp_service_flags(serialized: dict[str, Any], service_instance: Any) -> dict[str, Any]:
-    """Fill anime/daily from the service class for titles that set neither.
-
-    The client rebuilds titles from this JSON against a synthetic service class, so a
-    class-level ANIME/DAILY would otherwise be lost on the way across.
-    """
-    for key, attr in (("anime", "ANIME"), ("daily", "DAILY")):
-        if key == "daily" and serialized.get("type") != "episode":
-            continue
-        if serialized.get(key) is None and getattr(type(service_instance), attr, False):
-            serialized[key] = True
-    return serialized
 
 
 def drm_preference_name(track: Any) -> str | None:

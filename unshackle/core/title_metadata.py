@@ -68,6 +68,7 @@ class TitleMetadata:
     cache: CacheIdentity = CacheIdentity(None, None, None, None)
     service: str | None = None
     anime: bool = False
+    metadata_provider: str | None = None
     daily: bool = False
     force_daily: bool = False
     log: logging.Logger = field(default_factory=lambda: logging.getLogger("download"))
@@ -87,6 +88,11 @@ class TitleMetadata:
         """Whether metadata lookups for this title should prefer AniList."""
         per_title = getattr(title, "anime", None)
         return self.anime if per_title is None else bool(per_title)
+
+    def provider_hint(self, title: Title_T | None = None) -> str | None:
+        """The metadata provider that lookups for this title try first; None keeps the configured order."""
+        per_title = getattr(title, "metadata_provider", None)
+        return self.metadata_provider if per_title is None else per_title
 
     def daily_hint(self, title: Title_T | None = None) -> bool:
         """Whether this title is daily content named by air date."""
@@ -122,7 +128,7 @@ class TitleMetadata:
         sample_title = titles[0] if hasattr(titles, "__getitem__") else titles
         kind = "tv" if isinstance(sample_title, Episode) else "movie"
 
-        result = self.resolve(kind=kind, anime=self.anime_hint(sample_title))
+        result = self.resolve(kind=kind, anime=self.anime_hint(sample_title), prefer=self.provider_hint(sample_title))
         self.enrichment = (
             Enrichment(result.title, result.year, parse_language(result.original_language)) if result else Enrichment()
         )
@@ -160,6 +166,7 @@ class TitleMetadata:
                 year=title.year,
                 kind="tv",
                 anime=self.anime_hint(title),
+                prefer=self.provider_hint(title),
             )
             if result:
                 if has_ids:
@@ -184,6 +191,7 @@ class TitleMetadata:
                 year=title.year,
                 kind="movie",
                 anime=self.anime_hint(title),
+                prefer=self.provider_hint(title),
             )
             if movie_result and movie_result.external_ids.tmdb_id:
                 console.print(
@@ -328,7 +336,14 @@ class TitleMetadata:
         tvdb_id = self.tvdb_id
         if not tvdb_id:
             show = titles[0]
-            result = self.resolve(tvdb_id=None, anilist_id=None, title=show.title, year=show.year, kind="tv")
+            result = self.resolve(
+                tvdb_id=None,
+                anilist_id=None,
+                title=show.title,
+                year=show.year,
+                kind="tv",
+                prefer=self.provider_hint(show),
+            )
             tvdb_id = result.external_ids.tvdb_id if result else None
         if not tvdb_id:
             self.log.warning("Could not resolve a TVDB ID for %r, skipping %s renumber.", str(titles), order)

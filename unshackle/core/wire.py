@@ -132,6 +132,8 @@ def serialize_title(title: Title_T) -> dict[str, Any]:
         result["music_data"] = {key: metadata[key] for key in MUSIC_DATA_KEYS if metadata.get(key) not in (None, "")}
     if isinstance(title, (Episode, Movie)) and getattr(title, "anime", None) is not None:
         result["anime"] = title.anime
+    if isinstance(title, (Episode, Movie)) and getattr(title, "metadata_provider", None) is not None:
+        result["metadata_provider"] = title.metadata_provider
 
     if availability is not None:
         result["availability"] = availability
@@ -166,7 +168,24 @@ def title_to_meta(title: Title_T) -> dict[str, Any]:
         meta.update(type="movie", name=str(title))
     if getattr(title, "anime", None) is not None:
         meta["anime"] = title.anime
+    if getattr(title, "metadata_provider", None) is not None:
+        meta["metadata_provider"] = title.metadata_provider
     return meta
+
+
+def stamp_service_flags(serialized: dict[str, Any], service_instance: Any) -> dict[str, Any]:
+    """Fill anime/daily/metadata_provider from the service class for titles that set none.
+
+    A remote client and an import rebuild titles from this JSON against a synthetic service
+    class, so a class-level flag would otherwise be lost on the way across.
+    """
+    for key, attr in (("anime", "ANIME"), ("daily", "DAILY"), ("metadata_provider", "METADATA_PROVIDER")):
+        if key == "daily" and serialized.get("type") != "episode":
+            continue
+        value = getattr(type(service_instance), attr, None)
+        if serialized.get(key) is None and value:
+            serialized[key] = value
+    return serialized
 
 
 def episode_name(name: str | None, series_title: str | None) -> str | None:
@@ -222,7 +241,7 @@ def apply_title_fields(title: Title_T, info: dict[str, Any]) -> None:
     elif info.get("name"):
         title.name = info["name"]
 
-    for key in ("anime", "daily", "sport", *(SONG_FIELDS if isinstance(title, Song) else ())):
+    for key in ("anime", "daily", "sport", "metadata_provider", *(SONG_FIELDS if isinstance(title, Song) else ())):
         if info.get(key) is not None:
             setattr(title, key, info[key])
 

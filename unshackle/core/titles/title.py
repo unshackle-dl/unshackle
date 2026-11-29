@@ -61,6 +61,7 @@ class Title:
         self.data: Any = data
         self.anime: bool | None = None
         self.daily: bool | None = None
+        self.metadata_provider: str | None = None
 
         self.tracks = Tracks()
 

@@ -16,11 +16,10 @@ from langcodes import Language
 
 from unshackle.commands.dl import dl
 from unshackle.core.api import handlers
-from unshackle.core.api.handlers import stamp_service_flags
 from unshackle.core.titles.episode import Episode
 from unshackle.core.titles.movie import Movie
 from unshackle.core.titles.music import Song
-from unshackle.core.wire import build_title, serialize_title
+from unshackle.core.wire import build_title, serialize_title, stamp_service_flags
 
 pytestmark = pytest.mark.unit
 
@@ -50,7 +49,7 @@ def _movie(**overrides: Any) -> Movie:
     return Movie(**base)
 
 
-NEW_KEYS = ("air_date", "absolute", "daily", "anime")
+NEW_KEYS = ("air_date", "absolute", "daily", "anime", "metadata_provider")
 
 
 def test_a_plain_episode_gains_no_new_keys() -> None:
@@ -117,6 +116,32 @@ def test_the_stamp_never_overrides_a_per_title_false() -> None:
 def test_a_plain_service_stamps_nothing() -> None:
     d = stamp_service_flags(serialize_title(ep()), _PlainSvc())
     assert not [k for k in NEW_KEYS if k in d]
+
+
+class _ProviderSvc:
+    METADATA_PROVIDER = "tmdb"
+
+
+@pytest.mark.parametrize("make", [ep, _movie], ids=["episode", "movie"])
+def test_the_stamp_fills_the_metadata_provider_from_the_service_class(make: Any) -> None:
+    assert stamp_service_flags(serialize_title(make()), _ProviderSvc())["metadata_provider"] == "tmdb"
+
+
+def test_the_stamp_keeps_a_per_title_metadata_provider() -> None:
+    episode = ep()
+    episode.metadata_provider = "tvdb"
+    assert stamp_service_flags(serialize_title(episode), _ProviderSvc())["metadata_provider"] == "tvdb"
+
+
+def test_the_metadata_provider_survives_the_round_trip() -> None:
+    assert round_trip(ep(), stamp=_ProviderSvc()).metadata_provider == "tmdb"
+    assert round_trip(ep()).metadata_provider is None
+
+
+def test_title_to_meta_round_trip_keeps_the_metadata_provider() -> None:
+    movie = _movie()
+    movie.metadata_provider = "tmdb"
+    assert build_title(dl.title_to_meta(movie), "FAKE", "fallback-id").metadata_provider == "tmdb"
 
 
 def test_a_movie_is_never_stamped_daily() -> None:

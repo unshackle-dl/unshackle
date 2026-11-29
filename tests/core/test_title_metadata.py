@@ -85,7 +85,7 @@ def test_enrich_resolves_the_given_ids_and_sets_the_metadata_on_each_title(monke
     metadata = TitleMetadata(tmdb_id=5, imdb_id="tt1", cache=CACHE, anime=True)
     titles = metadata.prepare(Series([episode(1, 1), episode(1, 2)]), enrich=True, tvdb_order="", continuous=False)
 
-    assert calls.resolved == [((), {**ids(5, "tt1"), **CACHE_KWARGS, "kind": "tv", "anime": True})]
+    assert calls.resolved == [((), {**ids(5, "tt1"), **CACHE_KWARGS, "kind": "tv", "anime": True, "prefer": None})]
     assert [(t.title, t.year, str(t.language)) for t in titles] == [
         ("Real Name", 1999, "ko"),
         ("Real Name", 1999, "ko"),
@@ -121,7 +121,9 @@ def test_the_tvdb_order_resolves_a_tvdb_id_and_keeps_it_for_the_tags(monkeypatch
     metadata = TitleMetadata(tmdb_id=5, cache=CACHE)
     titles = metadata.prepare(Series([episode(1, 1), episode(1, 2)]), enrich=False, tvdb_order="dvd", continuous=True)
 
-    assert calls.resolved == [((), {**ids(5), **CACHE_KWARGS, "title": "The Show", "year": None, "kind": "tv"})]
+    assert calls.resolved == [
+        ((), {**ids(5), **CACHE_KWARGS, "title": "The Show", "year": None, "kind": "tv", "prefer": None})
+    ]
     assert metadata.tvdb_id == 73871
     assert [(t.season, t.number) for t in titles] == [(2, 1), (2, 2)]
 
@@ -248,3 +250,39 @@ def test_a_movie_fetches_the_movie_external_ids(monkeypatch: pytest.MonkeyPatch)
     calls = Providers(monkeypatch, None)
     TitleMetadata(tmdb_id=5, cache=CACHE).search(movie())
     assert calls.fetched == [(5, "movie", *CACHE)]
+
+
+def test_the_service_provider_reaches_every_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = Providers(monkeypatch, found(tvdb_id=73871), FakeTvdb({(1, 1): (1, 1, None)}))
+    TitleMetadata(metadata_provider="tmdb").prepare(
+        Series([episode(1, 1)]), enrich=True, tvdb_order="dvd", continuous=False
+    )
+    TitleMetadata(metadata_provider="tmdb").search(episode(1, 1), listing=True)
+    TitleMetadata(metadata_provider="tmdb").search(movie(), listing=True)
+
+    assert len(calls.resolved) == 4
+    assert [kwargs["prefer"] for _, kwargs in calls.resolved] == ["tmdb"] * 4
+
+
+def test_a_title_overrides_the_service_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = Providers(monkeypatch, None)
+    ep = episode(1, 1)
+    ep.metadata_provider = "tvdb"
+    TitleMetadata(metadata_provider="tmdb").search(ep, listing=True)
+
+    assert calls.resolved[0][1]["prefer"] == "tvdb"
+
+
+def test_an_empty_title_provider_keeps_the_configured_order() -> None:
+    ep = episode(1, 1)
+    ep.metadata_provider = ""
+    assert TitleMetadata(metadata_provider="tmdb").provider_hint(ep) == ""
+
+
+def test_a_per_title_anime_flag_keeps_the_service_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = Providers(monkeypatch, None)
+    ep = episode(1, 1)
+    ep.anime = True
+    TitleMetadata(metadata_provider="tmdb").search(ep, listing=True)
+
+    assert (calls.resolved[0][1]["anime"], calls.resolved[0][1]["prefer"]) == (True, "tmdb")

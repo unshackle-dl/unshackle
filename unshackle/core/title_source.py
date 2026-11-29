@@ -102,6 +102,7 @@ class TitleSource(metaclass=ABCMeta):
 
     NO_SUBTITLES: bool = False  # the source has no subtitles; dl skips the subtitle and caption extraction.
     ANIME: bool = False  # service catalogue is anime; metadata lookups prefer AniList. Title.anime overrides per title.
+    METADATA_PROVIDER: str | None = None  # metadata lookups try this provider first. Title.metadata_provider overrides.
     DAILY: bool = False  # catalog is daily/date-based. episodes are named by air date. Title.daily overrides per title.
 
     ctx: click.Context

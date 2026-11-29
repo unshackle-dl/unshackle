@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from unshackle.core import providers
 from unshackle.core.config import config
 from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult
+
+search_metadata = providers.search_metadata
 
 
 class FakeProvider(MetadataProvider):
@@ -226,6 +230,83 @@ def test_the_anime_hint_reaches_search(monkeypatch: pytest.MonkeyPatch) -> None:
     providers.resolve_by_ids(title="One Piece", year=1999, kind="tv", anime=True)
 
     assert calls and calls[0]["args"][-1] is True
+
+
+def test_the_service_provider_goes_first_with_the_rest_behind_it() -> None:
+    ordered = [cls.NAME for cls in providers.provider_order("movie", prefer="tmdb")]
+    assert ordered == ["tmdb", *(name for name in providers.DEFAULT_ORDER if name != "tmdb")]
+
+
+def test_the_service_provider_cannot_add_one_the_config_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "metadata_providers", ["imdb"])
+    assert [cls.NAME for cls in providers.provider_order("movie", prefer="tmdb")] == ["imdb"]
+
+
+def test_the_service_provider_goes_before_anilist_on_an_anime_title() -> None:
+    ordered = [cls.NAME for cls in providers.provider_order("tv", anime=True, prefer="tmdb")]
+    assert ordered[:2] == ["tmdb", "anilist"]
+    assert ordered[2:] == [name for name in providers.DEFAULT_ORDER if name not in ("anilist", "tmdb")]
+
+
+def test_the_user_order_stays_behind_both_hints(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "metadata_providers", ["imdb", "tvdb", "anilist", "tmdb"])
+    ordered = [cls.NAME for cls in providers.provider_order("tv", anime=True, prefer="tmdb")]
+    assert ordered == ["tmdb", "anilist", "imdb", "tvdb"]
+
+
+def test_an_anilist_service_provider_on_an_anime_title_keeps_anilist_first() -> None:
+    ordered = [cls.NAME for cls in providers.provider_order("tv", anime=True, prefer="anilist")]
+    assert ordered == ["anilist", *(name for name in providers.DEFAULT_ORDER if name != "anilist")]
+
+
+@pytest.mark.parametrize(
+    ("prefer", "expected"),
+    [
+        ("IMDB", ["imdb", "tmdb"]),
+        ("imdbapi", ["imdb", "tmdb"]),
+        ("nope", ["tmdb", "imdb"]),
+        (5, ["tmdb", "imdb"]),
+        (None, ["tmdb", "imdb"]),
+    ],
+)
+def test_the_service_provider_is_read_like_a_config_entry(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, prefer: Any, expected: list[str]
+) -> None:
+    monkeypatch.setattr(config, "metadata_providers", ["tmdb", "imdb"])
+    with caplog.at_level("WARNING"):
+        assert [cls.NAME for cls in providers.provider_order("movie", prefer=prefer)] == expected
+    assert "Ignoring unknown" not in caplog.text
+
+
+def test_the_service_provider_reaches_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(providers, "search_metadata", lambda *a, **kw: calls.append({"args": a, "kw": kw}) or None)
+    patch_providers(monkeypatch, {})
+
+    providers.resolve_by_ids(title="Some Show", year=1999, kind="tv", prefer="tmdb")
+
+    assert calls and calls[0]["kw"]["prefer"] == "tmdb"
+
+
+def test_the_service_provider_orders_a_supplied_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    imdb = FakeProvider("imdb", MetadataResult(title="Wrong Film", year=2020, kind="movie"))
+    tmdb = FakeProvider("tmdb", MetadataResult(title="Right Film", year=2010, kind="movie"))
+    patch_providers(monkeypatch, {"imdb": imdb, "tmdb": tmdb})
+
+    result = providers.resolve_by_ids(27205, "tt1375666", kind="movie", prefer="tmdb")
+
+    assert result is not None and result.title == "Right Film"
+    assert imdb.asked == []
+
+
+def test_search_metadata_orders_by_the_service_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple] = []
+    monkeypatch.setattr(config, "disable_metadata", False)
+    monkeypatch.setattr(providers, "provider_order", lambda *a: calls.append(a) or [])
+
+    search_metadata("X", None, "movie", prefer="tmdb")
+
+    assert calls == [("movie", False, "tmdb")]
 
 
 def test_all_supplied_ids_survive_together(monkeypatch: pytest.MonkeyPatch) -> None:

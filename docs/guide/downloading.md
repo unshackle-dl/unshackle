@@ -1116,6 +1116,10 @@ all end up as the same language.
     A service can also mark its titles as anime. For those titles unshackle tries AniList
     first. When AniList has no match, it falls through to the normal order.
 
+    A service can also name the metadata provider its catalogue resolves through. unshackle
+    tries that provider first, also before AniList for an anime title, but never adds one that
+    `metadata_providers` leaves out.
+
 Each ID goes to the providers that read that kind of ID, in
 [`metadata_providers`](../reference/configuration/misc.md#external-api-keys) order:
 

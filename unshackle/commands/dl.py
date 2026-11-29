@@ -1765,6 +1765,7 @@ class dl:
             cache=service.cache_identity(),
             service=self.service,
             anime=service.ANIME,
+            metadata_provider=service.METADATA_PROVIDER,
             daily=service.DAILY,
             force_daily=self.daily,
             log=self.log,
@@ -2647,6 +2648,7 @@ class dl:
                             metadata.tvdb_id,
                             metadata.anilist_id,
                             metadata.anime_hint(title),
+                            prefer=metadata.provider_hint(title),
                             session=service.session,
                         )
                         if include_sample:
@@ -2899,7 +2901,9 @@ class dl:
 
     def export_entry(self, title: Title_T) -> mediaexport.Entry:
         """A mediaexport entry for ``title``: manifests, chapters, a small track list, no keys yet."""
-        meta = self.title_to_meta(title)
+        from unshackle.core import wire
+
+        meta = wire.stamp_service_flags(self.title_to_meta(title), self.export_service)
         all_tracks = [*title.tracks.videos, *title.tracks.audio, *title.tracks.subtitles]
         primary_url = title.tracks.manifest_url or next(
             (str(t.url) for t in all_tracks if t.descriptor != Video.Descriptor.URL), ""
