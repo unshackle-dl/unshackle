@@ -15,9 +15,11 @@ from pywidevine.pssh import PSSH
 
 from tests.core.test_hls_kid_from_init import KEY_LINE, key_of, no_kid_pssh
 from tests.core.test_kid_windows import box, encv
+from unshackle.core import binaries
 from unshackle.core.drm import PlayReady, Widevine, cenc
 from unshackle.core.drm.verify import PIFF_TENC
 from unshackle.core.tracks import Video
+from unshackle.core.utils import subprocess as subprocess_utils
 
 TRACK_KID = UUID(int=0xA)
 OTHER_KID = UUID(int=0xB)
@@ -57,6 +59,12 @@ def test_init_kid_prefers_the_ffprobe_kid(monkeypatch: pytest.MonkeyPatch) -> No
     enc_key_id = base64.b64encode(OTHER_KID.bytes).decode()
     monkeypatch.setattr(cenc, "ffprobe", lambda data: {"streams": [{"tags": {"enc_key_id": enc_key_id}}]})
     assert cenc.init_kid(init(encv(TRACK_KID))) == OTHER_KID
+
+
+def test_init_kid_reads_the_tenc_without_ffprobe(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cenc, "ffprobe", subprocess_utils.ffprobe)
+    monkeypatch.setattr(binaries, "FFProbe", None)
+    assert cenc.init_kid(init(encv(TRACK_KID))) == TRACK_KID
 
 
 def test_init_kid_skips_a_clear_piff_tenc() -> None:
