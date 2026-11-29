@@ -43,7 +43,8 @@ from unshackle.core.manifests.segment_pipeline import (
 )
 from unshackle.core.manifests.trim import trim_overlaps
 from unshackle.core.session import RnetSession, unrecorded
-from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video, resume
+from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
 from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, parse_sidx
 from unshackle.core.utilities import is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
@@ -684,18 +685,23 @@ class DASH:
         # subtitle segments are tiny, the post-download merge costs nothing there
         use_rolling_merge = not collapse_single_url and config.merge_segments and not isinstance(track, Subtitle)
 
+        is_text_subtitle = (
+            not drm and isinstance(track, Subtitle) and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
+        )
+        known = timed and len(period_starts) > 1
+        rebase_vtt = known and is_text_subtitle and track.codec == Subtitle.Codec.WebVTT
+
+        store = SegmentStore(track, save_dir)
         if not collapse_single_url:
-            # per-segment decryption rewrites each segment in place, so a segment kept from an
-            # earlier run would either be decrypted twice or never at all; a rolling merge
-            # unlinks each segment as it is appended, so there is nothing left to reuse
-            can_resume = config.continue_downloads and not use_segment_decrypt and not use_rolling_merge
-            # reuse a prior run's segments only when the fingerprint proves the segmentation unchanged
-            digest = resume.fingerprint(track.url, segments)
-            if not (can_resume and resume.reusable(save_dir, digest)):
-                shutil.rmtree(save_dir, ignore_errors=True)
-            save_dir.mkdir(parents=True, exist_ok=True)
-            if can_resume:
-                resume.write_sidecar(save_dir, digest)
+            store.open(
+                track.url,
+                segments,
+                mode=DownloadMode(
+                    segment_decrypt=use_segment_decrypt,
+                    rolling_merge=use_rolling_merge,
+                    merge_rewrites=rebase_vtt,
+                ),
+            )
 
         urls: list[dict[str, Any]]
         if collapse_single_url:
@@ -723,16 +729,11 @@ class DASH:
             },
         )
 
-        is_text_subtitle = (
-            not drm and isinstance(track, Subtitle) and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
-        )
-
         decrypter: SegmentDecrypter | None = None
         if use_segment_decrypt and init_data:
             decrypter = SegmentDecrypter(cast(SEGMENT_DRM_T, drm), init_data, save_dir.parent, ctx.max_workers)
 
         rebase: PeriodRebase | None = None
-        known = timed and len(period_starts) > 1
         timescale = mdhd_timescale(init_data) if known and init_data and not is_text_subtitle else None
         if timescale:
             rebase = PeriodRebase(period_starts, timescale)
@@ -756,8 +757,7 @@ class DASH:
             with open(save_path, "r+b") as collapsed:
                 collapsed.truncate(collapse_span[1] + 1)
         elif merger:
-            for control_file in save_dir.glob("*.!dev"):
-                control_file.unlink(missing_ok=True)
+            store.merging()
             check_merged(merger, len(segments), track, ctx, "DASH")
         else:
             if not save_dir.exists():
@@ -776,8 +776,7 @@ class DASH:
                 )
                 raise FileNotFoundError(error_msg)
 
-            for control_file in save_dir.glob("*.!dev"):
-                control_file.unlink(missing_ok=True)
+            store.merging()
 
             segments_to_merge = [x for x in sorted(save_dir.iterdir()) if x.is_file()]
 
@@ -813,7 +812,7 @@ class DASH:
                 )
                 raise FileNotFoundError(error_msg)
 
-            if known and is_text_subtitle and track.codec == Subtitle.Codec.WebVTT:
+            if rebase_vtt:
                 firsts = sorted(period_starts)
                 groups: list[list[Path]] = [[] for _ in firsts]
                 for segment_file in segments_to_merge:

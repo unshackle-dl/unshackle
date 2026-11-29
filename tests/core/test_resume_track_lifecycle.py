@@ -16,7 +16,8 @@ import pytest
 
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
-from unshackle.core.tracks import Video, resume
+from unshackle.core.tracks import Video
+from unshackle.core.tracks.segment_store import SegmentStore
 
 
 @pytest.fixture(autouse=True)
@@ -48,8 +49,12 @@ def seed_prior_run(tmp_path: Path) -> Path:
     (save_dir / "0.mp4").write_bytes(b"complete segment")
     (save_dir / "1.mp4.p.!dev").write_bytes(b"partial")
     (save_dir / "segments" / "2.bin.h.!dev").write_bytes(b"hedge partial")
-    resume.write_sidecar(save_dir, "f" * 64)
+    sidecar(save_dir).write_text("{}")
     return save_dir
+
+
+def sidecar(save_dir: Path) -> Path:
+    return SegmentStore(make_track(), save_dir).sidecar
 
 
 def run_download(track: Video, monkeypatch, fail: bool):
@@ -80,7 +85,7 @@ def test_flag_on_keeps_segments_and_sidecar_sweeps_partials(tmp_path, monkeypatc
         run_download(track, monkeypatch, fail=True)
 
     assert (save_dir / "0.mp4").read_bytes() == b"complete segment"
-    assert resume.sidecar_path(save_dir).exists()
+    assert sidecar(save_dir).exists()
     assert not list(save_dir.rglob("*.!dev"))
 
 
@@ -93,17 +98,17 @@ def test_flag_off_wipes_segments_and_sidecar(tmp_path, monkeypatch):
         run_download(track, monkeypatch, fail=True)
 
     assert not save_dir.exists()
-    assert not resume.sidecar_path(save_dir).exists()
+    assert not sidecar(save_dir).exists()
 
 
 def test_flag_off_clears_orphaned_sidecar_without_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "continue_downloads", False)
     save_dir = tmp_path / "Video_t1.mp4_segments"
     # a kill between a parser's dir removal and its sidecar clear leaves exactly this
-    resume.write_sidecar(save_dir, "f" * 64)
+    sidecar(save_dir).write_text("{}")
     track = make_track()
 
     with pytest.raises(RuntimeError):
         run_download(track, monkeypatch, fail=True)
 
-    assert not resume.sidecar_path(save_dir).exists()
+    assert not sidecar(save_dir).exists()

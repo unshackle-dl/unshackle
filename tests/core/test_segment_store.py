@@ -1,0 +1,263 @@
+"""The segment store through its interface: the identity digest, the resume verdict, the sidecar lifecycle,
+and a resume across two runs of the HLS and ISM parsers."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import shutil
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+import requests
+
+from tests.core.test_rolling_merge_hls_ism import INIT, PARTS, hls_track, ism_track, make_ctx
+from tests.core.test_rolling_merge_hls_ism import no_cancel as no_cancel  # noqa: F401
+from tests.core.test_rolling_merge_hls_ism import no_decrypt
+from tests.core.test_rolling_merge_hls_ism import no_ffprobe as no_ffprobe  # noqa: F401
+from tests.core.test_rolling_merge_hls_ism import server as server  # noqa: F401
+from tests.core.test_rolling_merge_hls_ism import widevine
+from unshackle.core.config import config
+from unshackle.core.constants import DOWNLOAD_CANCELLED
+from unshackle.core.drm import ClearKey, ClearKeyCENC
+from unshackle.core.manifests import HLS, ISM
+from unshackle.core.manifests import hls as hls_module
+from unshackle.core.tracks import Video
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore, fingerprint
+
+MPD = "https://cdn/manifest.mpd"
+SEGMENTS = [
+    ("https://cdn/media.mp4", "863-1999"),
+    ("https://cdn/media.mp4", "2000-3999"),
+    ("https://cdn/media.mp4", "4000-5999"),
+]
+RESUMABLE = DownloadMode()
+KID = UUID(int=1)
+
+
+def make_track(descriptor: Video.Descriptor = Video.Descriptor.DASH) -> Video:
+    return Video(url=MPD, language="en", descriptor=descriptor)
+
+
+def make_store(tmp_path: Path, descriptor: Video.Descriptor = Video.Descriptor.DASH) -> SegmentStore:
+    return SegmentStore(make_track(descriptor), tmp_path / "Video_x.mp4_segments")
+
+
+@pytest.fixture
+def keep(monkeypatch):
+    monkeypatch.setattr(config, "continue_downloads", True)
+
+
+def test_identical_inputs_identical_digest():
+    assert fingerprint(MPD, SEGMENTS) == fingerprint(MPD, SEGMENTS)
+
+
+def test_rotating_query_token_ignored():
+    tokenised = [(f"{url}?token=abc123&expires=999", rng) for url, rng in SEGMENTS]
+    assert fingerprint(f"{MPD}?auth=xyz", tokenised) == fingerprint(MPD, SEGMENTS)
+
+
+def test_changed_byte_range_changes_digest():
+    changed = [SEGMENTS[0], ("https://cdn/media.mp4", "2000-4000"), SEGMENTS[2]]
+    assert fingerprint(MPD, changed) != fingerprint(MPD, SEGMENTS)
+
+
+def test_changed_segment_count_changes_digest():
+    assert fingerprint(MPD, SEGMENTS[:2]) != fingerprint(MPD, SEGMENTS)
+
+
+def test_changed_url_path_changes_digest():
+    moved = [("https://cdn/other.mp4", rng) for _, rng in SEGMENTS]
+    assert fingerprint(MPD, moved) != fingerprint(MPD, SEGMENTS)
+
+
+def test_query_carried_identity_is_not_collapsed():
+    a = [("https://cdn/seg?t=0", None), ("https://cdn/seg?t=100", None)]
+    b = [("https://cdn/seg?t=0", None), ("https://cdn/seg?t=200", None)]
+    assert fingerprint(MPD, a) != fingerprint(MPD, b)
+
+
+def test_extra_inputs_change_digest():
+    assert fingerprint(MPD, SEGMENTS, extra=["100", "3"]) != fingerprint(MPD, SEGMENTS)
+
+
+def test_open_keeps_segments_only_for_the_same_identity(tmp_path, keep):
+    store = make_store(tmp_path)
+    assert store.open(MPD, SEGMENTS, mode=RESUMABLE) is False
+    (store.save_dir / "0.mp4").write_bytes(b"segment")
+
+    assert store.open(MPD, SEGMENTS, mode=RESUMABLE) is True
+    assert (store.save_dir / "0.mp4").read_bytes() == b"segment"
+
+    assert store.open(MPD, SEGMENTS[:2], mode=RESUMABLE) is False
+    assert store.save_dir.is_dir() and not list(store.save_dir.iterdir())
+
+
+@pytest.mark.parametrize(
+    "content", ["{not json", json.dumps({"version": 1}), "[]"], ids=["malformed", "no-digest", "list"]
+)
+def test_a_bad_sidecar_starts_clean(tmp_path, keep, content):
+    store = make_store(tmp_path)
+    store.save_dir.mkdir()
+    (store.save_dir / "0.mp4").write_bytes(b"segment")
+    store.sidecar.write_text(content, encoding="utf-8")
+
+    assert store.open(MPD, SEGMENTS, mode=RESUMABLE) is False
+    assert not (store.save_dir / "0.mp4").exists()
+
+
+def test_a_mode_that_cannot_resume_withdraws_the_sidecar(tmp_path, keep):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=RESUMABLE)
+    (store.save_dir / "0.mp4").write_bytes(b"decrypted in place")
+
+    assert store.open(MPD, SEGMENTS, mode=DownloadMode(segment_decrypt=True)) is False
+    assert not store.sidecar.exists()
+    assert store.open(MPD, SEGMENTS, mode=RESUMABLE) is False
+
+
+@pytest.mark.parametrize(
+    "descriptor, mode, resumable",
+    [
+        (Video.Descriptor.DASH, RESUMABLE, True),
+        (Video.Descriptor.DASH, DownloadMode(segment_decrypt=True), False),
+        (Video.Descriptor.DASH, DownloadMode(rolling_merge=True), False),
+        (Video.Descriptor.DASH, DownloadMode(drm=ClearKeyCENC(kids=[KID])), True),
+        (Video.Descriptor.ISM, RESUMABLE, True),
+        (Video.Descriptor.ISM, DownloadMode(rolling_merge=True), False),
+        (Video.Descriptor.HLS, RESUMABLE, True),
+        (Video.Descriptor.HLS, DownloadMode(drm=widevine()), True),
+        (Video.Descriptor.HLS, DownloadMode(aes128=True), False),
+        (Video.Descriptor.HLS, DownloadMode(drm=ClearKeyCENC(kids=[KID])), False),
+        (Video.Descriptor.HLS, DownloadMode(drm=ClearKey(key=bytes(16))), False),
+    ],
+    ids=[
+        "dash",
+        "dash-segment-decrypt",
+        "dash-rolling",
+        "dash-clearkey-cenc",
+        "ism",
+        "ism-rolling",
+        "hls",
+        "hls-widevine",
+        "hls-aes128",
+        "hls-clearkey-cenc",
+        "hls-clearkey",
+    ],
+)
+def test_resume_verdict(tmp_path, keep, descriptor, mode, resumable):
+    assert make_store(tmp_path, descriptor).resumable(mode) is resumable
+
+
+def test_no_resume_with_the_option_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "continue_downloads", False)
+    store = make_store(tmp_path)
+    assert store.resumable(RESUMABLE) is False
+    store.open(MPD, SEGMENTS, mode=RESUMABLE)
+    assert not store.sidecar.exists()
+
+
+@pytest.mark.parametrize("rewrites", [False, True], ids=["reads", "rewrites"])
+def test_merging_drops_control_files_and_keeps_segments(tmp_path, keep, rewrites):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=DownloadMode(merge_rewrites=rewrites))
+    (store.save_dir / "segments").mkdir()
+    (store.save_dir / "0.mp4").write_bytes(b"segment")
+    (store.save_dir / "0.mp4.h.!dev").write_bytes(b"superseded")
+    (store.save_dir / "segments" / "1.ts.!dev").write_bytes(b"superseded")
+
+    store.merging()
+
+    assert (store.save_dir / "0.mp4").exists()
+    assert not list(store.save_dir.rglob("*.!dev"))
+    assert store.sidecar.exists() is not rewrites
+
+
+def test_a_file_the_wipe_left_gets_no_sidecar(tmp_path, keep, monkeypatch):
+    store = make_store(tmp_path)
+    store.save_dir.mkdir()
+    (store.save_dir / "0.mp4").write_bytes(b"locked")
+    monkeypatch.setattr(shutil, "rmtree", lambda *a, **kw: None)
+
+    assert store.open(MPD, SEGMENTS, mode=RESUMABLE) is False
+    assert not store.sidecar.exists()
+
+
+def test_the_store_never_removes_a_directory_it_does_not_own(tmp_path, keep):
+    store = SegmentStore(make_track(Video.Descriptor.URL), tmp_path)
+    assert store.resumable(RESUMABLE) is False
+    (tmp_path / "other.mp4").write_bytes(b"other")
+
+    store.complete()
+    store.restore()
+
+    assert (tmp_path / "other.mp4").exists()
+
+
+def test_complete_removes_the_directory_and_sidecar(tmp_path, keep):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=RESUMABLE)
+    (store.save_dir / "stray.mp4.!dev").write_bytes(b"late hedge")
+
+    store.complete()
+
+    assert not store.save_dir.exists()
+    assert not store.sidecar.exists()
+    store.complete()
+
+
+def test_sidecar_is_never_inside_save_dir(tmp_path):
+    store = make_store(tmp_path)
+    assert store.sidecar.parent == store.save_dir.parent
+
+
+@pytest.fixture
+def one_attempt(monkeypatch, keep):
+    monkeypatch.setattr(config, "merge_segments", False)
+    monkeypatch.setattr(importlib.import_module("unshackle.core.downloaders.requests"), "MAX_ATTEMPTS", 1)
+
+
+def two_runs(server, ctx, parser, make, missing: str, segment: Path) -> bytes:
+    """Fail the first run on a missing segment, mark a kept segment, and return the output of the second run."""
+    route = server.routes.pop(missing)
+    with pytest.raises(requests.HTTPError):
+        parser.download_track(make(), ctx)
+    assert SegmentStore(make(), ctx.save_dir).sidecar.exists()
+
+    segment.write_bytes(b"\xee" * 10)
+    server.routes[missing] = route
+    DOWNLOAD_CANCELLED.clear()
+    parser.download_track(make(), ctx)
+    assert not ctx.save_dir.exists()
+    assert not SegmentStore(make(), ctx.save_dir).sidecar.exists()
+    return ctx.save_path.read_bytes()
+
+
+def test_ism_resumes_from_the_kept_segments(server, tmp_path, one_attempt):
+    ctx = make_ctx(tmp_path, "ism.mp4")
+    ctx.max_workers = 1
+
+    output = two_runs(server, ctx, ISM, lambda: ism_track(server), "/x.ism/part3.m4s", ctx.save_dir / "1.mp4")
+
+    assert b"\xee" * 10 in output
+    assert PARTS[1] not in output
+    assert output.endswith(PARTS[2] + PARTS[3] + PARTS[4])
+
+
+def test_hls_resumes_when_the_init_turns_segment_decryption_off(server, tmp_path, monkeypatch, one_attempt):
+    monkeypatch.setattr(hls_module, "can_use", lambda drm, decryption, init=None: init is None)
+    no_decrypt(monkeypatch)
+
+    def make():
+        track = hls_track(server, False)
+        track.drm = [widevine()]
+        return track
+
+    ctx = make_ctx(tmp_path, "hls.mp4")
+    ctx.max_workers = 1
+    ctx.license_widevine = lambda *a, **kw: None
+
+    output = two_runs(server, ctx, HLS, make, "/part3.m4s", ctx.save_dir / "segments" / "1.m4s")
+
+    assert output == INIT + PARTS[0] + b"\xee" * 10 + b"".join(PARTS[2:])

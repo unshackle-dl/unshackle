@@ -22,7 +22,8 @@ from unshackle.core.drm.verify import decrypt_track
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
-from unshackle.core.tracks import DownloadContext, Track, resume
+from unshackle.core.tracks import DownloadContext, Track
+from unshackle.core.tracks.segment_store import SegmentStore
 from unshackle.core.tracks.track import assert_fragments_decrypted
 from unshackle.core.utilities import log_event, try_ensure_utf8
 
@@ -243,15 +244,6 @@ def decrypt_output(track: AnyTrack, ctx: DownloadContext, drm: DRM_T, decrypt: b
     events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=None)
 
 
-def remove_segment_dir(save_dir: Path) -> None:
-    """Remove the segment directory, also when a superseded hedge download still dropped a .!dev file in it."""
-    if save_dir.exists() and save_dir.name.endswith("_segments"):
-        try:
-            save_dir.rmdir()
-        except OSError:
-            shutil.rmtree(save_dir, ignore_errors=True)
-
-
 def complete_track(track: AnyTrack, ctx: DownloadContext, drm: DRM_T | None, decrypt: bool = True) -> None:
     """Hand the merged file to the track, decrypt it, and remove the segment directory."""
     track.path = ctx.save_path
@@ -260,8 +252,7 @@ def complete_track(track: AnyTrack, ctx: DownloadContext, drm: DRM_T | None, dec
         decrypt_output(track, ctx, drm, decrypt)
         ctx.progress(downloaded="Decrypted", completed=100, total=100)
 
-    remove_segment_dir(ctx.save_dir)
-    resume.clear_sidecar(ctx.save_dir)
+    SegmentStore(track, ctx.save_dir).complete()
     ctx.progress(downloaded="Downloaded")
 
 
@@ -274,5 +265,4 @@ __all__ = (
     "fetch_segments",
     "license_drm",
     "licensing",
-    "remove_segment_dir",
 )

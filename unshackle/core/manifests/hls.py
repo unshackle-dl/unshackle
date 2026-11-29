@@ -44,10 +44,10 @@ from unshackle.core.manifests.segment_pipeline import (
     fetch_segments,
     license_drm,
     licensing,
-    remove_segment_dir,
 )
 from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
-from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video, resume
+from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
 from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, assert_fragments_decrypted
 from unshackle.core.utilities import get_extension, is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
@@ -798,26 +798,28 @@ class HLS:
 
         segment_save_dir = save_dir / "segments"
 
-        # no resume for AES-128/ClearKey: in-place decryption at merge time makes numbered files ambiguous
-        # per-segment decryption rewrites each segment in place, so a segment kept from an
-        # earlier run would either be decrypted twice or never at all
-        resumable_drm = (
-            not use_segment_decrypt
-            and not use_rolling_merge
-            and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)))
-            and not any(key and key.method == "AES-128" for key in (master.keys or []))
-        )
-        # media_sequence feeds AES IVs; total_segments pins the OnSegmentFilter verdict (shifts every index)
-        digest = resume.fingerprint(
+        map_data: tuple[m3u8.model.InitializationSection, bytes] | None = None
+        if use_segment_decrypt or use_rolling_merge:
+            init_section = wanted_segments[0].init_section
+            init_content, _ = HLS.fetch_init_section(session, init_section, 0)
+            map_data = (init_section, init_content)
+            use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
+
+        store = SegmentStore(track, save_dir)
+        store.open(
             track.url,
             [(url["url"], url["headers"].get("Range")) for url in urls],
+            # media_sequence feeds AES IVs; total_segments pins the OnSegmentFilter verdict (shifts every index)
             extra=[str(getattr(master, "media_sequence", None) or 0), str(total_segments)],
+            mode=DownloadMode(
+                segment_decrypt=use_segment_decrypt,
+                rolling_merge=use_rolling_merge,
+                drm=session_drm,
+                aes128=any(key and key.method == "AES-128" for key in (master.keys or [])),
+                merge_rewrites=True,
+            ),
         )
-        if not (config.continue_downloads and resumable_drm and resume.reusable(save_dir, digest)):
-            shutil.rmtree(save_dir, ignore_errors=True)
-        segment_save_dir.mkdir(parents=True, exist_ok=True)
-        if config.continue_downloads and resumable_drm:
-            resume.write_sidecar(save_dir, digest)
+        segment_save_dir.mkdir(exist_ok=True)
 
         log_event(
             "manifest_hls_download_start",
@@ -833,13 +835,7 @@ class HLS:
             },
         )
 
-        map_data: tuple[m3u8.model.InitializationSection, bytes] | None = None
         segment_decrypter: SegmentDecrypter | None = None
-        if use_segment_decrypt or use_rolling_merge:
-            init_section = wanted_segments[0].init_section
-            init_content, _ = HLS.fetch_init_section(session, init_section, 0)
-            map_data = (init_section, init_content)
-            use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
         if use_segment_decrypt:
             assert isinstance(session_drm, (Widevine, PlayReady, ClearKeyCENC))
             segment_decrypter = SegmentDecrypter(session_drm, init_content, save_dir.parent, ctx.max_workers)
@@ -857,15 +853,11 @@ class HLS:
             decrypter=segment_decrypter,
         )
 
-        for control_file in segment_save_dir.glob("*.!dev"):
-            control_file.unlink(missing_ok=True)
-
-        # merge mutates segment files in place from here on; withdraw the reuse proof
-        resume.clear_sidecar(save_dir)
+        store.merging()
 
         if merger:
             check_merged(merger, total_segments, track, ctx, "HLS")
-            remove_segment_dir(save_dir)
+            store.complete()
             log_event(
                 "manifest_hls_download_complete",
                 level="DEBUG",
@@ -1164,7 +1156,7 @@ class HLS:
                         with suppress(OSError):
                             discontinuity_file.unlink()
 
-        remove_segment_dir(save_dir)
+        store.complete()
 
         progress(downloaded="Downloaded", completed=100, total=100)
 

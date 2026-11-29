@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import contextlib
 import functools
 import logging
-import os
 import shutil
 import time
 import uuid
@@ -83,57 +81,6 @@ def resume_stash() -> Path | None:
     """
     root = temp_root()
     return None if root == config.directories.temp else root / RESUME_STASH
-
-
-def _move_with_sidecar(source: Path, target: Path) -> bool:
-    """Rename a segment dir, then its resume sidecar. False if the dir rename fails; a sidecar failure only logs."""
-    from unshackle.core.tracks import resume
-
-    try:
-        source.rename(target)
-    except OSError as e:
-        log.debug("Could not move %s: %s", source, e)
-        return False
-    sidecar = resume.sidecar_path(source)
-    try:
-        if sidecar.exists():
-            sidecar.replace(resume.sidecar_path(target))
-    except OSError as e:
-        log.debug("Could not move %s: %s", sidecar, e)
-    return True
-
-
-def stash_segments(save_dir: Path) -> None:
-    """Move save_dir and its resume sidecar into the stash. Leave them in place on any OS error."""
-    from unshackle.core.tracks import resume
-
-    stash = resume_stash()
-    if stash is None or not save_dir.is_dir():
-        return
-    target = stash / save_dir.name
-    try:
-        stash.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            return
-    except OSError as e:
-        log.debug("Could not stash %s: %s", save_dir, e)
-        return
-    if _move_with_sidecar(save_dir, target):
-        # rename keeps the old mtime, and the sweep ages entries by it
-        for path in (target, resume.sidecar_path(target)):
-            with contextlib.suppress(OSError):
-                os.utime(path)
-
-
-def restore_segments(save_dir: Path) -> None:
-    """Move a stashed save_dir and its sidecar back to save_dir, if the stash has them and save_dir is free."""
-    stash = resume_stash()
-    if stash is None:
-        return
-    source = stash / save_dir.name
-    if source.is_symlink() or not source.is_dir() or save_dir.exists():
-        return
-    _move_with_sidecar(source, save_dir)
 
 
 @contextmanager

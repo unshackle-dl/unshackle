@@ -37,7 +37,8 @@ from unshackle.core.manifests.segment_pipeline import (
     license_drm,
 )
 from unshackle.core.session import RnetSession
-from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Track, Tracks, Video, resume
+from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Track, Tracks, Video
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
 from unshackle.core.utilities import log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
@@ -426,15 +427,10 @@ class ISM:
         progress(total=len(segments))
 
         use_rolling_merge = config.merge_segments and not isinstance(track, Subtitle)
-        can_resume = config.continue_downloads and not use_rolling_merge
 
         assert isinstance(track.url, str)
-        digest = resume.fingerprint(track.url, [(url, None) for url in segments])
-        if not (can_resume and resume.reusable(save_dir, digest)):
-            shutil.rmtree(save_dir, ignore_errors=True)
-        save_dir.mkdir(parents=True, exist_ok=True)
-        if can_resume:
-            resume.write_sidecar(save_dir, digest)
+        store = SegmentStore(track, save_dir)
+        store.open(track.url, [(url, None) for url in segments], mode=DownloadMode(rolling_merge=use_rolling_merge))
 
         log_event(
             "manifest_ism_download_start",
@@ -496,8 +492,7 @@ class ISM:
             )
             raise FileNotFoundError(error_msg)
 
-        for control_file in save_dir.glob("*.!dev"):
-            control_file.unlink(missing_ok=True)
+        store.merging()
 
         if merger:
             check_merged(merger, len(segments), track, ctx, "ISM")
