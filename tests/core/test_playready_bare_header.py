@@ -32,6 +32,8 @@ def bare_header(version: str, kid: UUID = KID) -> str:
     kid_b64 = base64.b64encode(kid.bytes_le).decode()
     if version == "4.0.0.0":
         data = f"<PROTECTINFO><KEYLEN>16</KEYLEN><ALGID>AESCTR</ALGID></PROTECTINFO><KID>{kid_b64}</KID>"
+    elif version == "4.1.0.0":
+        data = f'<PROTECTINFO><KID ALGID="AESCTR" VALUE="{kid_b64}"></KID></PROTECTINFO>'
     else:
         data = f'<PROTECTINFO><KIDS><KID ALGID="AESCTR" VALUE="{kid_b64}"></KID></KIDS></PROTECTINFO>'
     xml = (

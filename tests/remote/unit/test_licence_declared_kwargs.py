@@ -105,7 +105,7 @@ class StubPlayReady(PlayReady):
     kids: Any = None
 
     def __init__(self, pssh: Any = None, pssh_b64: str | None = None, **kwargs: Any) -> None:
-        self.pssh = SimpleNamespace(wrm_headers=[SimpleNamespace(dumps=lambda: "<WRMHEADER/>")])
+        self.pssh = SimpleNamespace(wrm_headers=[SimpleNamespace(dumps=lambda: "<WRMHEADER/>", key_ids=[])])
         self.pssh_b64 = pssh_b64
         self.kids = [KID]
         self._extra_headers: list[Any] = []

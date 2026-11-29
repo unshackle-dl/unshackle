@@ -63,7 +63,6 @@ dependencies = [
     "wasmtime>=41.0.0",
     "rnet>=2.4.2,<3",
     "mutagen>=1.47.0,<2",
-    "defusedxml>=0.7.1,<0.8",
     "rich-click>=1.9.8,<2",
     "mediaexport @ git+https://github.com/unshackle-dl/mediaexport@main",
     "segno>=1.6.6,<2",
