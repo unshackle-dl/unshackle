@@ -565,7 +565,7 @@ def cached_to_result(cached: dict, provider_name: str, kind: str) -> MetadataRes
             raw=cached,
         )
     elif provider_name == "tvdb":
-        from unshackle.core.providers.tvdb import ids_from_remote, parse_int
+        from unshackle.core.providers.tvdb import ids_from_remote, parse_int, result_names
 
         tvdb_id = parse_int(cached.get("tvdb_id") or cached.get("id"))
         ext = ids_from_remote(cached.get("remote_ids") or cached.get("remoteIds"), tvdb_id)
@@ -582,6 +582,7 @@ def cached_to_result(cached: dict, provider_name: str, kind: str) -> MetadataRes
             external_ids=ext,
             source="tvdb",
             raw=cached,
+            names=result_names(cached),
         )
     elif provider_name in ("anilist", "imdb"):
         result = AniListProvider().to_result(cached) if provider_name == "anilist" else title_to_result(cached, kind)

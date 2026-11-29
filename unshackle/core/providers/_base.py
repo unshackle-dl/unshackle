@@ -97,8 +97,10 @@ def clean(s: str) -> str:
     return unicodedata.normalize("NFC", "".join(c for c in s if c.isalnum() or unicodedata.category(c)[0] == "M"))
 
 
-def strip_year(s: str) -> str:
-    return YEAR_RE.sub("", s).strip()
+def strip_year(s: str, year: int | None = None) -> str:
+    """`s` without a trailing year (only `year`, when given), or `s` itself when it is only a year."""
+    pattern = re.compile(rf"\s*\(?(?<!\d){year}\)?$") if year else YEAR_RE
+    return pattern.sub("", s).strip() or s
 
 
 def title_ratio(a: str, b: str) -> float:
