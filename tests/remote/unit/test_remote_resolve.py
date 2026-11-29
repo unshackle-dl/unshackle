@@ -152,3 +152,11 @@ def test_resolve_proxy_value_error_becomes_click(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(click.ClickException) as exc:
         resolve_proxy_arg("xx")
     assert "no such country" in str(exc.value.message)
+
+
+def test_resolve_server_leaves_the_config_services_untouched(single_remote_service) -> None:
+    from unshackle.core import remote_service as rs
+
+    _, _, services = resolve_server("primary")
+    assert services["_server_cdm"] is True
+    assert rs.config.remote_services["primary"]["services"] == {"EXAMPLE": True, "DEMO": True}

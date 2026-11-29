@@ -409,7 +409,7 @@ class Services(click.Group):
                 return [s["tag"] for s in remote_services]
             tags = Services.get_tags()
             for svc_cfg in config.remote_services.values():
-                for remote_tag in svc_cfg.get("services", {}).keys():
+                for remote_tag in (svc_cfg.get("services") or {}).keys():
                     if remote_tag not in tags:
                         tags.append(remote_tag)
             return tags

@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import urlencode, urlparse, urlsplit, urlunparse
 
 import rnet
-from requests import HTTPError, PreparedRequest, Request, Response, Session
+from requests import HTTPError, PreparedRequest, Request, RequestException, Response, Session
 from requests.adapters import BaseAdapter
 from requests.cookies import create_cookie
 from requests.structures import CaseInsensitiveDict
@@ -672,9 +672,9 @@ def record_request(
     """Write one ``http_request`` debug-log entry for an HTTP attempt, with its values as received.
 
     With ``body`` set, a text response body goes in the entry too, and ``sent`` (content type, body) adds a
-    text request body, except in a server process. A body read
-    that fails writes ``body_error``, and the caller's own read raises the error. The duration stops at the
-    response headers.
+    text request body, except in a server process. A body read that fails writes ``body_error``, and the entry
+    then raises a requests read error again, because a second read of a cut chunked body returns what arrived
+    without an error. The duration stops at the response headers.
     """
     debug_logger = get_debug_logger()
     if not debug_logger or not debug_logger.enabled:
@@ -682,6 +682,7 @@ def record_request(
     parts = urlsplit(url)
     size: Any = None
     received: dict[str, Any] = {}
+    read_error: RequestException | None = None
     request_fields: dict[str, Any] = {}
     if sent is not None and record_bodies:
         try:
@@ -696,6 +697,8 @@ def record_request(
                 received = response_body(response, parts.path)
             except Exception as e:
                 received = {"body_error": failure_reason(e)}
+                if isinstance(e, RequestException):
+                    read_error = e
         if not str(size).isdigit() and "body" in received:
             size = len(response.content)
     log_event(
@@ -713,6 +716,8 @@ def record_request(
         duration_ms=None if duration is None else round(duration * 1000, 1),
         failure=failure_reason(error) if error is not None else None,
     )
+    if read_error is not None:
+        raise read_error
 
 
 class RecordedAdapter:
