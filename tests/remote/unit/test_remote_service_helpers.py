@@ -8,7 +8,7 @@ from enum import Enum
 
 import pytest
 
-from tests.remote.sessions import session_entry
+from tests.remote.sessions import session_entry, stub_service_build
 from unshackle.core.manifests.snapshot import match_track
 from unshackle.core.remote_service import RemoteService
 from unshackle.core.titles.episode import Episode
@@ -682,11 +682,7 @@ def test_a_session_create_that_fails_after_the_cache_write_leaves_no_cache_dir(t
     monkeypatch.setattr(handlers, "resolve_handler_proxy", lambda *args: (None, []))
     monkeypatch.setattr(handlers, "server_account_for", lambda *args: False)
     monkeypatch.setattr(handlers.Services, "load", lambda service: type("Svc", (), {}))
-    monkeypatch.setattr(
-        handlers,
-        "create_service_instance",
-        lambda *args, **kwargs: (SimpleNamespace(log=logging.getLogger("Svc")), None, None),
-    )
+    stub_service_build(monkeypatch, lambda: SimpleNamespace(log=logging.getLogger("Svc")))
     monkeypatch.setattr("unshackle.core.api.session_store.refuse_while_draining", lambda: None)
 
     class RefusingStore:

@@ -203,7 +203,7 @@ Get the list of titles behind a title ID, for example episodes or a movie, witho
 | `profile` | string | no | Credential/cookie profile. |
 | `proxy` | string | no | Full proxy URI on a public host, a Control D resolver as `controld://<resolver>@dns.controld.com`, or a country code when the API key has `server_proxy`. |
 | `no_proxy` | boolean | no | Force-disable proxy. |
-| `cdm_type` | string | no | Preferred CDM type. |
+| `cdm_type` | string | no | Preferred CDM type. A request that sets one of the service's `SERVER_DEVICE_OPTIONS` ignores it: the server loads the first-listed device of its `cdm` entry. |
 | `credentials`, `cookies`, `cache` | - | no | Your own login material, on a `--remote-only` server only. See [Client cache on a remote-only server](#client-cache-on-a-remote-only-server). |
 
 You can also pass a service's own CLI options, in a nested `service_params` object or as

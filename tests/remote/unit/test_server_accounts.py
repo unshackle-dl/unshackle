@@ -1,5 +1,8 @@
+from types import SimpleNamespace
+
 import pytest
 
+from tests.remote.sessions import launch_session
 from unshackle.core.api import handlers, key_policy
 from unshackle.core.api.errors import APIError
 
@@ -74,9 +77,10 @@ def test_client_managed_gets_nothing(monkeypatch, accounts):
     monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: object()))
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: "svc")
-    svc, cookies, cred = handlers.create_service_instance("OTHER", "t", {}, None, [], None)
-    assert (svc, cookies, cred) == ("svc", None, None)
+    built = SimpleNamespace()
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: built)
+    svc, cookies, cred, _ = launch_session("OTHER", "t", {})
+    assert (svc, cookies, cred) == (built, None, None)
 
 
 def test_per_key_gate(accounts, monkeypatch):
@@ -100,10 +104,10 @@ def test_server_account_ignores_client_credentials(monkeypatch, accounts):
     monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: object()))
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: "svc")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: SimpleNamespace())
     monkeypatch.setattr(handlers, "server_account_cookies", lambda s, p: "server-jar")
     data = {"credentials": {"username": "old", "password": "client"}, "cookies": "AAAA", "cache": {"x": "y"}}
-    svc, cookies, cred = handlers.create_service_instance("EX", "t", data, None, [], "ca_main", server_account=True)
+    _, cookies, cred, _ = launch_session("EX", "t", data, "ca_main", server_account=True)
     assert cookies == "server-jar"
     assert cred.username == "a" and cred.password == "b"
 
@@ -124,10 +128,10 @@ def test_server_cdm_ignores_client_cdm_type(monkeypatch):
     monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda s, p, t=None, app_config=None: seen.append(t))
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: object()))
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: "svc")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: SimpleNamespace())
     data = {"cdm_type": "playready"}
-    handlers.create_service_instance("OTHER", "t", data, None, [], None, server_cdm=True)
-    handlers.create_service_instance("OTHER", "t", data, None, [], None)
+    launch_session("OTHER", "t", data, licensor=handlers.Licensor.SERVER_CDM)
+    launch_session("OTHER", "t", data)
     assert seen == [None, "playready"]
 
 
@@ -154,8 +158,7 @@ def _create_with_real_ctx(monkeypatch, data):
     monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: _lang_option_module()))
-    svc, _, _ = handlers.create_service_instance("OTHER", "t", data, None, [], None)
-    return svc
+    return launch_session("OTHER", "t", data).service
 
 
 DL_DEFAULTS = {
@@ -230,5 +233,5 @@ def test_profile_reaches_the_parent_ctx_params(monkeypatch):
     monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: _lang_option_module()))
-    svc, _, _ = handlers.create_service_instance("OTHER", "t", {}, None, [], "work")
+    svc = launch_session("OTHER", "t", {}, "work").service
     assert svc.parent_params["profile"] == "work"

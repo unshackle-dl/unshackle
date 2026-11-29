@@ -13,7 +13,7 @@ import pywidevine.pssh as wv_pssh_mod
 import unshackle.core.drm as drm_mod
 from tests.core.key_resolver import key_table, resolver
 from tests.remote.key_source import CAPPED, PR_DEVICE, MemoryKeySource, one_title, remote_session
-from tests.remote.sessions import session_entry
+from tests.remote.sessions import launch_session, session_entry
 from unshackle.commands.dl import dl
 from unshackle.core import remote_channel
 from unshackle.core.api import handlers, job_admission, key_policy, server_keys
@@ -345,10 +345,10 @@ def test_a_client_device_session_builds_the_service_on_a_stub_of_that_device(mon
     monkeypatch.setattr(handlers, "load_full_cdm", no_server_device)
     monkeypatch.setattr(handlers, "served_context", lambda obj, *a: built.update(cdm=obj.cdm))
     monkeypatch.setattr(handlers.Services, "load", lambda tag: object)
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: "service")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: SimpleNamespace())
 
     data = {"cdm_type": "playready", "cdm_security_level": 3000}
-    handlers.create_service_instance("EXAMPLE1", "t", data, None, [], None, client_device=True)
+    launch_session("EXAMPLE1", "t", data, licensor=Licensor.CLIENT_DEVICE)
 
     assert built["cdm"].is_playready is True
     assert built["cdm"].security_level == 3000

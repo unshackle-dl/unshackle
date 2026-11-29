@@ -93,7 +93,7 @@ async def test_list_tracks_leaves_the_loop_free(monkeypatch: pytest.MonkeyPatch)
     handshake = Handshake()
     service = BlockingTracks(handshake)
     monkeypatch.setattr(handlers, "validate_service", lambda tag, request=None: "EXAMPLE")
-    monkeypatch.setattr(handlers, "setup_list_service", lambda *args, **kwargs: service)
+    monkeypatch.setattr(handlers, "launch_served", lambda *args, **kwargs: handlers.Launched(service, None, None))
 
     data = {"service": "EXAMPLE", "title_id": "movie-0001"}
     response = await handshake.drive(lambda: handlers.list_tracks_handler(data))

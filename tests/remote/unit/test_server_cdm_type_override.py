@@ -19,7 +19,7 @@ import pywidevine.pssh as wv_pssh_mod
 import unshackle.core.cdm as cdm_mod
 import unshackle.core.cdm.detect as detect_mod
 import unshackle.core.drm as drm_mod
-from tests.remote.sessions import session_entry
+from tests.remote.sessions import launch_session, session_entry
 from unshackle.core.api import handlers, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
@@ -245,9 +245,10 @@ def test_the_server_device_follows_the_client_only_when_both_systems_are_mapped(
         handlers, "load_full_cdm", lambda service, profile, cdm_type, app_config=None: asked.append(cdm_type)
     )
     monkeypatch.setattr(handlers.Services, "load", lambda tag: object)
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: "service")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: SimpleNamespace())
 
-    handlers.create_service_instance("EXAMPLE1", "t", {"cdm_type": "playready"}, None, [], None, server_cdm=server_cdm)
+    licensor = Licensor.SERVER_CDM if server_cdm else Licensor.NO_DEVICE
+    launch_session("EXAMPLE1", "t", {"cdm_type": "playready"}, licensor=licensor)
 
     assert asked == [wanted]
 

@@ -14,7 +14,7 @@ import pytest
 from pywidevine import DeviceTypes
 from pywidevine.pssh import PSSH
 
-from tests.remote.sessions import session_entry
+from tests.remote.sessions import launch_session, session_entry
 from unshackle.core.api import handlers, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.input_bridge import InputBridge
@@ -178,7 +178,7 @@ def test_a_relaying_client_gets_a_stand_in_with_its_device_facts(monkeypatch: py
         lambda obj, plan, keys: built.update(cdm=obj.cdm, config=obj.config, params={**plan.params, **keys}),
     )
     monkeypatch.setattr(handlers.Services, "load", lambda tag: Declares)
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: "service")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: SimpleNamespace())
 
     data = {
         "cdm_type": "widevine",
@@ -189,7 +189,7 @@ def test_a_relaying_client_gets_a_stand_in_with_its_device_facts(monkeypatch: py
         "service_config": {"esn": "CLIENT"},
     }
     bridge = InputBridge()
-    handlers.create_service_instance("EXAMPLE1", "t", data, None, [], None, client_device=True, input_bridge=bridge)
+    launch_session("EXAMPLE1", "t", data, licensor=Licensor.CLIENT_DEVICE, input_bridge=bridge)
 
     cdm = built["cdm"]
     assert isinstance(cdm, ClientDeviceCdm)
@@ -339,12 +339,10 @@ def test_a_lent_device_gives_the_service_the_server_config_back(monkeypatch: pyt
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: server_device)
     monkeypatch.setattr(handlers, "served_context", lambda obj, *a: built.update(cdm=obj.cdm, config=obj.config))
     monkeypatch.setattr(handlers.Services, "load", lambda tag: Declares)
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: "service")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: SimpleNamespace())
 
     data = {"cdm_type": "widevine", "cdm_relay": True, "service_config": {"esn": "CLIENT", "esn_map": {"1": "c"}}}
-    handlers.create_service_instance(
-        "EXAMPLE1", "t", data, None, [], None, client_device=True, input_bridge=InputBridge()
-    )
+    launch_session("EXAMPLE1", "t", data, licensor=Licensor.CLIENT_DEVICE)
     service_config = built["config"]
     assert service_config["esn"] == "CLIENT"
 
@@ -382,20 +380,10 @@ def test_a_server_device_option_takes_the_first_listed_device_of_a_dual_entry(
     monkeypatch.setattr("unshackle.core.cdm.load_cdm", lambda name, **k: devices.append(name))
     monkeypatch.setattr(handlers, "served_context", lambda obj, *a: built.update(cdm=obj.cdm))
     monkeypatch.setattr(handlers.Services, "load", lambda tag: ServerSideService)
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: "service")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: SimpleNamespace())
 
     data = {"cdm_type": client_type, "cdm_relay": True, "service_params": {"server_side": server_side}}
-    handlers.create_service_instance(
-        "EXAMPLE1",
-        "t",
-        data,
-        None,
-        [],
-        None,
-        server_cdm=not client_device,
-        client_device=client_device,
-        input_bridge=InputBridge(),
-    )
+    launch_session("EXAMPLE1", "t", data, licensor=Licensor.CLIENT_DEVICE if client_device else Licensor.SERVER_CDM)
     if client_device:
         built["cdm"].lend_server_device()
     assert devices == [loaded]
@@ -424,7 +412,7 @@ def test_a_track_listing_with_a_server_device_option_ignores_the_client_system(
     monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: service)
 
     data = {"cdm_type": "widevine", "service_params": {"server_side": server_side}}
-    handlers.setup_list_service(data, "EXAMPLE1", None, "t")
+    handlers.launch_served(handlers.LIST, data, "EXAMPLE1", "t", None)
     assert loaded == [cdm_type]
 
 

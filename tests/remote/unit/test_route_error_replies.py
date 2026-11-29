@@ -247,7 +247,7 @@ def fault_cases() -> dict[str, Case]:
             "POST",
             SESSION_CREATE_ROUTE,
             BODIES[SESSION_CREATE_ROUTE],
-            patch={"resolve_handler_proxy": lambda *args: (None, None), "create_service_instance": Faulty(kind).fail},
+            patch={"resolve_handler_proxy": lambda *args: (None, None), "launch_served": Faulty(kind).fail},
         )
     cases["license unhashable track"] = Case(
         "POST", fill(LICENSE_ROUTE), {"track_id": ["v1"], "challenge": "AAAA"}, session=Faulty()
