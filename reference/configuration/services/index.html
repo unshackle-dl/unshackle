@@ -2391,8 +2391,10 @@ server-identity flag, keeps the server CDM.</p>
 Set it to a height in pixels for every service, or to a map of service tag to height with an
 optional <code>default</code> entry. A service the map does not name or sets to <code>null</code> gets the <code>default</code>, and
 with no <code>default</code> it has no limit. The server compares the limit with the lowest <code>-q</code> that selects
-the track: the track height, or the 16:9 height from the width when that is lower. The server reads
-the remote client's <code>-q</code> when the remote session starts:</p>
+the track, by the rule of <code>dl -q</code>: the track height, the 16:9 height from the width, or the standard
+resolution of a padded or cropped encode (the nearest standard height within 10%). Thus the server
+never refuses a track that <code>-q</code> at the limit selects: a padded <code>2048x1088</code> track passes a <code>1080</code>
+limit. The server reads the remote client's <code>-q</code> when the remote session starts:</p>
 <ul>
 <li>With no <code>-q</code>, or a <code>-q</code> at or below the limit, the server CDM licenses the remote session. The server
   refuses a live licence for a video track taller than the limit, and the client licenses that
