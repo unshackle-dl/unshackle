@@ -2367,12 +2367,13 @@ list.</p>
 the whole file again, globs the device directories again, and swaps in the new <code>users</code>,
 <code>tiers</code>, <code>services</code> and device lists in one step. Open CDM sessions and remote sessions
 continue; an API key you removed gets <code>401</code> on its next request. A file that does not parse
-or validate keeps the running settings and logs the reason. A change to <code>remote_only</code>,
-<code>services_refresh_interval</code>, the first PlayReady device, a <code>dashboard.key</code> on a server that
-started without one, or any command-line flag needs a restart, and the log says so. A reload
-that removes <code>dashboard.key</code> closes the dashboard: its routes answer <code>404</code> and an open
-<code>/api/dashboard/events</code> connection ends. A new <code>global_speed_limit</code> applies to jobs that start after the
-reload; running jobs keep their share. Windows has no <code>SIGHUP</code>: restart the server there.</p>
+or validate keeps the running settings and logs the reason. Each download job starts in a
+new process that reads the file on disk, so a job fails until you correct a rejected file.</p>
+<p>A change to <code>remote_only</code>, <code>services_refresh_interval</code>, the first PlayReady device, a
+<code>dashboard.key</code> on a server that started without one, or any command-line flag needs a
+restart, and the log says so. A reload that removes <code>dashboard.key</code> closes the dashboard: its
+routes answer <code>404</code> and an open <code>/api/dashboard/events</code> connection ends. A new
+<code>global_speed_limit</code> applies to jobs that start after the reload; running jobs keep their share. Windows has no <code>SIGHUP</code>: restart the server there.</p>
 </div>
 <p><code>server_cdm</code> decides whether the server runs the CDM licensing for that API key. Set it to
 <code>true</code> to enable every service, or to a list of service tags to enable only those. It is <code>false</code>
