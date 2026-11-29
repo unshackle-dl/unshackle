@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.constants import AnyTrack
 from unshackle.core.utilities import standard_resolution
+
+if TYPE_CHECKING:
+    from unshackle.core.api.job_channel import ProgressSink
 
 JOB_PROGRESS_TERMINAL_STATES = {"Downloaded", "Decrypted", "[yellow]SKIPPED"}
 PROGRESS_EMIT_INTERVAL = 0.5
@@ -65,7 +68,7 @@ def track_progress_weight(track: AnyTrack) -> float:
 def build_job_progress_callables(
     tracks: list[AnyTrack],
     inner_callables: list[Callable[..., None]],
-    sink: Callable[[dict[str, Any]], None],
+    sink: ProgressSink,
 ) -> list[Callable[..., None]]:
     """Wrap each track's progress callable so ``sink`` receives aggregate job progress.
 
@@ -126,7 +129,6 @@ def build_job_progress_callables(
                 "segments_done": seg_done[active_i] if active_i is not None else 0.0,
                 "segments_total": seg_total[active_i] if active_i is not None else 0.0,
                 "speed": speeds[active_i] if active_i is not None else None,
-                "status": "downloading",
             }
         )
 

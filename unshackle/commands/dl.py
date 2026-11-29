@@ -129,6 +129,7 @@ from unshackle.core.vaults import Vaults, load_config_vaults
 if TYPE_CHECKING:
     import pysubs2
 
+    from unshackle.core.api.job_channel import ProgressSink
     from unshackle.core.title_source import ServerKeySource
 
 
@@ -1552,7 +1553,7 @@ class dl:
         merge_video: bool | None = None,
         real_video_bitrate: bool = False,
         real_audio_bitrate: bool = False,
-        progress_sink: Callable[[dict[str, Any]], None] | None = None,
+        progress_sink: ProgressSink | None = None,
         postscript: Sequence[str] = (),
         no_postscript: bool = False,
         all_drm: bool = False,
@@ -2503,9 +2504,7 @@ class dl:
 
                 # Now repack the decrypted tracks
                 if progress_sink and any(getattr(t, "needs_repack", False) for t in title.tracks):
-                    progress_sink(
-                        {"phase": "repackaging", "progress": 92.0, "status": "downloading", "active_tracks": []}
-                    )
+                    progress_sink({"phase": "repackaging", "progress": 92.0, "active_tracks": []})
                 with console.status("Repackaging tracks with FFMPEG..."):
                     has_repacked = False
                     # Video tracks whose VUI was folded into the repack pass; skipped in the VUI loop below.

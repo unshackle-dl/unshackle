@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 from pymediainfo import MediaInfo
@@ -29,6 +29,9 @@ from unshackle.core.tracks.hybrid import Hybrid
 from unshackle.core.tracks.selection import select_hybrid_bases
 from unshackle.core.utilities import standard_resolution
 from unshackle.core.utils.subprocess import tool_reason
+
+if TYPE_CHECKING:
+    from unshackle.core.api.job_channel import ProgressSink
 
 MuxOutput = tuple[Path, Audio.Codec | None]
 
@@ -108,7 +111,7 @@ def mux_title(
     range_: Sequence[Video.Range],
     vcodec: Sequence[Any],
     generate_dv: bool,
-    progress_sink: Callable[[dict[str, Any]], None] | None,
+    progress_sink: ProgressSink | None,
     write_sidecars: Callable[[str, Path], list[Path]] | None,
 ) -> tuple[list[MuxOutput], dict[Path | None, list[Path]]]:
     """Mux the tracks of a title, then delete them; the muxed files and the sidecar files of each.
@@ -229,7 +232,7 @@ def mux_title(
         return sum(v.path.stat().st_size for v in video_tracks if v and v.path and v.path.exists())
 
     if progress_sink:
-        progress_sink({"phase": "muxing", "progress": 96.0, "status": "downloading", "active_tracks": []})
+        progress_sink({"phase": "muxing", "progress": 96.0, "active_tracks": []})
 
     try:
         with SyncLive(Padding(progress, (0, 5, 1, 5)), console=console, refresh_per_second=20):

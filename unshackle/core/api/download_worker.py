@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import io
-import json
 import logging
-import os
 import queue
 import sys
 import threading
-import time
 import traceback
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
-from uuid import uuid4
 
 from unshackle.core import session as http_session
 from unshackle.core.api.input_bridge import AUTH_INPUT_TIMEOUT
+from unshackle.core.api.job_channel import (
+    JobPayload,
+    ProgressFile,
+    ProgressSink,
+    WorkerResult,
+    decode_answer,
+    write_result,
+)
 from unshackle.core.console import set_notice_handler, set_prompt_handler
 from unshackle.core.downloaders import format_speed, set_speed_limit
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -27,47 +29,11 @@ from .download_manager import perform_download
 log = logging.getLogger("download_worker")
 
 
-def read_payload(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as handle:
-        return json.load(handle)
-
-
-_replace_lock = threading.Lock()
-
-
-def write_result(path: Path, payload: dict[str, Any]) -> None:
-    """Write the payload with an atomic replace, because the parent polls this file during the write.
-
-    Each call gets its own temp name, so two threads writing this destination cannot replace away
-    the temp file the other is about to move.
-
-    Windows denies the replace while another thread or the parent holds the destination open. The
-    lock removes the in-process contention; the retry covers the parent process.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        with _replace_lock:
-            for attempt in range(10):
-                try:
-                    os.replace(tmp, path)
-                    return
-                except PermissionError:
-                    if attempt == 9:
-                        raise
-                    time.sleep(0.02 * (attempt + 1))
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
-def relay_prompts(progress_callback: Callable[[dict[str, Any]], None]) -> None:
+def relay_prompts(progress_callback: ProgressSink) -> None:
     """Send each prompt_user() prompt to the parent as ``input_prompt`` progress, and read the answer from stdin.
 
-    The parent writes each answer as one JSON string per line, so an answer can hold a newline. The reader
-    uses unbuffered stdin: a daemon thread blocked in ``sys.stdin.buffer`` aborts the interpreter at shutdown.
-    Prompts go out one at a time, and a prompt discards answers that arrived before it, such as a late
+    The reader uses unbuffered stdin: a daemon thread blocked in ``sys.stdin.buffer`` aborts the interpreter at
+    shutdown. Prompts go out one at a time, and a prompt discards answers that arrived before it, such as a late
     answer to a prompt that timed out. A show_notice() message goes out as ``notice`` progress and needs no answer.
     The QR code text of a prompt or notice goes out with it as ``qr``.
     """
@@ -76,7 +42,7 @@ def relay_prompts(progress_callback: Callable[[dict[str, Any]], None]) -> None:
 
     def read_answers() -> None:
         for line in io.FileIO(sys.stdin.fileno(), "rb", closefd=False):
-            answers.put(json.loads(line.decode("utf-8", errors="replace")))
+            answers.put(decode_answer(line))
 
     threading.Thread(target=read_answers, name="prompt-answers", daemon=True).start()
 
@@ -100,13 +66,12 @@ def relay_prompts(progress_callback: Callable[[dict[str, Any]], None]) -> None:
     set_notice_handler(lambda message, qr: progress_callback({"notice": message, "qr": qr}))
 
 
-def apply_payload_speed_limit(payload: dict[str, Any]) -> None:
+def apply_payload_speed_limit(payload: JobPayload) -> None:
     """Lock this worker's share of the server speed limit so the job cannot clear it."""
-    limit = payload.get("speed_limit")
-    if not limit:
+    if not payload.speed_limit:
         return
-    set_speed_limit(limit, lock=True)
-    log.info(f"Job speed limit: {format_speed(limit)} (share of the global speed limit)")
+    set_speed_limit(payload.speed_limit, lock=True)
+    log.info(f"Job speed limit: {format_speed(payload.speed_limit)} (share of the global speed limit)")
 
 
 def main(argv: list[str]) -> int:
@@ -118,41 +83,25 @@ def main(argv: list[str]) -> int:
         return 2
 
     http_session.record_bodies = False
-    payload_path = Path(argv[1])
     result_path = Path(argv[2])
-    progress_path = Path(argv[3]) if len(argv) > 3 else None
+    progress: ProgressSink = ProgressFile(Path(argv[3])) if len(argv) > 3 else (lambda update: None)
 
-    result: dict[str, Any] = {}
+    payload: JobPayload | None = None
+    result: WorkerResult | None = None
     exit_code = 0
 
     try:
-        payload = read_payload(payload_path)
-        job_id = payload["job_id"]
-        service = payload["service"]
-        title_id = payload["title_id"]
-        params = payload.get("parameters", {})
+        payload = JobPayload.read(Path(argv[1]))
         apply_payload_speed_limit(payload)
 
-        log.info(f"Worker starting job {job_id} ({service}:{title_id})")
+        log.info(f"Worker starting job {payload.job_id} ({payload.service}:{payload.title_id})")
 
-        # Merged so sparse keys (current_title, output_files) survive later writes.
-        progress_state: dict[str, Any] = {}
-        progress_lock = threading.Lock()
+        relay_prompts(progress)
+        output_files = perform_download(
+            payload.job_id, payload.service, payload.title_id, payload.parameters, progress_callback=progress
+        )
 
-        def progress_callback(progress_data: dict[str, Any]) -> None:
-            """Write progress updates to file for main process to read."""
-            if progress_path:
-                try:
-                    with progress_lock:
-                        progress_state.update(progress_data)
-                        write_result(progress_path, progress_state)
-                except Exception as e:
-                    log.error(f"Failed to write progress update: {e}")
-
-        relay_prompts(progress_callback)
-        output_files = perform_download(job_id, service, title_id, params, progress_callback=progress_callback)
-
-        result = {"status": "success", "output_files": output_files}
+        result = WorkerResult(status="success", output_files=output_files)
 
     except Exception as exc:  # noqa: BLE001 - capture for parent process
         from unshackle.core.api.errors import categorize_exception
@@ -164,23 +113,24 @@ def main(argv: list[str]) -> int:
         api_error = categorize_exception(
             exc,
             context={
-                "service": payload.get("service") if "payload" in locals() else None,
-                "title_id": payload.get("title_id") if "payload" in locals() else None,
-                "job_id": payload.get("job_id") if "payload" in locals() else None,
+                "service": payload.service if payload else None,
+                "title_id": payload.title_id if payload else None,
+                "job_id": payload.job_id if payload else None,
             },
         )
 
-        result = {
-            "status": "error",
-            "message": str(exc),
-            "error_details": api_error.message,
-            "error_code": api_error.error_code.value,
-            "traceback": tb,
-        }
+        result = WorkerResult(
+            status="error",
+            message=str(exc),
+            error_details=api_error.message,
+            error_code=api_error.error_code.value,
+            traceback=tb,
+        )
 
     finally:
         try:
-            write_result(result_path, result)
+            if result is not None:
+                write_result(result_path, result)
         except Exception as exc:  # noqa: BLE001 - last resort logging
             log.error(f"Failed to write worker result file: {exc}")
 

@@ -3,13 +3,9 @@ import hashlib
 import importlib
 import json
 import logging
-import os
-import sys
-import tempfile
 import threading
 import uuid
 from collections import deque
-from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -18,6 +14,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from unshackle.core.api.events import bus, publish_service_event, put_latest
+from unshackle.core.api.job_channel import (
+    PROGRESS_FIELDS,
+    JobPayload,
+    JobProgress,
+    ProgressSink,
+    WorkerProcess,
+    apply_progress,
+)
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.credential import Credential
 from unshackle.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_path, redact_text
@@ -120,8 +124,8 @@ TERMINAL_STATUSES = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
 
 
 @dataclass
-class DownloadJob:
-    """Represents a download job with all its parameters and status."""
+class DownloadJob(JobProgress):
+    """Represents a download job with all its parameters and status; its progress fields come from the worker."""
 
     job_id: str
     status: JobStatus
@@ -132,38 +136,12 @@ class DownloadJob:
 
     started_time: datetime | None = None
     completed_time: datetime | None = None
-    progress: float = 0.0
 
-    output_files: list[str] = field(default_factory=list)
     error_message: str | None = None
     error_details: str | None = None
     error_code: str | None = None
     error_traceback: str | None = None
     worker_stderr: str | None = None
-
-    phase: str | None = None
-    title: str | None = None
-    current_title: str | None = None
-    completed_tracks: int = 0
-    total_tracks: int = 0
-    active_tracks: list[str] = field(default_factory=list)
-    track_progress: list[dict[str, Any]] = field(default_factory=list)
-    segments_done: float = 0.0
-    segments_total: float = 0.0
-    speed: str | None = None
-
-    # Prompt a service raised through prompt_user() and waits on; answered by submit_input().
-    input_prompt: str | None = None
-    # Message a service shows through show_notice() while it waits for an approval; needs no answer.
-    notice: str | None = None
-    # Text of the QR code that goes with input_prompt or notice.
-    qr: str | None = None
-
-    # Subtitles skipped under skip_subtitle_errors (non-fatal). Each entry is a dl.SkippedSubtitle
-    # dict (id / language / title) so a client can report which weren't available.
-    skipped_subtitles: list[dict[str, Any]] = field(default_factory=list)
-    # Titles skipped because a requested track or language is missing; each a dl.SkippedTitle (title / reason).
-    skipped_titles: list[dict[str, Any]] = field(default_factory=list)
 
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
@@ -183,22 +161,7 @@ class DownloadJob:
             "created_time": self.created_time.isoformat(),
             "service": self.service,
             "title_id": self.title_id,
-            "title": self.title,
-            "progress": self.progress,
-            "phase": self.phase,
-            "current_title": self.current_title,
-            "completed_tracks": self.completed_tracks,
-            "total_tracks": self.total_tracks,
-            "active_tracks": self.active_tracks,
-            "track_progress": self.track_progress,
-            "segments_done": self.segments_done,
-            "segments_total": self.segments_total,
-            "speed": self.speed,
-            "skipped_subtitles": self.skipped_subtitles,
-            "skipped_titles": self.skipped_titles,
-            "input_prompt": self.input_prompt,
-            "notice": self.notice,
-            "qr": self.qr,
+            **{name: getattr(self, name) for name in PROGRESS_FIELDS if name != "output_files"},
         }
 
         if include_full_details:
@@ -245,6 +208,19 @@ def history_limit() -> int:
         return 100
 
 
+HISTORY_FIELDS = (
+    "job_id",
+    "service",
+    "title_id",
+    "title",
+    "status",
+    "created_time",
+    "completed_time",
+    "output_files",
+    "skipped_titles",
+    "parameters",
+    "error_message",
+)
 _history_appends_since_trim = 0  # module-level; record_job_history runs serialized on the event loop
 
 
@@ -254,20 +230,8 @@ def record_job_history(job: DownloadJob) -> None:
     if job.history_recorded or job.status not in TERMINAL_STATUSES:
         return
     job.history_recorded = True
-    entry = {
-        "job_id": job.job_id,
-        "owner": owner_id(job.owner_key),
-        "service": job.service,
-        "title_id": job.title_id,
-        "title": job.title,
-        "status": job.status.value,
-        "created_time": job.created_time.isoformat(),
-        "completed_time": job.completed_time.isoformat() if job.completed_time else None,
-        "output_files": job.output_files,
-        "skipped_titles": job.skipped_titles,
-        "parameters": redact_parameters(job.parameters),
-        "error_message": _redact_text(job.error_message, job.parameters, job.service),
-    }
+    details = job.to_dict(include_full_details=True)
+    entry = {"owner": owner_id(job.owner_key), **{name: details[name] for name in HISTORY_FIELDS}}
     try:
         path = history_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -389,7 +353,7 @@ def perform_download(
     service: str,
     title_id: str,
     params: dict[str, Any],
-    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    progress_callback: ProgressSink | None = None,
 ) -> list[str]:
     """Do the synchronous download work for a job.
 
@@ -519,8 +483,7 @@ class DownloadQueueManager:
         self._priority_jobs: deque = deque()
         self._promoted_ids: set = set()  # their stale FIFO-queue copies get skipped via this set
         self._active_downloads: dict[str, asyncio.Task] = {}
-        self._download_processes: dict[str, asyncio.subprocess.Process] = {}
-        self._job_temp_files: dict[str, dict[str, str]] = {}
+        self._workers: dict[str, WorkerProcess] = {}
         self._workers_started = False
         self._shutdown_event = asyncio.Event()
         self._subscribers: dict[str, list[asyncio.Queue]] = {}
@@ -632,12 +595,11 @@ class DownloadQueueManager:
                 task.cancel()
                 log.info(f"Cancelled download task for job {sanitize_log(job_id)}")
 
-            process = self._download_processes.get(job_id)
-            if process:
-                try:
-                    process.terminate()
+            worker = self._workers.get(job_id)
+            if worker:
+                if worker.terminate():
                     log.info(f"Terminated worker process for job {sanitize_log(job_id)}")
-                except ProcessLookupError:
+                else:
                     log.debug(f"Worker process for job {sanitize_log(job_id)} already exited")
 
             return True
@@ -646,10 +608,9 @@ class DownloadQueueManager:
 
     def submit_input(self, job: DownloadJob, response: str) -> bool:
         """Send *response* to the job's worker when it waits on a prompt; ``False`` when no prompt is pending."""
-        process = self._download_processes.get(job.job_id)
-        if not job.input_prompt or process is None or process.stdin is None:
+        worker = self._workers.get(job.job_id)
+        if not job.input_prompt or worker is None or not worker.answer(response):
             return False
-        process.stdin.write((json.dumps(response) + "\n").encode("utf-8"))
         # Cleared here, not on the worker's next progress write, so a second submit cannot queue a stale answer.
         job.input_prompt = None
         self.publish(job, "progress")
@@ -736,25 +697,8 @@ class DownloadQueueManager:
         for job_id in list(self._jobs):
             self.cancel_job(job_id)
 
-        for job_id, process in list(self._download_processes.items()):
-            try:
-                await asyncio.wait_for(process.wait(), timeout=5)
-            except TimeoutError:
-                log.warning(f"Worker process for job {job_id} did not exit, killing")
-                with suppress(ProcessLookupError):
-                    process.kill()
-                await process.wait()
-            finally:
-                self._download_processes.pop(job_id, None)
-
-        # Clean up any remaining temp files
-        for paths in self._job_temp_files.values():
-            for path in paths.values():
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
-        self._job_temp_files.clear()
+        for worker in list(self._workers.values()):
+            await worker.stop()
 
         # Wait for workers to finish
         if self._active_downloads:
@@ -865,131 +809,33 @@ class DownloadQueueManager:
 
     async def run_download_async(self, job: DownloadJob) -> list[str]:
         """Invoke a job worker subprocess to do the download."""
-
-        payload = {
-            "job_id": job.job_id,
-            "service": job.service,
-            "title_id": job.title_id,
-            "parameters": job.parameters,
-            "speed_limit": self.worker_speed_limit(),
-        }
-
-        payload_fd, payload_path = tempfile.mkstemp(prefix=f"unshackle_job_{job.job_id}_", suffix="_payload.json")
-        os.close(payload_fd)
-        result_fd, result_path = tempfile.mkstemp(prefix=f"unshackle_job_{job.job_id}_", suffix="_result.json")
-        os.close(result_fd)
-        progress_fd, progress_path = tempfile.mkstemp(prefix=f"unshackle_job_{job.job_id}_", suffix="_progress.json")
-        os.close(progress_fd)
-
-        with open(payload_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
-
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "unshackle.core.api.download_worker",
-            payload_path,
-            result_path,
-            progress_path,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        worker = await WorkerProcess.spawn(
+            JobPayload(job.job_id, job.service, job.title_id, job.parameters, self.worker_speed_limit())
         )
-
-        self._download_processes[job.job_id] = process
-        self._job_temp_files[job.job_id] = {"payload": payload_path, "result": result_path, "progress": progress_path}
-
-        async def drain() -> tuple[bytes, bytes]:
-            """Collect the worker's output; unlike communicate(), leave stdin open for prompt answers."""
-            assert process.stdout is not None and process.stderr is not None
-            out, err, _ = await asyncio.gather(process.stdout.read(), process.stderr.read(), process.wait())
-            return out, err
-
-        communicate_task = asyncio.create_task(drain())
-
-        stdout_bytes = b""
-        stderr_bytes = b""
-        last_progress_stat: tuple[int, int] | None = None  # (st_mtime_ns, st_size) of last parse
-        last_published: dict[str, Any] | None = None
+        self._workers[job.job_id] = worker
 
         try:
             while True:
-                done, _ = await asyncio.wait({communicate_task}, timeout=0.5)
+                exited = await worker.wait(0.5)
 
-                # Read progress before the exit check so the worker's last write lands (skip an unchanged file)
+                # Read progress before the exit check so the worker's last write lands.
                 try:
-                    stat = os.stat(progress_path)
-                    stat_key = (stat.st_mtime_ns, stat.st_size)
-                    if stat_key != last_progress_stat:
-                        with open(progress_path, encoding="utf-8") as handle:
-                            progress_data = json.load(handle)
-                            prompt_before = job.input_prompt
-                            if progress_data.get("phase") and progress_data["phase"] != job.phase:
-                                job.phase = progress_data["phase"]
-                            if progress_data.get("current_title"):
-                                job.current_title = str(progress_data["current_title"])
-                            if progress_data.get("title"):
-                                job.title = str(progress_data["title"])
-                            if progress_data.get("output_files"):
-                                job.output_files = [str(f) for f in progress_data["output_files"]]
-                            if progress_data.get("total_tracks"):
-                                job.total_tracks = int(progress_data["total_tracks"])
-                            if progress_data.get("completed_tracks") is not None:
-                                job.completed_tracks = int(progress_data["completed_tracks"])
-                            if "active_tracks" in progress_data:
-                                job.active_tracks = list(progress_data["active_tracks"])
-                            if "track_progress" in progress_data:
-                                job.track_progress = list(progress_data["track_progress"])
-                            for _sk in ("segments_done", "segments_total"):
-                                if _sk in progress_data:
-                                    try:
-                                        setattr(job, _sk, float(progress_data[_sk]))
-                                    except (TypeError, ValueError):
-                                        pass
-                            if progress_data.get("speed"):
-                                job.speed = str(progress_data["speed"])
-                            if "input_prompt" in progress_data:
-                                job.input_prompt = progress_data["input_prompt"]
-                            if "notice" in progress_data:
-                                job.notice = progress_data["notice"]
-                            if "qr" in progress_data:
-                                job.qr = progress_data["qr"]
-                            if progress_data.get("skipped_subtitles"):
-                                job.skipped_subtitles = progress_data["skipped_subtitles"]
-                            if progress_data.get("skipped_titles"):
-                                job.skipped_titles = progress_data["skipped_titles"]
-                            if "progress" in progress_data:
-                                new_progress = float(progress_data["progress"])
-                                if new_progress != job.progress:
-                                    job.progress = new_progress
-                                    log.debug(f"Job {job.job_id} progress updated: {job.progress}%")
-                            # submit_input() clears the prompt out of band, so a re-prompt with the same text
-                            # leaves the file equal to last_published; publish the prompt change anyway.
-                            if progress_data != last_published or job.input_prompt != prompt_before:
-                                last_published = progress_data
-                                self.publish(job, "progress")
-                        last_progress_stat = stat_key
-                except (OSError, json.JSONDecodeError, ValueError) as e:
+                    update = worker.read_progress()
+                    if update is not None and apply_progress(job, update):
+                        self.publish(job, "progress")
+                except (OSError, ValueError) as e:
                     log.debug(f"Could not read progress for job {job.job_id}: {e}")
 
-                if communicate_task in done:
-                    stdout_bytes, stderr_bytes = communicate_task.result()
+                if exited:
                     break
 
                 if job.cancel_event.is_set() or job.status == JobStatus.CANCELLED:
                     log.info(f"Cancellation detected for job {job.job_id}, terminating worker process")
-                    process.terminate()
-                    try:
-                        await asyncio.wait_for(communicate_task, timeout=5)
-                    except TimeoutError:
-                        log.warning(f"Worker process for job {job.job_id} did not terminate, killing")
-                        process.kill()
-                        await asyncio.wait_for(communicate_task, timeout=5)
+                    await worker.stop()
                     raise asyncio.CancelledError("Job was cancelled")
 
-            returncode = process.returncode
-            stdout = stdout_bytes.decode("utf-8", errors="ignore")
-            stderr = stderr_bytes.decode("utf-8", errors="ignore")
+            returncode = worker.returncode
+            stdout, stderr = worker.output()
 
             # A service can echo a credential or a proxy URL into its output, so scrub it before
             # it reaches the log as well, not only the API response.
@@ -1004,57 +850,26 @@ class DownloadQueueManager:
                 else:
                     log.debug(f"Worker stderr for job {job.job_id}: {safe_stderr}")
 
-            result_data: dict[str, Any] | None = None
-            for attempt in range(5):
-                try:
-                    with open(result_path, encoding="utf-8") as handle:
-                        result_data = json.load(handle)
-                except FileNotFoundError:
-                    log.error(f"Result file missing for job {job.job_id}")
-                except PermissionError as exc:
-                    log.debug(f"Result file for job {job.job_id} denied, retrying: {exc}")
-                    await asyncio.sleep(0.02 * (attempt + 1))
-                    continue
-                except json.JSONDecodeError as exc:
-                    log.error(f"Failed to parse worker result for job {job.job_id}: {exc}")
-                break
+            result = await worker.result()
+            if result and returncode == 0 and result.status == "success":
+                job.error_traceback = result.traceback
+                return result.output_files
 
-            if result_data:
-                job.error_traceback = result_data.get("traceback")
-
-            if returncode != 0:
-                message = result_data.get("message") if result_data else "unknown error"
-                if result_data:
-                    job.error_details = result_data.get("error_details", message)
-                    job.error_code = result_data.get("error_code")
+            message = result.message if result else ("unknown error" if returncode else "worker did not report success")
+            if result:
+                job.error_traceback = result.traceback
+                job.error_details = result.error_details if result.error_details is not None else message
+                job.error_code = result.error_code
+            if returncode:
                 raise Exception(f"Worker exited with code {returncode}: {message}")
-
-            if not result_data or result_data.get("status") != "success":
-                message = result_data.get("message") if result_data else "worker did not report success"
-                if result_data:
-                    job.error_details = result_data.get("error_details", message)
-                    job.error_code = result_data.get("error_code")
-                raise Exception(f"Worker failure: {message}")
-
-            return result_data.get("output_files", [])
+            raise Exception(f"Worker failure: {message}")
 
         finally:
-            if not communicate_task.done():
-                communicate_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await communicate_task
-
-            self._download_processes.pop(job.job_id, None)
+            await worker.close()
+            self._workers.pop(job.job_id, None)
             job.input_prompt = None
             job.notice = None
             job.qr = None
-
-            temp_paths = self._job_temp_files.pop(job.job_id, {})
-            for path in temp_paths.values():
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
 
     async def cleanup_worker(self) -> None:
         """Job worker that periodically cleans up old jobs."""
