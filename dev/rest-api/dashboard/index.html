@@ -2322,8 +2322,8 @@ label is the <code>username</code> from the <code>users</code> entry when one is
 characters of the API key.</p>
 <h2 id="event-stream">Event stream<a class="headerlink" href="#event-stream" title="Permanent link">&para;</a></h2>
 <p><code>/api/dashboard/events</code> sends a <code>stats</code> event (the same body as <code>/status</code>) on connect and
-then every 5 seconds, so the connection stays alive and the counters stay current. Between
-those it sends:</p>
+then every 5 seconds, so the connection stays alive and the counters stay current. The server
+closes the connection when it stops. Between those it sends:</p>
 <table>
 <thead>
 <tr>

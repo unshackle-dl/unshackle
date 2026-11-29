@@ -2494,7 +2494,10 @@ ranges must all match the previous download, or the download silently restarts c
   download never make segment files, so this option does not apply to them (the
   downloader has its own in-flight partial-file handling for those).</li>
 <li>HLS resumes Widevine/PlayReady and unencrypted titles only. An AES-128 title always
-  restarts. An HLS failure during the post-download merge step also restarts.</li>
+  restarts. An HLS failure after the post-download merge step starts to join or decrypt
+  segments also restarts, and so does a failure of a multi-period DASH WebVTT subtitle
+  during its merge step. A failure before that point, such as a failed init segment
+  fetch, keeps the downloaded segments.</li>
 <li>A track downloaded with <a href="#merge_segments"><code>merge_segments</code></a> or
   <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> never resumes. Both options consume
   or rewrite the segment files during the download.</li>
