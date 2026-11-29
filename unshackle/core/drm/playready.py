@@ -440,7 +440,7 @@ class PlayReady(CencDrm):
         for token in re.findall(r"0x[0-9A-Fa-f]{8}|-?\d{7,}", text):
             code = int(token, 16) if token.lower().startswith("0x") else int(token)
             if is_revocation(code):
-                return describe(code) or f"0x{code & 0xFFFFFFFF:08X}"
+                return describe(code)
         return None
 
     class Exceptions:
