@@ -42,7 +42,7 @@ def test_the_resolver_takes_the_run_flags_and_becomes_the_decrypt_hook(
     )
 
     keys = cmd.keys
-    assert verify.DECRYPT_HOOK == cmd.decrypt_verified
+    assert verify.DECRYPT_HOOK == cmd.keys.decrypt_verified
     assert (keys.cdm_only, keys.vaults_only, keys.best_available) == (cdm_only, vaults_only, best_available)
     assert keys.source is cmd._remote_service and keys.service is service and keys.cdms is cmd
     assert keys.vaults is cmd.vaults and keys.tag == "EXAMPLE"

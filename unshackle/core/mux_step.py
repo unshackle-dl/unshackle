@@ -21,6 +21,7 @@ from unshackle.core.config import config
 from unshackle.core.console import GradientPulseBarColumn, SyncLive, console
 from unshackle.core.placement import Placement
 from unshackle.core.run_plan import RunStopped
+from unshackle.core.temp import low_free_space
 from unshackle.core.titles import Movie
 from unshackle.core.titles.episode import Episode
 from unshackle.core.tracks import Audio, Tracks, Video
@@ -84,7 +85,7 @@ def hybrid_step_error(tracks: list[Video], source: str, output_name: str) -> str
     try:
         Hybrid(tracks, source, output_name=output_name)
     except (ValueError, KeyError, OSError, RuntimeError) as e:
-        return str(e) or type(e).__name__
+        return (str(e) or type(e).__name__) + low_free_space(e)
     return None
 
 
@@ -117,7 +118,8 @@ def mux_title(
     """Mux the tracks of a title, then delete them; the muxed files and the sidecar files of each.
 
     Each output is a muxed file with the audio codec it holds when the audio is split by codec.
-    A failed mux stops the run with RunStopped, whose reason names the muxer, its exit and its error.
+    A failed mux stops the run with RunStopped, whose reason names the muxer, its exit, its error and the free space
+    of a nearly full temp volume, read before the temp files go.
     """
     outputs: list[MuxOutput] = []
     sidecars: dict[Path | None, list[Path]] = {}
@@ -335,7 +337,9 @@ def mux_title(
                     else:
                         log.warning(line)
             if failure:
-                raise RunStopped(failure)
+                stopped = RunStopped(failure)
+                stopped.reason += low_free_space(stopped)
+                raise stopped
 
             if write_sidecars:
                 sidecar_targets: list[tuple[Path | None, str, Path]] = []

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import ParamSpec, TypeVar
 
 from filelock import FileLock
+from rich import filesize
 
 from unshackle.core.config import config
 
@@ -126,6 +127,28 @@ def temp_root() -> Path:
     """The configured temp dir, also when config.directories.temp points at a task dir inside it."""
     temp = config.directories.temp
     return temp.parent if temp.name.startswith(TASK_PREFIX) else temp
+
+
+LOW_FREE_SPACE = 1024**3
+"""Free bytes on the temp volume below which a failure line names them."""
+
+
+def low_free_space(e: BaseException) -> str:
+    """``", 38.0 MB free on <temp>"`` when the temp volume is nearly full at ``e``'s first reading, else empty.
+
+    Code that deletes temp files on a failure reads it first. The reading is kept on ``e``, so a later report,
+    also one after the task temp dir is gone, gives the first reading.
+    """
+    if (cached := getattr(e, "free_space", None)) is not None:
+        return str(cached)
+    temp = temp_root()
+    try:
+        free = shutil.disk_usage(temp).free
+    except OSError:
+        free = LOW_FREE_SPACE
+    note = f", {filesize.decimal(free)} free on {temp}" if free < LOW_FREE_SPACE else ""
+    e.free_space = note  # type: ignore[attr-defined]
+    return note
 
 
 def resume_stash() -> Path | None:

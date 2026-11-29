@@ -17,6 +17,7 @@ from rich.rule import Rule
 from unshackle.core.binaries import FFMPEG, FFProbe, HDR10PlusTool
 from unshackle.core.config import config
 from unshackle.core.console import console
+from unshackle.core.temp import low_free_space
 from unshackle.core.utilities import log_event, standard_resolution
 from unshackle.core.utils import dovi
 from unshackle.core.utils.subprocess import run_step
@@ -320,6 +321,9 @@ class Hybrid:
                 self.level_5(area[0])
 
             self.injecting()
+        except BaseException as e:
+            low_free_space(e)
+            raise
         finally:
             # The title goes on after a failed resolution, and level_5 reuses an RPU_L5.bin it finds,
             # so the files of this resolution's crop must not outlive it.

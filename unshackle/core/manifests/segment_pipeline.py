@@ -23,6 +23,7 @@ from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
+from unshackle.core.temp import low_free_space
 from unshackle.core.tracks import DownloadContext, Track
 from unshackle.core.tracks.segment_store import SegmentStore, decrypted
 from unshackle.core.tracks.track import assert_fragments_decrypted
@@ -230,10 +231,11 @@ def fetch_segments(
                     ctx.progress(**status_update)
 
         head_init = decrypter.finish() if decrypter else init
-    except BaseException:
+    except BaseException as e:
         if decrypter:
             decrypter.close()
         if merger and not store.checkpoint(merger.cursor, merger.length):
+            low_free_space(e)
             ctx.save_path.unlink(missing_ok=True)
         raise
     return merger, head_init
