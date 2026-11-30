@@ -549,6 +549,7 @@ class TunnelClient:
         self.thread = threading.Thread(target=run_loop, args=(self.run,), name="tunnel", daemon=True)
         self.loop: asyncio.AbstractEventLoop | None = None
         self.task: asyncio.Task[None] | None = None
+        self.stopped = False
 
     def start(self, timeout: float = 20) -> str:
         """Open the tunnel and return its id."""
@@ -560,6 +561,7 @@ class TunnelClient:
 
     def stop(self) -> None:
         """Close the tunnel and wait for its connections to end, so none is left pending at exit."""
+        self.stopped = True
         if self.loop and self.task and self.thread.is_alive():
             with contextlib.suppress(RuntimeError):  # the loop closes before its thread ends
                 self.loop.call_soon_threadsafe(self.task.cancel)
@@ -567,6 +569,8 @@ class TunnelClient:
 
     async def run(self) -> None:
         self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
+        if self.stopped:
+            return
         try:
             await self.connect()
         except asyncio.CancelledError:

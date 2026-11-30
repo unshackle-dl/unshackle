@@ -13,6 +13,7 @@ import requests
 import responses
 from langcodes import Language
 
+from tests.remote.sessions import hold_session
 from unshackle.core.remote_protocol import LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteClient, RemoteError, RemoteService, quiet
 from unshackle.core.tracks import Audio
@@ -43,7 +44,7 @@ def make_service() -> RemoteService:
     service.log = logging.getLogger("test")
     service.credential = None
     service.service_tag = service.title_id = "TEST"
-    service._session_id = "s1"
+    hold_session(service, "s1")
     service._reopen_lock = Lock()
     service._segment_filters = {}
     service._tracks_by_title = {}
@@ -71,7 +72,7 @@ def test_a_lost_session_reopens_and_replays_the_call_under_the_new_ids(monkeypat
     service._tracks_by_title["ep3-aaaa"] = [held]
 
     def authenticate(credential=None):
-        service._session_id = "s2"
+        service.lifetime.session_id = "s2"
 
     monkeypatch.setattr(service, "authenticate", authenticate)
     monkeypatch.setattr(service, "get_tracks", lambda t: [audio("a-new")])
@@ -125,7 +126,7 @@ def rest_song(id_: str, album: str, position: Any = None, track: int = 1) -> dic
 def test_a_reopened_session_never_takes_another_song_for_a_playlist_song(monkeypatch, before, after, alias):
     service = make_service()
     service._titles = [build_title(info, "TEST", "x") for info in before]
-    monkeypatch.setattr(service, "authenticate", lambda credential=None: setattr(service, "_session_id", "s2"))
+    monkeypatch.setattr(service, "authenticate", lambda credential=None: hold_session(service, "s2"))
     responses.add(responses.GET, f"{SERVER}/api/health", json={"status": "ok", "draining": False})
     responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": after})
 
@@ -136,7 +137,7 @@ def test_a_reopened_session_never_takes_another_song_for_a_playlist_song(monkeyp
 @responses.activate
 def test_a_malformed_song_position_on_reopen_is_one_error_line(monkeypatch):
     service = make_service()
-    monkeypatch.setattr(service, "authenticate", lambda credential=None: setattr(service, "_session_id", "s2"))
+    monkeypatch.setattr(service, "authenticate", lambda credential=None: hold_session(service, "s2"))
     responses.add(responses.GET, f"{SERVER}/api/health", json={"status": "ok", "draining": False})
     listing = {"titles": [rest_song("song-z", "Z", "x")]}
     responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json=listing)

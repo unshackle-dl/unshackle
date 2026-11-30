@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.remote.sessions import hold_session
 from unshackle.core.api import handlers
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.remote_protocol import LicensingMode, Licensor
@@ -113,7 +114,6 @@ def test_the_tracks_reply_settles_the_mode_an_older_server_left_out(held, reques
         _chapters_by_title={},
         _title_alias={},
         _sample_decrypt_tracks=set(),
-        _session_id="s",
         service_tag="EXAMPLE",
         ctx=SimpleNamespace(obj=None),
         log=logging.getLogger("test"),
@@ -121,6 +121,7 @@ def test_the_tracks_reply_settles_the_mode_an_older_server_left_out(held, reques
         drain_server_logs=lambda: None,
     )
     service.session = SimpleNamespace(headers={})
+    hold_session(service)
     with caplog.at_level(logging.INFO):
         service.get_tracks(SimpleNamespace(id="t1"))
     assert service.licensing == mode

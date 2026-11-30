@@ -634,9 +634,9 @@ def created(answer, monkeypatch):
     svc, _ = sent_create(None, cdm_entry=True, cdm_map={"EXAMPLE1": "my_device"})
     svc._server_cdm_request = None
     svc.client = SimpleNamespace(post=lambda path, data: {"session_id": "sess", **answer})
-    svc.close = lambda: None
     channel = SimpleNamespace(keep_alive=lambda: None, drain_logs=lambda: None, in_flight=None)
     monkeypatch.setattr(remote_channel, "open_channel", lambda service: channel)
+    monkeypatch.setattr("atexit.register", lambda hook: None)
     svc.authenticate()
     return svc
 

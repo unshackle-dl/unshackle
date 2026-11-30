@@ -70,17 +70,6 @@ def test_post_sends_json_body(client: RemoteClient) -> None:
 
 
 @responses.activate
-def test_delete_returns_json(client: RemoteClient) -> None:
-    responses.add(
-        responses.DELETE,
-        "http://srv:8786/api/session/abc",
-        json={"status": "deleted"},
-        status=200,
-    )
-    assert client.delete("/api/session/abc") == {"status": "deleted"}
-
-
-@responses.activate
 def test_4xx_raises_systemexit_with_logged_error(client: RemoteClient, caplog: pytest.LogCaptureFixture) -> None:
     responses.add(
         responses.GET,

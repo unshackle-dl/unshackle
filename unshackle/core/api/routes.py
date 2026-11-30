@@ -1980,6 +1980,14 @@ async def session_create(request: web.Request) -> web.Response:
                 type: string
               title_id:
                 type: string
+              session_id:
+                type: string
+                description: |
+                  The ID that the client gives the remote session, so that it can delete the session before
+                  this request answers. The canonical text of a version 4 UUID; the server answers any other value with
+                  INVALID_INPUT. A create of the same API key and IP with the same ID replaces the remote session of
+                  that ID. The server answers the ID of another API key or IP with FORBIDDEN. Without it the server
+                  makes the ID.
               credentials:
                 type: object
                 additionalProperties: true
@@ -2127,7 +2135,9 @@ async def session_create(request: web.Request) -> web.Response:
       '403':
         description: |
           SERVER_CDM_CAPPED when `quality` asks for more than the server CDM limit and the client
-          reported no local CDM
+          reported no local CDM; FORBIDDEN when another API key or IP has the `session_id`
+      '404':
+        description: SESSION_NOT_FOUND when a DELETE or a newer create ended the `session_id` first
       '401':
         description: Authentication failed
     """
@@ -2575,7 +2585,9 @@ async def session_delete(request: web.Request) -> web.Response:
     Delete a remote session.
     ---
     summary: Delete remote session
-    description: Clean up a remote session
+    description: >-
+      Clean up a remote session. A session that the same API key is still creating ends too, and its create request
+      then answers SESSION_NOT_FOUND.
     parameters:
       - name: session_id
         in: path

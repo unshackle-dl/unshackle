@@ -40,7 +40,7 @@ from unshackle.core.api.sanitize import (
 )
 from unshackle.core.api.session_channel import status_message
 from unshackle.core.api.session_log import SessionLogBuffer, SessionLogMirror, capture_service_logs
-from unshackle.core.api.session_store import SessionEntry, SessionStore
+from unshackle.core.api.session_store import PendingCreate, SessionEntry, SessionStore, holds
 from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
 from unshackle.core.cdm.choice import choose_cdm, drm_system
@@ -2766,6 +2766,17 @@ def client_device_cdm(
     )
 
 
+def new_session_id(data: dict[str, Any]) -> str:
+    """The id of the remote session to make: the one its client named, as a canonical UUID version 4, else a new one."""
+    if "session_id" not in data:
+        return str(uuid.uuid4())
+    named = data["session_id"]
+    with suppress(ValueError):
+        if isinstance(named, str) and str(uuid.UUID(named, version=4)) == named:
+            return named
+    raise APIError(APIErrorCode.INVALID_INPUT, "session_id must be the canonical text of a version 4 UUID")
+
+
 async def session_create_handler(data: dict[str, Any], request: web.Request | None = None) -> web.Response:
     """Answer the remote session creation: authenticate + get titles + get tracks + get chapters.
 
@@ -2776,6 +2787,7 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
     from unshackle.core.api.session_store import get_session_store, refuse_while_draining
 
     refuse_while_draining()
+    session_id = new_session_id(data)
     service_tag = data.get("service")
     title_id = data.get("title_id")
     profile = client_profile(data)
@@ -2794,99 +2806,10 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
         )
 
     try:
-        proxy_param, proxy_providers = await asyncio.to_thread(resolve_handler_proxy, data, normalized_service, request)
-
-        import uuid as uuid_mod
-
-        session_id = str(uuid_mod.uuid4())
-        api_key = caller_key(request)
-        policy = request_policy(request)
-        session_cache_dir = f"_sessions/{api_key_namespace(request)}/{session_id}/{normalized_service}"
-
-        server_account = server_account_for(policy, normalized_service)
-        if server_account:
-            region = data.get("proxy_region") or data.get("client_region")
-            if region is not None and not (isinstance(region, str) and re.fullmatch(r"[A-Za-z]{2}", region)):
-                raise APIError(APIErrorCode.INVALID_INPUT, "proxy_region must be a two-letter country code.")
-            if region is None and data.get("no_proxy"):
-                region = await asyncio.to_thread(server_region)
-            profile = next_server_profile(normalized_service, region)
-            log.info(f"Using server account '{sanitize_log(profile or 'default')}' for {normalized_service}")
-
-        licensing = session_licensing(policy, normalized_service, data)
-        bridge = InputBridge()
-        log_buffer = None if server_account else SessionLogBuffer()
-        service_class_name = getattr(Services.load(normalized_service), "__name__", normalized_service)
-
-        purpose = SessionLaunch(
-            (proxy_param, proxy_providers), policy, server_account, licensing, bridge, session_cache_dir
-        )
-
-        def build_service() -> Launched:
-            with capture_service_logs(service_class_name, log_buffer):
-                return launch_served(purpose, data, normalized_service, title_id, profile, request)
-
-        service_instance, cookies, credential, launched_licensing = await asyncio.to_thread(build_service)
-        licensing = launched_licensing or licensing
-        if log_buffer:
-            service_instance.log = SessionLogMirror(service_instance.log, log_buffer)
-        session_cache_tag = None if server_account else session_cache_dir
-
-        cache_data = data.get("cache", {})
-        client = data.get("client")
-        store = get_session_store()
-        try:
-            if cache_data and session_cache_tag:
-                await asyncio.to_thread(write_client_cache, cache_data, session_cache_tag)
-            session = await store.create(
-                normalized_service,
-                service_instance,
-                session_id=session_id,
-                owner_key=api_key,
-                creator_ip=request.remote if request else None,
-                server_account=(profile or "default") if server_account else None,
-                cache_tag=session_cache_tag,
-                policy=policy,
-                licensing=licensing,
-                client_auth=not server_account
-                and (cookies is not None or credential is not None or bool(cache_data and session_cache_tag)),
-                # Echoed to every dashboard viewer, so cap what an arbitrary client can push into it.
-                client=client if isinstance(client, dict) and len(json.dumps(client, default=str)) <= 4096 else {},
-                input_bridge=bridge,
-                log_buffer=log_buffer,
-            )
-        except BaseException:
-            if store.peek(session_id) is None:
-                SessionStore.cleanup_cache_dir(session_cache_tag)
-            raise
-
-        async def run_auth() -> None:
-            try:
-                await asyncio.to_thread(service_instance.authenticate, cookies, credential)
-                if not server_account:
-                    session.client_auth = True
-                bridge.login_status = AuthStatus.AUTHENTICATED
-            except (Exception, SystemExit) as e:
-                log.exception("Auth failed for session %s", session_id)
-                session.auth_error = redact_secrets(str(e))
-                bridge.login_status = AuthStatus.FAILED
-            finally:
-                session.channel.send(status_message(session))
-                if store.peek(session_id) is not session:
-                    SessionStore.cleanup_cache_dir(session_cache_tag)
-
-        store.track_login(asyncio.create_task(run_auth()))
-
-        return web.json_response(
-            SessionCreated(
-                session_id=session.session_id,
-                service=normalized_service,
-                status=AuthStatus.AUTHENTICATING,
-                server_account=server_account,
-                **licensing.created_fields(),
-            )
-        )
-
+        address = request.remote if request else None
+        pending = PendingCreate(session_id, normalized_service, caller_key(request), address)
+        async with get_session_store().creating(pending):
+            return await create_session(data, request, title_id, profile, pending)
     except APIError:
         raise
     except (Exception, SystemExit) as e:
@@ -2897,6 +2820,114 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
             context={"operation": "session_create", "service": service_tag, "title_id": title_id},
             debug_mode=debug_mode,
         )
+
+
+async def create_session(
+    data: dict[str, Any],
+    request: web.Request | None,
+    title_id: str,
+    profile: str | None,
+    pending: PendingCreate,
+) -> web.Response:
+    """Build the service of a remote session, store the session and start its login, unless its client ends it first.
+
+    The cache directory has a name of its own, as the create that replaces this one has the same session id.
+    """
+    from unshackle.core.api.session_store import get_session_store
+
+    normalized_service = pending.service_tag
+    proxy_param, proxy_providers = await asyncio.to_thread(resolve_handler_proxy, data, normalized_service, request)
+
+    policy = request_policy(request)
+    session_id = pending.session_id
+    session_cache_dir = f"_sessions/{api_key_namespace(request)}/{uuid.uuid4()}/{normalized_service}"
+
+    server_account = server_account_for(policy, normalized_service)
+    session_cache_tag = None if server_account else session_cache_dir
+    if server_account:
+        region = data.get("proxy_region") or data.get("client_region")
+        if region is not None and not (isinstance(region, str) and re.fullmatch(r"[A-Za-z]{2}", region)):
+            raise APIError(APIErrorCode.INVALID_INPUT, "proxy_region must be a two-letter country code.")
+        if region is None and data.get("no_proxy"):
+            region = await asyncio.to_thread(server_region)
+        profile = next_server_profile(normalized_service, region)
+        log.info(f"Using server account '{sanitize_log(profile or 'default')}' for {normalized_service}")
+
+    licensing = session_licensing(policy, normalized_service, data)
+    bridge = InputBridge()
+    log_buffer = None if server_account else SessionLogBuffer()
+    service_class_name = getattr(Services.load(normalized_service), "__name__", normalized_service)
+
+    purpose = SessionLaunch(
+        (proxy_param, proxy_providers), policy, server_account, licensing, bridge, session_cache_dir
+    )
+
+    def build_service() -> Launched:
+        with capture_service_logs(service_class_name, log_buffer):
+            return launch_served(purpose, data, normalized_service, title_id, profile, request)
+
+    cache_data = data.get("cache", {})
+    client = data.get("client")
+    store = get_session_store()
+    try:
+        pending.require_live()
+        service_instance, cookies, credential, launched_licensing = await asyncio.to_thread(build_service)
+        licensing = launched_licensing or licensing
+        if log_buffer:
+            service_instance.log = SessionLogMirror(service_instance.log, log_buffer)
+        if cache_data and session_cache_tag:
+            await asyncio.to_thread(write_client_cache, cache_data, session_cache_tag)
+        session = await store.create(
+            normalized_service,
+            service_instance,
+            owner_key=pending.owner_key,
+            creator_ip=pending.creator_ip,
+            server_account=(profile or "default") if server_account else None,
+            cache_tag=session_cache_tag,
+            policy=policy,
+            licensing=licensing,
+            client_auth=not server_account
+            and (cookies is not None or credential is not None or bool(cache_data and session_cache_tag)),
+            # Echoed to every dashboard viewer, so cap what an arbitrary client can push into it.
+            client=client if isinstance(client, dict) and len(json.dumps(client, default=str)) <= 4096 else {},
+            input_bridge=bridge,
+            log_buffer=log_buffer,
+            pending=pending,
+        )
+        if store.peek(session_id) is not session:
+            pending.refuse()
+    except BaseException:
+        entry = store.peek(session_id)
+        if entry is None or entry.cache_tag != session_cache_tag:
+            await SessionStore.remove_cache_dirs([session_cache_tag])
+        raise
+
+    async def run_auth() -> None:
+        try:
+            await asyncio.to_thread(service_instance.authenticate, cookies, credential)
+            if not server_account:
+                session.client_auth = True
+            bridge.login_status = AuthStatus.AUTHENTICATED
+        except (Exception, SystemExit) as e:
+            log.exception("Auth failed for session %s", session_id)
+            session.auth_error = redact_secrets(str(e))
+            bridge.login_status = AuthStatus.FAILED
+        finally:
+            session.channel.send(status_message(session))
+            if store.peek(session_id) is not session:
+                SessionStore.cleanup_cache_dir(session_cache_tag)
+
+    store.track_login(asyncio.create_task(run_auth()))
+
+    return web.json_response(
+        SessionCreated(
+            session_id=session.session_id,
+            service=normalized_service,
+            status=AuthStatus.AUTHENTICATING,
+            server_account=server_account,
+            **licensing.created_fields(),
+        )
+    )
 
 
 async def session_titles_handler(session_id: str, request: web.Request | None = None) -> web.Response:
@@ -3279,8 +3310,6 @@ async def get_validated_session(session_id: str, request: web.Request | None) ->
     behind a reverse proxy every caller shares the proxy's address, so the IP check
     (kept as defence in depth) cannot distinguish users on its own.
     """
-    import hmac
-
     from unshackle.core.api.session_store import get_session_store
 
     store = get_session_store()
@@ -3291,17 +3320,8 @@ async def get_validated_session(session_id: str, request: web.Request | None) ->
             f"Session not found or expired: {session_id}",
             details={"session_id": session_id},
         )
-    if session.owner_key is not None and request is not None:
-        if not hmac.compare_digest(caller_key(request), session.owner_key):
-            raise APIError(
-                APIErrorCode.FORBIDDEN,
-                "Session access denied",
-            )
-    if session.creator_ip and request and request.remote != session.creator_ip:
-        raise APIError(
-            APIErrorCode.FORBIDDEN,
-            "Session access denied",
-        )
+    if request is not None and not holds(session, caller_key(request), request.remote):
+        raise APIError(APIErrorCode.FORBIDDEN, "Session access denied")
     return session
 
 
@@ -3891,11 +3911,17 @@ async def session_info_handler(session_id: str, request: web.Request | None = No
 
 
 async def session_delete_handler(session_id: str, request: web.Request | None = None) -> web.Response:
-    """Delete a remote session, return updated cache files, and clean up server-side data."""
+    """Delete a remote session, return updated cache files, and clean up server-side data.
+
+    A create that the same API key still has in progress under the id ends with no remote session and no cache to return.
+    """
     from unshackle.core.api.session_store import get_session_store
 
-    session = await get_validated_session(session_id, request)
     store = get_session_store()
+    ended = store.end_pending(session_id, caller_key(request), request.remote if request else None)
+    if ended and store.peek(session_id) is None:
+        return web.json_response(SessionClosed(status="ok"))
+    session = await get_validated_session(session_id, request)
 
     session.end()
     cache_tag = session.cache_tag

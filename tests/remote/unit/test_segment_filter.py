@@ -9,7 +9,7 @@ import click
 import pytest
 import responses
 
-from tests.remote.sessions import session_entry
+from tests.remote.sessions import hold_session, session_entry
 from unshackle.core.api import handlers
 from unshackle.core.remote_service import RemoteClient, RemoteService
 
@@ -64,7 +64,7 @@ def make_service(unwanted, status=200, error=None):
     service._track_alias = {}
     service._title_alias = {}
     service.client = RemoteClient(server_url="http://srv:8786", api_key="k")
-    service._session_id = "s1"
+    hold_session(service, "s1")
     service._segment_filters = {}
     responses.add(
         responses.POST,

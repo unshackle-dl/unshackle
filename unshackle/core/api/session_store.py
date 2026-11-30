@@ -11,19 +11,22 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import hmac
 import logging
 import uuid
 from collections import Counter, deque
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
+from unshackle.core.api.errors import APIError
 from unshackle.core.api.events import bus
 from unshackle.core.api.input_bridge import AUTH_INPUT_TIMEOUT, InputBridge
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.api.session_channel import SessionChannel, drain_message
 from unshackle.core.config import config
-from unshackle.core.remote_protocol import AuthStatus, LicensingMode, Licensor
+from unshackle.core.remote_protocol import APIErrorCode, AuthStatus, LicensingMode, Licensor
 from unshackle.core.tracks import Track, Tracks
 
 if TYPE_CHECKING:
@@ -141,6 +144,36 @@ class SessionEntry:
         }
 
 
+def holds(held: SessionEntry | PendingCreate, owner_key: str, creator_ip: str | None) -> bool:
+    """Whether a remote session or its create belongs to this API key and, when it knows one, this address."""
+    if held.creator_ip and held.creator_ip != creator_ip:
+        return False
+    return held.owner_key is None or hmac.compare_digest(held.owner_key.encode(), owner_key.encode())
+
+
+@dataclass(eq=False)
+class PendingCreate:
+    """A remote session creation that its handler still works on, under the id that the session will have."""
+
+    session_id: str
+    service_tag: str
+    owner_key: str = field(repr=False)
+    creator_ip: str | None
+    ended: bool = False
+
+    def require_live(self) -> None:
+        """Raise when a DELETE or a newer create of the same id ended it."""
+        if self.ended:
+            self.refuse()
+
+    def refuse(self) -> NoReturn:
+        raise APIError(
+            APIErrorCode.SESSION_NOT_FOUND,
+            f"The client ended the remote session during its creation: {self.session_id}",
+            details={"session_id": self.session_id},
+        )
+
+
 def _schedule_pending_reload(service_tag: str) -> None:
     """Apply staged service reloads now that a remote session ended; the task runs after the store lock releases."""
     from unshackle.core.api.download_manager import schedule_pending_reload
@@ -165,6 +198,7 @@ class SessionStore:
 
     def __init__(self) -> None:
         self._sessions: dict[str, SessionEntry] = {}
+        self._pending: dict[str, PendingCreate] = {}
         self._lock = asyncio.Lock()
         self._cleanup_task: asyncio.Task | None = None
         self._logins: set[asyncio.Task[None]] = set()
@@ -185,6 +219,43 @@ class SessionStore:
         limit = config.serve.get("max_sessions", 100)
         return limit if isinstance(limit, int) and limit > 0 else None
 
+    @contextlib.asynccontextmanager
+    async def creating(self, pending: PendingCreate) -> AsyncIterator[None]:
+        """Hold a remote session id for one client while its create handler works, so that a DELETE can end the create.
+
+        This ends an earlier create of the same client under the id, and refuses the id of another API key or address.
+        """
+        session_id = pending.session_id
+        async with self._lock:
+            earlier = self._pending.get(session_id)
+            for held in (earlier, self._sessions.get(session_id)):
+                if held is not None and not holds(held, pending.owner_key, pending.creator_ip):
+                    raise APIError(APIErrorCode.FORBIDDEN, "Session access denied")
+            if earlier is not None:
+                earlier.require_live()
+                earlier.ended = True
+            self._pending[session_id] = pending
+        try:
+            yield
+        finally:
+            if self._pending.get(session_id) is pending:
+                del self._pending[session_id]
+                _schedule_pending_reload(pending.service_tag)
+
+    @property
+    def pending_services(self) -> set[str]:
+        """The tags whose service a create handler builds now."""
+        return {pending.service_tag for pending in self._pending.values()}
+
+    def end_pending(self, session_id: str, owner_key: str, creator_ip: str | None) -> bool:
+        """End the create that this client has in progress under the id. False when it has none."""
+        pending = self._pending.get(session_id)
+        if pending is None or not holds(pending, owner_key, creator_ip):
+            return False
+        pending.ended = True
+        log.info(f"Ended the creation of session {sanitize_log(session_id)}")
+        return True
+
     async def create(
         self,
         service_tag: str,
@@ -201,10 +272,19 @@ class SessionStore:
         client: dict[str, Any] | None = None,
         input_bridge: InputBridge | None = None,
         log_buffer: Any | None = None,
+        pending: PendingCreate | None = None,
     ) -> SessionEntry:
-        """Make a new remote session, complete with every field the dashboard shows, and announce it."""
-        evicted_tag: str | None = None
+        """Make a new remote session, complete with every field the dashboard shows, and announce it.
+
+        It replaces the remote session that the client has under the id of ``pending``, and raises when that has ended.
+        """
+        ended_tags: list[str | None] = []
         async with self._lock:
+            if pending is not None:
+                pending.require_live()
+                session_id = pending.session_id
+                if replaced := self._sessions.get(session_id):
+                    ended_tags.append(self._retire(replaced, "closed"))
             max_sessions = self.max_sessions
             if max_sessions is not None and len(self._sessions) >= max_sessions:
                 sessions = self._sessions
@@ -214,7 +294,7 @@ class SessionStore:
                     key=lambda k: (sessions[k].in_use, -held[sessions[k].owner_key], sessions[k].last_accessed),
                 )
                 log.warning(f"Max sessions reached ({max_sessions}), evicting oldest of the busiest key: {oldest_id}")
-                evicted_tag = self._retire(sessions[oldest_id], "evicted")
+                ended_tags.append(self._retire(sessions[oldest_id], "evicted"))
 
             session_id = session_id or str(uuid.uuid4())
             entry = SessionEntry(
@@ -235,7 +315,7 @@ class SessionStore:
             self._sessions[session_id] = entry
             _publish("create", entry)
             log.info(f"Created session {sanitize_log(session_id)} for service {sanitize_log(service_tag)}")
-        await self.remove_cache_dirs([evicted_tag])
+        await self.remove_cache_dirs(ended_tags)
         return entry
 
     async def get(self, session_id: str) -> SessionEntry | None:
@@ -332,7 +412,7 @@ class SessionStore:
         """End every remote session at server shutdown, wait LOGIN_WAIT seconds for the running logins, stop the sweep.
 
         A login thread can still write the remote session cache after its bridge ends. The store has forgotten
-        the session by then, so the login task of session_create_handler removes that cache directory again.
+        the session by then, so the login task of create_session removes that cache directory again.
         """
         async with self._lock:
             cache_tags = [self._retire(entry, None) for entry in list(self._sessions.values())]
@@ -421,9 +501,6 @@ session_store: SessionStore | None = None
 
 def refuse_while_draining() -> None:
     """Raise SERVER_DRAINING for a new session or job once the operator has started a drain."""
-    from unshackle.core.api.errors import APIError
-    from unshackle.core.remote_protocol import APIErrorCode
-
     if get_session_store().draining:
         raise APIError(
             APIErrorCode.SERVER_DRAINING,

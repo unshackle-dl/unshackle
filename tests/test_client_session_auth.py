@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from tests.remote.sessions import session_entry, stub_service_build
+from tests.remote.sessions import hold_session, session_entry, stub_service_build
 from unshackle.core.api import server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.handlers import client_session_auth, resolve_handler_proxy, scrub_track_data
@@ -175,12 +175,12 @@ def test_remote_get_tracks_scopes_server_cookies():
         _sample_decrypt_tracks=set(),
         _server_cdm_request=None,
         session=requests.Session(),
-        _session_id="s",
         service_tag="EXAMPLE",
         log=logging.getLogger("test"),
         client=SimpleNamespace(post=lambda path, body: {"session_cookie_jar": jar}, probe=lambda endpoint: {}),
         drain_server_logs=lambda: None,
     )
+    hold_session(service)
     service.get_tracks(SimpleNamespace(id="t1"))
     cdn = service.session.prepare_request(requests.Request("GET", "https://cdn.other.net/seg.mp4"))
     assert "Cookie" not in cdn.headers

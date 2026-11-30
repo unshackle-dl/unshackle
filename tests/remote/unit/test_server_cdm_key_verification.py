@@ -15,7 +15,7 @@ import pytest
 
 from tests.core.key_resolver import vaults_of
 from tests.remote.key_source import one_title, remote_keys
-from tests.remote.sessions import session_entry
+from tests.remote.sessions import hold_session, session_entry
 from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.drm import BlowfishStripe, ClearKeyCTR
@@ -34,7 +34,7 @@ def remote_service() -> RemoteService:
     svc = remote_keys(server_cdm=None)
     svc._track_alias = {}
     svc._title_alias = {}
-    svc._session_id = "sess"
+    hold_session(svc, "sess")
     svc.log = SimpleNamespace(warning=lambda *a, **k: None)
     return svc
 

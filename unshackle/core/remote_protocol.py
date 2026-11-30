@@ -125,6 +125,7 @@ class SessionCreate(ClientLogin, total=False):
 
     service: str
     title_id: str
+    session_id: str
     profile: str
     service_params: dict[str, Any]
     season: Any

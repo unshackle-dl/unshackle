@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.remote.sessions import hold_session
 from unshackle.core import remote_service
 from unshackle.core.api import handlers
 from unshackle.core.api.errors import APIError
@@ -173,7 +174,7 @@ def test_remote_error_carries_its_reason_and_exits_a_cli_run():
 
 def test_quiet_mutes_a_remote_error_the_caller_reports(caplog):
     with caplog.at_level("DEBUG", logger="remote_service"), remote_service.quiet():
-        with remote_service.quiet():
+        with remote_service.quiet(lambda: False):
             remote_service.RemoteError("Server error [SERVICE_ERROR]: refused", "SERVICE_ERROR")
         remote_service.RemoteError("Remote auth failed: bad key", "AUTH")
     remote_service.RemoteError("Server error [NOT_FOUND]: outside", "NOT_FOUND")
@@ -234,7 +235,8 @@ def test_a_quiet_remote_login_shows_its_last_server_lines_as_a_notice(monkeypatc
 
     remote = object.__new__(remote_service.RemoteService)
     remote.seq = 0
-    remote.client, remote._session_id, remote.auth_notice, remote.auth_qr = Client(), "sid", None, None
+    remote.client, remote.auth_notice, remote.auth_qr = Client(), None, None
+    hold_session(remote)
     remote.log = logging.getLogger("test")
     monkeypatch.setattr(remote_service.RemoteService, "local_cdm", None)
 

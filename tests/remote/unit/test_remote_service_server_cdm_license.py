@@ -14,6 +14,7 @@ import pytest
 
 from tests.core.key_resolver import key_table, resolver
 from tests.remote.key_source import remote_keys
+from tests.remote.sessions import hold_session
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.remote_protocol import APIErrorCode, LicensingMode, Licensor
 
@@ -53,7 +54,7 @@ def _service(server_type, answer):
     svc = remote_keys(server_cdm_type=server_type)
     svc._track_alias = {}
     svc._title_alias = {}
-    svc._session_id = "sess"
+    hold_session(svc, "sess")
     svc.log = logging.getLogger("test-remote-license")
     svc.client = _Client(answer)
     return svc

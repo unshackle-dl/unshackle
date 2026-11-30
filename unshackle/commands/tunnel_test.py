@@ -38,12 +38,13 @@ def tunnel_test(server: str | None, proxy: str | None) -> None:
     log.info(f"Step 1: this machine exits at {local['ip']} ({str(local.get('country', '?')).upper()})")
 
     client = remote_client(server)
-    tunnel = start_tunnel(client, proxy)
-    log.info(f"Step 2: opened a tunnel to {safe_display_url(client.server_url)}")
     try:
+        tunnel = start_tunnel(client, proxy)
+        log.info(f"Step 2: opened a tunnel to {safe_display_url(client.server_url)}")
         remote = client.get(f"{CHECK_ROUTE}?id={tunnel.id}")
     finally:
-        tunnel.stop()
+        if client.tunnel:
+            client.tunnel.stop()
 
     country = str(remote.get("country", "?")).upper()
     # one exit can answer over IPv4 here and IPv6 there, so a matching country also passes

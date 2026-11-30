@@ -906,11 +906,12 @@ async def shutdown_download_manager(_app: object) -> None:
 
 
 def busy_services() -> set[str]:
-    """Tags a hot reload must not swap: those with an unfinished job and those a live remote session uses."""
+    """Tags a hot reload must not swap: those with an unfinished job and those a remote session or its create uses."""
     from unshackle.core.api.session_store import get_session_store
     from unshackle.core.api.stats import stats
 
-    busy = {entry.service_tag for entry in get_session_store().list()}
+    store = get_session_store()
+    busy = {entry.service_tag for entry in store.list()} | store.pending_services
     if stats.mode != "remote_only":
         busy |= get_download_manager().busy_services()
     return busy
