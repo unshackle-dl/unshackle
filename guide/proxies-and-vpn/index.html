@@ -2993,8 +2993,9 @@ proxy. The service stops with <code>Proxy check failed</code> in two cases:</p>
 <p>unshackle tries each geolocation API in turn, and a 429 moves on to the next one. If at
 least one API answers through the proxy but none of them gives an IP, the proxy passes
 the check without the IP comparison. unshackle does not compare the exit country with the region you asked for,
-because geolocation data can be out of date.</p>
-<p>Over the REST API, the server returns this failure to the client as <code>INVALID_PROXY</code>.</p>
+because geolocation data can be out of date. When the service lists the regions it supports and
+the proxy exit is in none of them, unshackle logs a warning and continues.</p>
+<p>Over the REST API, the server returns a <code>Proxy check failed</code> error to the client as <code>INVALID_PROXY</code>.</p>
 <h3 id="system-proxy-and-environment-variables">System proxy and environment variables<a class="headerlink" href="#system-proxy-and-environment-variables" title="Permanent link">&para;</a></h3>
 <p><code>--proxy</code> takes priority over the <code>HTTP_PROXY</code> and <code>HTTPS_PROXY</code> environment variables
 and over the Windows system proxy. unshackle still reads a <code>REQUESTS_CA_BUNDLE</code> or

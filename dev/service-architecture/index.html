@@ -2852,7 +2852,8 @@ resolved through the per-service <code>proxy_map</code>, and, if <code>GEOFENCE<
 IP check and auto-fetches a proxy to <code>GEOFENCE[0]</code> when it detects a geoblock. A
 <code>GEOBLOCK</code> hit with no <code>GEOFENCE</code> stops the run with a "not available in your region"
 error, because there is no main region to fetch a proxy for; pass <code>--proxy</code> yourself.
-A proxy whose exit is in a <code>GEOBLOCK</code> region stops the run the same way.
+A proxy whose exit is in a <code>GEOBLOCK</code> region stops the run the same way. A proxy whose exit is
+outside <code>GEOFENCE</code> logs a warning and the run continues.
 See <a href="../../guide/proxies-and-vpn/">Proxies and VPN</a>.</p>
 <div class="admonition note">
 <p class="admonition-title"><code>TrackRequest</code></p>
