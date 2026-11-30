@@ -2939,6 +2939,11 @@ plain text: the tagger embeds it as is. With <code>synced_lyrics</code> (timed L
 <code>lyrics_suffix</code> (<code>".lrc"</code>, <code>".ttml"</code>), unshackle also saves the timed lyrics beside the
 final audio file under that suffix.
 You can set these fields in <code>get_tracks()</code> too, and a remote client gets them back.</p>
+<p>For a playlist whose songs keep the tags of their own album, give <code>position</code> (a positive integer,
+from 1) to every song. The track list, the download order and <code>-w</code> then use that number. The
+tags, the file name and the folder keep <code>track</code>, <code>disc</code> and <code>album</code>. Set it in <code>get_titles()</code>,
+because a remote client does not read it again after the listing. Such a song also needs an <code>id</code> that
+stays the same in each listing: <code>position</code> does not identify it.</p>
 <p>The tagger also falls back to <code>Song.data</code> for fields the constructor did not get, such
 as the composer or a full release date. It reads the top level of that dict and a
 nested <code>metadata</code> sub-dict, with the nested keys winning, so either shape works. The keys
