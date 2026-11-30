@@ -94,7 +94,7 @@ from unshackle.core.title_source import KeyArrival, TitleSource
 from unshackle.core.titles import Title_T, Titles_T, remap_titles
 from unshackle.core.titles.episode import Episode, Series
 from unshackle.core.titles.movie import Movies
-from unshackle.core.titles.music import Album, Song
+from unshackle.core.titles.music import Song
 from unshackle.core.tracks import Chapters, Tracks
 from unshackle.core.tracks.track import Track
 from unshackle.core.tunnel import PROXY_PORTS, TunnelClient, parse_retry_after
@@ -102,7 +102,7 @@ from unshackle.core.utils import run_proxy
 from unshackle.core.utils.collections import ci_get
 from unshackle.core.utils.redact import redact_path, redact_text, safe_display_url
 from unshackle.core.utils.service_params import service_options
-from unshackle.core.wire import apply_tracks_reply, build_chapters, build_title
+from unshackle.core.wire import apply_tracks_reply, build_chapters, build_music, build_title
 
 if TYPE_CHECKING:
     from unshackle.core.remote_channel import Channel
@@ -1365,7 +1365,8 @@ class RemoteService(TitleSource):
         if isinstance(first, Episode):
             self._titles = Series(titles_list)
         elif isinstance(first, Song):
-            self._titles = Album(titles_list)
+            with malformed_answer("titles"):
+                self._titles = build_music(titles_list, result.get("collection"))
         else:
             self._titles = Movies(titles_list)
         return self._titles

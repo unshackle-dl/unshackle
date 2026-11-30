@@ -220,6 +220,12 @@ hood the client walks a remote session through its lifecycle.
     domain, path and `secure` flag, so it goes only to its own hosts. `session_cookies` carries
     the same cookies as names and values only, for older clients.
 
+    For a music collection (an album, a playlist, an artist listing), the title list reply also
+    has `collection`, with the facts of the collection itself, such as its kind, title, artist
+    and totals. The client builds its collection with them. It ignores the keys of
+    `collection` that it does not know, and stops with an error on a value of the wrong type.
+    Without `collection`, for example from an older server, the client has the songs only.
+
     The tracks response repeats the title. A service can rewrite title fields inside
     `get_tracks`, so the client takes this copy in place of the one from the title
     list. Each track carries the full local field set. After the manifest re-parse the

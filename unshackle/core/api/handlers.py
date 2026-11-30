@@ -98,6 +98,7 @@ from unshackle.core.utils.service_params import FLAT_DL_KEYS, cast_service_optio
 from unshackle.core.wire import (
     cookie_values,
     serialize_drm,
+    serialize_music,
     serialize_title,
     serialize_track_data,
     serialize_tracks,
@@ -2926,7 +2927,10 @@ async def session_titles_handler(session_id: str, request: web.Request | None = 
             serialized_titles.append(serialize_title(t, service_instance))
         SessionStore.publish_update(session)
 
-        return web.json_response(TitlesReply(session_id=session_id, titles=serialized_titles))
+        reply = TitlesReply(session_id=session_id, titles=serialized_titles)
+        if collection := serialize_music(titles):
+            reply["collection"] = collection
+        return web.json_response(reply)
 
     except (Exception, SystemExit) as e:
         log.exception("Error getting titles")

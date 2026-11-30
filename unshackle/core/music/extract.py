@@ -9,10 +9,11 @@ reuse them.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
-from unshackle.core.titles.music import Music, Song
+from unshackle.core.titles.music import Music, Song, release_song
 
 
 def first_text(*values: Any, default: str = "") -> str:
@@ -43,14 +44,16 @@ def first_text(*values: Any, default: str = "") -> str:
 
 
 def first_number(*values: Any) -> float | None:
-    """Return the first value parseable as a float, else ``None``."""
+    """Return the first value parseable as a finite float, else ``None``."""
     for value in values:
         if value in (None, ""):
             continue
         try:
-            return float(value)
-        except (TypeError, ValueError):
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
             continue
+        if math.isfinite(number):
+            return number
     return None
 
 
@@ -147,12 +150,22 @@ def build_music_from_songs(
     """Assemble a :class:`Music` release from a list of :class:`Song` objects.
 
     Aggregates artwork and total duration from each song's ``data`` payload and
-    derives track/disc totals. Raises ``ValueError(empty_error)`` on an empty list.
+    derives track/disc totals. The title, artist, year, artwork and totals come from the
+    songs only when all are of one release; a mixed list counts its songs. Raises
+    ``ValueError(empty_error)`` on an empty list.
     """
     if not songs:
         raise ValueError(empty_error)
 
-    first_song = songs[0]
+    release = release_song(songs)
+    year = None
+    total_tracks, total_discs = len(songs), None
+    if release:
+        title = title or release.album
+        artist = artist or release.album_artist or release.artist
+        year = release.year
+        total_tracks = max(song.total_tracks or song.track for song in songs)
+        total_discs = max(song.total_discs or song.disc for song in songs)
     artwork_url = ""
     total_duration = 0
     for song in songs:
@@ -163,12 +176,12 @@ def build_music_from_songs(
     return Music(
         songs,
         kind=kind,
-        title=title or first_song.album,
-        artist=artist or first_song.album_artist or first_song.artist,
-        year=first_song.year,
-        total_tracks=max((song.total_tracks or song.track for song in songs), default=len(songs)),
-        total_discs=max((song.total_discs or song.disc for song in songs), default=1),
-        artwork_url=artwork_url or None,
+        title=title,
+        artist=artist,
+        year=year,
+        total_tracks=total_tracks,
+        total_discs=total_discs,
+        artwork_url=artwork_url or None if release else None,
         total_duration=total_duration or None,
         owner=owner,
         description=description,

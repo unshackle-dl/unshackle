@@ -1,6 +1,6 @@
 import re
 from abc import ABC
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
 from langcodes import Language
@@ -66,6 +66,20 @@ MUSIC_DATA_KEYS = (
     "skip_reason",
 )
 """The `Song.data` keys the music tagger and renderer read, which a remote session sends as `music_data`."""
+
+MUSIC_FIELDS = (
+    "kind",
+    "title",
+    "artist",
+    "year",
+    "total_tracks",
+    "total_discs",
+    "artwork_url",
+    "total_duration",
+    "owner",
+    "description",
+)
+"""The `Music` attributes a remote session sends as `collection`; each is also a constructor argument."""
 
 
 def song_metadata(song: Any) -> dict[str, Any]:
@@ -285,6 +299,12 @@ class Song(Title):
         return formatter.format(context)
 
 
+def release_song(songs: Sequence[Song]) -> Song | None:
+    """The first song when all have the same album and album artist, so its release facts are those of all songs."""
+    releases = {(song.album, getattr(song, "album_artist", None)) for song in songs}
+    return songs[0] if len(releases) == 1 else None
+
+
 class Music(SortedKeyList, ABC):
     """A grouped music release, such as an album, EP, single, compilation, or playlist."""
 
@@ -311,16 +331,16 @@ class Music(SortedKeyList, ABC):
             raise TypeError(f"Expected title to be a str, not {title!r}")
         if artist is not None and not isinstance(artist, str):
             raise TypeError(f"Expected artist to be a str, not {artist!r}")
-        if year is not None and not isinstance(year, int):
-            raise TypeError(f"Expected year to be an int, not {year!r}")
-        if total_tracks is not None and not isinstance(total_tracks, int):
-            raise TypeError(f"Expected total_tracks to be an int, not {total_tracks!r}")
-        if total_discs is not None and not isinstance(total_discs, int):
-            raise TypeError(f"Expected total_discs to be an int, not {total_discs!r}")
+        for name, number in (
+            ("year", year),
+            ("total_tracks", total_tracks),
+            ("total_discs", total_discs),
+            ("total_duration", total_duration),
+        ):
+            if number is not None and (isinstance(number, bool) or not isinstance(number, int)):
+                raise TypeError(f"Expected {name} to be an int, not {number!r}")
         if artwork_url is not None and not isinstance(artwork_url, str):
             raise TypeError(f"Expected artwork_url to be a str, not {artwork_url!r}")
-        if total_duration is not None and not isinstance(total_duration, int):
-            raise TypeError(f"Expected total_duration to be an int, not {total_duration!r}")
         if owner is not None and not isinstance(owner, str):
             raise TypeError(f"Expected owner to be a str, not {owner!r}")
         if description is not None and not isinstance(description, str):
@@ -354,11 +374,14 @@ class Music(SortedKeyList, ABC):
     def __str__(self) -> str:
         if not self:
             return super().__str__()
-        first_song = self[0]
-        artist = self.artist or getattr(first_song, "album_artist", None) or first_song.artist
-        title = self.title or first_song.album
-        year = self.year or first_song.year or "?"
-        return f"{artist} - {title} ({year})"
+        if song := release_song(self):
+            artist = self.artist or getattr(song, "album_artist", None) or song.artist
+            title = self.title or song.album
+            year = self.year or song.year or "?"
+            return f"{artist} - {title} ({year})"
+        name = " - ".join(str(fact) for fact in (self.artist, self.title) if fact)
+        line = f"{name} ({self.year})".strip() if self.year else name
+        return line or f"{len(self)} songs"
 
     def tree(self, verbose: bool = False) -> RenderableType:
         # verbose is the Titles_T contract; a release always renders its full tracklist
@@ -371,4 +394,4 @@ class Album(Music):
     """Backward-compatible collection name for album-style music releases."""
 
 
-__all__ = ("Song", "Music", "Album")
+__all__ = ("Song", "Music", "Album", "release_song")

@@ -242,11 +242,9 @@ class MUSIC_EXAMPLE(Service):
             kind="discography",
             title=f"{artist['name']} Discography",
             artist=artist["name"],
-            # These are the header rows the helper would fill from the FIRST song,
-            # which is one album's answer and wrong for a discography. A None does not
-            # blank a row: the renderer falls back to the first song for the title,
-            # the artist and the year, so only the counts and the duration below are
-            # really the collection's to state.
+            # A discography has no year. The header reads a fact off the first song only
+            # when all songs share one album and album artist, so the None here means no
+            # Year row.
             year=None,
             total_tracks=len(discography),
             total_discs=1,

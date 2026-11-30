@@ -2208,7 +2208,8 @@ async def session_titles(request: web.Request) -> web.Response:
     responses:
       '200':
         description: >-
-          List of titles.
+          List of titles. For a music collection, `collection` holds the facts of the collection itself (kind,
+          title, artist, year, totals, artwork, owner and description), without those it does not have.
           After 30 s the route sends 200 and a newline every 30 s. A failure after that time
           arrives as the error body with status 200.
       '404':

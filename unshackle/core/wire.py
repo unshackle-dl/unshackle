@@ -16,6 +16,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from datetime import date as date_
 from enum import Enum
 from pathlib import Path
@@ -31,9 +32,9 @@ from unshackle.core.config import config
 from unshackle.core.constants import AUDIO_CODEC_MAP, DYNAMIC_RANGE_MAP, VIDEO_CODEC_MAP
 from unshackle.core.drm import WHOLE_FILE_DRM, BlowfishStripe, ClearKeyCENC, ClearKeyCTR, PlayReady, Widevine
 from unshackle.core.manifests.snapshot import restore
-from unshackle.core.titles import Episode, Movie, Song, Title_T
+from unshackle.core.titles import Album, Episode, Movie, Music, Song, Title_T
 from unshackle.core.titles.availability import availability_metadata
-from unshackle.core.titles.music import MUSIC_DATA_KEYS, SONG_FIELDS, song_metadata
+from unshackle.core.titles.music import MUSIC_DATA_KEYS, MUSIC_FIELDS, SONG_FIELDS, song_metadata
 from unshackle.core.titles.title import rename
 from unshackle.core.tracks import Audio, Chapter, Chapters, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
@@ -140,6 +141,24 @@ def serialize_title(title: Title_T, service: Any) -> dict[str, Any]:
     if availability is not None:
         result["availability"] = availability
     return stamp_service_flags(result, service)
+
+
+def serialize_music(titles: Any) -> dict[str, Any]:
+    """The REST form of the own facts of a music collection, without its songs; empty for any other listing.
+
+    A fact that the constructor refuses, set after it ran, stays off the wire: a peer would refuse the whole listing.
+    """
+    facts: dict[str, Any] = {}
+    if not isinstance(titles, Music):
+        return facts
+    for field in MUSIC_FIELDS:
+        value: Any = getattr(titles, field, None)
+        if value is None:
+            continue
+        with suppress(TypeError, ValueError):
+            Music(**{field: value})
+            facts[field] = value
+    return facts
 
 
 def title_to_meta(title: Title_T) -> dict[str, Any]:
@@ -316,6 +335,15 @@ def build_title(info: dict[str, Any], service_tag: str, fallback_id: str) -> Tit
         )
     apply_title_fields(title, info)
     return title
+
+
+def build_music(songs: list[Title_T], info: Any) -> Album:
+    """Rebuild a music collection from its songs and serialize_music; a server without the facts sends none."""
+    if info is None:
+        return Album(songs)
+    if not isinstance(info, dict):
+        raise TypeError(f"Expected collection to be an object, not {type(info).__name__}")
+    return Album(songs, **{field: info[field] for field in MUSIC_FIELDS if field in info})
 
 
 def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:

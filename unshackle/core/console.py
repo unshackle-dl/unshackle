@@ -25,6 +25,7 @@ from rich.measure import Measurement
 from rich.padding import Padding, PaddingDimensions
 from rich.panel import Panel
 from rich.progress import BarColumn, Task
+from rich.rule import Rule
 from rich.status import Status
 from rich.style import Style, StyleType
 from rich.table import Table
@@ -481,6 +482,13 @@ def listing_panel(renderable: RenderableType, title: str) -> Panel:
     return Panel(renderable, title=title, box=box.SQUARE, border_style="bright_black")
 
 
+def title_rule(title: str) -> Rule:
+    """A rule whose title is shown as given: brackets and emoji codes in it are text, not markup."""
+    text = console.render_str(title, markup=False, emoji=False)
+    text.stylize("rule.text")
+    return Rule(text)
+
+
 def listing_table(title: str | None = None, **kwargs: Any) -> Table:
     """Assemble a table in the style of the rich-click help tables, so listings and help screens match."""
     kwargs.setdefault("box", box.HORIZONTALS)
@@ -608,4 +616,5 @@ __all__ = (
     "set_notice_handler",
     "set_prompt_handler",
     "show_notice",
+    "title_rule",
 )

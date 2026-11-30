@@ -365,10 +365,11 @@ class LogsReply(TypedDict):
 
 
 class TitlesReply(TypedDict):
-    """The titles of a remote session, each in the form of ``core.wire``."""
+    """The titles of a remote session, each in the form of ``core.wire``; ``collection`` only for a music collection."""
 
     session_id: str
     titles: list[dict[str, Any]]
+    collection: NotRequired[dict[str, Any]]
 
 
 class SessionClosed(TypedDict, total=False):

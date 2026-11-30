@@ -1113,6 +1113,8 @@ A slow answer arrives as a [slow response](#slow-responses).
     }
     ```
 
+`collection` is present only when the service returned a music collection. It holds the facts of the collection itself: `kind`, `title`, `artist`, `year`, `total_tracks`, `total_discs`, `artwork_url`, `total_duration`, `owner` and `description`, for example `"collection": { "kind": "playlist", "title": "Example Playlist", "total_tracks": 93 }`. A fact that the collection does not have is absent.
+
 Requires an authenticated remote session. Otherwise it returns `404 SESSION_NOT_FOUND`.
 
 ### `POST /api/session/{session_id}/tracks`

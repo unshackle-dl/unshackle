@@ -692,7 +692,9 @@ and `-w` takes it. The tags and the file name keep the album track number.
     ```
 
 !!! tip "Read the track list first"
-    `--list-titles` prints the release with the numbers that `-w` takes.
+    `--list-titles` prints the release with the numbers that `-w` takes. The lines above the track
+    list describe the release. For songs of different releases, such as a playlist or an artist
+    listing, they show only what the service gives for the collection.
 
 ### Daily and date-based content
 

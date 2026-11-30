@@ -37,7 +37,7 @@ from unshackle.core.config import (
     resolve_cdm_name,
     resolve_decryption,
 )
-from unshackle.core.console import SyncLive, console, listing_panel, print_listing
+from unshackle.core.console import SyncLive, console, listing_panel, print_listing, title_rule
 from unshackle.core.constants import (
     DEFAULT_SAMPLE,
     DOWNLOAD_ALL_DRM,
@@ -1745,7 +1745,7 @@ class dl:
             titles, enrich=self.enrich, tvdb_order=self.tvdb_order, continuous=self.continuous_episodes
         )
 
-        console.print(Padding(Rule(f"[rule.text]{titles.__class__.__name__}: {titles}"), (1, 2)))
+        console.print(Padding(title_rule(f"{titles.__class__.__name__}: {titles}"), (1, 2)))
         print_listing(titles.tree(verbose=list_titles))
 
         if list_titles:
@@ -1953,8 +1953,8 @@ class dl:
                 else:
                     progress_sink({"title": getattr(title, "name", None) or str(title)})
 
-            title_rule = f"Track {title.listing_number[1]:02}: {title.name}" if isinstance(title, Song) else str(title)
-            console.print(Padding(Rule(f"[rule.text]{title_rule}"), (1, 2)))
+            heading = f"Track {title.listing_number[1]:02}: {title.name}" if isinstance(title, Song) else str(title)
+            console.print(Padding(title_rule(heading), (1, 2)))
 
             metadata.search(title, listing=list_ or list_titles)
 
