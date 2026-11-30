@@ -723,7 +723,7 @@ class dl:
         "--wanted",
         type=SEASON_RANGE,
         default=None,
-        help="Wanted episodes, e.g. `S01-S05,S07`, `S01E01-S02E03`, `S02-S02E03`, etc. Music uses track numbers, e.g. `1-5`, `1,3,7`, or `2x3` for disc 2 track 3. Defaults to all.",
+        help="Wanted episodes, e.g. `S01-S05,S07`, `S01E01-S02E03`, `S02-S02E03`, etc. Music uses the numbers of the track list, e.g. `1-5`, `1,3,7`, or `2x3` for disc 2 track 3. Defaults to all.",
     )
     @click.option(
         "-l",
@@ -1953,7 +1953,7 @@ class dl:
                 else:
                     progress_sink({"title": getattr(title, "name", None) or str(title)})
 
-            title_rule = f"Track {title.track:02}: {title.name}" if isinstance(title, Song) else str(title)
+            title_rule = f"Track {title.listing_number[1]:02}: {title.name}" if isinstance(title, Song) else str(title)
             console.print(Padding(Rule(f"[rule.text]{title_rule}"), (1, 2)))
 
             metadata.search(title, listing=list_ or list_titles)

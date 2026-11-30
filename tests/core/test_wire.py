@@ -146,6 +146,7 @@ def song() -> Song:
         artwork_url="https://img.example/song.jpg",
         synced_lyrics="[00:01.00]la",
         lyrics_suffix=".lrc",
+        position=7,
     )
 
 
@@ -398,6 +399,7 @@ REST_SONG = {
     "synced_lyrics": "[00:01.00]la",
     "lyrics_suffix": ".lrc",
     "artwork_url": "https://img.example/song.jpg",
+    "position": 7,
     "music_data": {"release_date": "2022-01-02", "composer": "Example Composer", "comment": "nested"},
 }
 
@@ -781,6 +783,23 @@ def test_build_title_from_rest_song() -> None:
         "name": "Example Song",
         **{key: REST_SONG[key] for key in SONG_FIELDS},
     }
+
+
+def test_a_song_of_an_older_server_has_no_position() -> None:
+    rebuilt = build_title({k: v for k, v in REST_SONG.items() if k != "position"}, "EXAMPLE", "fallback-id")
+    assert (rebuilt.position, rebuilt.listing_number) == (None, (1, 3))
+
+
+@pytest.mark.parametrize("position", [0, -1, "7", 7.5, True, [7]])
+def test_build_title_refuses_a_bad_song_position(position: Any) -> None:
+    with pytest.raises((TypeError, ValueError), match="position"):
+        build_title({**REST_SONG, "position": position}, "EXAMPLE", "fallback-id")
+
+
+def test_apply_title_fields_keeps_the_song_position() -> None:
+    title = song()
+    apply_title_fields(title, {"position": 9, "genre": "Jazz"})
+    assert (title.position, title.genre) == (7, "Jazz")
 
 
 def test_build_title_from_export_meta() -> None:

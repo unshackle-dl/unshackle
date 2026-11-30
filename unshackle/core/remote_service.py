@@ -446,11 +446,14 @@ def segment_uri_filter(uris: Iterable[Any]) -> Callable[[Any], bool]:
 
 
 def title_key(title: Title_T) -> tuple:
-    """What tells a title apart from the others in one listing, other than its id: a service may vary the id per listing."""
+    """What tells a title apart from the others in one listing, other than its id: a service may vary the id per listing.
+
+    A song with a position has only its id: an edited playlist gives that number to another song.
+    """
     if isinstance(title, Episode):
         return (title.season, title.number, title.part)
     if isinstance(title, Song):
-        return (title.disc, title.track)
+        return (title.id,) if title.position else (title.disc, title.track)
     return (getattr(title, "year", None),)
 
 
@@ -1290,7 +1293,8 @@ class RemoteService(TitleSource):
                 listing = cast(TitlesReply, self.client.get(TITLES_ROUTE.format(session_id=self._session_id))).get(
                     "titles", []
                 )
-                fresh_titles = [build_title(t, self.service_tag, self.title_id) for t in listing]
+                with malformed_answer("titles"):
+                    fresh_titles = [build_title(t, self.service_tag, self.title_id) for t in listing]
                 for old in self._titles or []:
                     same = [t for t in fresh_titles if title_key(t) == title_key(old)]
                     if len(same) == 1 and str(same[0].id) != str(old.id):

@@ -1508,7 +1508,7 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
                         else:
                             log.debug(f"Episode {episode_key} not in wanted list")
                     elif isinstance(title, Song):
-                        song_key = f"{title.disc}x{title.track}"
+                        song_key = "{}x{}".format(*title.listing_number)
                         if title.matches_wanted(wanted):
                             log.debug(f"Song {song_key} matches wanted list")
                             matching_titles.append(title)

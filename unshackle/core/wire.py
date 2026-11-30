@@ -221,8 +221,8 @@ def apply_title_fields(title: Title_T, info: dict[str, Any]) -> None:
 
     A service can change its title inside ``get_tracks`` (a corrected original language,
     a real episode name, an air date), so the client re-applies the server's view of the
-    title after every call that returns one. Season, number and part are set only by
-    ``build_title``, as dl can renumber them after the listing.
+    title after every call that returns one. Season, number, part and position are set only by
+    ``build_title``: dl can renumber the first three after the listing, and the position orders it.
     """
     if info.get("language"):
         title.language = Language.get(info["language"])
@@ -244,7 +244,7 @@ def apply_title_fields(title: Title_T, info: dict[str, Any]) -> None:
         title.name = info["name"]
 
     for key in ("anime", "daily", "sport", "metadata_provider", *(SONG_FIELDS if isinstance(title, Song) else ())):
-        if info.get(key) is not None:
+        if info.get(key) is not None and key != "position":
             setattr(title, key, info[key])
 
     extra = {k: info[k] for k in ("date", "cover_url") if info.get(k) is not None}
@@ -308,6 +308,7 @@ def build_title(info: dict[str, Any], service_tag: str, fallback_id: str) -> Tit
             artwork_url=info.get("artwork_url"),
             synced_lyrics=info.get("synced_lyrics"),
             lyrics_suffix=info.get("lyrics_suffix"),
+            position=info.get("position"),
         )
     else:
         raise click.ClickException(

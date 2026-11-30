@@ -654,7 +654,9 @@ with `-` to exclude it. For a music release, the same option takes track numbers
 
 `-w` selects the tracks of an album, EP, single, or playlist. Give a track by its number.
 A release with more than one disc uses the `{disc}x{track}` form. A number on its own is a
-track on disc 1, which is the number the track list shows for a single-disc release.
+track on disc 1, which is the number the track list shows for a single-disc release. The
+songs of a playlist can have a position in the playlist. The track list then shows that position,
+and `-w` takes it. The tags and the file name keep the album track number.
 
 === "Tracks"
 
@@ -690,8 +692,7 @@ track on disc 1, which is the number the track list shows for a single-disc rele
     ```
 
 !!! tip "Read the track list first"
-    `--list-titles` prints the release with its disc and track numbers, so you can see
-    which numbers to give `-w`.
+    `--list-titles` prints the release with the numbers that `-w` takes.
 
 ### Daily and date-based content
 
@@ -1254,7 +1255,7 @@ authoritative list.
 | `--forced-s-lang` | `-fsl` | Forced subtitle language(s); implies `-fs`. `-` excludes. |
 | `--sub-format` | | Output subtitle format. |
 | `--sub-font` | | Font for subtitles converted to ASS; implies `--sub-format ASS`. |
-| `--wanted` | `-w` | Episode/season range, an air date, or a track number for a music release (`1-5`, `2x3`). |
+| `--wanted` | `-w` | Episode/season range, an air date, or a number of the track list for a music release (`1-5`, `2x3`). |
 | `--daily` | | Fill missing air dates from TVDB during `--enrich`. |
 | `--select-titles` | | Interactively pick episodes or films. |
 | `--latest-episode` | | Only the newest episode. |

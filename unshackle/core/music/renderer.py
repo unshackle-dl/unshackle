@@ -42,7 +42,7 @@ class MusicRenderer:
         kind = self.display_kind(music.kind)
         explicit = any(bool(getattr(song, "explicit", None)) for song in music)
         total_tracks = getattr(music, "total_tracks", None) or len(music)
-        total_discs = getattr(music, "total_discs", None) or self.max_value(music, "disc")
+        total_discs = getattr(music, "total_discs", None) or max(song.listing_number[0] for song in music)
         released = self.format_release_date(
             self.first_value(
                 getattr(music, "released", None),
@@ -126,7 +126,8 @@ class MusicRenderer:
         return text.replace("_", " ").replace("-", " ").title()
 
     def song_line(self, song: Song, music: Music) -> Text:
-        number = f"{song.disc}.{song.track:02}" if song.disc > 1 else f"{song.track:02}"
+        disc, track = song.listing_number
+        number = f"{disc}.{track:02}" if disc > 1 else f"{track:02}"
         line = Text()
         line.append(number, style="repr.number")
         line.append("   ")
@@ -312,11 +313,6 @@ class MusicRenderer:
             except (TypeError, ValueError):
                 continue
         return total
-
-    @staticmethod
-    def max_value(music: Music, attr: str) -> int:
-        values = [getattr(song, attr, 0) or 0 for song in music]
-        return max(values, default=0)
 
 
 __all__ = ("MusicRenderer",)

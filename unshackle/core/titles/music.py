@@ -32,6 +32,7 @@ SONG_FIELDS = (
     "synced_lyrics",
     "lyrics_suffix",
     "artwork_url",
+    "position",
 )
 """The `Song` attributes a remote session sends, beyond the fields every title has."""
 
@@ -77,6 +78,8 @@ def song_metadata(song: Any) -> dict[str, Any]:
 
 
 class Song(Title):
+    position: int | None = None
+
     def __init__(
         self,
         id_: Any,
@@ -103,8 +106,11 @@ class Song(Title):
         artwork_url: str | None = None,
         synced_lyrics: str | None = None,
         lyrics_suffix: str | None = None,
+        position: int | None = None,
     ) -> None:
         """`lyrics` is the plain text the tagger embeds.
+
+        `position` is the number in a playlist: it replaces `track` in the listing and in `-w`, not in tags or names.
 
         `synced_lyrics` (timed LRC or TTML) is saved beside the audio file with `lyrics_suffix` (".lrc", ".ttml").
         """
@@ -164,6 +170,9 @@ class Song(Title):
         if lyrics_suffix is not None and not (isinstance(lyrics_suffix, str) and lyrics_suffix.startswith(".")):
             raise TypeError(f"Expected lyrics_suffix to be a str starting with '.', not {lyrics_suffix!r}")
 
+        if position is not None and (isinstance(position, bool) or not isinstance(position, int)):
+            raise TypeError(f"Expected position to be an int, not {position!r}")
+
         name = name.strip()
         artist = artist.strip()
         album = album.strip()
@@ -189,6 +198,8 @@ class Song(Title):
             raise ValueError(f"Song total_tracks cannot be {total_tracks}")
         if total_discs is not None and total_discs <= 0:
             raise ValueError(f"Song total_discs cannot be {total_discs}")
+        if position is not None and position <= 0:
+            raise ValueError(f"Song position cannot be {position}")
 
         self.name = name
         self.artist = artist
@@ -210,6 +221,12 @@ class Song(Title):
         self.artwork_url = artwork_url
         self.synced_lyrics = synced_lyrics.strip() if synced_lyrics else None
         self.lyrics_suffix = lyrics_suffix
+        self.position = position
+
+    @property
+    def listing_number(self) -> tuple[int, int]:
+        """The disc and track that the listing shows and ``-w`` selects; a position is always on disc 1."""
+        return (1, self.position) if self.position else (self.disc, self.track)
 
     def __str__(self) -> str:
         return "{artist} - {album} ({year}) / {track:02}. {name}".format(
@@ -221,9 +238,9 @@ class Song(Title):
 
         A song shares the episode key space, its disc reading as the season and its track
         as the episode, so ``-w 1-5`` takes tracks 1 to 5 and ``-w 2x3`` takes disc 2
-        track 3. A song has no parts and no air date, so it answers to its disc-and-track key only.
+        track 3. A song with a position answers to that number instead of its disc and track.
         """
-        return f"{self.disc}x{self.track}" in wanted
+        return "{}x{}".format(*self.listing_number) in wanted
 
     def build_template_context(self, media_info: MediaInfo, show_service: bool = True) -> dict:
         """Build template context dictionary from MediaInfo."""
@@ -309,7 +326,7 @@ class Music(SortedKeyList, ABC):
         if description is not None and not isinstance(description, str):
             raise TypeError(f"Expected description to be a str, not {description!r}")
 
-        super().__init__(iterable, key=lambda x: (x.album, x.disc, x.track, x.year or 0))
+        super().__init__(iterable, key=lambda x: (x.position or 0, x.album, x.disc, x.track, x.year or 0))
 
         kind = kind.strip().lower()
         if not kind:
