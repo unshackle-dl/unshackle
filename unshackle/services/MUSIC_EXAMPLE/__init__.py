@@ -70,8 +70,8 @@ class MUSIC_EXAMPLE(Service):
 
     # ALIASES: extra CLI tags that resolve to this service (e.g. `dl MUSICEX ...`).
     ALIASES = ("MUSICEX", "MUSICDOMAIN")
-    # GEOFENCE: regions required; the framework warns/blocks if proxy region mismatches.
-    GEOFENCE = ("US", "UK")
+    # GEOFENCE: regions required; the framework warns if the proxy exit region is not one of them.
+    GEOFENCE = ("US", "GB")
     # GEOBLOCK: the negative form; regions where the service refuses to work, all others allowed.
     # GEOBLOCK = ("GB",)
     # TITLE_RE: named groups (?P<...>) parsed in get_titles(). Accepts URL or bare id.
