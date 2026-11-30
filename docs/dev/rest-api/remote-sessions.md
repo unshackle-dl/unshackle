@@ -359,9 +359,10 @@ the wire:
 A service can also offer an option that builds the remote session on the server's own
 device and identity, for the quality that device reaches. The session then makes no live
 licence at all: each content key comes from the server vault or the client's own vaults,
-and a content key that no vault holds stops the download with an error. The create
-response sets `server_device` to `true` for such a remote session. The service then uses
-the server's own config: the client's identity values do not apply. The client reads the
+and a content key that no vault holds stops the download with an error that names its KID,
+when the client knows it. The create response sets `server_device` to `true` for such a
+remote session. The service then uses the server's own config: the client's identity
+values do not apply. The client reads the
 server vault only when the API key has the `server_vault` grant (or `server_cdm`); without
 it, the client reads only its own vaults. The login tokens of such a remote session hold the
 server's device identity, so the server keeps them: `DELETE` returns no cache files, and the

@@ -289,7 +289,7 @@ def test_the_client_stops_with_a_clear_message_when_no_vault_has_the_key() -> No
 
     svc = object.__new__(RemoteService)
     with pytest.raises(click.ClickException, match="in no vault"):
-        svc.license_locally(SimpleNamespace(id="vid"), {"reason": "server_device"})
+        svc.license_locally(SimpleNamespace(id="vid", drm=None), {"reason": "server_device"})
 
 
 class ClosingBridge(DirectBridge):
