@@ -15,9 +15,11 @@ from __future__ import annotations
 import pathlib
 import re
 import struct
+import warnings
 
 import pycaption
 import pytest
+from bs4 import XMLParsedAsHTMLWarning
 
 from unshackle.core import binaries
 from unshackle.core.tracks import subtitle_convert as sc
@@ -655,3 +657,43 @@ def test_fttml_with_viewport_units_converts(tmp_path, monkeypatch):
     out = sub.convert(Codec.SubRip, forced=True)
     assert cue_count(out) == 3
     assert "Speed 10vw" in out.read_text("utf8")
+
+
+TTML_DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>'
+TTML_CUE = ttml_fragment(("00:00:01.000", "00:00:02.000"))
+
+
+@pytest.mark.parametrize(
+    ("data", "codec", "cues"),
+    [
+        pytest.param((TTML_DECLARATION + TTML_CUE).encode(), Codec.TimedTextMarkupLang, 1, id="plain"),
+        pytest.param((TTML_DECLARATION + TTML_CUE).encode("utf-8-sig"), Codec.TimedTextMarkupLang, 1, id="bom"),
+        pytest.param(
+            (TTML_DECLARATION + TTML_CUE).encode("utf-8-sig") + b"\xff", Codec.TimedTextMarkupLang, 1, id="bom-bad-byte"
+        ),
+        pytest.param((TTML_DECLARATION.upper() + TTML_CUE).encode(), Codec.TimedTextMarkupLang, 1, id="uppercase"),
+        pytest.param(f"\r\n {TTML_DECLARATION}{TTML_CUE}".encode(), Codec.TimedTextMarkupLang, 1, id="whitespace"),
+        pytest.param(
+            f'{TTML_DECLARATION}<tt xmlns="http://www.w3.org/ns/ttml"/>'.encode(),
+            Codec.TimedTextMarkupLang,
+            0,
+            id="self-closing-root",
+        ),
+        pytest.param(
+            build_stpp_mp4(TTML_DECLARATION + TTML_CUE, f"{TTML_DECLARATION}<tt/>"), Codec.fTTML, 1, id="fttml"
+        ),
+    ],
+)
+def test_ttml_parse_raises_no_bs4_warning(data, codec, cues):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", XMLParsedAsHTMLWarning)
+        assert caption_total(Subtitle.parse(data, codec)) == cues
+
+
+def test_ttml_parse_keeps_a_declaration_inside_the_cue_text():
+    cue = ttml_fragment(("00:00:01.000", "00:00:02.000", "<![CDATA[Hi <?xml a?> there]]>"))
+    expected = pycaption.DFXPReader().read(cue)
+
+    caption_set = Subtitle.parse((TTML_DECLARATION + cue).encode(), Codec.TimedTextMarkupLang)
+
+    assert pycaption.DFXPWriter().write(caption_set) == pycaption.DFXPWriter().write(expected)
