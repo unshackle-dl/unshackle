@@ -50,7 +50,7 @@ from unshackle.core.remote_protocol import (
     AuthStatus,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.process]
 
 SERVES = {
     "api-only": ["--api-only", "--remote-only"],

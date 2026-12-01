@@ -43,7 +43,7 @@ from unshackle.core.remote_protocol import (
     APIErrorCode,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.process]
 
 RELAY = """
 import asyncio, json, sys

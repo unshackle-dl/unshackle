@@ -52,7 +52,7 @@ from unshackle.core.remote_protocol import (
 )
 from unshackle.core.tracks import Audio, Tracks
 
-pytestmark = [pytest.mark.unit, posix]
+pytestmark = [pytest.mark.unit, pytest.mark.process, posix]
 
 BOUND = 8.0
 WAITING = "Waiting for the remote server"

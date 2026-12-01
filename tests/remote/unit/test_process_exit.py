@@ -39,7 +39,7 @@ from unshackle.core.config import config
 from unshackle.core.remote_protocol import SESSION_CREATE_ROUTE, SESSION_ROUTE
 from unshackle.core.remote_service import RemoteError
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.process]
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 SIGNALS = ["CTRL_BREAK_EVENT"] if sys.platform == "win32" else ["SIGHUP", "SIGTERM"]

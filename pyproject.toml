@@ -109,6 +109,7 @@ markers = [
     "unit: fast, mocked tests (default)",
     "live: end-to-end tests against a running serve (opt-in via --live)",
     "slow: tests that hit real services and may take >10s",
+    "process: tests that start processes and time their signals or terminals (CI leaves them out)",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning:click.*",

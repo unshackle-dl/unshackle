@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from unshackle.core import binaries, process_exit
+from unshackle.core import binaries, console, process_exit
 from unshackle.core import session as http_session
 from unshackle.core.config import config
 from unshackle.core.constants import RunCancel
@@ -67,6 +67,13 @@ def keep_signal_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(process_exit.Stop, "raised", False)
     monkeypatch.setattr(RunCancel, "pressed", False)
     monkeypatch.setattr(process_exit, "ends", set())
+
+
+@pytest.fixture(autouse=True)
+def no_worker_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the prompt and notice relay of a job worker out of the next test, whose prompt then waits for an answer."""
+    monkeypatch.setattr(console, "_prompt_handler", None)
+    monkeypatch.setattr(console, "_notice_handler", None)
 
 
 @pytest.fixture(autouse=True)

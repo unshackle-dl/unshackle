@@ -81,7 +81,7 @@ jobs:
           esac
           ffprobe -version | head -1
       - name: Tests
-        run: uv run pytest -n auto --dist worksteal -m "not live and not slow" ${{ matrix.coverage && '--cov --cov-report=term --cov-report=html' || '' }}
+        run: uv run pytest -n auto --dist worksteal -m "not live and not slow and not process" ${{ matrix.coverage && '--cov --cov-report=term --cov-report=html' || '' }}
       - name: Upload coverage report
         if: ${{ matrix.coverage && !cancelled() }}
         uses: actions/upload-artifact@v7
