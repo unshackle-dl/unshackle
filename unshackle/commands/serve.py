@@ -58,16 +58,33 @@ class _MaskAccessKey(logging.Filter):
 
 
 def _install_session_store(app: web.Application) -> None:
-    """Start the remote session store's idle sweep with the app and close the store on cleanup."""
+    """Start the remote session store's idle sweep with the app and close the store on cleanup.
+
+    aiohttp raises on each SIGTERM, and a second one would end the cleanup before it closes the store. After its cleanup
+    it restores the default action, and so does the exit of Python for each Python handler: one more SIGTERM would then
+    kill a server that has ended well. A loop on Windows takes no handler.
+    """
     from unshackle.core.api.session_store import get_session_store
 
     session_store = get_session_store()
+    stopping = False
+
+    def stop_once() -> None:
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            raise web.GracefulExit
 
     async def start(_app: web.Application) -> None:
+        with suppress(NotImplementedError):
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop_once)
         await session_store.start_cleanup_loop()
 
     async def stop(_app: web.Application) -> None:
         await session_store.close()
+        if stopping:
+            asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
     app.on_startup.append(start)
     app.on_cleanup.append(stop)

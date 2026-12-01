@@ -105,11 +105,21 @@ class SessionEntry:
 
     @contextlib.asynccontextmanager
     async def work(self) -> AsyncIterator[None]:
-        """Hold the lock for service work. A request that waited for it until the remote session ended is refused."""
+        """Hold the lock for service work. A request that waited for it until the remote session ended is refused.
+
+        So is one that waited on the client until then, even when the service has an answer without the client's:
+        the refusal makes a client that is still there open a new remote session.
+        """
         async with self.lock:
             if self.channel.ended:
                 raise session_not_found(self.session_id)
-            yield
+            try:
+                yield
+            except (Exception, SystemExit):
+                if not (self.input_bridge and self.input_bridge.cut):
+                    raise
+            if self.input_bridge and self.input_bridge.cut:
+                raise session_not_found(self.session_id) from None
 
     def touch(self) -> None:
         """Update last_accessed timestamp and restart the idle time."""
@@ -408,13 +418,20 @@ class SessionStore:
         """
         del self._sessions[entry.session_id]
         entry.end()
+        if entry.cache_tag and entry.lock.locked():
+            self.track_login(asyncio.create_task(self._remove_cache_after_work(entry)))
         if reason is not None:
             _publish("delete", entry, reason)
             _schedule_pending_reload(entry.service_tag)
         return entry.cache_tag
 
+    async def _remove_cache_after_work(self, entry: SessionEntry) -> None:
+        """Remove the cache directory again after the service thread of a running request, which can still write it."""
+        async with entry.lock:
+            await self.remove_cache_dirs([entry.cache_tag])
+
     def track_login(self, task: asyncio.Task[None]) -> None:
-        """Hold a strong reference to a login task until it ends, so that close() can wait for it."""
+        """Hold a strong reference to a task that can outlive its remote session, so that close() can wait for it."""
         self._logins.add(task)
         task.add_done_callback(self._logins.discard)
 
@@ -435,7 +452,7 @@ class SessionStore:
         log.info("Session cleanup loop started")
 
     async def close(self) -> None:
-        """End every remote session at server shutdown, wait LOGIN_WAIT seconds for the running logins, stop the sweep.
+        """End every remote session at server shutdown, wait LOGIN_WAIT seconds for the running work, stop the sweep.
 
         A login thread can still write the remote session cache after its bridge ends. The store has forgotten
         the session by then, so the login task of create_session removes that cache directory again.

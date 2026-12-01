@@ -53,7 +53,8 @@ class InputBridge:
     """Thread-safe bridge between the service threads and the async HTTP layer.
 
     A service thread calls :meth:`request_input` or :meth:`request_cdm`, which block until the remote client
-    answers through the remote session channel or the prompt routes.
+    answers through the remote session channel or the prompt routes. ``cut`` is True once a call failed because of
+    :meth:`cancel`: the service can go on after the error.
     """
 
     channel: SessionChannel | None = field(default=None, init=False, repr=False)
@@ -61,11 +62,17 @@ class InputBridge:
     _status: AuthStatus = field(default=AuthStatus.AUTHENTICATING, init=False)
     _cancelled: bool = field(default=False, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    cut: bool = field(default=False, init=False, repr=False)
+
+    def _require_active(self) -> None:
+        """Raise once the server cancelled the bridge; call it with the lock held."""
+        if self._cancelled:
+            self.cut = True
+            raise RuntimeError("Session was cancelled")
 
     def _open(self, prompt: str, cdm_call: dict[str, Any] | None = None, qr: str | None = None) -> Ask:
         """Register an ask and offer it to the attached channel; call it with the lock held."""
-        if self._cancelled:
-            raise RuntimeError("Session was cancelled")
+        self._require_active()
         ask = Ask(uuid.uuid4().hex, prompt, cdm_call, qr)
         if self.channel is not None and self.channel.offer(ask):
             ask.owner = CHANNEL
@@ -85,8 +92,7 @@ class InputBridge:
         """
         with self._lock:
             if self._status == AuthStatus.AUTHENTICATED and not (self.channel and self.channel.attached):
-                if self._cancelled:
-                    raise RuntimeError("Session was cancelled")
+                self._require_active()
                 raise RuntimeError(f"Remote mode cannot relay a prompt after authentication: {prompt}")
             ask = self._open(prompt, qr=qr)
         try:
@@ -94,8 +100,7 @@ class InputBridge:
             if not ask.answered.wait(timeout=timeout):
                 raise coded(TimeoutError(f"No client response for prompt within {timeout}s"), APIErrorCode.AUTH_FAILED)
             with self._lock:
-                if self._cancelled:
-                    raise RuntimeError("Session was cancelled")
+                self._require_active()
                 if ask.error is not None:
                     raise RuntimeError(f"The client could not answer the prompt: {ask.error}")
                 return ask.response or ""
@@ -118,13 +123,11 @@ class InputBridge:
             picked_up = ask.picked_up.wait(timeout=pickup)
             answered = picked_up and ask.answered.wait(timeout=timeout)
             with self._lock:
+                self._require_active()
                 answer = ask.response
-                cancelled = self._cancelled
         finally:
             with self._lock:
                 self._asks.pop(ask.id, None)
-        if cancelled:
-            raise RuntimeError("Session was cancelled")
         if not picked_up:
             raise TimeoutError(f"No client fetched the CDM call within {pickup:.0f}s, so none is listening")
         if not answered:
@@ -232,8 +235,7 @@ class InputBridge:
     def ensure_active(self) -> None:
         """Raise RuntimeError once the server cancelled the bridge, so a login loop stops."""
         with self._lock:
-            if self._cancelled:
-                raise RuntimeError("Session was cancelled")
+            self._require_active()
 
     @property
     def status(self) -> AuthStatus:

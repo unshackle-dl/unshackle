@@ -180,8 +180,8 @@ def receive(text: str, bridge: Any) -> None:
 
 
 async def close_channels(_: web.Application) -> None:
-    """End every attached channel at server shutdown, so no WebSocket holds the shutdown open."""
+    """End the work of every remote session at server shutdown, so no WebSocket or service thread holds it open."""
     from unshackle.core.api.session_store import get_session_store
 
     for entry in get_session_store().list():
-        entry.channel.end()
+        entry.end()
