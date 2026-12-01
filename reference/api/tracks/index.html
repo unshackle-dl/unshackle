@@ -2250,6 +2250,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Hybrid.check_base" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;check_base
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.Hybrid.align_rpu" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3964,6 +3975,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;log
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Hybrid.check_base" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;check_base
       
     </span>
   </a>
@@ -6547,8 +6569,8 @@ any existing data.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Takes the Dolby Vision and HDR10(+) streams out of the VideoTracks.
-It will then attempt to inject the Dolby Vision metadata layer to the HDR10(+) stream.
+        <p>Takes the Dolby Vision and HDR10(+) or PQ HDR Vivid streams out of the VideoTracks.
+It will then attempt to inject the Dolby Vision metadata layer to the base stream.
 If no DV track is available, it makes the DV from the HDR10+ metadata, or from the
 decoded video when there is no HDR10+ or no hdr10plus_tool.</p>
 
@@ -6558,6 +6580,32 @@ decoded video when there is no HDR10+ or no hdr10plus_tool.</p>
 
 
 
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.tracks.Hybrid.check_base" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">check_base</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-staticmethod"><code>staticmethod</code></small>
+  </span>
+
+<a href="#unshackle.core.tracks.Hybrid.check_base" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">check_base</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="n">dv</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Raise ValueError for a VIVID base that is not PQ, a DV track made for HLG, or two frame rates.</p>
+<p>The injected RPU is profile 8.1, which needs a PQ base, and dovi_tool exits 0 when the RPU count does
+not fit the base. The rates come from the files, because a manifest can give one rate for every track.</p>
+
+
+    </div>
+
+</div>
 
 <div class="doc doc-object doc-function">
 
@@ -9447,10 +9495,13 @@ track twice.</p>
     <div class="doc doc-contents ">
 
         <p>Split videos into hybrid-ingredient candidates and the standalone-deliverable pool.</p>
-<p>HDR10/HDR10+/DV tracks are hybrid ingredients. They only enter the standalone
+<p>HDR10/HDR10+/VIVID/DV tracks are hybrid ingredients. They only enter the standalone
 pool when the user explicitly requested their range alongside HYBRID, so for
 example <code>-r HYBRID</code> muxes only the hybrid while <code>-r HYBRID,HDR10P</code> also delivers
-HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.</p>
+HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
+A VIVID track to build on must be HEVC, PQ and of the frame rate of a DV track, with no HEVC
+HDR10 or HDR10+ track in the title: those always have the PQ base that the hybrid needs. Call it
+before a filter by height, or a VIVID track that another height rules out counts as a base.</p>
 
 
     </div>
@@ -9502,7 +9553,7 @@ A <code>native_hybrid</code> track is the hybrid itself, so it stays unflagged t
     <div class="doc doc-contents ">
 
         <p>A filter for the hybrid ingredients of each resolution. It sets <code>native_hybrid</code> on every track.</p>
-<p>A track that already carries DV and an HDR10 or HDR10+ base (DV+HDR10P, HDR10+DV, HDR10P+DV) is a finished
+<p>A track that already carries DV and a PQ base (DV+HDR10P, HDR10+DV, HDR10P+DV, VIVID+DV) is a finished
 hybrid, so its resolution takes that track and no base. One that carries HDR10+ comes first. The other
 resolutions get a base only when a DV track can give it an RPU, or with <code>generate_dv</code>. Each pick follows
 <code>pick_video</code>, and the DV track is the lowest one, the best of that height.</p>
@@ -9759,9 +9810,10 @@ share a video list must pass distinct paths to avoid clobbering each other.</p>
 </span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    <span class="n">dv_compatible_bitstream</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
 </span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    <span class="n">hdr10plus</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
 </span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="n">hdr10_base</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">stereo</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
-</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="p">)</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">hlg_base</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    <span class="n">stereo</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>    <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -9921,6 +9973,22 @@ A zero denominator gives no fps.</p>
           </tr>
           <tr class="doc-section-item">
             <td>
+                <code>hlg_base</code>
+            </td>
+            <td>
+                  <code><span title="bool">bool</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The HDR Vivid track has an HLG base. The HDR10+ probe sets it.</p>
+              </div>
+            </td>
+            <td>
+                  <code>False</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
                 <code>stereo</code>
             </td>
             <td>
@@ -10000,7 +10068,7 @@ skip some checks or assume a value. Give as much information as possible.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Whether the track already carries DV and an HDR10 or HDR10+ base, so <code>-r HYBRID</code> needs no build.</p>
+        <p>Whether the track carries DV and an HDR10, HDR10+ or PQ HDR Vivid base, so <code>-r HYBRID</code> needs no build.</p>
 
     </div>
 

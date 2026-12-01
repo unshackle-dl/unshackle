@@ -3043,8 +3043,8 @@ closed-caption descriptors. The relevant enums:</p>
 <ul>
 <li><strong><code>Video.Codec</code></strong>: <code>AVC</code> (H.264), <code>HEVC</code> (H.265), <code>VC1</code>, <code>VP8</code>, <code>VP9</code>, <code>AV1</code>, <code>LCEVC</code>.</li>
 <li><strong><code>Video.Range</code></strong>: <code>SDR</code>, <code>HLG</code>, <code>HDR10</code>, <code>HDR10P</code> (HDR10+), <code>VIVID</code> (HDR Vivid), <code>DV</code> (Dolby
-  Vision), and <code>HYBRID</code>. <code>HYBRID</code> is special: it tells the pipeline to select both an HDR10(+) base and
-  a DV track and merge the DV RPU onto the HDR10 track with <code>dovi_tool</code> (see
+  Vision), and <code>HYBRID</code>. <code>HYBRID</code> is special: it tells the pipeline to select both an HDR10(+) or PQ HDR Vivid base and
+  a DV track and merge the DV RPU onto the base track with <code>dovi_tool</code> (see
   <a href="#dolby-vision-and-hybrid">Dolby Vision hybrid</a>).</li>
 </ul>
 <div class="admonition note">
@@ -3206,7 +3206,7 @@ service to talk to the platform's license server. unshackle recognizes seven DRM
 <tr>
 <td><code>MonaLisa</code></td>
 <td>Proprietary WASM DRM</td>
-<td>keys extracted locally; no license server</td>
+<td>keys extracted locally; no license server. <code>command_builder</code> sets the command of the decryption backend, and <code>segment_decrypt=False</code> runs it once on the merged file</td>
 </tr>
 <tr>
 <td><code>BlowfishStripe</code></td>
@@ -3334,9 +3334,9 @@ HLS and DASH streams that carry a valid DV RPU but advertise plain HEVC, with DV
 supplemental codecs (<code>dv_compatible_bitstream</code>). <code>--list</code> shows such a track as <code>HDR10+DV</code> or <code>HDR10P+DV</code>.
 A service sets <code>hdr10_base</code> on a DV track that has an HDR10 base layer (DV profile 8.1), and <code>--list</code> shows it as <code>DV+HDR10</code>.
 The HLS and DASH parsers set <code>stereo</code> on a stereoscopic 3D (MV-HEVC) track: an HLS <code>REQ-VIDEO-LAYOUT</code> that names <code>CH-STEREO</code>, or a DV profile 20 codec. <code>--list</code> shows it as <code>3D</code>.
-<strong>Hybrid</strong> processing (<code>Video.Range.HYBRID</code>) selects an HDR10(+) base and a DV donor,
+<strong>Hybrid</strong> processing (<code>Video.Range.HYBRID</code>) selects an HDR10(+) or PQ HDR Vivid base and a DV donor,
 extracts the RPU with <code>dovi_tool</code>, and injects it onto the base layer, to make a single
-track that carries both HDR10 metadata and the DV RPU. Both are automatic once the
+track that carries both the base metadata and the DV RPU. Both are automatic once the
 pipeline selects the right tracks. A service only needs to give accurate ranges.</p>
 <p>The fixup replaces the track file with a raw HEVC file. A raw HEVC file has no duration and
 FFmpeg cannot seek in it. When a hybrid base also gets the fixup, the pipeline keeps the
