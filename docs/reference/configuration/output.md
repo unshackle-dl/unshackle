@@ -170,11 +170,11 @@ Put the more specific rules first, because unshackle stops at the first match.
 
 !!! warning "Match `hdr` on the exact value"
     Matching is exact, and `hdr` is a composite label for Dolby Vision titles: a DV title with
-    an HDR10 base layer gives `DV.HDR`, and with an HDR10+ base layer `DV.HDR10P`. Plain `DV`
-    does **not** match those. Name every variant you want, as the example above does. Note
+    an HDR10 base layer gives `DV.HDR`, with an HDR10+ base layer `DV.HDR10P`, and with an HDR Vivid base
+    layer `DV.HDRVivid`. Plain `DV` does **not** match those. Name every variant you want, as the example above does. Note
     also that HDR10 gives `HDR`, not `HDR10`, and so does a PQ video track with no HDR10
     metadata. The full set of values is `HDR`, `HDR10P`, `DV`, `DV.HDR`, `DV.HDR10P`,
-    `HDRVivid`, and `HLG`, as listed in the
+    `DV.HDRVivid`, `HDRVivid`, and `HLG`, as listed in the
     [variable table](../../guide/output-and-naming.md#template-variables).
 
 ### Operators

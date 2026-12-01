@@ -1,3 +1,9 @@
+"""
+MonaLisa DRM System.
+
+A WASM-based DRM system that uses local content key extraction from ticket data.
+"""
+
 from __future__ import annotations
 
 import base64
@@ -51,7 +57,7 @@ class MonaLisa:
             device_path: Path to the CDM device file (.mld).
             tool_path: Optional path to an external decryption binary.
             command_builder: Optional callback `(tool_path, src, dst, kid_hex, key_hex) -> args`
-                that builds the decryption CLI invocation.
+                that builds the decryption CLI invocation (default: `-i src -o dst -k kid:key`).
             segment_decrypt: Whether the external tool supports per-segment decryption.
             **kwargs: Additional metadata stored in self.data.
 
@@ -98,6 +104,8 @@ class MonaLisa:
         ticket: str | bytes,
         device_path: Path,
         tool_path: Path | None = None,
+        command_builder: Callable[[Path, Path, Path, str, str], Sequence[str | Path]] | None = None,
+        segment_decrypt: bool = True,
     ) -> MonaLisa:
         """
         Make a MonaLisa DRM instance from a PSSH/ticket.
@@ -106,6 +114,8 @@ class MonaLisa:
             ticket: PSSH value from service API.
             device_path: Path to the CDM device file (.mld).
             tool_path: Optional path to an external decryption binary.
+            command_builder: Optional callback that builds the decryption CLI invocation.
+            segment_decrypt: Whether the external tool supports per-segment decryption.
 
         Returns:
             MonaLisa DRM instance with extracted keys.
@@ -114,6 +124,8 @@ class MonaLisa:
             ticket=ticket,
             device_path=device_path,
             tool_path=tool_path,
+            command_builder=command_builder,
+            segment_decrypt=segment_decrypt,
         )
 
     @property
@@ -192,6 +204,14 @@ class MonaLisa:
         return self._segment_decrypt
 
     @property
+    def track_decrypted(self) -> bool:
+        """Whether the service already decrypted the whole track into one clear segment file.
+
+        The service can keep its merged ciphertext beside that file, and the merge leaves it out.
+        """
+        return not self._segment_decrypt and self._decrypted_segments > 0
+
+    @property
     def key_pair(self) -> str:
         """The formatted ``KID:KEY`` for CLI decryptors (32hex:32hex)."""
         if self._kid and self._key:
@@ -213,6 +233,9 @@ class MonaLisa:
         """
         Decrypt a media file (segment or track) using the configured CLI tool via subprocess.
 
+        A whole-track tool runs once on a service's own merged file, which the service gives an ``output_path``.
+        The in-place calls of core after it do nothing.
+
         Args:
             path: Path to the target file to decrypt.
             output_path: Optional path for the decrypted output file.
@@ -229,7 +252,8 @@ class MonaLisa:
             return
 
         self._execute_decrypt(path, output_path)
-        self._decrypted_segments += 1
+        if output_path and not self._segment_decrypt:
+            self._decrypted_segments += 1
 
     def _execute_decrypt(
         self,
@@ -248,12 +272,11 @@ class MonaLisa:
         if not self.key or not self.kid:
             raise MonaLisa.Exceptions.KeyExtractionFailed("Missing content key for decryption.")
 
-        if not self._command_builder:
-            raise ValueError("MonaLisa decryption requires a command_builder from the service.")
-
         target_output = output_path or path
         temp_out = target_output.with_stem(f"{target_output.stem}_decrypted")
-        cmd = self._command_builder(self._tool_path, path, temp_out, self.kid.hex, self.key)
+        cmd: Sequence[str | Path] = [self._tool_path, "-i", path, "-o", temp_out, "-k", self.key_pair]
+        if self._command_builder:
+            cmd = self._command_builder(self._tool_path, path, temp_out, self.kid.hex, self.key)
         run_step(
             cmd,
             output=temp_out,

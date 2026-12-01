@@ -35,7 +35,7 @@ from unshackle.core.tracks.track import (
     has_mp4_only_audio_entry,
     prepare_for_mp4box,
 )
-from unshackle.core.tracks.video import Video
+from unshackle.core.tracks.video import HDR10_RANGES, HYBRID_BASE_RANGES, Video, same_frame_rate
 from unshackle.core.utilities import (
     FPS,
     is_close_match,
@@ -605,13 +605,28 @@ class Tracks:
     ) -> tuple[list[Video], list[Video]]:
         """Split videos into hybrid-ingredient candidates and the standalone-deliverable pool.
 
-        HDR10/HDR10+/DV tracks are hybrid ingredients. They only enter the standalone
+        HDR10/HDR10+/VIVID/DV tracks are hybrid ingredients. They only enter the standalone
         pool when the user explicitly requested their range alongside HYBRID, so for
         example `-r HYBRID` muxes only the hybrid while `-r HYBRID,HDR10P` also delivers
         HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
+        A VIVID track to build on must be HEVC, PQ and of the frame rate of a DV track, with no HEVC
+        HDR10 or HDR10+ track in the title: those always have the PQ base that the hybrid needs. Call it
+        before a filter by height, or a VIVID track that another height rules out counts as a base.
         """
-        ingredient_ranges = (Video.Range.HDR10, Video.Range.HDR10P, Video.Range.VIVID, Video.Range.DV)
+        ingredient_ranges = (*HYBRID_BASE_RANGES, Video.Range.DV)
         hybrid_candidates = [v for v in videos if v.range in ingredient_ranges and not v.stereo]
+        hevc = (Video.Codec.HEVC, None)
+        dv_rates = [v.fps for v in hybrid_candidates if v.range == Video.Range.DV] or [None]
+        has_pq_base = any(v.range in HDR10_RANGES and v.codec in hevc for v in hybrid_candidates)
+
+        def usable(v: Video) -> bool:
+            if v.range != Video.Range.VIVID or v.finished_hybrid:
+                return True
+            if has_pq_base or v.hlg_base or v.codec not in hevc:
+                return False
+            return any(same_frame_rate(v.fps, rate) for rate in dv_rates)
+
+        hybrid_candidates = [v for v in hybrid_candidates if usable(v)]
         non_hybrid = [v for v in videos if v.range not in ingredient_ranges or v.range in non_hybrid_ranges]
         return hybrid_candidates, non_hybrid
 
@@ -633,7 +648,7 @@ class Tracks:
     ) -> Callable[[Video], bool]:
         """A filter for the hybrid ingredients of each resolution. It sets ``native_hybrid`` on every track.
 
-        A track that already carries DV and an HDR10 or HDR10+ base (DV+HDR10P, HDR10+DV, HDR10P+DV) is a finished
+        A track that already carries DV and a PQ base (DV+HDR10P, HDR10+DV, HDR10P+DV, VIVID+DV) is a finished
         hybrid, so its resolution takes that track and no base. One that carries HDR10+ comes first. The other
         resolutions get a base only when a DV track can give it an RPU, or with ``generate_dv``. Each pick follows
         ``pick_video``, and the DV track is the lowest one, the best of that height.
@@ -654,9 +669,8 @@ class Tracks:
 
         # Prefer HDR10+ over HDR10 as the base layer (preserves dynamic metadata).
         # Only an HEVC base qualifies, because dovi_tool injects the RPU into an HEVC stream.
-        base_ranges = (Video.Range.HDR10P, Video.Range.HDR10, Video.Range.VIVID)
         base_tracks = []
-        for range_type in base_ranges:
+        for range_type in HYBRID_BASE_RANGES:
             base_tracks = [
                 v
                 for v in tracks

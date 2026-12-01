@@ -233,11 +233,11 @@ def probe_dynamic_hdr(
     """Relabel HEVC tracks by the dynamic HDR metadata of their first sample, and flag DV tracks with HDR10+.
 
     HDR10+ SEI makes an HDR10 track HDR10P. CUVA SEI, or the ``cuvv`` registration of an MPEG-TS stream,
-    makes an HDR10 or HLG track VIVID; ``PROBED_RANGES`` holds which label each range takes. A DV track
-    keeps its DV range and gets ``hdr10plus`` set, so selection and hybrid pairing are unchanged. HDR10,
-    HLG and DV are separate ladders. A ladder with one track per resolution is sampled at both ends first.
-    Two tracks at one resolution can be an HDR10 and an HDR10+ encode side by side, so such a ladder is
-    probed whole. The rules are in the ``hdr10plus_probe`` section of docs/reference/configuration/download.md.
+    makes an HDR10 or HLG track VIVID, and an HLG one gets ``hlg_base``; ``PROBED_RANGES`` holds which label
+    each range takes. A DV track keeps its DV range and gets ``hdr10plus`` set, so selection and hybrid pairing
+    are unchanged. HDR10, HLG and DV are separate ladders. A ladder with one track per resolution is sampled at
+    both ends first. Two tracks at one resolution can be an HDR10 and an HDR10+ encode side by side, so such a
+    ladder is probed whole. The rules are in the ``hdr10plus_probe`` section of docs/reference/configuration/download.md.
     A failed probe never changes a label. ``workers`` caps the probes in flight, and ``on_start`` runs once
     before the first.
     """
@@ -299,6 +299,7 @@ def probe_dynamic_hdr(
             if video.range == Video.Range.DV:
                 video.hdr10plus = video.hdr10plus or label == Video.Range.HDR10P
             elif label in PROBED_RANGES.get(video.range, ()):
+                video.hlg_base = video.range == Video.Range.HLG
                 video.range = label
 
 

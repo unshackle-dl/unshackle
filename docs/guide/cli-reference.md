@@ -89,7 +89,7 @@ unshackle dl [OPTIONS] SERVICE [SERVICE ARGS...]
 | `-rab`, `--real-audio-bitrate` | off | Same for audio (slower). |
 
 !!! note "`HYBRID` range"
-    `-r HYBRID` fetches both HDR10/HDR10+ and Dolby Vision and merges them with `dovi_tool`. It requires the `dovi_tool` binary on your `PATH`.
+    `-r HYBRID` fetches both an HDR10/HDR10+/HDR Vivid base and Dolby Vision and merges them with `dovi_tool`. It requires the `dovi_tool` binary on your `PATH`.
 
 ### Language & subtitles
 
