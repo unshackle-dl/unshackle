@@ -10,7 +10,7 @@ from rich.padding import Padding
 from rich.rule import Rule
 from rich.tree import Tree
 
-from unshackle.core import login
+from unshackle.core import login, process_exit
 from unshackle.core.config import config
 from unshackle.core.console import console
 from unshackle.core.constants import context_settings
@@ -67,6 +67,7 @@ def search(
     remote: bool = False,
     server: str | None = None,
 ) -> None:
+    ctx.with_resource(process_exit.unwinding())
     if not ctx.invoked_subcommand:
         raise ValueError("A subcommand to invoke was not specified, the main code cannot continue.")
 

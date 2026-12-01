@@ -8,9 +8,10 @@ import logging
 import signal
 import uuid
 from collections.abc import Callable, Iterator
-from threading import RLock, current_thread, main_thread
+from threading import Lock, RLock, current_thread, main_thread
 from typing import TYPE_CHECKING
 
+from unshackle.core import process_exit
 from unshackle.core.remote_protocol import SESSION_ROUTE, APIErrorCode, SessionClosed
 from unshackle.core.remote_service import RemoteClient, RemoteError, quiet
 
@@ -33,7 +34,7 @@ class RemoteSessionLifetime:
     """The one owner of a remote session, its tunnel and its session channel.
 
     :meth:`release` gives up what is open, and the owner can open again, as a reopen does. :meth:`end` is final.
-    Both can run again after an interrupt and from any thread, and neither waits on a reopen of another thread.
+    Both can run again after an interrupt and from any thread. Of a reopen of another thread they wait only for its DELETE.
     It holds an id from before its create request until the server answers its DELETE or the DELETE fails.
     """
 
@@ -45,11 +46,12 @@ class RemoteSessionLifetime:
         self.ended = False
         self._held: set[str] = set()
         self._lock = RLock()
+        self._deletes = Lock()
         self._saving = False
 
     def require_open(self) -> None:
-        """Raise when this owner has ended."""
-        if self.ended:
+        """Raise when this owner has ended, or when the process stops: it can have ended its owners already."""
+        if self.ended or process_exit.stopping():
             raise RemoteError("The remote session has ended", APIErrorCode.SESSION_NOT_FOUND)
 
     def require_session(self) -> str:
@@ -70,13 +72,15 @@ class RemoteSessionLifetime:
                 self.require_open()
                 atexit.unregister(self.end_at_exit)
                 atexit.register(self.end_at_exit)
+                process_exit.ends.add(self.end_at_exit)
                 yield
                 self.require_open()
             except BaseException:
                 if self.ended:
                     self.end_at_exit()
                 else:
-                    self.patiently(self.release)
+                    if not self.patiently(self.release) and process_exit.stopping():
+                        raise KeyboardInterrupt from None
                 raise
 
     def name(self) -> str:
@@ -94,14 +98,18 @@ class RemoteSessionLifetime:
             self.session_id = session_id
 
     def release(self, gone: bool = False) -> None:
-        """Give up the remote session, its channel and its tunnel; ``gone`` when the server said it has no such session."""
+        """Give up the remote session, its channel and its tunnel; ``gone`` when the server said it has no such session.
+
+        In a process that stops, the DELETE goes before the waits for the channel and for a CDM call.
+        """
         with self._lock:
             if gone:
                 self._held -= {self.session_id}
             self.session_id = None
+        if process_exit.stopping():
+            self._delete_held()
         self.close_channel()
-        for session_id in list(self._held):
-            self._delete(session_id)
+        self._delete_held()
         if tunnel := self.client.tunnel:
             tunnel.stop()
             if self.client.tunnel is tunnel:
@@ -117,6 +125,7 @@ class RemoteSessionLifetime:
             raise KeyboardInterrupt
         # a long-lived serve opens many of these; the exit hook would keep every one alive
         atexit.unregister(self.end_at_exit)
+        process_exit.ends.discard(self.end_at_exit)
 
     def end_at_exit(self) -> None:
         """:meth:`end` where no caller is left to stop."""
@@ -128,6 +137,12 @@ class RemoteSessionLifetime:
             channel.close()
             if self.channel is channel:
                 self.channel = None
+
+    def _delete_held(self) -> None:
+        """Send each DELETE; another thread that gives up the same id waits here for the cache that comes back."""
+        with self._deletes:
+            for session_id in list(self._held):
+                self._delete(session_id)
 
     def _delete(self, session_id: str) -> None:
         """Send one DELETE and save the cache it returns. An interrupt keeps the id, so a later release sends it again."""
@@ -152,12 +167,13 @@ class RemoteSessionLifetime:
     def patiently(self, work: Callable[[], None]) -> bool:
         """Run ``work``, ignore the first Ctrl+C and stop at the next one; False when the user gave up.
 
-        Only the main thread can, so on another thread ``work`` runs with the signal handlers as they are.
+        Another signal that stops the process does not stop ``work``: it makes the result False. Only the main thread
+        gets signals, so on another thread ``work`` runs with the signal handlers as they are.
         """
-        before = signal.getsignal(signal.SIGINT)
-        if current_thread() is not main_thread() or not callable(before):
+        if current_thread() is not main_thread():
             work()
             return True
+        before = signal.getsignal(signal.SIGINT)
         if Presses.count >= GIVE_UP:
             return False
         armed = True
@@ -169,12 +185,15 @@ class RemoteSessionLifetime:
 
         try:
             try:
-                signal.signal(signal.SIGINT, press)
-                work()
+                if callable(before):
+                    signal.signal(signal.SIGINT, press)
+                with process_exit.held():
+                    work()
             finally:
                 armed = False
             return True
         except KeyboardInterrupt:
             return False
         finally:
-            signal.signal(signal.SIGINT, before)
+            if callable(before):
+                signal.signal(signal.SIGINT, before)

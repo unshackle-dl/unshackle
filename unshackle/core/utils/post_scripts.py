@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from unshackle.core import process_exit
 from unshackle.core.config import config
 from unshackle.core.console import console
 from unshackle.core.utilities import log_event
@@ -217,7 +218,9 @@ def _entries(event: str, mode: str, overrides: Sequence[str] = ()) -> Iterator[t
 
 
 def dispatch(event: str, mode: str, context: dict[str, str], overrides: Sequence[str] = ()) -> None:
-    """Spawn every post-script configured for `event` and `mode`. Never raises."""
+    """Spawn every post-script configured for `event` and `mode`, or none when a signal stops the process. Never raises."""
+    if process_exit.stopping():
+        return
     for command, wait in _entries(event, mode, overrides):
         try:
             tokens = tokenize(command)

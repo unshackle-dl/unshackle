@@ -8,8 +8,10 @@ import queue
 import sys
 import threading
 import traceback
+from contextlib import nullcontext
 from pathlib import Path
 
+from unshackle.core import process_exit
 from unshackle.core import session as http_session
 from unshackle.core.api.input_bridge import AUTH_INPUT_TIMEOUT
 from unshackle.core.api.job_channel import (
@@ -27,6 +29,9 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from .download_manager import perform_download
 
 log = logging.getLogger("download_worker")
+
+STOP_DEADLINE = 4.0
+"""Shorter than the grace of ``WorkerProcess.stop``."""
 
 
 def relay_prompts(progress_callback: ProgressSink) -> None:
@@ -97,9 +102,11 @@ def main(argv: list[str]) -> int:
         log.info(f"Worker starting job {payload.job_id} ({payload.service}:{payload.title_id})")
 
         relay_prompts(progress)
-        output_files = perform_download(
-            payload.job_id, payload.service, payload.title_id, payload.parameters, progress_callback=progress
-        )
+        remote = payload.parameters.get("remote")
+        with process_exit.unwinding(STOP_DEADLINE, linger=False) if remote else nullcontext():
+            output_files = perform_download(
+                payload.job_id, payload.service, payload.title_id, payload.parameters, progress_callback=progress
+            )
 
         result = WorkerResult(status="success", output_files=output_files)
 
@@ -129,7 +136,7 @@ def main(argv: list[str]) -> int:
 
     finally:
         try:
-            if result is not None:
+            if result is not None and not process_exit.stopping():
                 write_result(result_path, result)
         except Exception as exc:  # noqa: BLE001 - last resort logging
             log.error(f"Failed to write worker result file: {exc}")

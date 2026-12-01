@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 from uuid import uuid4
 
+from unshackle.core import process_exit
+
 log = logging.getLogger("job_channel")
 
 ProgressSink = Callable[[dict[str, Any]], None]
@@ -125,7 +127,12 @@ class ProgressFile:
         self._lock = threading.Lock()
 
     def __call__(self, update: dict[str, Any]) -> None:
-        """Write the record with ``update`` applied; it logs and drops a bad update and never raises."""
+        """Write the record with ``update`` applied; it logs and drops a bad update and never raises.
+
+        A worker that stops writes nothing: the parent has removed the file of a cancelled job.
+        """
+        if process_exit.stopping():
+            return
         try:
             with self._lock:
                 state = replace(self.state)

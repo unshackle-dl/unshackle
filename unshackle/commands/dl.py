@@ -27,7 +27,7 @@ from rich.rule import Rule
 from rich.spinner import Spinner
 from rich.table import Table
 
-from unshackle.core import binaries, login
+from unshackle.core import binaries, login, process_exit
 from unshackle.core.cdm.choice import choose_cdm
 from unshackle.core.cdm.detect import cdm_system, cdm_type_stub, is_playready_cdm, is_remote_cdm
 from unshackle.core.config import (
@@ -1147,6 +1147,7 @@ class dl:
     )
     @click.pass_context
     def cli(ctx: click.Context, **kwargs: Any) -> dl:
+        ctx.with_resource(process_exit.unwinding())
         return dl(ctx, **kwargs)
 
     keys: ContentKeyResolver

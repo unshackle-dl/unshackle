@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from unshackle.core import binaries
+from unshackle.core import binaries, process_exit
 from unshackle.core import session as http_session
 from unshackle.core.config import config
 from unshackle.core.providers import anilist
@@ -57,6 +57,14 @@ def no_anime_id_map(monkeypatch: pytest.MonkeyPatch) -> None:
 def client_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start as a client process, so a test that ran serve or a job worker cannot turn response bodies off."""
     monkeypatch.setattr(http_session, "record_bodies", True)
+
+
+@pytest.fixture(autouse=True)
+def keep_signal_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the signal handlers of a command or a job worker out of the pytest process."""
+    monkeypatch.setattr(process_exit, "listen", lambda *args: None)
+    monkeypatch.setattr(process_exit.Stop, "raised", False)
+    monkeypatch.setattr(process_exit, "ends", set())
 
 
 @pytest.fixture(autouse=True)
