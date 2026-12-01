@@ -20,6 +20,7 @@ from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY
 from unshackle.core.drm import ClearKey, PlayReady
 from unshackle.core.drm.cenc import drm_stub
 from unshackle.core.manifests.hls import HLS
+from unshackle.core.manifests.hls_keys import key_spans
 from unshackle.core.tracks import Video
 from unshackle.core.tracks.track import DownloadContext, Track
 
@@ -88,7 +89,7 @@ def test_key_tags_no_licence_route_can_use_are_dropped() -> None:
 
     assert manifest.keys == []
     assert all(segment.keys == [] for segment in manifest.segments)
-    assert HLS.single_init_no_rotation(manifest.segments, None, None)
+    assert HLS.single_init_no_rotation(manifest.segments, key_spans(manifest, manifest.segments), None, None)
 
 
 @pytest.mark.parametrize(
