@@ -21,10 +21,12 @@ from unshackle.core.api.handlers import (
     DASHBOARD_EVENTS_ROUTE,
     DASHBOARD_PREFIX,
     JOB_EVENTS_ROUTE,
+    RelayStop,
     cancel_download_job_handler,
     clear_cache_handler,
     clear_finished_download_jobs_handler,
     clear_temp_handler,
+    close_remote_pool,
     dashboard_cdm_logs_handler,
     dashboard_drain_start_handler,
     dashboard_drain_stop_handler,
@@ -42,6 +44,7 @@ from unshackle.core.api.handlers import (
     download_history_handler,
     download_job_events_handler,
     download_job_input_handler,
+    end_remote_pool,
     env_check_handler,
     get_download_job_handler,
     list_download_jobs_handler,
@@ -832,6 +835,8 @@ async def list_titles(request: web.Request) -> web.Response:
                 timestamp:
                   type: string
                   format: date-time
+      '409':
+        description: The server stops, so it ends or does not start the remote login of the request (SERVER_DRAINING)
       '422':
         description: Server error
         content:
@@ -934,6 +939,8 @@ async def list_tracks(request: web.Request) -> web.Response:
                     cookies or cache.
       '400':
         description: Invalid request
+      '409':
+        description: The server stops, so it ends or does not start the remote login of the request (SERVER_DRAINING)
     """
     data = await json_body(request)
 
@@ -3591,8 +3598,11 @@ def setup_routes(
     app.on_response_prepare.append(generic_server_header)
     app.on_shutdown.append(close_tunnels)
     app.on_shutdown.append(close_channels)
+    app["relay_stop"] = RelayStop()
+    app.on_shutdown.append(end_remote_pool)
     app.on_shutdown.append(shutdown_download_manager)
     app.on_shutdown.append(close_event_streams)
+    app.on_cleanup.append(close_remote_pool)
 
 
 async def generic_server_header(request: web.Request, response: web.StreamResponse) -> None:

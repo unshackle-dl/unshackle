@@ -40,7 +40,14 @@ from unshackle.core.api.sanitize import (
 )
 from unshackle.core.api.session_channel import status_message
 from unshackle.core.api.session_log import SessionLogBuffer, SessionLogMirror, capture_service_logs
-from unshackle.core.api.session_store import PendingCreate, SessionEntry, SessionStore, holds, session_not_found
+from unshackle.core.api.session_store import (
+    LOGIN_WAIT,
+    PendingCreate,
+    SessionEntry,
+    SessionStore,
+    holds,
+    session_not_found,
+)
 from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
 from unshackle.core.cdm.choice import choose_cdm, drm_system
@@ -499,21 +506,49 @@ def relay_service(
     return make_remote_service(ctx, server, data["service"], title_id, data, apply_overrides=False)
 
 
+@dataclass
+class RelayStop:
+    """The stop of one app: whether it has started, and the threads that end its remote sessions."""
+
+    started: bool = False
+    ends: list[threading.Thread] = field(default_factory=list)
+
+    def end(self, *services: Any) -> None:
+        """Start the ends, each on a daemon thread, because the logins can fill the default executor."""
+        for service in services:
+            self.ends.append(threading.Thread(target=close_remote_services, args=([service],), daemon=True))
+            self.ends[-1].start()
+
+
+def refuse_stopped_relay(request: web.Request | None) -> None:
+    """Raise SERVER_DRAINING for a remote login once the server of *request* stops."""
+    if request is not None and request.app["relay_stop"].started:
+        raise APIError(
+            APIErrorCode.SERVER_DRAINING, "This server is stopping and opens no remote session", retryable=True
+        )
+
+
 def setup_remote_service(
     data: dict[str, Any], server: str, profile: str | None, title_id: str, request: web.Request | None = None
 ) -> Any:
     """Open and authenticate a remote session and fetch its titles; the caller must close() it."""
     from unshackle.core.remote_service import RemoteError
 
+    refuse_stopped_relay(request)
     service_instance = relay_service(data, server, profile, title_id, request)
     login = RemoteLogin(caller_key(request), server, data["service"], title_id, service_instance)
     service_instance._input_bridge = login.bridge
     _remote_logins[login.id] = login
     try:
+        refuse_stopped_relay(request)
         service_instance.authenticate()
+        login.done = True
         service_instance.get_titles()
     except BaseException as exc:
+        cut = login.bridge.cut or service_instance.lifetime.ended
         service_instance.close()
+        if cut:
+            refuse_stopped_relay(request)
         if isinstance(exc, RemoteError):
             raise relay_error(exc, data["service"]) from None
         raise
@@ -538,6 +573,7 @@ class RemoteLogin:
     instance: Any
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     bridge: InputBridge = field(default_factory=InputBridge)
+    done: bool = False
 
 
 _remote_logins: dict[str, RemoteLogin] = {}
@@ -663,6 +699,47 @@ def reset_remote_pool() -> None:
     idle = [lease.service for lease in leases if lease.service is not None and not lease.busy]
     if idle:
         threading.Thread(target=close_remote_services, args=(idle,), name="remote-pool-reset", daemon=True).start()
+
+
+async def end_remote_pool(app: web.Application, last: bool = False) -> None:
+    """Start the end of each remote login and of each idle pooled remote session, at server shutdown.
+
+    A login that is done belongs to a request in flight, which finishes unless this is the ``last`` call, or unless
+    :func:`end_reopening` finds it.
+    """
+    stop: RelayStop = app["relay_stop"]
+    stop.started = True
+    logins = list(_remote_logins.values())
+    for entry in logins:
+        entry.bridge.cancel()
+    idle = [lease for lease in _remote_pool.values() if not lease.busy]
+    for lease in idle:
+        del _remote_pool[lease.key]
+    stop.end(*(entry.instance for entry in logins if last or not entry.done), *(lease.service for lease in idle))
+    if not last:
+        asyncio.get_running_loop().call_later(LOGIN_WAIT, end_reopening, stop)
+
+
+def end_reopening(stop: RelayStop) -> None:
+    """End each remote session that a request in flight opens again: its upstream server can be gone for a long time.
+
+    It repeats every LOGIN_WAIT seconds until the loop stops, for a remote session lost later in the stop.
+    """
+    services = [entry.instance for entry in list(_remote_logins.values())]
+    services += [lease.service for lease in _remote_pool.values() if lease.service]
+    stop.end(*(s for s in services if s._reopen_lock.locked() and not s.lifetime.ended))
+    asyncio.get_running_loop().call_later(LOGIN_WAIT, end_reopening, stop)
+
+
+async def close_remote_pool(app: web.Application) -> None:
+    """End what the last requests returned to the pool, and wait LOGIN_WAIT seconds at most for every end.
+
+    The exit hook of each remote session waits for an end that still runs.
+    """
+    await end_remote_pool(app, last=True)
+    deadline = time.monotonic() + LOGIN_WAIT
+    while any(end.is_alive() for end in app["relay_stop"].ends) and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
 
 
 async def lease_remote_service(
