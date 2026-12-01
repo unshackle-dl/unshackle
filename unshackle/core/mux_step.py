@@ -94,7 +94,7 @@ def missing_hybrid_error(bases: Sequence[Video], made: int) -> str | None:
     if made:
         return None
     if not bases:
-        return "No HEVC HDR10 or HDR10+ track to make a hybrid from"
+        return "No HEVC HDR10, HDR10+, VIVID track to make a hybrid from"
     return f"Every hybrid failed ({', '.join(f'{v.height or 0}p' for v in bases)}), so the title has no hybrid file"
 
 
@@ -247,8 +247,6 @@ def mux_title(
                 hybrid_mux_pool = mux_pool if mux_concurrency == 1 else extra_mux_pool
 
                 if any(r == Video.Range.HYBRID for r in range_) and title.tracks.videos:
-                    log.info("Processing Hybrid HDR10+DV tracks...")
-
                     original_videos = list(title.tracks.videos)
 
                     standalone_videos = [v for v in original_videos if not v.hybrid_base_only]
@@ -258,6 +256,13 @@ def mux_title(
                     hybrid_bases, matching_dv = hybrid_plan(
                         [v for v in original_videos if v.hybrid_ingredient], generate_dv
                     )
+                    hybrid_labels = list(
+                        dict.fromkeys(
+                            {Video.Range.HDR10P: "HDR10P", Video.Range.VIVID: "VIVID"}.get(v.range, "HDR10")
+                            for v in hybrid_bases
+                        )
+                    )
+                    log.info(f"Processing Hybrid {'/'.join(hybrid_labels) if hybrid_labels else 'HDR10'}+DV tracks...")
                     hybrid_base_ids.update(v.id for v in hybrid_bases)
                     hybrids_made = 0
                     for video in (v for v in original_videos if v.native_hybrid):
@@ -289,7 +294,11 @@ def mux_title(
                             except PermissionError:
                                 pass  # still in hybrid_temp_paths, so the final cleanup tries again
 
-                        task_description = f"Multiplexing Hybrid HDR10+DV {resolution}p"
+                        hdr_label = {
+                            Video.Range.HDR10P: "HDR10P",
+                            Video.Range.VIVID: "VIVID",
+                        }.get(hdr10_track.range, "HDR10")
+                        task_description = f"Multiplexing Hybrid {hdr_label}+DV {resolution}p"
                         task_tracks = Tracks(title.tracks) + title.tracks.chapters + title.tracks.attachments
 
                         hybrid_track = deepcopy(hdr10_track)

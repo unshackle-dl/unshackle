@@ -31,7 +31,7 @@ from unshackle.core.utilities import (
 
 log = logging.getLogger("download")
 
-HYBRID_BASE_RANGES = (Video.Range.HDR10P, Video.Range.HDR10)
+HYBRID_BASE_RANGES = (Video.Range.HDR10P, Video.Range.HDR10, Video.Range.VIVID)
 
 
 def generated_dv_ranges(
@@ -655,15 +655,16 @@ def select_best_audio(
 
 
 def select_hybrid_bases(videos: Sequence[Video]) -> list[Video]:
-    """The HDR10 or HDR10+ track that is the hybrid base for each height, tallest first.
+    """The HDR10+, HDR10, VIVID track that is the hybrid base for each height, tallest first.
 
-    Only HEVC tracks qualify, because dovi_tool injects the RPU into an HEVC stream. HDR10+ comes before
-    HDR10 at one height.
+    Only HEVC tracks qualify, because dovi_tool injects the RPU into an HEVC stream. Priority at one
+    height is HDR10+ > HDR10 > VIVID.
     """
+    priority = {Video.Range.HDR10P: 2, Video.Range.HDR10: 1, Video.Range.VIVID: 0}
     bases: dict[int, Video] = {}
     for video in sorted(
         (v for v in videos if v.range in HYBRID_BASE_RANGES and v.codec in (Video.Codec.HEVC, None)),
-        key=lambda v: (v.height or 0, v.range == Video.Range.HDR10P),
+        key=lambda v: (v.height or 0, priority.get(v.range, -1)),
         reverse=True,
     ):
         bases.setdefault(video.height or 0, video)
@@ -683,13 +684,13 @@ def hybrid_gate_failure(videos: Sequence[Video], generate_dv: bool) -> str | Non
     base_tracks = [v for v in hdr_tracks if v.codec in (Video.Codec.HEVC, None)]
     dv_tracks = [v for v in videos if v.range == Video.Range.DV]
     ranges = ", ".join(sorted(set(v.range.name for v in videos))) or "none"
-    missing = f"HYBRID needs HDR10/HDR10+ and DV tracks, available ranges: {ranges}"
+    missing = f"HYBRID needs HDR10/HDR10+/VIVID and DV tracks, available ranges: {ranges}"
 
     if not hdr_tracks:
         return missing
     if not base_tracks:
         codecs = sorted(set(v.codec.name for v in hdr_tracks if v.codec))
-        return f"HYBRID needs an HEVC HDR10/HDR10+ base, available codecs: {', '.join(codecs)}"
+        return f"HYBRID needs an HEVC HDR10/HDR10+/VIVID base, available codecs: {', '.join(codecs)}"
     if not dv_tracks and not generate_dv:
         return f"{missing}; add --generate-dv to make DV"
     return None

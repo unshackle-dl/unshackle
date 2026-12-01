@@ -610,7 +610,7 @@ class Tracks:
         example `-r HYBRID` muxes only the hybrid while `-r HYBRID,HDR10P` also delivers
         HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
         """
-        ingredient_ranges = (Video.Range.HDR10, Video.Range.HDR10P, Video.Range.DV)
+        ingredient_ranges = (Video.Range.HDR10, Video.Range.HDR10P, Video.Range.VIVID, Video.Range.DV)
         hybrid_candidates = [v for v in videos if v.range in ingredient_ranges and not v.stereo]
         non_hybrid = [v for v in videos if v.range not in ingredient_ranges or v.range in non_hybrid_ranges]
         return hybrid_candidates, non_hybrid
@@ -654,7 +654,7 @@ class Tracks:
 
         # Prefer HDR10+ over HDR10 as the base layer (preserves dynamic metadata).
         # Only an HEVC base qualifies, because dovi_tool injects the RPU into an HEVC stream.
-        base_ranges = (Video.Range.HDR10P, Video.Range.HDR10)
+        base_ranges = (Video.Range.HDR10P, Video.Range.HDR10, Video.Range.VIVID)
         base_tracks = []
         for range_type in base_ranges:
             base_tracks = [
