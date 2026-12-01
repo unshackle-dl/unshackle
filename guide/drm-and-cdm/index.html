@@ -2722,6 +2722,13 @@ The differences that matter to you are:</p>
 <p>To download a Widevine-protected title you need a <code>.wvd</code> device. For PlayReady you
 need a <code>.prd</code> device. You can hold both, and unshackle automatically selects the
 appropriate one for each track.</p>
+<div class="admonition note">
+<p class="admonition-title">HLS tracks with only a FairPlay key tag</p>
+<p>unshackle has no FairPlay CDM. When each <code>EXT-X-KEY</code> of an fMP4 playlist is sample encryption
+for a DRM system that unshackle cannot license, such as FairPlay, unshackle reads the key ID from
+the init segment and asks for the licence with your PlayReady or Widevine device. This works
+only when the licence server of the platform also issues that content key for that DRM system. MPEG-TS SAMPLE-AES stops with an error.</p>
+</div>
 <div class="admonition info">
 <p class="admonition-title">Obtaining device files</p>
 <p>A <code>.wvd</code> or <code>.prd</code> encodes the private keys of a real client device. unshackle
@@ -3143,6 +3150,8 @@ systems can list different sets of KIDs, and unshackle keeps the content keys of
   system does not license, so the title fails unless you use <code>--best-available</code>.</li>
 <li>An HLS playlist that changes its <code>EXT-X-KEY</code> entries part-way: only the first set
   licenses with the second system.</li>
+<li>An HLS playlist with only FairPlay key tags: the DRM system of the configured CDM
+  licenses it.</li>
 <li>A remote session that the server CDM licenses, and <code>unshackle import</code>. unshackle
   shows a warning and ignores the flag.</li>
 <li>A remote CDM that stores content keys can answer without a challenge to the service.</li>

@@ -2948,7 +2948,9 @@ it repackages and muxes. A track counts as done when it reaches a terminal state
   to <code>cancelled</code>. The polling loop notices the event, <code>terminate()</code>s the job worker
   subprocess (escalating to <code>kill()</code> if it does not exit within 5 seconds), and raises
   a cancellation so the task unwinds. The subprocess model is what makes this a clean,
-  immediate stop rather than a cooperative one.</li>
+  immediate stop rather than a cooperative one. A job with the <code>remote</code> parameter first ends its
+  <a href="../remote-sessions/#when-the-client-ends-a-remote-session">remote session</a>, in at most 4
+  seconds, and runs no post-script after the cancel.</li>
 </ul>
 <h3 id="secret-handling-in-serialized-jobs">Secret handling in serialized jobs<a class="headerlink" href="#secret-handling-in-serialized-jobs" title="Permanent link">&para;</a></h3>
 <p>Job parameters may carry secrets: a raw <code>user:pass</code> credential, or a proxy URL with
