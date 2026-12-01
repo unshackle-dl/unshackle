@@ -1987,7 +1987,8 @@ async def session_create(request: web.Request) -> web.Response:
                   this request answers. The canonical text of a version 4 UUID; the server answers any other value with
                   INVALID_INPUT. A create of the same API key and IP with the same ID replaces the remote session of
                   that ID. The server answers the ID of another API key or IP with FORBIDDEN. Without it the server
-                  makes the ID.
+                  makes the ID. A remote session with this ID ends when its client sends no request and opens no
+                  channel within 150 seconds.
               credentials:
                 type: object
                 additionalProperties: true

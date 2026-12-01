@@ -40,7 +40,7 @@ from unshackle.core.api.sanitize import (
 )
 from unshackle.core.api.session_channel import status_message
 from unshackle.core.api.session_log import SessionLogBuffer, SessionLogMirror, capture_service_logs
-from unshackle.core.api.session_store import PendingCreate, SessionEntry, SessionStore, holds
+from unshackle.core.api.session_store import PendingCreate, SessionEntry, SessionStore, holds, session_not_found
 from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
 from unshackle.core.cdm.choice import choose_cdm, drm_system
@@ -2807,7 +2807,8 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
 
     try:
         address = request.remote if request else None
-        pending = PendingCreate(session_id, normalized_service, caller_key(request), address)
+        named = "session_id" in data
+        pending = PendingCreate(session_id, normalized_service, caller_key(request), address, named)
         async with get_session_store().creating(pending):
             return await create_session(data, request, title_id, profile, pending)
     except APIError:
@@ -2942,7 +2943,7 @@ async def session_titles_handler(session_id: str, request: web.Request | None = 
 
     try:
         service_instance = session.service_instance
-        async with session.lock:
+        async with session.work():
             try:
                 titles = await asyncio.to_thread(service_instance.get_titles)
             finally:
@@ -3069,7 +3070,7 @@ async def session_tracks_handler(
 
     try:
         service_instance = session.service_instance
-        async with session.lock:
+        async with session.work():
             try:
                 tracks = await asyncio.to_thread(probed_tracks, service_instance, title)
             finally:
@@ -3162,7 +3163,7 @@ async def session_segments_handler(
                 )
             tracks[track_id] = track
 
-        async with session.lock:
+        async with session.work():
             urls = await asyncio.to_thread(lambda: {track_id: served_url(t) for track_id, t in tracks.items()})
             headers, cookies = client_session_auth(session)
 
@@ -3315,13 +3316,10 @@ async def get_validated_session(session_id: str, request: web.Request | None) ->
     store = get_session_store()
     session = await store.get(session_id)
     if not session:
-        raise APIError(
-            APIErrorCode.SESSION_NOT_FOUND,
-            f"Session not found or expired: {session_id}",
-            details={"session_id": session_id},
-        )
+        raise session_not_found(session_id)
     if request is not None and not holds(session, caller_key(request), request.remote):
         raise APIError(APIErrorCode.FORBIDDEN, "Session access denied")
+    session.presence.seen()
     return session
 
 
@@ -3578,13 +3576,13 @@ async def session_segment_filter_handler(
         playlist = m3u8.loads(utf8_text(response), uri=str(track.url))
         return [segment.absolute_uri for segment in playlist.segments if segment_filter(segment)]
 
-    try:
-        async with session.lock:
+    async with session.work():
+        try:
             unwanted = await asyncio.to_thread(unwanted_segments)
-    except (Exception, SystemExit):
-        # `from None`: a debug-mode traceback would otherwise carry the service's exception chain
-        log.exception(f"Error running the segment filter for track {sanitize_log(str(track_id))}")
-        raise APIError(APIErrorCode.SERVICE_ERROR, "Could not run the segment filter for this track") from None
+        except (Exception, SystemExit):
+            # `from None`: a debug-mode traceback would otherwise carry the service's exception chain
+            log.exception(f"Error running the segment filter for track {sanitize_log(str(track_id))}")
+            raise APIError(APIErrorCode.SERVICE_ERROR, "Could not run the segment filter for this track") from None
 
     return web.json_response(SegmentFilterReply(unwanted=unwanted))
 
@@ -3632,7 +3630,7 @@ async def session_samples_handler(
         return web.Response(body=cbcs.pack_samples(decrypter(samples)), content_type="application/octet-stream")
 
     try:
-        async with session.lock:
+        async with session.work():
             return await asyncio.to_thread(run)
     except APIError:
         raise
@@ -3658,7 +3656,7 @@ async def session_license_handler(
     session = await get_validated_session(session_id, request)
     require_authenticated(session)
 
-    async with session.lock:
+    async with session.work():
         return await asyncio.to_thread(license_response, data, session, session_id, request)
 
 
@@ -3881,7 +3879,7 @@ async def session_keys_handler(data: TrackKeys, session_id: str, request: web.Re
         return vaults, new
 
     try:
-        async with session.lock:
+        async with session.work():
             named = await asyncio.to_thread(named_kids)
         vaults, new = await asyncio.to_thread(store, named)
         if new:

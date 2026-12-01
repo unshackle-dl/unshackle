@@ -12,7 +12,7 @@ import asyncio
 import json
 from typing import TYPE_CHECKING, Any, cast
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.remote_protocol import (
@@ -95,14 +95,16 @@ class SessionChannel:
 
         The client first gets what it missed: the log records after *since*, a drain notice, the prompts and CDM
         calls the polling routes did not serve, then the login state. A log record can come twice; its ``seq``
-        tells the client.
+        tells the client. A close frame comes to the read loop only when the client starts the close; the loop of
+        a socket that the server closes, or that the network loses, ends with another message.
         """
         if self.ended:
             await ws.close(code=CHANNEL_SESSION_GONE, message=b"session closed")
             return
-        previous = self.ws
+        previous, left = self.ws, False
         queue: asyncio.Queue[Any] = asyncio.Queue()
         self.loop, self.ws, self.queue = asyncio.get_running_loop(), ws, queue
+        session.presence.attached()
         backlog: list[Any] = []
         if session.log_buffer is not None:
             backlog += [log_message(r) for r in session.log_buffer.since(since)]
@@ -116,13 +118,15 @@ class SessionChannel:
         try:
             if previous is not None:
                 await previous.close()
-            async for msg in ws:
+            while (msg := await ws.receive()).type not in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
                 if msg.type == WSMsgType.TEXT and bridge is not None:
                     receive(msg.data, bridge)
+            left = msg.type == WSMsgType.CLOSE and msg.data == WSCloseCode.OK
         finally:
             writer.cancel()
             if self.ws is ws:
                 self.ws = self.queue = None
+                session.presence.detached(left)
                 if bridge is not None:
                     bridge.release_channel_asks()
             session.touch()

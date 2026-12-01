@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from unshackle.core.api.client_presence import ClientPresence
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.events import bus
 from unshackle.core.api.input_bridge import AUTH_INPUT_TIMEOUT, InputBridge
@@ -37,8 +38,17 @@ log = logging.getLogger("api.session")
 NO_DEVICE = LicensingMode(Licensor.NO_DEVICE)
 
 LOGIN_WAIT = 5.0
+SWEEP_INTERVAL = 5.0
 
 DRAIN_WARNING = "This server restarts for an update after the open downloads finish; this download continues"
+
+
+def session_not_found(session_id: str) -> APIError:
+    return APIError(
+        APIErrorCode.SESSION_NOT_FOUND,
+        f"Session not found or expired: {session_id}",
+        details={"session_id": session_id},
+    )
 
 
 @dataclass
@@ -68,6 +78,7 @@ class SessionEntry:
     input_bridge: InputBridge | None = None
     log_buffer: Any | None = None  # SessionLogBuffer mirroring the service's self.log
     channel: SessionChannel = field(default_factory=SessionChannel, repr=False, compare=False)
+    presence: ClientPresence = field(default_factory=ClientPresence, repr=False, compare=False)
     auth_error: str | None = None
     client: dict[str, Any] = field(default_factory=dict)  # version/argv/platform the client reported
     actions: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=500))
@@ -92,6 +103,14 @@ class SessionEntry:
         self.tracks.update(title_tracks)
         self.tracks_by_title[title_id] = title_tracks
 
+    @contextlib.asynccontextmanager
+    async def work(self) -> AsyncIterator[None]:
+        """Hold the lock for service work. A request that waited for it until the remote session ended is refused."""
+        async with self.lock:
+            if self.channel.ended:
+                raise session_not_found(self.session_id)
+            yield
+
     def touch(self) -> None:
         """Update last_accessed timestamp and restart the idle time."""
         self.last_accessed = datetime.now(UTC)
@@ -105,8 +124,8 @@ class SessionEntry:
     def in_use(self) -> bool:
         """True while a request holds the lock for service work, or the client holds its remote session channel open.
 
-        The store does not expire such a remote session. A request can run for longer than the TTL, and expiry
-        would remove the cache directory that the worker thread still writes to.
+        Idle time does not expire such a remote session: a request can run for longer than the TTL, and the worker
+        thread still writes to the cache directory. Only a client that is gone ends it.
         """
         return self.lock.locked() or self.channel.attached
 
@@ -166,6 +185,7 @@ class PendingCreate:
     service_tag: str
     owner_key: str = field(repr=False)
     creator_ip: str | None
+    named: bool = False
     ended: bool = False
 
     def require_live(self) -> None:
@@ -318,6 +338,7 @@ class SessionStore:
                 client=client or {},
                 input_bridge=input_bridge,
                 log_buffer=log_buffer,
+                presence=ClientPresence(named=pending is not None and pending.named),
             )
             self._sessions[session_id] = entry
             _publish("create", entry)
@@ -335,9 +356,7 @@ class SessionStore:
             if not self._expired(entry):
                 entry.touch()
                 return entry
-            elapsed = entry.idle_seconds
-            limit = self._idle_limit(entry)
-            log.info(f"Session {sanitize_log(session_id)} expired (elapsed={elapsed:.0f}s, ttl={limit:.0f}s)")
+            log.info(f"Session {sanitize_log(session_id)} expired (elapsed={entry.idle_seconds:.0f}s)")
             cache_tag = self._retire(entry, "expired")
         await self.remove_cache_dirs([cache_tag])
         return None
@@ -376,7 +395,9 @@ class SessionStore:
         return max(self.ttl, AUTH_INPUT_TIMEOUT) if entry.auth_status == AuthStatus.AUTHENTICATING else self.ttl
 
     def _expired(self, entry: SessionEntry) -> bool:
-        """The one expiry rule: no request holds the remote session and it is idle past its limit."""
+        """The one expiry rule: the client is gone, or no request holds the remote session and it is idle too long."""
+        if entry.presence.gone(self.ttl):
+            return True
         return not entry.in_use and entry.idle_seconds > self._idle_limit(entry)
 
     def _retire(self, entry: SessionEntry, reason: str | None) -> str | None:
@@ -404,7 +425,7 @@ class SessionStore:
 
         async def loop() -> None:
             while True:
-                await asyncio.sleep(60)
+                await asyncio.sleep(SWEEP_INTERVAL)
                 try:
                     await self.cleanup_expired()
                 except Exception:
@@ -462,8 +483,9 @@ class SessionStore:
 
     @staticmethod
     def publish_update(entry: SessionEntry) -> None:
-        """Tell dashboard listeners that a session's summary changed (titles or tracks loaded, auth settled)."""
-        _publish("update", entry)
+        """Tell dashboard listeners that the summary of an open remote session changed (titles or tracks loaded)."""
+        if not entry.channel.ended:
+            _publish("update", entry)
 
     def record_action(self, session_id: str, action: dict[str, Any]) -> None:
         """Append one request to the session's action log and tell dashboard listeners."""
