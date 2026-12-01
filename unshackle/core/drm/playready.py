@@ -16,6 +16,7 @@ from pyplayready.system.pssh import PSSH
 from pyplayready.system.wrmheader import WRMHeader
 
 from unshackle.core.cdm.http_cdm import HttpCdm
+from unshackle.core.constants import DownloadCancelled
 from unshackle.core.drm.cenc import PLAYREADY_ID, CencDrm, as_kid
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.utilities import call_licence, log_event
@@ -199,7 +200,7 @@ class PlayReady(CencDrm):
                 pssh_b64, required = self.pro_b64_for(header), header_kids or self.kids
             try:
                 keys = self._license_header(cdm, header, pssh_b64, required, licence)
-            except PlayReady.Exceptions.DeviceRevoked:
+            except (PlayReady.Exceptions.DeviceRevoked, DownloadCancelled):
                 raise
             except Exception as e:
                 self._refused_headers.add(header.dumps())

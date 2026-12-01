@@ -629,6 +629,8 @@ class ContentKeyResolver:
                 )
                 try:
                     get_keys()
+                except DownloadCancelled:
+                    raise
                 except Exception as e:
                     if drm.content_keys and (not track_kid or track_kid in drm.content_keys):
                         self.log.warning(
@@ -785,6 +787,8 @@ class ContentKeyResolver:
                             self._licence_one_drm(prepare, target, kid)
                         else:
                             prepare(target, track_kid=kid)
+                    except DownloadCancelled:
+                        raise
                     except Exception as e:
                         if not tolerate:
                             raise

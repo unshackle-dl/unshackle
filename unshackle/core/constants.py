@@ -12,6 +12,15 @@ HTTP_LOGGERS = ("urllib3", "urllib3.connectionpool", "requests", "rnet", "httpx"
 DOWNLOAD_ALL_DRM = Event()
 
 
+class RunCancel:
+    """The user's Ctrl+C in a download pool. A failed track never sets it, and each run starts with it clear.
+
+    Not an Event: a second Ctrl+C in its ``set`` can leave its lock held, and each thread that waits on it then hangs.
+    """
+
+    pressed = False
+
+
 class DownloadCancelled(Exception):
     """A track stopped because ``DOWNLOAD_CANCELLED`` was set, not because it itself failed.
 

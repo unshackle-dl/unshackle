@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import random
@@ -8,11 +9,11 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection, Iterable, Sequence
-from concurrent import futures
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from threading import Lock
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -44,6 +45,7 @@ from unshackle.core.constants import (
     DOWNLOAD_CANCELLED,
     DOWNLOAD_LICENCE_ONLY,
     AnyTrack,
+    RunCancel,
     context_settings,
 )
 from unshackle.core.dl_options import DL_OPTION_ALIASES
@@ -343,7 +345,11 @@ def download_tracks_in_passes(
     failure's cancel silently drop the others, unrecorded), with the event cleared before each.
     Video/audio failures stay fatal. This function clears the event on entry (stale cancel from a
     prior title) and on exit (never leave it set for later code). A Ctrl+C leaves it set: a second
-    Ctrl+C while the pool waits must not let the tracks that still run carry on.
+    Ctrl+C while the pool waits must not let the tracks that still run carry on. It also sets ``RunCancel``,
+    which ends each wait of a track for a remote server, so a lost remote session opens no new one.
+
+    The pool reports through a queue: Ctrl+C in ``futures.wait`` can leave the lock of a future held, and its track
+    then never ends.
 
     ``run_one(track, index)`` downloads a single track. ``on_subtitle_skipped(track)`` records a
     subtitle whose download raised (handled here).
@@ -356,30 +362,56 @@ def download_tracks_in_passes(
     else:
         primary, skippable = indexed, []
 
-    interrupted = False
+    outcomes: SimpleQueue[BaseException | None] = SimpleQueue()
+    error: BaseException | None = None
+
+    def run(track: AnyTrack, i: int) -> None:
+        """A track that ends in a process that stops did not finish, and a job worker gets no KeyboardInterrupt for it."""
+        try:
+            run_one(track, i)
+        finally:
+            if process_exit.stopping():
+                raise KeyboardInterrupt
+
+    def download(track: AnyTrack, i: int) -> None:
+        try:
+            run(track, i)
+        except BaseException as e:
+            outcomes.put(e)
+        else:
+            outcomes.put(None)
+
     try:
         with ThreadPoolExecutor(max_concurrent) as pool:
-            pending = {pool.submit(run_one, track, i) for i, track in primary}
             try:
-                # timed: on Windows an untimed wait holds Ctrl+C back until a track ends
-                while pending:
-                    done, pending = futures.wait(pending, timeout=0.5, return_when=futures.FIRST_COMPLETED)
-                    for download in done:
-                        download.result()  # a video/audio failure is fatal
+                for i, track in primary:
+                    pool.submit(download, track, i)
+                left = len(primary)
+                while left:
+                    # timed: on Windows an untimed wait holds Ctrl+C back until a track ends
+                    with contextlib.suppress(Empty):
+                        failure = outcomes.get(timeout=0.5)
+                        left -= 1
+                        error = error or failure
+                        if isinstance(error, KeyboardInterrupt):
+                            raise error
             except KeyboardInterrupt:
                 # Ctrl+C reaches only this thread; the pool exit waits for the tracks unless they see the cancel
-                interrupted = True
+                RunCancel.pressed = True
                 DOWNLOAD_CANCELLED.set()
                 raise
+
+        if error:
+            raise error  # a video/audio failure is fatal
 
         for i, track in skippable:
             DOWNLOAD_CANCELLED.clear()
             try:
-                run_one(track, i)
+                run(track, i)
             except Exception:
                 on_subtitle_skipped(track)
     finally:
-        if not interrupted:
+        if not RunCancel.pressed:
             DOWNLOAD_CANCELLED.clear()  # never leave a failed track's cancel set for later code
 
 
@@ -1536,6 +1568,7 @@ class dl:
         *_: Any,
         **__: Any,
     ) -> RunOutcome:
+        RunCancel.pressed = False
         if all_drm:
             DOWNLOAD_ALL_DRM.set()
         else:

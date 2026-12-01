@@ -41,7 +41,7 @@ from unshackle.core.remote_protocol import (
     PromptReply,
     SessionInfo,
 )
-from unshackle.core.remote_service import RemoteError, quiet, ws_headers
+from unshackle.core.remote_service import RemoteError, cancelled, pause, quiet, require_run, ws_headers
 from unshackle.core.tunnel import HEARTBEAT, retry_after, run_loop
 
 if TYPE_CHECKING:
@@ -127,7 +127,7 @@ class ServerMessages:
 
     def note_waiting(self, seen: int) -> None:
         """Show the last service log lines while the login waits on the user (a pair code, an approval link)."""
-        if self.log_seq == seen and self.recent_logs:
+        if self.log_seq == seen and self.recent_logs and not cancelled():
             notice = "\n".join(self.recent_logs)
             if notice != self.service.auth_notice:
                 self.service.auth_notice = notice
@@ -179,6 +179,7 @@ class PollingChannel:
         deadline = time.monotonic() + timeout
         try:
             while time.monotonic() < deadline:
+                require_run()
                 if (step or self.auth_step)():
                     return
             raise RemoteError("Remote authentication timed out", ClientErrorKind.AUTH)
@@ -204,7 +205,7 @@ class PollingChannel:
         elif status == AuthStatus.PENDING_INPUT:
             self.answer(self.messages.ask_user(resp.get("prompt") or "Enter input: ", resp.get("qr")))
         else:
-            time.sleep(AUTH_POLL_INTERVAL)
+            pause(AUTH_POLL_INTERVAL)
         return False
 
     def answer(self, response: str) -> None:
@@ -288,7 +289,7 @@ class PollingChannel:
 
         A relay failure must never break the operation itself, so this method swallows every error.
         """
-        if not self.service._session_id:
+        if not self.service._session_id or cancelled():
             return
         with self.drain_lock:
             try:
@@ -339,7 +340,7 @@ class WebSocketChannel:
     def open(self, timeout: float = CONNECT_TIMEOUT) -> bool:
         """Connect once; False when the server or a gateway refuses the channel, or the connection fails."""
         self.thread.start()
-        self.attempted.wait(timeout)
+        pause(timeout, self.attempted)
         if not self.connected.is_set():
             self.close()
             return False
@@ -472,7 +473,7 @@ class WebSocketChannel:
                 f"Remote auth failed: {self.error or 'Authentication failed on server'}", ClientErrorKind.AUTH
             )
         seen = self.messages.log_seq
-        if not self.changed.wait(AUTH_POLL_INTERVAL) and self.status == AuthStatus.AUTHENTICATING:
+        if not pause(AUTH_POLL_INTERVAL, self.changed) and self.status == AuthStatus.AUTHENTICATING:
             self.messages.note_waiting(seen)
         return False
 

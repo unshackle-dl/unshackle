@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from unshackle.core import process_exit
 from unshackle.core.remote_protocol import SESSION_ROUTE, APIErrorCode, SessionClosed
-from unshackle.core.remote_service import RemoteClient, RemoteError, quiet
+from unshackle.core.remote_service import RemoteClient, RemoteError, quiet, require_run
 
 if TYPE_CHECKING:
     from unshackle.core.remote_channel import Channel
@@ -75,6 +75,7 @@ class RemoteSessionLifetime:
                 process_exit.ends.add(self.end_at_exit)
                 yield
                 self.require_open()
+                require_run()
             except BaseException:
                 if self.ended:
                     self.end_at_exit()
@@ -88,6 +89,7 @@ class RemoteSessionLifetime:
         named = str(uuid.uuid4())
         with self._lock:
             self.require_open()
+            require_run()
             self._held.add(named)
         return named
 
