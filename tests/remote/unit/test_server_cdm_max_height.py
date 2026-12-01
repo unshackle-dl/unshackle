@@ -1,5 +1,6 @@
 """A per-key height cap on the server CDM hands licensing above it to the client's own device."""
 
+import atexit
 import json
 import logging
 from datetime import datetime
@@ -15,7 +16,7 @@ from tests.core.key_resolver import key_table, resolver
 from tests.remote.key_source import CAPPED, PR_DEVICE, MemoryKeySource, one_title, remote_session
 from tests.remote.sessions import launch_session, session_entry
 from unshackle.commands.dl import dl
-from unshackle.core import remote_channel
+from unshackle.core import remote_channel, remote_lifetime
 from unshackle.core.api import handlers, job_admission, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
@@ -636,7 +637,7 @@ def created(answer, monkeypatch):
     svc.client = SimpleNamespace(post=lambda path, data: {"session_id": "sess", **answer})
     channel = SimpleNamespace(keep_alive=lambda: None, drain_logs=lambda: None, in_flight=None)
     monkeypatch.setattr(remote_channel, "open_channel", lambda service: channel)
-    monkeypatch.setattr("atexit.register", lambda hook: None)
+    monkeypatch.setattr(remote_lifetime, "atexit", SimpleNamespace(register=id, unregister=atexit.unregister))
     svc.authenticate()
     return svc
 

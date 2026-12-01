@@ -13,6 +13,7 @@ import builtins
 import contextlib
 import hmac
 import logging
+import time
 import uuid
 from collections import Counter, deque
 from collections.abc import AsyncIterator
@@ -72,6 +73,7 @@ class SessionEntry:
     actions: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=500))
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_accessed: datetime = field(default_factory=lambda: datetime.now(UTC))
+    idle_since: float = field(default_factory=time.monotonic)  # expiry reads no wall clock, which can step
 
     def __post_init__(self) -> None:
         if self.input_bridge is not None:
@@ -91,8 +93,13 @@ class SessionEntry:
         self.tracks_by_title[title_id] = title_tracks
 
     def touch(self) -> None:
-        """Update last_accessed timestamp."""
+        """Update last_accessed timestamp and restart the idle time."""
         self.last_accessed = datetime.now(UTC)
+        self.idle_since = time.monotonic()
+
+    @property
+    def idle_seconds(self) -> float:
+        return time.monotonic() - self.idle_since
 
     @property
     def in_use(self) -> bool:
@@ -140,7 +147,7 @@ class SessionEntry:
             "created_ts": self.created_at.timestamp(),
             "last_accessed_ts": self.last_accessed.timestamp(),
             "age_seconds": int((now - self.created_at).total_seconds()),
-            "idle_seconds": int((now - self.last_accessed).total_seconds()),
+            "idle_seconds": int(self.idle_seconds),
         }
 
 
@@ -325,11 +332,10 @@ class SessionStore:
             if entry is None:
                 return None
 
-            now = datetime.now(UTC)
-            if not self._expired(entry, now):
+            if not self._expired(entry):
                 entry.touch()
                 return entry
-            elapsed = (now - entry.last_accessed).total_seconds()
+            elapsed = entry.idle_seconds
             limit = self._idle_limit(entry)
             log.info(f"Session {sanitize_log(session_id)} expired (elapsed={elapsed:.0f}s, ttl={limit:.0f}s)")
             cache_tag = self._retire(entry, "expired")
@@ -358,8 +364,7 @@ class SessionStore:
     async def cleanup_expired(self) -> int:
         """Remove all expired sessions. Returns count of removed sessions."""
         async with self._lock:
-            now = datetime.now(UTC)
-            expired = [entry for entry in self._sessions.values() if self._expired(entry, now)]
+            expired = [entry for entry in self._sessions.values() if self._expired(entry)]
             cache_tags = [self._retire(entry, "expired") for entry in expired]
             if expired:
                 log.info(f"Cleaned up {len(expired)} expired sessions")
@@ -370,9 +375,9 @@ class SessionStore:
         """The idle limit of a remote session: the TTL, or max(TTL, AUTH_INPUT_TIMEOUT) while its login runs."""
         return max(self.ttl, AUTH_INPUT_TIMEOUT) if entry.auth_status == AuthStatus.AUTHENTICATING else self.ttl
 
-    def _expired(self, entry: SessionEntry, now: datetime) -> bool:
+    def _expired(self, entry: SessionEntry) -> bool:
         """The one expiry rule: no request holds the remote session and it is idle past its limit."""
-        return not entry.in_use and (now - entry.last_accessed).total_seconds() > self._idle_limit(entry)
+        return not entry.in_use and entry.idle_seconds > self._idle_limit(entry)
 
     def _retire(self, entry: SessionEntry, reason: str | None) -> str | None:
         """End a remote session under the store lock and return its cache tag, for removal outside the lock.
