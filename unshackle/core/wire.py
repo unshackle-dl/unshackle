@@ -685,6 +685,7 @@ def serialize_video_track(track: Video, include_url: bool = False) -> dict[str, 
         "dv_compatible_bitstream": bool(getattr(track, "dv_compatible_bitstream", False)),
         "hdr10plus": bool(getattr(track, "hdr10plus", False)),
         "hdr10_base": bool(getattr(track, "hdr10_base", False)),
+        "hlg_base": bool(getattr(track, "hlg_base", False)),
         "stereo": bool(getattr(track, "stereo", False)),
     }
     result.update(serialize_track_common(track))
@@ -796,6 +797,7 @@ def deserialize_video(data: dict[str, Any]) -> Video:
         dv_compatible_bitstream=bool(data.get("dv_compatible_bitstream", False)),
         hdr10plus=bool(data.get("hdr10plus", False)),
         hdr10_base=bool(data.get("hdr10_base", False)),
+        hlg_base=bool(data.get("hlg_base", False)),
         stereo=bool(data.get("stereo", False)),
     )
 
@@ -884,6 +886,7 @@ def track_to_dict(track: Track) -> dict[str, Any]:
                 "dv_compatible_bitstream": track.dv_compatible_bitstream,
                 "hdr10plus": track.hdr10plus,
                 "hdr10_base": track.hdr10_base,
+                "hlg_base": track.hlg_base,
                 "stereo": track.stereo,
             }
         )
@@ -932,6 +935,7 @@ def track_from_dict(data: dict[str, Any]) -> Video | Audio | Subtitle:
             dv_compatible_bitstream=data.get("dv_compatible_bitstream", False),
             hdr10plus=data.get("hdr10plus", False),
             hdr10_base=data.get("hdr10_base", False),
+            hlg_base=data.get("hlg_base", False),
             stereo=data.get("stereo", False),
         )
     if kind is Audio:

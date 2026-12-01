@@ -156,7 +156,7 @@ class TrackRequest:
 ```
 
 !!! note "`generate_dv` and a hand-made HYBRID"
-    A service that fetches the HYBRID variants itself (HDR10 and DV) must also fetch
+    A service that fetches the HYBRID variants itself (HDR10 or HDR Vivid, and DV) must also fetch
     HDR10P when `track_request.generate_dv` is set and the title has no DV track.
     unshackle prefers an HEVC HDR10+ track as the base, and measures an HDR10 base from the decoded video.
     `get_tracks_for_variants` does this for you.
@@ -528,7 +528,7 @@ Each exposes `from_url(url, session=...)` (or `from_text(text, url)`) and then
 
 Some services deliver a **separate manifest per codec/range**. The base class
 provides `get_tracks_for_variants(title, fetch_fn)` to fan out over every
-codec×range in the `TrackRequest`, including `HYBRID` (fetch HDR10 + DV and
+codec×range in the `TrackRequest`, including `HYBRID` (fetch HDR10, or HDR Vivid when there is no HDR10, + DV and
 merge) and `--best-available` skip-on-error handling:
 
 ```python

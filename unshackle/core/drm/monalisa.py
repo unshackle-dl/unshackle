@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import logging
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -44,6 +45,8 @@ class MonaLisa:
         ticket: str | bytes,
         device_path: Path,
         tool_path: Path | None = None,
+        command_builder: Callable[[Path, Path, Path, str, str], Sequence[str | Path]] | None = None,
+        segment_decrypt: bool = True,
         **kwargs: Any,
     ) -> None:
         """
@@ -53,6 +56,9 @@ class MonaLisa:
             ticket: PSSH value from service API (base64 string or raw bytes).
             device_path: Path to the CDM device file (.mld).
             tool_path: Optional path to an external decryption binary.
+            command_builder: Optional callback `(tool_path, src, dst, kid_hex, key_hex) -> args`
+                that builds the decryption CLI invocation (default: `-i src -o dst -k kid:key`).
+            segment_decrypt: Whether the external tool supports per-segment decryption.
             **kwargs: Additional metadata stored in self.data.
 
         Raises:
@@ -65,6 +71,8 @@ class MonaLisa:
         self._ticket = ticket
         self._device_path = device_path
         self._tool_path = tool_path
+        self._command_builder = command_builder
+        self._segment_decrypt = segment_decrypt
         self._decrypted_segments: int = 0
         self._kid: UUID | None = None
         self._key: str | None = None
@@ -96,6 +104,8 @@ class MonaLisa:
         ticket: str | bytes,
         device_path: Path,
         tool_path: Path | None = None,
+        command_builder: Callable[[Path, Path, Path, str, str], Sequence[str | Path]] | None = None,
+        segment_decrypt: bool = True,
     ) -> MonaLisa:
         """
         Make a MonaLisa DRM instance from a PSSH/ticket.
@@ -104,6 +114,8 @@ class MonaLisa:
             ticket: PSSH value from service API.
             device_path: Path to the CDM device file (.mld).
             tool_path: Optional path to an external decryption binary.
+            command_builder: Optional callback that builds the decryption CLI invocation.
+            segment_decrypt: Whether the external tool supports per-segment decryption.
 
         Returns:
             MonaLisa DRM instance with extracted keys.
@@ -112,6 +124,8 @@ class MonaLisa:
             ticket=ticket,
             device_path=device_path,
             tool_path=tool_path,
+            command_builder=command_builder,
+            segment_decrypt=segment_decrypt,
         )
 
     @property
@@ -185,6 +199,19 @@ class MonaLisa:
         return {}
 
     @property
+    def supports_segment_decrypt(self) -> bool:
+        """Whether the configured external tool supports per-segment decryption."""
+        return self._segment_decrypt
+
+    @property
+    def track_decrypted(self) -> bool:
+        """Whether the service already decrypted the whole track into one clear segment file.
+
+        The service can keep its merged ciphertext beside that file, and the merge leaves it out.
+        """
+        return not self._segment_decrypt and self._decrypted_segments > 0
+
+    @property
     def key_pair(self) -> str:
         """The formatted ``KID:KEY`` for CLI decryptors (32hex:32hex)."""
         if self._kid and self._key:
@@ -199,12 +226,15 @@ class MonaLisa:
             segment_path: Path to the segment file to decrypt.
             output_path: Optional path for the decrypted output segment.
         """
-        self._execute_decrypt(segment_path, output_path)
+        self._execute_decrypt(segment_path, output_path, timeout=60)
         self._decrypted_segments += 1
 
     def decrypt(self, path: Path, output_path: Path | None = None, *, is_segment: bool = False) -> None:
         """
         Decrypt a media file (segment or track) using the configured CLI tool via subprocess.
+
+        A whole-track tool runs once on a service's own merged file, which the service gives an ``output_path``.
+        The in-place calls of core after it do nothing.
 
         Args:
             path: Path to the target file to decrypt.
@@ -222,8 +252,16 @@ class MonaLisa:
             return
 
         self._execute_decrypt(path, output_path)
+        if output_path and not self._segment_decrypt:
+            self._decrypted_segments += 1
 
-    def _execute_decrypt(self, path: Path, output_path: Path | None = None) -> None:
+    def _execute_decrypt(
+        self,
+        path: Path,
+        output_path: Path | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> None:
         """Run the external tool into a temporary file, which replaces the target only on success."""
         if not path or not path.exists():
             raise ValueError(f"Target file does not exist: {path}")
@@ -236,10 +274,13 @@ class MonaLisa:
 
         target_output = output_path or path
         temp_out = target_output.with_stem(f"{target_output.stem}_decrypted")
+        cmd: Sequence[str | Path] = [self._tool_path, "-i", path, "-o", temp_out, "-k", self.key_pair]
+        if self._command_builder:
+            cmd = self._command_builder(self._tool_path, path, temp_out, self.kid.hex, self.key)
         run_step(
-            [self._tool_path, "-i", path, "-o", temp_out, "-k", self.key_pair],
+            cmd,
             output=temp_out,
             label=f"MonaLisa decryption of {path.name}",
-            timeout=60,
+            timeout=timeout,
         )
         temp_out.replace(target_output)

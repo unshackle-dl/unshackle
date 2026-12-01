@@ -147,6 +147,8 @@ class Title:
                         and profile.startswith(("dvhe.07", "dvhe.08"))
                     ):
                         base_layer = "HDR"
+                    if "HDR Vivid" in primary_video_track.hdr_format:
+                        base_layer = DYNAMIC_RANGE_MAP["HDR Vivid"]
                     if base_layer and base_layer != "DV":
                         context["hdr"] += f".{base_layer}"
                 elif (primary_video_track.hdr_format or "").startswith("HDR Vivid"):

@@ -230,6 +230,7 @@ class Video(Track):
         dv_compatible_bitstream: bool = False,
         hdr10plus: bool = False,
         hdr10_base: bool = False,
+        hlg_base: bool = False,
         stereo: bool = False,
         **kwargs: Any,
     ) -> None:
@@ -252,6 +253,7 @@ class Video(Track):
                 A zero denominator gives no fps.
             hdr10plus: The DV track also carries HDR10+ metadata. The HDR10+ probe sets it.
             hdr10_base: The DV track has an HDR10 base layer, as DV profile 8.1 does.
+            hlg_base: The HDR Vivid track has an HLG base. The HDR10+ probe sets it.
             stereo: The track is stereoscopic 3D (MV-HEVC), with a second view for the other eye.
 
         Note: If codec, bitrate, width, height, or fps is not specified, unshackle can
@@ -308,6 +310,7 @@ class Video(Track):
         self.dv_compatible_bitstream = dv_compatible_bitstream
         self.hdr10plus = hdr10plus
         self.hdr10_base = hdr10_base
+        self.hlg_base = hlg_base
         self.stereo = stereo
         self.hybrid_base_only = False
         self.hybrid_ingredient = False
@@ -348,10 +351,10 @@ class Video(Track):
 
     @property
     def finished_hybrid(self) -> bool:
-        """Whether the track already carries DV and an HDR10 or HDR10+ base, so ``-r HYBRID`` needs no build."""
+        """Whether the track carries DV and an HDR10, HDR10+ or PQ HDR Vivid base, so ``-r HYBRID`` needs no build."""
         if self.range == Video.Range.DV:
             return self.hdr10plus
-        return self.dv_compatible_bitstream and self.range in (Video.Range.HDR10, Video.Range.HDR10P)
+        return self.dv_compatible_bitstream and self.range in HYBRID_BASE_RANGES and not self.hlg_base
 
     @property
     def range_label(self) -> str:
@@ -612,7 +615,7 @@ class Video(Track):
         return [arg for flag, value in opts.items() for arg in (flag, f"{track_id}:{value}")]
 
     def _probe_colour(self) -> dict[str, Any]:
-        """Return the FFprobe colour transfer and side data of the first video track, or {} when it cannot probe."""
+        """The FFprobe colour transfer, frame rates and side data of the first video track, or {} when it cannot probe."""
         if not binaries.FFProbe or not self.path or not self.path.exists():
             return {}
         probe_start = time.monotonic()
@@ -627,7 +630,7 @@ class Video(Track):
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=color_transfer:stream_side_data",
+                "stream=color_transfer,avg_frame_rate,r_frame_rate:stream_side_data",
                 "-of",
                 "json",
                 str(self.path),
@@ -802,10 +805,17 @@ class Video(Track):
         return True
 
 
+def same_frame_rate(a: float | None, b: float | None) -> bool:
+    """Whether two frame rates can be one encode (23.976 and 24 can); an unknown rate matches any."""
+    return not a or not b or abs(float(a) - float(b)) <= 0.5
+
+
 PROBED_RANGES = {
     Video.Range.HDR10: (Video.Range.HDR10P, Video.Range.VIVID),
     Video.Range.HLG: (Video.Range.VIVID,),
 }
+HDR10_RANGES = (Video.Range.HDR10P, Video.Range.HDR10)
+HYBRID_BASE_RANGES = (*HDR10_RANGES, Video.Range.VIVID)
 HDR_TRANSFER = {
     Video.Range.HDR10: "smpte2084",
     Video.Range.HDR10P: "smpte2084",

@@ -16,7 +16,7 @@ from unshackle.core.tracks.audio import Audio
 from unshackle.core.tracks.chapter import Chapter
 from unshackle.core.tracks.chapters import Chapters
 from unshackle.core.tracks.tracks import Tracks, at_resolution, select_videos
-from unshackle.core.tracks.video import Video
+from unshackle.core.tracks.video import HDR10_RANGES, HYBRID_BASE_RANGES, Video
 from unshackle.core.utilities import (
     as_requested,
     embedded_audio_langs,
@@ -31,8 +31,6 @@ from unshackle.core.utilities import (
 
 log = logging.getLogger("download")
 
-HYBRID_BASE_RANGES = (Video.Range.HDR10P, Video.Range.HDR10)
-
 
 def generated_dv_ranges(
     range_: Sequence[Video.Range], generate_dv: bool
@@ -43,7 +41,7 @@ def generated_dv_ranges(
     the flag is off, HYBRID or DV is in the ranges, or no base range is. The service still gets the
     ranges the user gave, so it fetches no DV track.
     """
-    bases = [r for r in range_ if r in HYBRID_BASE_RANGES]
+    bases = [r for r in range_ if r in HDR10_RANGES]
     if not generate_dv or not bases or Video.Range.HYBRID in range_ or Video.Range.DV in range_:
         return list(range_), []
     return [Video.Range.HYBRID, *(r for r in range_ if r not in bases)], bases
@@ -217,7 +215,9 @@ class TrackSelection:
                     title.tracks.select_video(lambda x: x.codec != Video.Codec.LCEVC)
 
                 if keep_videos and self.generated_dv_bases:
-                    title.tracks.videos = keep_generated_dv_bases(title.tracks.videos, self.generated_dv_bases)
+                    title.tracks.videos = keep_generated_dv_bases(
+                        title.tracks.videos, [*self.generated_dv_bases, *range_]
+                    )
                     if not any(v.range in self.generated_dv_bases for v in title.tracks.videos):
                         return Skip(f"There's no {', '.join(r.name for r in self.generated_dv_bases)} Video Track...")
 
@@ -305,16 +305,14 @@ class TrackSelection:
                 has_hybrid = any(r == Video.Range.HYBRID for r in range_)
                 non_hybrid_ranges: list[Video.Range] = [r for r in range_ if r != Video.Range.HYBRID]
                 effective_quality = self.quality
+                hybrid_pool, non_hybrid_tracks = Tracks.partition_hybrid_videos(title.tracks.videos, non_hybrid_ranges)
+                if self.generated_dv_bases:
+                    hybrid_pool = [v for v in hybrid_pool if v.range in self.generated_dv_bases]
                 if keep_videos and self.quality:
                     missing_resolutions = []
                     if has_hybrid:
-                        hybrid_candidate_tracks, non_hybrid_tracks = Tracks.partition_hybrid_videos(
-                            title.tracks.videos, non_hybrid_ranges
-                        )
                         # only ranges that can actually be delivered count towards "present"
-                        deliverable_pool = hybrid_candidate_tracks + [
-                            v for v in non_hybrid_tracks if v.range in non_hybrid_ranges
-                        ]
+                        deliverable_pool = hybrid_pool + [v for v in non_hybrid_tracks if v.range in non_hybrid_ranges]
                         for resolution in self.quality:
                             if any(at_resolution(v, resolution) for v in deliverable_pool):
                                 continue
@@ -326,9 +324,9 @@ class TrackSelection:
                             effective_quality = []
                         else:
                             hybrid_filter = title.tracks.select_hybrid(
-                                hybrid_candidate_tracks, self.quality, worst=self.worst, generate_dv=self.generate_dv
+                                hybrid_pool, self.quality, worst=self.worst, generate_dv=self.generate_dv
                             )
-                            hybrid_selected = list(filter(hybrid_filter, hybrid_candidate_tracks))
+                            hybrid_selected = list(filter(hybrid_filter, hybrid_pool))
 
                             if non_hybrid_ranges and non_hybrid_tracks:
                                 non_hybrid_selected = [
@@ -372,6 +370,7 @@ class TrackSelection:
                     hybrid_candidate_tracks, non_hybrid_tracks = Tracks.partition_hybrid_videos(
                         title.tracks.videos, non_hybrid_ranges
                     )
+                    hybrid_candidate_tracks = [v for v in hybrid_candidate_tracks if v in hybrid_pool]
 
                     hybrid_quality = effective_quality
                     if not hybrid_quality:
@@ -655,15 +654,15 @@ def select_best_audio(
 
 
 def select_hybrid_bases(videos: Sequence[Video]) -> list[Video]:
-    """The HDR10 or HDR10+ track that is the hybrid base for each height, tallest first.
+    """The HDR10+, HDR10 or VIVID track that is the hybrid base for each height, tallest first.
 
-    Only HEVC tracks qualify, because dovi_tool injects the RPU into an HEVC stream. HDR10+ comes before
-    HDR10 at one height.
+    Only HEVC tracks qualify, because dovi_tool injects the RPU into an HEVC stream. Priority at one
+    height is HDR10+ > HDR10 > VIVID.
     """
     bases: dict[int, Video] = {}
     for video in sorted(
         (v for v in videos if v.range in HYBRID_BASE_RANGES and v.codec in (Video.Codec.HEVC, None)),
-        key=lambda v: (v.height or 0, v.range == Video.Range.HDR10P),
+        key=lambda v: (v.height or 0, -HYBRID_BASE_RANGES.index(v.range)),
         reverse=True,
     ):
         bases.setdefault(video.height or 0, video)
@@ -679,17 +678,19 @@ def hybrid_gate_failure(videos: Sequence[Video], generate_dv: bool) -> str | Non
     """The message that stops HYBRID for these selected videos, or None when it can go on."""
     if any(v.native_hybrid for v in videos):
         return None
-    hdr_tracks = [v for v in videos if v.range in HYBRID_BASE_RANGES]
+    hdr_tracks = [
+        v for v in videos if v.range in HYBRID_BASE_RANGES and (v.range != Video.Range.VIVID or v.hybrid_ingredient)
+    ]
     base_tracks = [v for v in hdr_tracks if v.codec in (Video.Codec.HEVC, None)]
     dv_tracks = [v for v in videos if v.range == Video.Range.DV]
     ranges = ", ".join(sorted(set(v.range.name for v in videos))) or "none"
-    missing = f"HYBRID needs HDR10/HDR10+ and DV tracks, available ranges: {ranges}"
+    missing = f"HYBRID needs HDR10/HDR10+/VIVID and DV tracks, available ranges: {ranges}"
 
     if not hdr_tracks:
         return missing
     if not base_tracks:
         codecs = sorted(set(v.codec.name for v in hdr_tracks if v.codec))
-        return f"HYBRID needs an HEVC HDR10/HDR10+ base, available codecs: {', '.join(codecs)}"
+        return f"HYBRID needs an HEVC HDR10/HDR10+/VIVID base, available codecs: {', '.join(codecs)}"
     if not dv_tracks and not generate_dv:
         return f"{missing}; add --generate-dv to make DV"
     return None

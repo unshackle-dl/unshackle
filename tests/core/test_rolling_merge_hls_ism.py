@@ -25,13 +25,16 @@ from Cryptodome.Cipher import AES
 from Cryptodome.Util.Padding import pad
 from pywidevine.pssh import PSSH
 
+from tests.core.key_resolver import MemoryVault, resolver, vaults_of
 from tests.core.test_hls_kid_from_init import KEY_LINE, no_kid_pssh
 from tests.core.test_ism_init import piff_fragment
 from unshackle.core import constants
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
+from unshackle.core.downloaders import requests as requests_downloader
 from unshackle.core.drm import ClearKeyCENC, MonaLisa, Widevine
 from unshackle.core.drm import cenc as cenc_module
+from unshackle.core.drm import verify
 from unshackle.core.events import events
 from unshackle.core.manifests import DASH, HLS, ISM
 from unshackle.core.manifests import dash as dash_module
@@ -364,6 +367,80 @@ def test_hls_licence_failure_cancels_the_other_tracks(server, tmp_path, monkeypa
     assert licensed == [drm]
     assert DOWNLOAD_CANCELLED.is_set()
     assert ctx.statuses[-2:] == ["LICENSING", "[red]FAILED"]
+
+
+@pytest.mark.parametrize("mode", ["segments", "core-whole", "service-whole", "service-whole-keeps-cipher"])
+@pytest.mark.parametrize("playlist", ["plain", "discontinuity", "init"])
+@pytest.mark.parametrize("hooked", [False, True])
+def test_hls_monalisa_decrypts_every_segment_once(server, tmp_path, monkeypatch, mode, playlist, hooked):
+    """A segment tool runs per segment, a whole-track tool on each merged block or in the service's downloader.
+
+    With the hook of dl installed, the content key resolver runs the whole-track decrypt.
+    """
+    monkeypatch.setattr(MonaLisa, "extract_keys", lambda self: None)
+    monkeypatch.setattr(
+        HLS,
+        "merge_segments",
+        staticmethod(
+            lambda segments, save_path, progress=None: save_path.write_bytes(b"".join(map(Path.read_bytes, segments)))
+        ),
+    )
+    runs: list[bytes] = []
+
+    def run_tool(self, path, output_path=None, *, timeout=None):
+        runs.append(path.read_bytes())
+        (output_path or path).write_bytes(path.read_bytes().swapcase())
+
+    monkeypatch.setattr(MonaLisa, "_execute_decrypt", run_tool)
+
+    hook = resolver(vaults_of(MemoryVault())).decrypt_verified if hooked else None
+    monkeypatch.setattr(verify, "DECRYPT_HOOK", hook)
+    parts = [b"CIPHER%d" % i + b"X" * (50 + i) for i in range(len(PARTS))]
+    for i, part in enumerate(parts):
+        server.routes[f"/part{i}.m4s"] = part
+    lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:4"]
+    server.routes["/init.mp4"] = b"INIT"
+    if playlist == "init":
+        lines.append('#EXT-X-MAP:URI="init.mp4"')
+    for i in range(len(parts)):
+        if playlist == "discontinuity" and i == 2:
+            lines.append("#EXT-X-DISCONTINUITY")
+        lines += ["#EXTINF:4.0,", f"part{i}.m4s"]
+    server.routes["/v.m3u8"] = "\n".join([*lines, "#EXT-X-ENDLIST"]).encode()
+    track = Video(url=f"{base(server)}v.m3u8", language="en", codec=Video.Codec.HEVC, descriptor=Video.Descriptor.HLS)
+    drm = MonaLisa("ticket", Path("unused.mld"), segment_decrypt=mode == "segments")
+    drm._kid, drm._key = KID, "00" * 16
+    track.drm = [drm]
+
+    if mode.startswith("service"):
+
+        def download(**kwargs):
+            segments = []
+            for status in requests_downloader(**kwargs):
+                if status.get("file_downloaded"):
+                    segments.append(status["file_downloaded"])
+                yield status
+            folder = segments[0].parent
+            merged = folder.parent / "segments_encrypted.ts"
+            merged.write_bytes(b"".join(s.read_bytes() for s in sorted(segments)))
+            out = folder.parent / "out.mp4"
+            drm.decrypt(merged, out)
+            for segment in segments:
+                segment.unlink()
+            out.rename(folder / "000.mp4")
+            if mode == "service-whole":
+                merged.unlink()
+
+        track.downloader = download
+
+    ctx = make_ctx(tmp_path, "monalisa.mp4")
+    ctx.license_widevine = lambda *a, **kw: None
+    HLS.download_track(track, ctx)
+    init = b"INIT" if playlist == "init" and not mode.startswith("service") else b""
+    plain = b"".join(parts).swapcase()
+    assert ctx.save_path.read_bytes() == (init.swapcase() if mode == "core-whole" else init) + plain
+    expected = {"segments": len(parts), "core-whole": 2 if playlist == "discontinuity" else 1}
+    assert len(runs) == expected.get(mode, 1)
 
 
 def test_hls_aes128_keeps_post_merge(server, tmp_path, monkeypatch):

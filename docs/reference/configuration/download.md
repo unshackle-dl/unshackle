@@ -451,7 +451,8 @@ probes the two highest and the two lowest bitrates first:
 
 The probe also finds HDR Vivid in HEVC HDR10 and HLG tracks. A track becomes `VIVID`, so
 `-r VIVID` selects it, when its first frame carries CUVA HDR Vivid metadata, or when its MPEG-TS
-program map table (PMT) has the `cuvv` registration. An HLG track never becomes `HDR10P`. An audio
+program map table (PMT) has the `cuvv` registration. An HLG track never becomes `HDR10P`,
+and an HDR Vivid track with an HLG base never makes a hybrid. An audio
 track with no codec gets its codec from the PMT of an MPEG-TS first segment: the `AVSA`
 registration or `stream_type` `0xD5` gives `Audio Vivid`. The probe has no HDR10+ result for an
 MPEG-TS track.

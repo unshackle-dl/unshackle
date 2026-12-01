@@ -137,7 +137,7 @@ def test_an_lcevc_layer_is_left_out_unless_asked_for() -> None:
 
 def test_a_failed_hybrid_falls_back_to_the_other_ranges_only_with_best_available() -> None:
     ranges = [Video.Range.HYBRID, Video.Range.SDR]
-    failure = "HYBRID needs HDR10/HDR10+ and DV tracks, available ranges: SDR"
+    failure = "HYBRID needs HDR10/HDR10+/VIVID and DV tracks, available ranges: SDR"
     assert selection(range_=ranges).select(standard(), False) == Skip(failure)
     outcome = selection(range_=ranges, best_available=True).select(standard(), False)
     assert isinstance(outcome, Kept)

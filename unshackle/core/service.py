@@ -18,6 +18,7 @@ from rich.rule import Rule
 from unshackle.core.cacher import Cacher
 from unshackle.core.config import config
 from unshackle.core.console import console, prompt_user, show_notice, show_qr
+from unshackle.core.constants import DownloadCancelled
 from unshackle.core.credential import Credential
 from unshackle.core.launch import launch_keys
 from unshackle.core.proxies.resolve import pick_proxy
@@ -38,7 +39,7 @@ from unshackle.core.title_cacher import TitleCacher
 from unshackle.core.title_source import TitleSource
 from unshackle.core.titles import Title_T, Titles_T, remap_titles
 from unshackle.core.tracks import Chapters, Tracks
-from unshackle.core.tracks.video import Video
+from unshackle.core.tracks.video import HYBRID_BASE_RANGES, Video
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.ip_info import get_ip_info, verify_proxy_exit
 
@@ -320,15 +321,30 @@ class Service(TitleSource):
 
         for range_val in ranges:
             if range_val == Video.Range.HYBRID:
-                # HYBRID: fetch HDR10 first, then DV
+                # HYBRID: fetch HDR10 first (VIVID when there is none), then DV
                 for codec_val in codecs:
+                    hdr_error: ValueError | SystemExit | None = None
                     try:
                         hdr_tracks = fetch_fn(title, codec=codec_val, range_=Video.Range.HDR10)
                     except (ValueError, SystemExit) as e:
+                        hdr_error, hdr_tracks = e, Tracks()
+                    if not any(v.range in HYBRID_BASE_RANGES for v in hdr_tracks.videos):
+                        try:
+                            vivid_tracks = fetch_fn(title, codec=codec_val, range_=Video.Range.VIVID)
+                        except DownloadCancelled:
+                            raise
+                        except (Exception, SystemExit) as e:
+                            self.log.debug(f"No HDR Vivid manifest for HYBRID: {e!r}")
+                            vivid_tracks = Tracks()
+                        if any(v.range == Video.Range.VIVID for v in vivid_tracks.videos):
+                            if not hdr_error:
+                                merge(hdr_tracks)
+                            hdr_error, hdr_tracks = None, vivid_tracks
+                    if hdr_error:
                         if self.track_request.best_available:
-                            self.log.warning(f" - HDR10 not available for HYBRID, skipping ({e})")
+                            self.log.warning(f" - HDR10 not available for HYBRID, skipping ({hdr_error})")
                             continue
-                        raise
+                        raise hdr_error
                     merge(hdr_tracks)
 
                     try:
