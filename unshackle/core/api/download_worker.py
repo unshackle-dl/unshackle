@@ -105,7 +105,12 @@ def main(argv: list[str]) -> int:
         remote = payload.parameters.get("remote")
         with process_exit.unwinding(STOP_DEADLINE, linger=False) if remote else nullcontext():
             output_files = perform_download(
-                payload.job_id, payload.service, payload.title_id, payload.parameters, progress_callback=progress
+                payload.job_id,
+                payload.service,
+                payload.title_id,
+                payload.parameters,
+                progress_callback=progress,
+                archive_scope=payload.archive_scope,
             )
 
         result = WorkerResult(status="success", output_files=output_files)

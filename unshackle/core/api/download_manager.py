@@ -218,6 +218,7 @@ HISTORY_FIELDS = (
     "completed_time",
     "output_files",
     "skipped_titles",
+    "already_present",
     "parameters",
     "error_message",
 )
@@ -354,6 +355,8 @@ def perform_download(
     title_id: str,
     params: dict[str, Any],
     progress_callback: ProgressSink | None = None,
+    *,
+    archive_scope: str = "api-unowned",
 ) -> list[str]:
     """Do the synchronous download work for a job.
 
@@ -379,6 +382,7 @@ def perform_download(
     # A service caches tokens under cache/<Service>/, keyed by service name only, so two jobs on
     # one service with different credentials would share a cache. When a per-job credential is set,
     # namespace the cache dir by a hash of it so the sessions can't cross.
+    archive_cache = config.directories.cache
     job_credential = params.get("credential")
     if job_credential:
         import hashlib
@@ -401,6 +405,8 @@ def perform_download(
     launch(ctx, {"client_argv": f"{relay_label(params)} download job {job_id}"})
     providers = initialize_proxy_providers(quiet=True) if params.get("server_proxy") is True else []
     dl_instance = dl(ctx=ctx, proxy_providers=providers, **ctx.params)
+    dl_instance.archive_scope = archive_scope
+    dl_instance.archive_cache = archive_cache
     # Per-request credential ("user:pass"); feed it into the map get_credentials() reads so a
     # client can authenticate without anything being persisted to disk. Without a profile,
     # get_credentials() falls back to "default", so store it there too rather than dropping it
@@ -809,8 +815,16 @@ class DownloadQueueManager:
 
     async def run_download_async(self, job: DownloadJob) -> list[str]:
         """Invoke a job worker subprocess to do the download."""
+        owner = getattr(job, "owner_key", None)
         worker = await WorkerProcess.spawn(
-            JobPayload(job.job_id, job.service, job.title_id, job.parameters, self.worker_speed_limit())
+            JobPayload(
+                job.job_id,
+                job.service,
+                job.title_id,
+                job.parameters,
+                self.worker_speed_limit(),
+                archive_scope=f"api-{hashlib.sha256(owner.encode()).hexdigest()}" if owner else "api-unowned",
+            )
         )
         self._workers[job.job_id] = worker
 

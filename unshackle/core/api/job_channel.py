@@ -52,6 +52,7 @@ class JobProgress:
     qr: str | None = None
     skipped_subtitles: list[dict[str, Any]] = field(default_factory=list)
     skipped_titles: list[dict[str, Any]] = field(default_factory=list)
+    already_present: list[dict[str, Any]] = field(default_factory=list)
     output_files: list[str] = field(default_factory=list)
 
 
@@ -152,6 +153,7 @@ class JobPayload:
     title_id: str
     parameters: dict[str, Any] = field(default_factory=dict)
     speed_limit: float | None = None
+    archive_scope: str = "api-unowned"
 
     @classmethod
     def read(cls, path: Path) -> JobPayload:

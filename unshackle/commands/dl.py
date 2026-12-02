@@ -738,6 +738,18 @@ class dl:
         help="Create separate output files per audio codec instead of merging all audio.",
     )
     @click.option(
+        "--skip-existing",
+        is_flag=True,
+        default=False,
+        help="Skip resolved variants recorded in the completion archive (does not check files on disk).",
+    )
+    @click.option(
+        "--force",
+        is_flag=True,
+        default=False,
+        help="Bypass the completion archive check for this run.",
+    )
+    @click.option(
         "--merge-video",
         "merge_video",
         is_flag=True,
@@ -1222,6 +1234,9 @@ class dl:
         # report which weren't available without parsing the console output. See SkippedSubtitle.
         self.skipped_subtitles: list[SkippedSubtitle] = []
         self.skipped_titles: list[SkippedTitle] = []
+        self.already_present: list[dict[str, Any]] = []
+        self.archive_scope = "cli"
+        self.archive_cache: Path | None = None
         # result() catches a download-worker failure, reports it, and returns rather than
         # re-raising (so the CLI still exits cleanly). Keep it so an embedding caller (the API
         # worker) can tell the title did not complete instead of reading it as a success.
@@ -1565,6 +1580,8 @@ class dl:
         no_postscript: bool = False,
         all_drm: bool = False,
         generate_dv: bool = False,
+        skip_existing: bool = False,
+        force: bool = False,
         *_: Any,
         **__: Any,
     ) -> RunOutcome:
@@ -1891,6 +1908,35 @@ class dl:
             # replaces -w; a base SxE key selects every part of a split episode
             wanted = [f"{season}x{number}" for season, number in latest_keys]
 
+        from unshackle.core.download_archive import DownloadArchive, archive_entries
+
+        archive = (
+            DownloadArchive(self.archive_cache or config.directories.cache, self.archive_scope)
+            if skip_existing and self.archive_scope != "api-unowned"
+            else None
+        )
+        archive_options = {
+            "sample": sample,
+            "skip_dl": skip_dl,
+            "no_mux": no_mux,
+            "video_only": video_only,
+            "audio_only": audio_only,
+            "subs_only": subs_only,
+            "chapters_only": chapters_only,
+            "no_video": no_video,
+            "no_audio": no_audio,
+            "no_subs": no_subs,
+            "no_chapters": no_chapters,
+            "no_attachments": no_attachments,
+            "audio_description_only": audio_description_only,
+            "forced_subs_only": forced_subs_only,
+            "cdm_only": cdm_only,
+            "list_": list_,
+            "list_titles": list_titles,
+            "skip_subtitle_errors": skip_subtitle_errors,
+            "generate_dv": generate_dv,
+        }
+
         selection = TrackSelection(
             quality=quality,
             vcodec=vcodec,
@@ -2148,6 +2194,26 @@ class dl:
                 skip_title(title, outcome.reason, outcome.kind_only)
                 continue
             range_ = outcome.ranges
+
+            receipt_entries = archive_entries(self.service, title, archive_options) if archive else []
+            if archive and receipt_entries and not force and archive.contains(receipt_entries):
+                self.already_present.append(
+                    {
+                        "service": self.service,
+                        "title_id": title.id,
+                        "title": str(title),
+                        "reason": "already_present",
+                        "variants": [
+                            {"quality": entry.quality, "range": entry.range, "codec": entry.codec}
+                            for entry in receipt_entries
+                        ],
+                    }
+                )
+                self.log.info(f"Already present in completion archive: {title}")
+                if progress_sink:
+                    progress_sink({"already_present": list(self.already_present)})
+                settle_post_script_group(title)
+                continue
 
             selected_tracks, tracks_progress_callables = title.tracks.tree(add_progress=True)
 
@@ -2665,6 +2731,9 @@ class dl:
                         if final_path.parent not in post_script_folders:
                             post_script_folders.append(final_path.parent)
                     settle_post_script_group(title)
+
+                if archive and receipt_entries and not skip_mux and outputs:
+                    archive.record(receipt_entries)
 
                 title_dl_time = time_elapsed_since(dl_start_time)
                 downloaded_label = "Track" if isinstance(title, Song) else "Title"

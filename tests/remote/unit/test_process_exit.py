@@ -542,7 +542,7 @@ import sys, time
 from unshackle.core import process_exit
 from unshackle.core.api import download_worker
 
-def perform(*args, progress_callback):
+def perform(*args, progress_callback, **kwargs):
     process_exit.ends.add(lambda: time.sleep(0.3))
     progress_callback({"title": "EXAMPLE"})
     print("ready", flush=True)

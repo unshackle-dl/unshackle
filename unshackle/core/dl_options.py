@@ -52,6 +52,8 @@ DL_OPTIONS: dict[str, ApiOption | None] = {
     "require_video": ApiOption([]),
     "require_subs": ApiOption([]),
     "skip_missing": ApiOption(False),
+    "skip_existing": ApiOption(False),
+    "force": ApiOption(False),
     "forced_subs": ApiOption(False, remote="flag"),
     "forced_subs_only": ApiOption(False),
     "forced_s_lang": ApiOption([]),
