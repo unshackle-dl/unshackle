@@ -17,19 +17,21 @@ def log_tool_run(
     returncode: int | None,
     *,
     duration_ms: float | None = None,
+    handled: bool = False,
     **context: object,
 ) -> None:
     """Send a structured ``tool_run`` debug-log entry for an external tool invocation.
 
     Central helper so every binary call (FFmpeg, mkvpropedit, dovi_tool, and the other
-    tools) logs the same shape. No-op when debug logging is off.
+    tools) logs the same shape. A failure logs ERROR, or DEBUG when the caller handles it.
+    No-op when debug logging is off.
     """
     dl = get_debug_logger()
     if not dl:
         return
     failed = bool(returncode)
     dl.log(
-        level="ERROR" if failed else "DEBUG",
+        level="ERROR" if failed and not handled else "DEBUG",
         operation="tool_run",
         message=f"{label} {'failed' if failed else 'ok'}",
         context={
@@ -84,14 +86,31 @@ class ToolFailed(subprocess.CalledProcessError):
         return f"{self.tool} failed ({exit_text}){f': {reason}' if reason else ''}; command: {command}"
 
 
-def run_tool(tool: str, args: Sequence[str | Path], label: str, **context: object) -> subprocess.CompletedProcess:
-    """Run args with its output captured as bytes, log a tool_run entry under label, and raise ToolFailed on a non-zero exit."""
+def is_handled(returncode: int, stderr: bytes, handled: tuple[int | str, ...]) -> bool:
+    """True when ``handled`` names the exit code, or a text that stderr contains."""
+    return any(h == returncode if isinstance(h, int) else h.encode() in stderr for h in handled)
+
+
+def run_tool(
+    tool: str, args: Sequence[str | Path], label: str, *, handled: tuple[int | str, ...] = (), **context: object
+) -> subprocess.CompletedProcess:
+    """Run args with its output captured as bytes, log a tool_run entry under label, and raise ToolFailed on a non-zero exit.
+
+    A failure that ``handled`` names (an exit code or a stderr text) still raises, but logs at DEBUG.
+    """
     start = time.monotonic()
     p = subprocess.run(args, capture_output=True)
     error = ToolFailed(tool, p.returncode, args, p.stdout, p.stderr) if p.returncode else None
     if error:
         context["reason"] = error.reason
-    log_tool_run(label, tool, p.returncode, duration_ms=round((time.monotonic() - start) * 1000, 1), **context)
+    log_tool_run(
+        label,
+        tool,
+        p.returncode,
+        duration_ms=round((time.monotonic() - start) * 1000, 1),
+        handled=bool(error) and is_handled(p.returncode, p.stderr, handled),
+        **context,
+    )
     if error:
         raise error
     return p
@@ -245,12 +264,14 @@ def run_step(
     output: Path | None = None,
     label: str = "subprocess step",
     timeout: float | None = None,
+    handled: tuple[int | str, ...] = (),
 ) -> bytes:
     """Operate a CLI step that writes to `output` (when provided). Returns stderr bytes.
 
     Raises RuntimeError with the stderr tail when the process exits non-zero, or when
     you give `output` and it does not exist or is empty after the step. A timeout also
-    raises RuntimeError.
+    raises RuntimeError. A failure that `handled` names (an exit code or a stderr text)
+    still raises, but logs at DEBUG.
     """
     if output is not None:
         output.unlink(missing_ok=True)
@@ -275,7 +296,7 @@ def run_step(
 
     if dl := get_debug_logger():
         dl.log(
-            level="ERROR" if failed else "DEBUG",
+            level="ERROR" if failed and not is_handled(p.returncode, stderr, handled) else "DEBUG",
             operation="tool_run",
             message=f"{label} {'failed' if failed else 'ok'}",
             context={

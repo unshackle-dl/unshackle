@@ -34,6 +34,7 @@ def extract_rpu(
     mode: int | None = 3,
     status: str | None = "Extracting DV RPU...",
     label: str = "dovi_tool extract-rpu",
+    handled: tuple[int | str, ...] = (),
 ) -> bytes:
     """Extract DV RPU NALs from a raw HEVC bitstream. `mode=None` skips the -m flag (untouched)."""
     tool = require_dovi_tool()
@@ -41,7 +42,7 @@ def extract_rpu(
     if mode is not None:
         args += ["-m", str(mode)]
     args += ["extract-rpu", source, "-o", output]
-    return run_step(args, status=status, output=output, label=label)
+    return run_step(args, status=status, output=output, label=label, handled=handled)
 
 
 def inject_rpu(
@@ -145,23 +146,8 @@ def generate(
     )
 
 
-def extract_rpu_with_fallback(source: Path, output: Path, *, label: str = "dovi_tool extract-rpu") -> bytes:
-    """Try `-m 3` first. On a MAX_PQ_LUMINANCE error, retry untouched (no -m). Returns stderr.
-
-    Used when the caller wants automatic normalization but cannot abort if the source
-    rejects mode-3 conversion.
-    """
-    try:
-        return extract_rpu(source, output, mode=3, label=label)
-    except RuntimeError as e:
-        if "MAX_PQ_LUMINANCE" not in str(e):
-            raise
-        return extract_rpu(source, output, mode=None, status="Extracting DV RPU (untouched)...", label=label)
-
-
 __all__ = (
     "extract_rpu",
-    "extract_rpu_with_fallback",
     "inject_rpu",
     "editor",
     "info_summary",

@@ -652,7 +652,11 @@ class Video(Track):
     def ccextractor(
         self, track_id: Any, out_path: Path | str, language: Language, original: bool = False
     ) -> Subtitle | None:
-        """Return a TextTrack object representing CC track extracted by CCExtractor."""
+        """Return the CC track that CCExtractor extracts, or None when the video has no captions.
+
+        CCExtractor reports no captions with exit 10. Version 0.93 exits 0 with an empty file when it cannot read
+        an MP4, so an empty file also counts as no captions.
+        """
         if not self.path:
             raise ValueError("You must download the track first.")
 
@@ -662,12 +666,15 @@ class Video(Track):
         out_path = Path(out_path)
         ccextractor = binaries.CCExtractor
 
+        no_captions = 10
+
         def run_ccextractor(video_path: Path, fallback: str) -> bool:
             try:
                 run_tool(
                     "ccextractor",
                     [ccextractor, "-trim", "-nobom", "-noru", "-ru1", "-o", out_path, video_path],
                     "ccextractor",
+                    handled=(no_captions,),
                 )
             except subprocess.CalledProcessError as e:
                 out_path.unlink(missing_ok=True)
@@ -676,9 +683,11 @@ class Video(Track):
                         f"ccextractor crashed (signal {-e.returncode}) on {video_path.name}; {fallback}"
                     )
                     return out_path.exists()
-                if e.returncode != 10:  # 10 = No captions found
+                if e.returncode != no_captions:
                     raise
                 return out_path.exists()
+            if out_path.exists() and not out_path.stat().st_size:
+                out_path.unlink()
             return out_path.exists()
 
         # Try on the original file first (preserves container-level CC data like c608 boxes),

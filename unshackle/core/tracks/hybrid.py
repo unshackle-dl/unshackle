@@ -420,19 +420,32 @@ class Hybrid:
         dv_stream = config.directories.temp / "DV.hevc"
         spinner = f"Extracting{' untouched ' if untouched else ' '}RPU from Dolby Vision stream..."
 
+        max_pq = "MAX_PQ_LUMINANCE"
         try:
-            dovi.extract_rpu(dv_stream, rpu_path, mode=None if untouched else 3, status=spinner)
+            dovi.extract_rpu(
+                dv_stream,
+                rpu_path,
+                mode=None if untouched else 3,
+                status=spinner,
+                handled=() if untouched else (max_pq,),
+            )
         except RuntimeError as e:
             stderr_text = str(e)
+            if not untouched and max_pq in stderr_text:
+                log_event(
+                    "hybrid_extract_rpu",
+                    level="DEBUG",
+                    message="RPU -m 3 rejects MAX_PQ_LUMINANCE, extracting untouched",
+                    context={"error": stderr_text},
+                )
+                self.extract_rpu(video, untouched=True)
+                return
             log_event(
                 "hybrid_extract_rpu",
                 level="ERROR",
                 message=f"Failed extracting{' untouched ' if untouched else ' '}RPU",
                 context={"untouched": untouched, "error": stderr_text},
             )
-            if "MAX_PQ_LUMINANCE" in stderr_text:
-                self.extract_rpu(video, untouched=True)
-                return
             if "Invalid PPS index" in stderr_text:
                 raise ValueError("Dolby Vision VideoTrack seems to be corrupt") from None
             raise ValueError(
@@ -846,6 +859,7 @@ class Hybrid:
         if not HDR10PlusTool:
             raise ValueError("HDR10Plus_tool not found, HDR10+ to DV conversion needs it")
 
+        no_metadata = "dynamic metadata"
         try:
             run_step(
                 [
@@ -858,16 +872,17 @@ class Hybrid:
                 status="Extracting HDR10+ metadata...",
                 output=config.directories.temp / self.hdr10plus_file,
                 label="hdr10plus_tool extract",
+                handled=(no_metadata,),
             )
         except RuntimeError as e:
+            if no_metadata in str(e):
+                raise NoHDR10PlusMetadata("No HDR10+ metadata found in the stream") from None
             log_event(
                 "hybrid_extract_hdr10plus",
                 level="ERROR",
                 message="Failed extracting HDR10+ metadata",
                 context={"error": str(e)},
             )
-            if "dynamic metadata" in str(e):
-                raise NoHDR10PlusMetadata("No HDR10+ metadata found in the stream") from None
             raise ValueError("Failed extracting HDR10+ metadata") from None
 
         file_size = os.path.getsize(config.directories.temp / self.hdr10plus_file)
