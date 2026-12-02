@@ -144,8 +144,14 @@ IDENTITY_KEY = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://keys.example/key"'
         pytest.param(playlist(f'{IDENTITY_KEY},KEYFORMAT="identity"'), False, id="identity"),
         pytest.param(playlist(SKD_KEY), True, id="fairplay"),
         pytest.param(playlist(IDENTITY_KEY, SKD_KEY), True, id="identity-beside-fairplay"),
+        pytest.param(playlist(SKD_KEY).replace("seg0.m4s\n", f"seg0.m4s\n{IDENTITY_KEY}\n"), True, id="identity-later"),
         pytest.param(
-            playlist(SKD_KEY).replace("seg0.m4s\n", f"seg0.m4s\n{IDENTITY_KEY}\n"), False, id="identity-later"
+            playlist(SKD_KEY).replace("seg0.m4s\n", f"seg0.m4s\n{NONE_KEY}\n{IDENTITY_KEY}\n"),
+            False,
+            id="identity-after-a-clear-tag",
+        ),
+        pytest.param(
+            playlist(IDENTITY_KEY).replace("seg0.m4s\n", f"seg0.m4s\n{SKD_KEY}\n"), False, id="fairplay-later"
         ),
     ],
 )

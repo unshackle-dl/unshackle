@@ -48,7 +48,7 @@ from unshackle.core.drm.segment_decrypt import SegmentDecrypter, can_use
 from unshackle.core.drm.verify import decrypt_track
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
-from unshackle.core.manifests.hls_keys import KeySpan, key_spans
+from unshackle.core.manifests.hls_keys import KeySpan, key_spans, keyformat
 from unshackle.core.manifests.segment_pipeline import (
     append_segment,
     check_decrypted,
@@ -1627,8 +1627,7 @@ class HLS:
         spans = key_spans(manifest, manifest.segments)
         clear_inits = [span.init_section for span in spans if any(key.method == "NONE" for key in span.keys if key)]
         return all(
-            span.init_section not in clear_inits
-            and any((key.keyformat or "identity").lower() != "identity" for key in span.keys if key)
+            span.init_section not in clear_inits and any(keyformat(key) != "identity" for key in span.keys if key)
             for span in spans
             if HLS.encrypts(span.keys)
         )
