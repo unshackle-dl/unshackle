@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from pathlib import Path
 from typing import Any
 
 from langcodes import Language
@@ -72,6 +73,9 @@ class Title:
 
     def build_base_template_context(self, media_info: MediaInfo, show_service: bool = True) -> dict:
         """Build base template context dictionary from MediaInfo.
+
+        {atmos} also reads Audio.atmos of the title tracks in the file, since MediaInfo shows no
+        JOC on AC-4: the track the file was parsed from, else each track of a codec the file holds.
 
         Extracts video, audio, HDR, HFR, and multi-language information shared
         across all title types. Subclasses should call this and extend the
@@ -183,7 +187,20 @@ class Title:
                 channel_count = primary_audio_track.channel_s or primary_audio_track.channels or 0
                 channels = float(channel_count)
 
-            has_atmos = any("JOC" in (t.format_additionalfeatures or "") or t.joc for t in media_info.audio_tracks)
+            file_path = next(
+                (Path(g.complete_name) for g in getattr(media_info, "general_tracks", ()) if g.complete_name), None
+            )
+            file_codecs = {AUDIO_CODEC_MAP.get(t.format, t.format) for t in media_info.audio_tracks}
+            file_audio = [a for a in self.tracks.audio if file_path and a.path == file_path]
+            if not file_audio:
+                file_audio = [
+                    a
+                    for a in self.tracks.audio
+                    if a.codec and AUDIO_CODEC_MAP.get(a.codec.value, a.codec.value) in file_codecs
+                ]
+            has_atmos = any(
+                "JOC" in (t.format_additionalfeatures or "") or t.joc for t in media_info.audio_tracks
+            ) or any(a.atmos for a in file_audio)
 
             if heights:
                 channels_str = f"{len(positions) - heights - lfe}.{lfe}.{heights}"

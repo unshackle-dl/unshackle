@@ -90,7 +90,9 @@ def test_rules_run_after_lang_tag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "tag_rules", [{"when": {"lang_tag": "SUBBED"}, "tag": "SUBGRP"}])
 
     movie = make_movie()
-    movie.tracks = TrackStub(audio=[types.SimpleNamespace(language=Language.get("ja"))], subtitles=[])  # type: ignore[assignment]
+    movie.tracks = TrackStub(
+        audio=[types.SimpleNamespace(language=Language.get("ja"), atmos=False, codec=None, path=None)], subtitles=[]
+    )  # type: ignore[assignment]
     context = movie.build_base_template_context(make_media_info(["ja"]))
 
     assert context["lang_tag"] == "SUBBED"
