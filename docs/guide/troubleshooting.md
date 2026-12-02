@@ -298,6 +298,11 @@ Each command reports how many files it removed and how much space it freed, then
 
     **Inspect:** while it decrypts a track whose content key came from a vault, unshackle keeps the ciphertext as a `.enc` sibling of the track file in the temp directory, and removes it afterwards; a leftover one is from a killed run and is safe to delete. Read the `bad_keys` table of your local SQLite vault to see which pairs are flagged and which vault each came from. See [Wrong keys from a poisoned vault](vaults.md#wrong-keys-from-a-poisoned-vault).
 
+!!! example "A FairPlay-only track stops after its licence"
+    **Symptom:** the download of a FairPlay-only track stops with `No content key for KID <kid> of track <id>`, `No Content Key for KID <kid> was returned by the server CDM`, or `The licence content key of KID <kid> does not decrypt track <id>`, and unshackle keeps no output file.
+
+    **Inspect:** the licence server gave no content key for a key ID of the init segments, or gave a PlayReady or Widevine content key that is not the FairPlay one. unshackle flags a content key that does not decode. The next licence of that key ID clears the flag, so each run licenses and checks the key again. Operate unshackle with `-d` and read the `Key check on` debug line for the result of each window. See [DRM & CDM](drm-and-cdm.md).
+
 !!! example "A network request fails at the connection or TLS layer"
     **Symptom:** timeouts, connection resets, or handshake errors, and unshackle's own logs do not give the full cause.
 

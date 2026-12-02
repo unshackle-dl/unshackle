@@ -81,7 +81,9 @@ def test_a_pair_the_server_accepted_is_not_posted_again() -> None:
     assert [post["keys"] for post in posts] == [{LICENSED.hex: KEY}, {VAULTED.hex: KEY}]
 
 
-def test_every_key_of_a_licence_goes_to_the_server_vault_without_a_decrypt(monkeypatch) -> None:
+@pytest.mark.parametrize("bridged", [False, True], ids=["licence", "bridged-licence"])
+def test_every_key_of_a_licence_goes_to_the_server_vault_without_a_decrypt(monkeypatch, bridged: bool) -> None:
+    """A bridged licence key waits for the decode check in ``decrypt_verified``."""
     licensed = {LICENSED: KEY, LATE: OTHER_KEY}
     monkeypatch.setattr(Widevine, "get_content_keys", lambda self, **_: setattr(self, "content_keys", dict(licensed)))
     pushed: list = []
@@ -89,12 +91,13 @@ def test_every_key_of_a_licence_goes_to_the_server_vault_without_a_decrypt(monke
     source.server_vault = SimpleNamespace(add_keys=lambda service, keys, track: pushed.append((keys, track)))
     keys = resolver(tag="EXAMPLE", source=source)
     drm = Widevine(pssh=PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[LICENSED]))
+    drm.bridged = bridged
     track = SimpleNamespace(id="v1", drm=[drm])
 
     keys.licence_for(track, None, key_table())(drm, track_kid=LICENSED)
     keys.wait_vault_writes()
 
-    assert pushed == [(licensed, track)]
+    assert pushed == ([] if bridged else [(licensed, track)])
 
 
 def test_a_failed_post_is_dropped_and_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:

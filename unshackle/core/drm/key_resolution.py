@@ -147,7 +147,8 @@ class ContentKeyResolver:
         failure there flags each of those KIDs. On failure the pair is flagged in the local
         vaults, the ciphertext is restored, and the licence runs again; ``Vaults`` tells the
         vault that served it. Every vault skips a flagged pair, so each pass burns at most one
-        vault; when the vaults run out the CDM answers, and a CDM key is not checked. A CDM
+        vault; when the vaults run out the CDM answers, and a CDM key is not checked, except that of a
+        bridged FairPlay-only track: one that does not decode stops the track. A CDM
         that returns the flagged key clears the flag and stores the content key again, because
         then the decode check was wrong.
 
@@ -225,9 +226,10 @@ class ContentKeyResolver:
             found = {kid: self.vaults.source_of(kid, key) for kid, key in keys.items()}
             return {kid: source for kid, source in found.items() if source is not None}
 
+        bridged = bool(getattr(drm, "bridged", False))
         backup = path.with_name(path.name + ".enc")
         backup.unlink(missing_ok=True)  # a killed run leaves one behind; its bytes may not match
-        checking = bool(vault_kids() and decrypt and binaries.FFMPEG)
+        checking = bool((vault_kids() or bridged) and decrypt and binaries.FFMPEG)
         if checking:
             try:
                 os.link(path, backup)
@@ -247,14 +249,32 @@ class ContentKeyResolver:
         def window_decodes(start: float, end: float) -> bool:
             return ffmpeg_decodes(path, start=start, seconds=end - start if end > start else 0.5, video=video)
 
-        def judged_kids() -> dict[UUID, KeySource]:
-            """The vault KIDs this file can judge. A map whose KIDs all have keys skips the KIDs it lacks."""
-            kids = vault_kids()
+        def judged_kids(kids: dict[UUID, Any] | None = None) -> dict[UUID, Any]:
+            """The vault KIDs, or ``kids``, this file can judge. A map whose KIDs all have keys skips the KIDs it lacks."""
+            kids = vault_kids() if kids is None else kids
             if kid_map is not None and all(kid in keys for kid in windows):
                 return {kid: vault for kid, vault in kids.items() if kid in windows}
             return kids
 
-        def failed_kids(kids: dict[UUID, KeySource]) -> set[UUID]:
+        def refuse_bad_licence_keys() -> None:
+            """Stop a bridged track whose licence content key does not decode, and flag the pair like a bad vault key.
+
+            A multi-DRM licence server can issue a PlayReady or Widevine content key that is not the FairPlay one.
+            The flag goes through the vault writer, after the licence's own write of the pair.
+            """
+            if not (bridged and binaries.FFMPEG and path.exists()):
+                return
+            sourced = vault_kids()
+            licensed = judged_kids({kid: None for kid in real_kids(drm) if kid in keys and kid not in sourced})
+            if bad := failed_kids(licensed):
+                self._flush_vault_writes([partial(self.vaults.flag_bad_key, kid, drop(kid)) for kid in bad])
+                path.unlink()
+                kid = next(kid for kid in licensed if kid in bad)
+                raise ValueError(
+                    f"The licence content key of KID {kid.hex} does not decrypt track {getattr(track, 'id', path.name)}"
+                )
+
+        def failed_kids(kids: dict[UUID, Any]) -> set[UUID]:
             """The vault KIDs whose content key did not decode.
 
             A KID in the KID map fails when one of its windows fails. The KIDs that are not in the
@@ -291,6 +311,7 @@ class ContentKeyResolver:
                     checked = bool(kids and binaries.FFMPEG and path.exists())
                     failed = failed_kids(kids) if checked else set()
                     if not failed:
+                        refuse_bad_licence_keys()
                         passed = kids if checked else {}
                         self._flush_vault_writes([partial(self.vaults.proven, dict(keys), passed)])
                         server_vault = self.source.server_vault if self.source and track is not None else None
@@ -556,7 +577,8 @@ class ContentKeyResolver:
         ``decrypt_verified`` licenses any other KID the file turns out to use.
         ``force`` skips the run cache, so the licence runs again for each KID no vault answers.
         A licence can answer a KID with a blank or null key; a vault key for that KID wins.
-        Every content key of the licence goes to the vaults and to the server key source's vault at once.
+        Every content key of the licence goes to the vaults and to the server key source's vault at once; for a
+        bridged DRM, the server key source's vault gets them only once ``decrypt_verified`` passes the track.
         """
         pssh: str | None = None
         if isinstance(drm, ClearKeyCENC):
@@ -679,7 +701,7 @@ class ContentKeyResolver:
                 licensed = {k: v for k, v in drm.content_keys.items() if k not in from_vaults}
                 pending_vault_writes.append(partial(self._cache_keys_to_vaults, licensed))
                 server_vault = self.source.server_vault if self.source else None
-                if server_vault is not None:
+                if server_vault is not None and not getattr(drm, "bridged", False):
                     pending_vault_writes.append(
                         partial(server_vault.add_keys, self.tag, cast(dict[UUID | str, str], licensed), track)
                     )

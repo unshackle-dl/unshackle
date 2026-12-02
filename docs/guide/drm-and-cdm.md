@@ -87,6 +87,8 @@ appropriate one for each track.
     `Left out 1 FairPlay-only track: EXAMPLE has no FairPlay bridge hook`. When only FairPlay-only tracks
     match your quality or range options, unshackle skips the title, unless you use `--best-available`.
     `--list` still shows every track.
+    A licence without the content key of a key ID, or with a content key that does not decrypt the
+    track, stops the download of that track with an error, and unshackle keeps no output file.
 
     When each `EXT-X-KEY` of an fMP4 playlist is sample encryption
     for a DRM system that unshackle cannot license, such as FairPlay, unshackle reads the key ID from

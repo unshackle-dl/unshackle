@@ -2468,7 +2468,9 @@ async def session_license(request: web.Request) -> web.Response:
           track id the server refused to license live to the refusal details (`reason` and
           `max_height`); the client licenses those tracks with its own local CDM. A `reason` of
           `server_device` means the remote session runs on the server's device: the client reads
-          only its own vaults for that track and makes no licence.
+          only its own vaults for that track and makes no licence. `bridge_kids`, absent when empty, maps
+          each FairPlay-only track id that the server licensed through the FairPlay bridge to the KID hex
+          strings of its init segments; the client gets the content key of each of these KIDs or stops the track.
           After 30 s the route sends 200 and a newline every 30 s. A failure after that time
           arrives as the error body with status 200.
       '404':

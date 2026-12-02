@@ -620,6 +620,7 @@ class BatchKeys:
     drm_types: dict[str, str] = field(default_factory=dict)
     drm_type: str | None = None
     capped_tracks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    bridge_kids: dict[str, list[str]] = field(default_factory=dict)
 
 
 def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy: KeyPolicy) -> BatchKeys:
@@ -653,6 +654,7 @@ def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy:
             batch.clear_tracks.append(tid)
             continue
 
+        bridge_kids = list(dict.fromkeys(kid.hex for d in track.drm if getattr(d, "bridged", False) for kid in d.kids))
         title = find_title_for_track(tid, session)
         candidates = licence_candidates(session, policy, drm_type, track, resolver.warn)
         probed: uuid.UUID | None = None
@@ -668,6 +670,8 @@ def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy:
 
         if result.keys:
             batch.keys[tid] = result.keys
+            if bridge_kids:
+                batch.bridge_kids[tid] = bridge_kids
             note_served_keys(session, result.keys, result.sources)
             batch.vault_keys.extend(result.sources)
             if result.drm_type:

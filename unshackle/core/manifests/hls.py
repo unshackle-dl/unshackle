@@ -713,7 +713,6 @@ class HLS:
         # Get session DRM as fallback but prefer media playlist keys for accurate KID matching
         session_drm = track.get_drm_for_cdm(cdm) if track.drm else None
         bridge_drm = None
-        bridge_kids: list[UUID] = []
         if (
             session_drm is None
             and ctx.fairplay_bridge
@@ -726,7 +725,7 @@ class HLS:
             session_drm = bridge_drm
             track.drm = [bridge_drm]
             log.debug(
-                f"{track.id}: licensing key IDs {', '.join(kid.hex for kid in bridge_kids)} "
+                f"{track.id}: licensing key IDs {', '.join(kid.hex for kid in bridge_drm.kids)} "
                 f"of its init segments as {bridge_drm.NAME}"
             )
         elif isinstance(session_drm, (Widevine, PlayReady)) and HLS.drop_unsupported_keys(master):
@@ -774,8 +773,9 @@ class HLS:
                     initial_drm_key = media_playlist_key
                     initial_drm_licensed = True
 
+        bridged_drm = session_drm if isinstance(session_drm, (Widevine, PlayReady)) and session_drm.bridged else None
         if not initial_drm_licensed:
-            for kid in bridge_kids or (None,):
+            for kid in bridged_drm.kids if bridged_drm else (None,):
                 license_drm(
                     track, session_drm, ctx, kid, probe=lambda: HLS.get_track_kid_from_init(master, track, session)
                 )
@@ -793,11 +793,8 @@ class HLS:
             progress(downloaded="[yellow]SKIPPED")
             return
 
-        if bridge_drm:
-            content_keys = bridge_drm.content_keys
-            missing = [k for k in bridge_kids[1:] if k not in content_keys] if content_keys else bridge_kids[:1]
-            if missing:
-                raise bridge_drm.Exceptions.CEKNotFound(f"No content key for KID {missing[0].hex} of track {track.id}")
+        if bridged_drm and (missing := [kid for kid in bridged_drm.kids if kid not in bridged_drm.content_keys]):
+            raise bridged_drm.Exceptions.CEKNotFound(f"No content key for KID {missing[0].hex} of track {track.id}")
 
         # Downloaded segment files are named by post-filter index; map that back to the wanted
         # segment so the IV uses the absolute media sequence number, not the download index.

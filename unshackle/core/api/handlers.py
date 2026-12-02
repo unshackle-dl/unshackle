@@ -3777,6 +3777,8 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             response["drm_types"] = batch.drm_types
         if batch.capped_tracks:
             response["capped_tracks"] = batch.capped_tracks
+        if batch.bridge_kids:
+            response["bridge_kids"] = batch.bridge_kids
         return web.json_response(response)
 
     if not track_id:
