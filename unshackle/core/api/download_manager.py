@@ -459,7 +459,7 @@ def perform_download(
         log.debug("Stderr: %s", stderr_capture.getvalue())
         raise
 
-    # dl.result() reports a download-worker exception and returns normally, so the CLI exits cleanly.
+    # dl.result() reports a download-worker exception and returns it in the outcome, not raised.
     if outcome.error is not None:
         # segment URLs carry signed CDN tokens (hmac, session IDs) that redact_text does not match
         detail = redact_all(dl_instance.failure_lines(outcome.error)[1].strip())

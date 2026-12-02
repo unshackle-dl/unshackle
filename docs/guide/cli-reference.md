@@ -238,6 +238,9 @@ order the service used, then renumbers the episodes into the order you asked for
 !!! warning "Some flags cannot be combined"
     `--select-titles` and `--wanted` are mutually exclusive. `--vbitrate` and `--vbitrate-range` (and the audio equivalents) are mutually exclusive.
 
+!!! info "Exit codes"
+    `dl` exits with code 1 when a track download or a mux fails, or when a missing track or language stops the run. A signal gives code 128 plus the signal number: 143 for SIGTERM. A run that ends without a failure, a `--list` run included, exits with code 0.
+
 ---
 
 ## `search`
