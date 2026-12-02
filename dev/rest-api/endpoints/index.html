@@ -5452,7 +5452,7 @@ A slow answer arrives as a <a href="#slow-responses">slow response</a>.</p>
 </tr>
 <tr>
 <td><code>pssh</code></td>
-<td>Base64 PSSH (server-CDM mode).</td>
+<td>Base64 PSSH. Server-CDM mode licenses this PSSH. Proxy mode gives it to the service licence callback as <code>pssh</code> (Widevine) or <code>pssh_b64</code> (PlayReady), the PSSH of the header the challenge is for. A proxy-mode PSSH that names a KID the track does not carry goes to no callback.</td>
 </tr>
 <tr>
 <td><code>drm_type</code></td>
