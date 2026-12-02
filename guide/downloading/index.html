@@ -3689,6 +3689,9 @@ and <code>vorbis</code> gives <code>OGG</code>.</p>
   <code>5.1.4</code> matches on its total number of channels, so <code>-c 10</code> selects it.</li>
 <li><code>-naa</code> / <code>--noatmos</code>: exclude Atmos audio tracks from selection.</li>
 </ul>
+<p>A track is Atmos when its manifest says so: a DD+ JOC descriptor, an HLS <code>CHANNELS</code> value with
+<code>JOC</code> or <code>ATMOS</code> (<code>16/JOC</code>, <code>2/IMSA,ATMOS</code>), or the Smooth Streaming <code>HasAtmos</code> attribute. A DASH
+manifest has no Atmos signal for AC-4, so a DASH AC-4 track is Atmos only when the service marks it.</p>
 <div class="language-shell highlight"><span class="filename">5.1 audio, no Atmos</span><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>-c<span class="w"> </span><span class="m">5</span>.1<span class="w"> </span>--noatmos<span class="w"> </span>EXAMPLE<span class="w"> </span>0ABC123
 </span></code></pre></div>
 <h3 id="music-quality">Music quality<a class="headerlink" href="#music-quality" title="Permanent link">&para;</a></h3>

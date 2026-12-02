@@ -10692,7 +10692,9 @@ The transfer the file states wins; <code>self.range</code> applies only when the
 
     <div class="doc doc-contents ">
 
-        <p>Return a TextTrack object representing CC track extracted by CCExtractor.</p>
+        <p>Return the CC track that CCExtractor extracts, or None when the video has no captions.</p>
+<p>CCExtractor reports no captions with exit 10. Version 0.93 exits 0 with an empty file when it cannot read
+an MP4, so an empty file also counts as no captions.</p>
 
 
     </div>
