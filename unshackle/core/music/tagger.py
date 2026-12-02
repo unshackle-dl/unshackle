@@ -14,6 +14,7 @@ from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.session import AnySession
 from unshackle.core.titles.music import song_metadata
+from unshackle.core.tracks.attachment import mime_from_bytes
 from unshackle.core.utils.collections import as_list
 from unshackle.core.utils.subprocess import log_tool_run
 
@@ -337,7 +338,7 @@ def download_cover(session: AnySession | None, artwork_url: str) -> tuple[bytes 
             if not data:
                 return None, ""
             content_type = str(response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            return data, mime_from_image(data, content_type or "image/jpeg")
+            return data, mime_from_bytes(data) or content_type or "image/jpeg"
     except Exception as error:
         log.debug("Music cover download failed for %s: %s", artwork_url, error)
         return None, ""
@@ -350,7 +351,7 @@ def attachment_cover(song: Any) -> tuple[bytes | None, str]:
         path = getattr(attachment, "path", None)
         if path and Path(path).exists() and str(getattr(attachment, "mime_type", "")).startswith("image/"):
             data = Path(path).read_bytes()
-            return data, mime_from_image(data, attachment.mime_type)
+            return data, mime_from_bytes(data) or attachment.mime_type
     return None, ""
 
 
@@ -436,16 +437,6 @@ def as_bool(*values: Any) -> bool:
         if text in {"0", "false", "no", "n", "clean"}:
             return False
     return False
-
-
-def mime_from_image(data: bytes, fallback: str = "image/jpeg") -> str:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith(b"RIFF") and b"WEBP" in data[:16]:
-        return "image/webp"
-    return fallback
 
 
 def split_number_pair(value: str) -> tuple[int, int]:

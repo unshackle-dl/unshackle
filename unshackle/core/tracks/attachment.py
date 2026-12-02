@@ -12,6 +12,36 @@ from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY
 from unshackle.core.session import AnySession
 from unshackle.core.utils import run_proxy
 
+SUFFIX_MIME = {
+    ".ttf": "application/x-truetype-font",
+    ".otf": "application/vnd.ms-opentype",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}
+SIGNATURE_MIME = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"OTTO", "application/vnd.ms-opentype"),
+    (b"\x00\x01\x00\x00", "application/x-truetype-font"),
+)
+
+
+def mime_from_bytes(data: bytes) -> str | None:
+    """The image or font MIME type that the first bytes of a file show, or None."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return next((mime for signature, mime in SIGNATURE_MIME if data.startswith(signature)), None)
+
+
+def file_mime(path: Path) -> str | None:
+    with path.open("rb") as f:
+        return mime_from_bytes(f.read(12))
+
+
+def suffix_mime(name: Path) -> str | None:
+    return SUFFIX_MIME.get(name.suffix.lower()) or mimetypes.guess_type(name)[0]
+
 
 class Attachment:
     def __init__(
@@ -31,7 +61,7 @@ class Attachment:
         You must give either path or url.
 
         If name is not provided it will use the file name (without extension).
-        If mime_type is not provided, it will try to guess it.
+        If mime_type is not provided, it comes from the file signature, else from the suffix.
 
         Args:
             path: Path to an existing file.
@@ -76,15 +106,10 @@ class Attachment:
         mime_type = (mime_type or "").strip() or None
         description = (description or "").strip() or None
 
+        if not mime_type and path is not None:
+            mime_type = file_mime(path)
         if not mime_type:
-            suffix = path.suffix.lower() if path is not None else Path(file_name).suffix.lower()
-            mime_type = {
-                ".ttf": "application/x-truetype-font",
-                ".otf": "application/vnd.ms-opentype",
-                ".jpg": "image/jpeg",
-                ".jpeg": "image/jpeg",
-                ".png": "image/png",
-            }.get(suffix, mimetypes.guess_type(file_name if path is None else path)[0])
+            mime_type = suffix_mime(path or Path(file_name))
             if not mime_type:
                 raise ValueError("The attachment mime-type could not be automatically detected.")
 
@@ -100,7 +125,10 @@ class Attachment:
         no_proxy_download: bool = False,
         proxy_download: str | None = None,
     ) -> None:
-        """Download a URL-backed attachment to the temp directory with the same retries as a track."""
+        """Download a URL-backed attachment to the temp directory with the same retries as a track.
+
+        A type equal to the suffix type can be a guess, also one a remote server sent, so the file signature replaces it.
+        """
         if self.path is not None or not self.url or DOWNLOAD_LICENCE_ONLY.is_set():
             return
 
@@ -125,6 +153,8 @@ class Attachment:
             raise
         if download_path.exists():
             self.path = download_path
+            if self.mime_type == suffix_mime(download_path):
+                self.mime_type = file_mime(download_path) or self.mime_type
 
     def __repr__(self) -> str:
         return "{name}({items})".format(

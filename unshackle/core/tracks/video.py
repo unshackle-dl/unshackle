@@ -787,7 +787,7 @@ class Video(Track):
                 "-map_metadata",
                 "-1",
                 "-fflags",
-                "bitexact",
+                "+bitexact",
                 "-bsf:v",
                 f"filter_units=remove_types=6,h264_metadata=sei_user_data={uuid}+{encoding_settings}",
                 "-codec",
