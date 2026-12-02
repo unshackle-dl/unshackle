@@ -2724,7 +2724,18 @@ need a <code>.prd</code> device. You can hold both, and unshackle automatically 
 appropriate one for each track.</p>
 <div class="admonition note">
 <p class="admonition-title">HLS tracks with only a FairPlay key tag</p>
-<p>unshackle has no FairPlay CDM. When each <code>EXT-X-KEY</code> of an fMP4 playlist is sample encryption
+<p>unshackle has no FairPlay CDM and never sends a FairPlay challenge.
+For a FairPlay-only track it can send a PlayReady or Widevine challenge for the KIDs of the init
+segments to the licence server of the platform, which works only when that server issues the same
+content key to PlayReady or Widevine.
+Only a service that defines this route does it. For another service, unshackle leaves the FairPlay-only
+tracks out of the selection and takes the next best track that licenses, with one line:
+<code>Left out 1 FairPlay-only track: EXAMPLE has no FairPlay bridge hook</code>. When only FairPlay-only tracks
+match your quality or range options, unshackle skips the title, unless you use <code>--best-available</code>.
+<code>--list</code> still shows every track.
+A licence without the content key of a key ID, or with a content key that does not decrypt the
+track, stops the download of that track with an error, and unshackle keeps no output file.</p>
+<p>When each <code>EXT-X-KEY</code> of an fMP4 playlist is sample encryption
 for a DRM system that unshackle cannot license, such as FairPlay, unshackle reads the key ID from
 the init segment and asks for the licence with your PlayReady or Widevine device. unshackle reads one
 key ID from each init segment. So it licenses a playlist that changes its content key correctly only
@@ -3155,8 +3166,8 @@ systems can list different sets of KIDs, and unshackle keeps the content keys of
   system does not license, so the title fails unless you use <code>--best-available</code>.</li>
 <li>An HLS playlist that changes its <code>EXT-X-KEY</code> entries part-way: only the first set
   licenses with the second system.</li>
-<li>An HLS playlist with only FairPlay key tags: the DRM system of the configured CDM
-  licenses it.</li>
+<li>An HLS playlist with only FairPlay key tags, for a service that defines the FairPlay
+  route: the DRM system of the track's <code>drm_preference</code>, else of the configured CDM, licenses it.</li>
 <li>A remote session that the server CDM licenses, and <code>unshackle import</code>. unshackle
   shows a warning and ignores the flag.</li>
 <li>A remote CDM that stores content keys can answer without a challenge to the service.</li>

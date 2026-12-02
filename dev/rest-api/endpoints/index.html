@@ -5493,6 +5493,10 @@ A slow answer arrives as a <a href="#slow-responses">slow response</a>.</p>
 <td><code>vault_keys</code> (response)</td>
 <td>KIDs whose content key came from a server vault, not the CDM. The client proves such a content key with a decode before it trusts it; the field is absent when every content key came from the CDM.</td>
 </tr>
+<tr>
+<td><code>bridge_kids</code> (response)</td>
+<td>For a batch: the KIDs of the init segments of each FairPlay-only track that the server licensed through the FairPlay bridge, by track id. The client needs the content key of each of these KIDs, or the download of that track stops. Absent when the batch has no such track.</td>
+</tr>
 </tbody>
 </table>
 <table>
