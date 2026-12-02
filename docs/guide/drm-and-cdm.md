@@ -82,6 +82,9 @@ appropriate one for each track.
     for a DRM system that unshackle cannot license, such as FairPlay, unshackle reads the key ID from
     the init segment and asks for the licence with your PlayReady or Widevine device. This works
     only when the licence server of the platform also issues that content key for that DRM system. MPEG-TS SAMPLE-AES stops with an error.
+    Each key ID must name one content key: a playlist that encrypts two blocks with two content keys under
+    one key ID gives wrong frames. A clear part under `METHOD=NONE` must have its own init segment, or the
+    track stops with an error.
 
 !!! info "Obtaining device files"
     A `.wvd` or `.prd` encodes the private keys of a real client device. unshackle
