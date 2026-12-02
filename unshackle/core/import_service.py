@@ -465,11 +465,11 @@ class ImportService(TitleSource):
             parsed_ids = {str(t.id) for t in tracks}
             url_dicts = [t for t in tracks_map.values() if t.get("descriptor", "URL") == "URL"]
             # Merge back only tracks from another manifest, such as a separate HEVC one, or that
-            # the snapshot keeps as a one-track fragment; the re-parse already covers manifest_url's
-            # own. Query stripped when comparing, since a service can sign the URL it fetches and
-            # register the bare one for the same manifest.
+            # the snapshot restores by id (a one-track fragment, another tree of the same URL); the
+            # re-parse already covers the rest. Query stripped when comparing, since a service can
+            # sign the URL it fetches and register the bare one for the same manifest.
             manifest_base = str(manifest_url).split("?")[0]
-            fragments = snapshot.fragment_ids(entry.get("snapshot"))
+            fragments = snapshot.restored_ids(entry.get("snapshot"), str(manifest_url))
             foreign_dicts = [
                 t
                 for t in tracks_map.values()
