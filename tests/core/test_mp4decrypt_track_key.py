@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -13,6 +15,7 @@ from tests.core.test_kid_windows import A, B, box, clear_audio, encv, moof, movi
 from tests.core.test_zero_kid_fallback import _playready, _widevine
 from tests.test_segment_decrypt import read_argv
 from unshackle.core import binaries
+from unshackle.core.api.errors import categorize_exception
 from unshackle.core.config import config
 from unshackle.core.drm import ClearKeyCENC
 from unshackle.core.drm import decrypters as decrypters_module
@@ -20,6 +23,8 @@ from unshackle.core.drm.decrypters import mp4decrypt_or_shaka
 from unshackle.core.drm.key_args import shaka_noise, track_key_args
 from unshackle.core.drm.segment_decrypt import SegmentDecrypter, can_use
 from unshackle.core.drm.verify import kidless_track_kids
+from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.tracks.segment_store import decrypted
 
 KEY = "b5df2ae3f63b8dda9049d6e41422e075"
 OTHER_KEY = "11" * 16
@@ -121,6 +126,44 @@ def test_segment_decrypter_keys_from_the_init_segment(tmp_path: Path, stub_mp4de
     assert f"1:{KEY}" in decrypter.key_args
 
 
+@POSIX_STUBS
+@pytest.mark.parametrize(
+    ("output", "stderr", "raises"),
+    [
+        pytest.param(
+            b"partial", "ERROR: failed to process the file (-10)\n", subprocess.CalledProcessError, id="exit-0-error"
+        ),
+        pytest.param(None, "", RuntimeError, id="exit-0-no-output"),
+        pytest.param(b"", "", RuntimeError, id="exit-0-empty-output"),
+    ],
+)
+def test_a_failed_segment_decrypt_keeps_the_segment(
+    tmp_path: Path,
+    mp4decrypt_writes: Callable[[bytes | None, int, str], None],
+    output: bytes | None,
+    stderr: str,
+    raises: type[BaseException],
+) -> None:
+    mp4decrypt_writes(output, 0, stderr)
+    drm = _widevine(A)
+    drm.content_keys[A] = KEY
+    # the path holds a keyword that categorize_exception reads as a rate limit
+    segment_dir = tmp_path / "segments-429"
+    segment_dir.mkdir()
+    segment = segment_dir / "000.mp4"
+    segment.write_bytes(b"segment-0")
+    (segment_dir / "000.clear.!dev").write_bytes(b"stale")
+
+    decrypter = SegmentDecrypter(drm, movie(encv(A)), tmp_path / "work", workers=1)
+    decrypter.submit(segment, decrypted(segment))
+    with pytest.raises(raises) as caught:
+        decrypter.finish()
+
+    assert segment.read_bytes() == b"segment-0"
+    assert list(segment_dir.iterdir()) == [segment]
+    assert categorize_exception(caught.value).error_code == APIErrorCode.DRM_ERROR
+
+
 @pytest.mark.parametrize(("key_kid", "usable"), [(A, True), (B, False)], ids=["track-kid-keyed", "other-kid-only"])
 def test_segment_decrypt_needs_a_key_for_a_kidless_track(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_kid: UUID, usable: bool
@@ -180,6 +223,100 @@ def test_mp4decrypt_or_shaka(tmp_path: Path, output: bytes, calls: list[str]) ->
     mp4decrypt_or_shaka(drm, path)
 
     assert drm.calls == calls
+
+
+@pytest.fixture
+def mp4decrypt_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[bytes | None, int, str], None]:
+    """An mp4decrypt that writes ``output`` (nothing for ``None``), prints ``stderr`` and exits with ``code``."""
+
+    def install(output: bytes | None, code: int, stderr: str) -> None:
+        script = tmp_path / "mp4decrypt"
+        write = "" if output is None else f"open(sys.argv[-1], 'wb').write({output!r})\n"
+        script.write_text(
+            f"#!/usr/bin/env python3\nimport sys\n{write}sys.stderr.write({stderr!r})\nsys.exit({code})\n"
+        )
+        script.chmod(0o755)
+        monkeypatch.setattr(binaries, "Mp4decrypt", script)
+
+    return install
+
+
+def mp4decrypt_track(tmp_path: Path) -> tuple[Path, bytes, Any]:
+    """An encrypted track, its bytes and a Widevine DRM that holds its key."""
+    path = write_movie(tmp_path / "track.mp4", encv(A))
+    drm = _widevine(A)
+    drm.content_keys[A] = KEY
+    return path, path.read_bytes(), drm
+
+
+@POSIX_STUBS
+def test_mp4decrypt_replaces_the_input_with_its_output(
+    tmp_path: Path, mp4decrypt_writes: Callable[[bytes | None, int, str], None]
+) -> None:
+    mp4decrypt_writes(b"decrypted", 0, "")
+    path, original, drm = mp4decrypt_track(tmp_path)
+    backup = tmp_path / "track.mp4.enc"
+    os.link(path, backup)
+
+    drm.decrypt_with_mp4decrypt(path)
+
+    assert path.read_bytes() == b"decrypted"
+    assert backup.read_bytes() == original
+    assert not (tmp_path / "track_decrypted.mp4").exists()
+
+
+@POSIX_STUBS
+@pytest.mark.parametrize(
+    ("output", "code", "stderr", "raises"),
+    [
+        pytest.param(None, 0, "", RuntimeError, id="exit-0-no-output"),
+        pytest.param(b"", 0, "", RuntimeError, id="exit-0-empty-output"),
+        pytest.param(
+            b"partial", 0, "ERROR: failed to process the file (-10)\n", subprocess.CalledProcessError, id="exit-0-error"
+        ),
+        pytest.param(b"partial", 1, "", subprocess.CalledProcessError, id="non-zero-exit"),
+    ],
+)
+def test_a_failed_mp4decrypt_keeps_the_input(
+    tmp_path: Path,
+    mp4decrypt_writes: Callable[[bytes | None, int, str], None],
+    output: bytes | None,
+    code: int,
+    stderr: str,
+    raises: type[BaseException],
+) -> None:
+    mp4decrypt_writes(output, code, stderr)
+    # the path holds a keyword that categorize_exception reads as a rate limit
+    tmp_path = tmp_path / "work-429"
+    tmp_path.mkdir()
+    path, original, drm = mp4decrypt_track(tmp_path)
+    stray = tmp_path / "track_decrypted.mp4"
+    stray.write_bytes(b"stale")
+
+    with pytest.raises(raises) as caught:
+        drm.decrypt_with_mp4decrypt(path)
+
+    assert path.read_bytes() == original
+    assert not stray.exists()
+    assert categorize_exception(caught.value).error_code == APIErrorCode.DRM_ERROR
+
+
+@POSIX_STUBS
+def test_a_failed_swap_keeps_the_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mp4decrypt_writes: Callable[[bytes | None, int, str], None]
+) -> None:
+    def refuse(self: Path, target: Path) -> None:
+        raise PermissionError(target)
+
+    mp4decrypt_writes(b"decrypted", 0, "")
+    path, original, drm = mp4decrypt_track(tmp_path)
+    monkeypatch.setattr(Path, "replace", refuse)
+
+    with pytest.raises(PermissionError):
+        drm.decrypt_with_mp4decrypt(path)
+
+    assert path.read_bytes() == original
+    assert not (tmp_path / "track_decrypted.mp4").exists()
 
 
 @pytest.fixture
@@ -250,55 +387,73 @@ class FakePackager:
 
 
 @pytest.fixture
-def fake_packager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Route shaka-packager to ``FakePackager`` and collect what the console prints."""
-    printed: list[str] = []
+def fake_packager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Route shaka-packager to ``FakePackager``."""
     FakePackager.code, FakePackager.log = 0, ""
     monkeypatch.setattr(decrypters_module.subprocess, "Popen", FakePackager)
     monkeypatch.setattr(binaries, "ShakaPackager", Path("packager"))
     monkeypatch.setattr(config.directories, "temp", tmp_path)
-    monkeypatch.setattr(decrypters_module.console, "log", lambda text: printed.append(str(text)))
-    return printed
 
 
-def shaka_run(tmp_path: Path, make: Callable[[], Any], raises: type[BaseException]) -> None:
-    """Decrypt a one-key track of ``make()`` through ``FakePackager`` and expect ``raises``."""
+def shaka_run(tmp_path: Path, make: Callable[[], Any], raises: type[BaseException]) -> BaseException:
+    """Decrypt a one-key track of ``make()`` through ``FakePackager`` and return the ``raises`` it raised."""
     path = tmp_path / "track.mp4"
     path.write_bytes(b"encrypted")
     drm = make()
     drm.content_keys[A] = KEY
-    with pytest.raises(raises):
+    with pytest.raises(raises) as caught:
         drm.decrypt_with_shaka_packager(path)
+    assert path.read_bytes() == b"encrypted"
+    return caught.value
 
 
 @pytest.mark.parametrize("make", DRMS)
-def test_every_drm_passes_the_fake_clock(tmp_path: Path, fake_packager: list[str], make: Callable[[], Any]) -> None:
+@pytest.mark.usefixtures("fake_packager")
+def test_every_drm_passes_the_fake_clock(tmp_path: Path, make: Callable[[], Any]) -> None:
     shaka_run(tmp_path, make, FileNotFoundError)
     assert "--use_fake_clock_for_muxer" in FakePackager.argv
 
 
-def test_clearkey_gives_no_zero_kid_fallback(tmp_path: Path, fake_packager: list[str]) -> None:
+@pytest.mark.usefixtures("fake_packager")
+def test_clearkey_gives_no_zero_kid_fallback(tmp_path: Path) -> None:
     shaka_run(tmp_path, lambda: ClearKeyCENC(kids=[A]), FileNotFoundError)
     assert FakePackager.argv[FakePackager.argv.index("--keys") + 1] == f"label=0:key_id={A.hex}:key={KEY}"
 
 
-@pytest.mark.parametrize(
-    ("make", "label"),
-    [
-        pytest.param(lambda: _widevine(A), "Widevine", id="widevine"),
-        pytest.param(lambda: _playready(A), "PlayReady", id="playready"),
-        pytest.param(lambda: ClearKeyCENC(kids=[A]), "ClearKey", id="clearkey"),
-    ],
-)
-def test_a_shaka_failure_logs_under_the_drm_label(
-    tmp_path: Path, fake_packager: list[str], make: Callable[[], Any], label: str
-) -> None:
-    FakePackager.code, FakePackager.log = 1, "[1103/153702:ERROR:main.cc(1)] Bad key\n"
-    shaka_run(tmp_path, make, subprocess.CalledProcessError)
-    assert len(fake_packager) == 1 and f"[{label}]: " in fake_packager[0] and "Bad key" in fake_packager[0]
+@pytest.mark.usefixtures("fake_packager")
+@pytest.mark.parametrize("make", DRMS)
+def test_a_shaka_failure_names_the_reason_and_keeps_the_key(tmp_path: Path, make: Callable[[], Any]) -> None:
+    FakePackager.code = 2
+    FakePackager.log = (
+        "I1103 15:37:02 demuxer.cc(89)] Demuxer::Run()\n[1103/153702:ERROR:main.cc(1)] Packaging Error: 5\n"
+    )
+    error = shaka_run(tmp_path, make, subprocess.CalledProcessError)
+    assert str(error).startswith("shaka-packager failed (exit 2): Packaging Error: 5; command: ")
+    assert KEY in str(error) and "Demuxer" not in str(error)
+    assert categorize_exception(error).error_code == APIErrorCode.DRM_ERROR
 
 
-def test_a_shaka_ctrl_c_exit_is_a_keyboard_interrupt(tmp_path: Path, fake_packager: list[str]) -> None:
+@pytest.mark.usefixtures("fake_packager")
+@pytest.mark.parametrize("make", DRMS)
+def test_a_skipped_shaka_stream_keeps_the_input(tmp_path: Path, make: Callable[[], Any]) -> None:
+    FakePackager.log = (
+        "[1128/120000:INFO:mp4_muxer.cc(1)] Skip stream 'track_decrypted.mp4' which does not contain any sample.\n"
+    )
+    path = tmp_path / "track.mp4"
+    path.write_bytes(b"encrypted")
+    stray = tmp_path / "track_decrypted.mp4"
+    stray.write_bytes(b"stale")
+    drm = make()
+    drm.content_keys[A] = KEY
+
+    drm.decrypt_with_shaka_packager(path)
+
+    assert path.read_bytes() == b"encrypted"
+    assert not stray.exists()
+
+
+@pytest.mark.usefixtures("fake_packager")
+def test_a_shaka_ctrl_c_exit_is_a_keyboard_interrupt(tmp_path: Path) -> None:
     FakePackager.code = 0xC000013A
     shaka_run(tmp_path, lambda: _widevine(A), KeyboardInterrupt)
 

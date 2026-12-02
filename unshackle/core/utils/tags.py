@@ -5,7 +5,6 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Optional, Union
 from xml.sax.saxutils import escape
 
 from unshackle.core import binaries
@@ -17,6 +16,7 @@ from unshackle.core.providers import (
     get_available_providers,
     resolve_by_ids,
 )
+from unshackle.core.session import AnySession
 from unshackle.core.titles.episode import Episode
 from unshackle.core.titles.movie import Movie
 from unshackle.core.titles.music import Song
@@ -87,12 +87,13 @@ def build_tags_from_ids(ids: ExternalIds, kind: str) -> dict[str, str]:
 def tag_file(
     path: Path,
     title: Title,
-    tmdb_id: Optional[int] = None,
-    imdb_id: Optional[str] = None,
-    tvdb_id: Optional[int] = None,
-    anilist_id: Optional[Union[int, str]] = None,
+    tmdb_id: int | None = None,
+    imdb_id: str | None = None,
+    tvdb_id: int | None = None,
+    anilist_id: int | str | None = None,
     anime: bool = False,
-    session: Any = None,
+    prefer: str | None = None,
+    session: AnySession | None = None,
 ) -> None:
     log.debug("Tagging file %s with title %r", path, title)
 
@@ -146,7 +147,16 @@ def tag_file(
                 return
 
             result = resolve_by_ids(
-                tmdb_id, imdb_id, tvdb_id, anilist_id, title=name, year=year, kind=kind, anime=anime
+                tmdb_id,
+                imdb_id,
+                tvdb_id,
+                anilist_id,
+                title=name,
+                year=year,
+                kind=kind,
+                anime=anime,
+                prefer=prefer,
+                season=title.season if isinstance(title, Episode) else None,
             )
 
             if result and result.external_ids:

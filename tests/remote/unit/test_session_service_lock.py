@@ -18,8 +18,9 @@ import asyncio
 import contextlib
 import json
 import threading
+from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import Any, Iterator, List
+from typing import Any
 
 import pytest
 
@@ -42,7 +43,7 @@ class Overlap:
     def __init__(self, window: float = OVERLAP_WINDOW) -> None:
         self.window = window
         self.max_active = 0
-        self.trace: List[str] = []
+        self.trace: list[str] = []
         self._lock = threading.Lock()
         self._active = 0
         self._joined = threading.Event()
@@ -86,7 +87,7 @@ class ServiceProbe:
         self.name = name
         self.session = SimpleNamespace(headers={}, cookies=[])
 
-    def get_titles(self) -> List[Movie]:
+    def get_titles(self) -> list[Movie]:
         with self.overlap.call(f"{self.name}:titles"):
             return [a_movie("movie-0001"), a_movie("movie-0002")]
 
@@ -94,7 +95,7 @@ class ServiceProbe:
         with self.overlap.call(f"{self.name}:tracks:{title.id}"):
             return empty_tracks()
 
-    def get_chapters(self, title: Any) -> List[Any]:
+    def get_chapters(self, title: Any) -> list[Any]:
         with self.overlap.call(f"{self.name}:chapters:{title.id}"):
             return []
 
@@ -105,14 +106,14 @@ def seed_titles(session: SessionEntry) -> None:
         session.title_map[title_id] = a_movie(title_id)
 
 
-def bodies(responses: List[Any]) -> List[dict]:
+def bodies(responses: list[Any]) -> list[dict]:
     parsed = [json.loads(response.body) for response in responses]
     for body in parsed:
         assert "error" not in body, body
     return parsed
 
 
-async def two_track_calls(session_id: str) -> List[Any]:
+async def two_track_calls(session_id: str) -> list[Any]:
     return list(
         await asyncio.gather(
             handlers.session_tracks_handler({"title_id": "movie-0001"}, session_id),
@@ -151,7 +152,7 @@ async def test_the_track_lock_covers_the_chapters_call() -> None:
     # Every call closes before the next one opens, so one title's chapters are read before the
     # other title's tracks are fetched.
     assert len(overlap.trace) == 8, overlap.trace
-    for opened, closed in zip(overlap.trace[0::2], overlap.trace[1::2]):
+    for opened, closed in zip(overlap.trace[0::2], overlap.trace[1::2], strict=True):
         assert closed == f"-{opened[1:]}", overlap.trace
 
 
@@ -211,7 +212,7 @@ class BlockingTracks:
         self.loop_was_blocked = not self.resume.wait(timeout=HANDSHAKE_TIMEOUT)
         return empty_tracks()
 
-    def get_chapters(self, title: Any) -> List[Any]:
+    def get_chapters(self, title: Any) -> list[Any]:
         return []
 
 
@@ -250,3 +251,42 @@ async def test_each_session_entry_gets_its_own_lock() -> None:
     finally:
         await store.delete(first.session_id)
         await store.delete(second.session_id)
+
+
+class LookupTrack:
+    """A track whose URL costs a service request, as one sent with ``resolve_url``."""
+
+    def __init__(self, track_id: str, overlap: Overlap) -> None:
+        self.id = track_id
+        self.url: str | None = None
+        self.descriptor = SimpleNamespace(name="URL")
+        self.drm = None
+        self.data: dict = {}
+        self.overlap = overlap
+
+    def ensure_url(self) -> None:
+        with self.overlap.call(f"url:{self.id}"):
+            self.url = f"https://cdn.example.com/{self.id}.mp4"
+
+
+@pytest.mark.asyncio
+async def test_two_segment_requests_never_share_the_service() -> None:
+    """The client asks the segments route for each lookup track's URL in parallel."""
+    overlap = Overlap()
+    store = get_session_store()
+    session = await store.create("EXAMPLE", ServiceProbe(overlap), session_id="lock-test-segments")
+    session.authenticated = True
+    session.tracks = {tid: LookupTrack(tid, overlap) for tid in ("v-1", "a-1")}
+    try:
+        responses = list(
+            await asyncio.gather(
+                handlers.session_segments_handler({"track_ids": ["v-1"]}, session.session_id),
+                handlers.session_segments_handler({"track_ids": ["a-1"]}, session.session_id),
+            )
+        )
+    finally:
+        await store.delete(session.session_id)
+
+    urls = [body["tracks"][tid]["url"] for body, tid in zip(bodies(responses), ("v-1", "a-1"), strict=True)]
+    assert urls == ["https://cdn.example.com/v-1.mp4", "https://cdn.example.com/a-1.mp4"]
+    assert overlap.max_active == 1, overlap.trace

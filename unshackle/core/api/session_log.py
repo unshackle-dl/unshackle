@@ -18,38 +18,47 @@ import threading
 import time
 import traceback
 from collections import deque
-from typing import Any, Deque, Dict, List, MutableMapping, Optional, Tuple
+from collections.abc import Callable, MutableMapping
+from typing import Any
 
 from unshackle.core.api.sanitize import sanitize_log
+from unshackle.core.remote_protocol import LogRecord
 
 MAX_RECORDS = 500
 MAX_MESSAGE_LEN = 2000
 
 
 class SessionLogBuffer:
-    """Thread-safe bounded buffer of log records with a monotonic sequence."""
+    """Thread-safe bounded buffer of log records with a monotonic sequence.
+
+    ``listener`` gets each new record under the lock, so records reach it in sequence order; it must not block.
+    """
 
     def __init__(self, maxlen: int = MAX_RECORDS) -> None:
-        self._records: Deque[Dict[str, Any]] = deque(maxlen=maxlen)
+        self._records: deque[LogRecord] = deque(maxlen=maxlen)
         self._seq = 0
         self._lock = threading.Lock()
+        self.listener: Callable[[LogRecord], None] | None = None
 
-    def append(self, level: int, message: str) -> None:
+    def append(self, level: int, message: str, qr: str | None = None) -> None:
         with self._lock:
             self._seq += 1
-            self._records.append(
-                {
-                    "seq": self._seq,
-                    "level": logging.getLevelName(level),
-                    "message": sanitize_log(message)[:MAX_MESSAGE_LEN],
-                    "ts": time.time(),
-                }
+            record = LogRecord(
+                seq=self._seq,
+                level=logging.getLevelName(level),
+                message=sanitize_log(message)[:MAX_MESSAGE_LEN],
+                ts=time.time(),
             )
+            if qr:
+                record["qr"] = qr
+            self._records.append(record)
+            if self.listener is not None:
+                self.listener(record)
 
-    def since(self, seq: int) -> List[Dict[str, Any]]:
+    def since(self, seq: int) -> list[LogRecord]:
         """Records with a sequence number greater than *seq*, oldest first."""
         with self._lock:
-            return [dict(r) for r in self._records if r["seq"] > seq]
+            return [r.copy() for r in self._records if r["seq"] > seq]
 
     @property
     def last_seq(self) -> int:
@@ -57,7 +66,7 @@ class SessionLogBuffer:
             return self._seq
 
 
-def format_message(msg: Any, args: Tuple[Any, ...]) -> str:
+def format_message(msg: Any, args: tuple[Any, ...]) -> str:
     """Render a logging call's message the way ``LogRecord`` would."""
     try:
         return str(msg) % args if args else str(msg)
@@ -89,7 +98,8 @@ class SessionLogMirror(logging.LoggerAdapter):
             if isinstance(exc_info, tuple) and exc_info[1] is not None:
                 cause = "".join(traceback.format_exception_only(exc_info[0], exc_info[1])).strip()
                 message = f"{message} | {cause}"
-        self.buffer.append(level, message)
+        qr = (kwargs.get("extra") or {}).get("qr")
+        self.buffer.append(level, message, qr if isinstance(qr, str) else None)
         super().log(level, msg, *args, **kwargs)
 
     def process(self, msg: Any, kwargs: MutableMapping[str, Any]) -> tuple[Any, MutableMapping[str, Any]]:
@@ -131,10 +141,10 @@ class capture_service_logs:
     opened the window.
     """
 
-    def __init__(self, logger_name: str, buffer: Optional[SessionLogBuffer]) -> None:
+    def __init__(self, logger_name: str, buffer: SessionLogBuffer | None) -> None:
         self._logger = logging.getLogger(logger_name)
-        self._handler: Optional[SessionLogHandler] = SessionLogHandler(buffer) if buffer else None
-        self._prev_level: Optional[int] = None
+        self._handler: SessionLogHandler | None = SessionLogHandler(buffer) if buffer else None
+        self._prev_level: int | None = None
 
     def __enter__(self) -> None:
         if self._handler:

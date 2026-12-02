@@ -188,8 +188,8 @@ hood the client walks a remote session through its lifecycle.
 
     Some services need a one-time code, PIN, or device confirmation. When the
     server's auth flow asks for input, the remote session enters `pending_input`. The
-    client polls, displays the prompt to you locally, collects your answer, and
-    sends it back. The server's auth thread resumes with your response.
+    server sends the prompt to the client, the client shows it to you locally, collects
+    your answer, and sends it back. The server's auth thread resumes with your response.
 
     ```text
     Enter the 6-digit code sent to your email: 483920
@@ -203,8 +203,7 @@ hood the client walks a remote session through its lifecycle.
     `service_params`.
 
     The server also mirrors the service's own log output (`self.log`) into a
-    per-session buffer. The client drains it through
-    `GET /api/session/{id}/logs` after each step and prints the records
+    per-session buffer and sends each record to the client, which prints the records
     locally, so you see the server-side reason when a step fails.
 
 === "3. Titles + tracks"
@@ -220,6 +219,12 @@ hood the client walks a remote session through its lifecycle.
     client's local HTTP session. Each cookie in `session_cookie_jar` keeps its
     domain, path and `secure` flag, so it goes only to its own hosts. `session_cookies` carries
     the same cookies as names and values only, for older clients.
+
+    For a music collection (an album, a playlist, an artist listing), the title list reply also
+    has `collection`, with the facts of the collection itself, such as its kind, title, artist
+    and totals. The client builds its collection with them. It ignores the keys of
+    `collection` that it does not know, and stops with an error on a value of the wrong type.
+    Without `collection`, for example from an older server, the client has the songs only.
 
     The tracks response repeats the title. A service can rewrite title fields inside
     `get_tracks`, so the client takes this copy in place of the one from the title
@@ -237,11 +242,12 @@ hood the client walks a remote session through its lifecycle.
 
 === "5. Download + close"
 
-    The client downloads, decrypts, and muxes locally. While it works, it sends a
-    keep-alive request to the remote session at an interval of one third of
-    `session_ttl`, so a long download does not let the remote session expire. On
+    The client downloads, decrypts, and muxes locally. While it works, the open
+    [remote session channel](#the-remote-session-channel) keeps the remote session alive,
+    so a long download does not let the remote session expire. On
     completion, and also when `dl` exits early (`--list`, Ctrl+C, an error), it
-    deletes the remote session. If the login belongs to the client, the `DELETE`
+    deletes the remote session (see [When the client ends a remote session](#when-the-client-ends-a-remote-session)).
+    If the login belongs to the client, the `DELETE`
     request returns the updated cache files (for example a refreshed token) and the
     client saves them locally, so the **next** remote session can skip interactive
     authentication. The login belongs to the client when it succeeds and the
@@ -283,7 +289,9 @@ There are two ways DRM keys get resolved, chosen by the client's `server_cdm` fl
       `server_cdm: false` when it creates the remote session, and the server builds the
       service on your device even when the API key has the server CDM.
     - A service option that the service lists in `SERVER_DEVICE_OPTIONS` keeps the server
-      CDM. The server reads the option from `service_params`, or from the top level of
+      CDM, and the service gets the server's device whatever device you have. From a server
+      `cdm` entry with a device for both DRM systems, it gets the device that the entry
+      lists first. The server reads the option from `service_params`, or from the top level of
       a request that has no `service_params`. The create response gives the result in
       `server_cdm`, and the client shows a warning when the server did not apply its choice.
     - The service on the server sees your device, not the server's: its DRM system,
@@ -340,8 +348,9 @@ the wire:
 - **CDM calls.** When the service calls the CDM, the server sends a `cdm_call` to the client
   and waits. The client makes the challenge, or parses the licence, on its own CDM. When
   the service closes a CDM session, the server sends a `close` call, because a CDM holds
-  only a few sessions. The client polls for calls during login and while one of its own
-  requests runs service code, so an idle remote session sends nothing extra.
+  only a few sessions. The server sends each call on the remote session channel. Without
+  the channel, the client polls for calls during login and while one of its own requests
+  runs service code, so an idle remote session sends nothing extra.
 - **Session keys only.** A `keys` call returns Widevine `OPERATOR_SESSION` and `SIGNING`
   keys. It never returns a content key, and the client refuses a PlayReady `keys` call.
   So a server cannot use your device to license titles for itself.
@@ -357,9 +366,10 @@ the wire:
 A service can also offer an option that builds the remote session on the server's own
 device and identity, for the quality that device reaches. The session then makes no live
 licence at all: each content key comes from the server vault or the client's own vaults,
-and a content key that no vault holds stops the download with an error. The create
-response sets `server_device` to `true` for such a remote session. The service then uses
-the server's own config: the client's identity values do not apply. The client reads the
+and a content key that no vault holds stops the download with an error that names its KID,
+when the client knows it. The create response sets `server_device` to `true` for such a
+remote session. The service then uses the server's own config: the client's identity
+values do not apply. The client reads the
 server vault only when the API key has the `server_vault` grant (or `server_cdm`); without
 it, the client reads only its own vaults. The login tokens of such a remote session hold the
 server's device identity, so the server keeps them: `DELETE` returns no cache files, and the
@@ -375,21 +385,22 @@ HTTP session headers and `track.data` lose their secret-looking keys, as for a s
 
 ## Remote session lifecycle and expiry
 
-Remote sessions live in an **in-memory store on the server** and expire on a timer. You
+Remote sessions live in an **in-memory store on the server**. They expire on a timer, or when their client is gone. You
 generally never touch this directly, but it explains behaviour you might observe.
 
 | Behavior | Value | Notes |
 |---|---|---|
-| Idle session TTL | **300s** (5 min) default | Refreshed on every request to the session and when a `titles` or `tracks` request ends. A remote session does not expire while a request works on it |
-| Max concurrent sessions | **100** default | Oldest (least recently used) is evicted when full. A remote session that a request works on goes last |
-| Auth/input timeout | **600s** (10 min) | Sessions still authenticating or awaiting a prompt use this longer window instead of the TTL |
-| Cleanup sweep | every 60s | Expired sessions are removed and their input prompts cancelled |
+| Idle session TTL | **300s** (5 min) default | Refreshed on every request to the session and when a `titles` or `tracks` request ends. A remote session does not reach this limit while a request works on it or while its remote session channel is open |
+| Client presence | **180s**, **150s** or **90s** | The time that a client can be silent after it lost its channel, after `create`, or after it closed its channel. See [Client presence](#client-presence) |
+| Max concurrent sessions | **100** default | When full, the least recently used remote session of the API key that holds the most is evicted. A remote session that a request works on goes last |
+| Auth/input timeout | **600s** (10 min) | A remote session that still logs in, a prompt included, can stay idle for the larger of the TTL and this value, unless its client is gone |
+| Cleanup sweep | every 5s | Expired sessions are removed and their input prompts cancelled |
 
 !!! note "Auth is never rushed"
-    A remote session that is still `authenticating` or waiting on `pending_input` is
-    **not** subject to the short 300s TTL. It gets the full 600s auth window. This gives
-    you time to enter an interactive code without the remote session vanishing
-    mid-prompt.
+    A remote session that is still `authenticating` or waiting on `pending_input` can stay
+    idle for the larger of `session_ttl` and 600s. This gives you time to enter an interactive
+    code without the remote session vanishing mid-prompt. The client must stay: it keeps its
+    channel open, or it polls.
 
 The TTL and max-session limits are read from server config:
 
@@ -461,16 +472,20 @@ The server mounts all these routes, even in `--remote-only` mode. Paths use the
 | `POST` | `/api/session/{id}/segment_filter` | Unwanted HLS segment URIs for one track (ads, bumpers) |
 | `POST` | `/api/session/{id}/samples` | Decrypt the cbcs samples of a track the service decrypts itself |
 | `POST` | `/api/session/{id}/license` | DRM licensing (proxy or server CDM) |
+| `POST` | `/api/session/{id}/keys` | Store the content keys the client proved on a track |
 | `POST` | `/api/session/{id}/keys/bad` | Report a server-vault content key that did not decrypt |
-| `GET` | `/api/session/{id}/logs` | Drain the service's server-side log output |
-| `GET` | `/api/session/{id}/prompt` | Poll interactive auth status / pending prompt |
-| `POST` | `/api/session/{id}/prompt` | Submit an answer to a pending prompt |
+| `GET` | `/api/session/{id}/channel` | WebSocket of the [remote session channel](#the-remote-session-channel): the messages the server starts, and the client's answers; `?since=` is the last log `seq` the client has |
+| `GET` | `/api/session/{id}/logs` | Drain the service's server-side log output (polling fallback) |
+| `GET` | `/api/session/{id}/prompt` | Poll interactive auth status / pending prompt (polling fallback) |
+| `POST` | `/api/session/{id}/prompt` | Submit an answer to a pending prompt (polling fallback) |
 | `GET` | `/api/session/{id}` | Session info (validity, TTL, counts) |
 | `DELETE` | `/api/session/{id}` | Close the remote session, return updated cache, clean up |
 
 ### Create: request and response
 
-`POST /api/session/create` requires `service` and `title_id`. It also accepts
+`POST /api/session/create` requires `service` and `title_id`. It also accepts `session_id` (the ID of the remote session,
+as the canonical text of a version 4 UUID; a create of the same API key and IP with the same ID replaces that remote
+session when the new one is stored, and the server answers the ID of another API key or IP with `403 FORBIDDEN`),
 `credentials`, `cookies` (base64 of zlib-compressed Netscape cookie file), `proxy`,
 `no_proxy`, `profile`, `cache` (a map of `filename → base64(zlib(bytes))`),
 `client_region`, `server_cdm` (`false` when the user picked the local CDM), `cdm_type`, `cdm_security_level`, `cdm_relay` (`true` when the client
@@ -485,10 +500,10 @@ object the dashboard shows as sent), and the track-selection hints `range_`, `vc
 `EC3`), and `forced_subs` and `exact_lang` (booleans). The server gives these values to the
 service in `ctx.parent.params`, never as service options, so a service option
 with the same name, such as an own `--lang`, does not get them. The server uses
-the `dl` default for each absent or malformed value: `lang` is `["orig"]`,
+the `dl` default for each absent value: `lang` is `["orig"]`,
 `v_lang`, `a_lang` and `acodec` are `[]`, and `forced_subs` and `exact_lang` are `false`. The
-server drops an unknown codec name. An empty array is a valid value and stays
-empty.
+server refuses a malformed value and an unknown codec or range name with
+`INVALID_PARAMETERS`. An empty array is a valid value and stays empty.
 
 The server does not forward the `dl` mode flags: `video_only`, `audio_only`,
 `subs_only`, `chapters_only`, `list_`, `skip_dl`, `sub_format`,
@@ -515,8 +530,9 @@ licenses. `server_device` tells it that the service runs on the server's device,
 content key comes from a vault.
 
 Authentication runs on a background thread (`asyncio.to_thread(authenticate, ...)`).
-The remote session starts in `AUTHENTICATING`. The client must poll the prompt
-endpoint until it reaches `authenticated` (or `failed`).
+The remote session starts in `AUTHENTICATING`. The client opens the remote session
+channel and waits on it until the login state is `authenticated` (or `failed`). A client
+without the channel polls the prompt endpoint for that state.
 
 ### Interactive auth: the `InputBridge`
 
@@ -525,18 +541,18 @@ thread, an `InputBridge` pauses that thread and exposes the prompt to the HTTP
 layer.
 
 - `AuthStatus` values: `authenticating`, `pending_input`, `authenticated`, `failed`.
-- `InputBridge.request_input(prompt, timeout=600)` blocks the sync auth thread on a
+- `InputBridge.request_input(prompt, timeout=600, qr=None)` blocks the sync auth thread on a
   `threading.Event` until `submit_response()` or `cancel()` fires.
-- A timeout raises `TimeoutError` and marks the remote session `FAILED`.
-- A prompt after authentication (in `get_titles()`, `get_tracks()` or licensing) raises
-  `RuntimeError` at once. The client polls for prompts only during authentication, so
-  no answer can come.
+- A timeout raises `TimeoutError`. The remote session becomes `FAILED` when that error ends the login.
+- A prompt after authentication (in `get_titles()`, `get_tracks()` or licensing) goes to
+  the client on an open remote session channel. Without the channel it raises `RuntimeError`
+  at once: the client polls for prompts only during authentication, so no answer can come.
 - A CDM call (`InputBridge.request_cdm`) works during and after authentication, because the
-  client also polls while its own requests run. A call that no client fetches within 10 seconds
+  channel carries it, or the client polls while its own requests run. A call that no client fetches within 10 seconds
   fails then, because no client is listening. A fetched call waits 60 seconds for its answer.
   The call leaves the auth status as it was. An answer never marks the remote session as client-authenticated.
-- `AUTH_INPUT_TIMEOUT = 600.0` seconds. This is also the TTL granted to
-  `AUTHENTICATING` / `PENDING_INPUT` sessions in the store.
+- `AUTH_INPUT_TIMEOUT = 600.0` seconds. An `AUTHENTICATING` remote session expires in the store after
+  the larger of `session_ttl` and this value, or when its client is gone. A remote session that waits on a prompt stays `AUTHENTICATING`.
 
 `GET /api/session/{id}/prompt` returns one of:
 
@@ -544,6 +560,7 @@ layer.
 { "status": "authenticated" }
 { "status": "authenticating" }
 { "status": "pending_input", "prompt": "Enter code: " }
+{ "status": "pending_input", "prompt": "Scan the code, then press Enter", "qr": "https://login.example/scan" }
 { "status": "pending_input", "prompt": "...", "cdm_call": { "op": "challenge", "drm": "widevine", "init_data": "...", "license_type": "OFFLINE", "privacy_mode": true, "service_certificate": "..." } }
 { "status": "failed", "error": "...message..." }
 ```
@@ -560,6 +577,40 @@ A missing remote session returns `404 SESSION_NOT_FOUND`. An IP mismatch returns
 returns `{ "status": "accepted" }`. A post with no pending prompt is an
 `INVALID_INPUT` error.
 
+### The remote session channel
+
+`GET /api/session/{id}/channel` is a WebSocket that carries only the messages the server
+starts. Titles, tracks, licences, samples, the segment filter, bad content key reports, create
+and delete stay HTTP requests. The route takes the same API key and ownership checks as the
+other remote session routes.
+
+Each message is a JSON text frame with a `type` field:
+
+| `type` | From | Fields | Meaning |
+|---|---|---|---|
+| `prompt` | server | `id`, `prompt`, `qr` | The service asks the user for input; `qr`, when present, is the text of a QR code to draw with it |
+| `cdm_call` | server | `id`, `call` | The service calls the client's CDM; `call` has the shape of the prompt route's `cdm_call` |
+| `log` | server | `seq`, `level`, `message`, `ts`, `qr` | One record of the service log, with the same redaction as `GET /logs`; `qr`, when present, is the text of a QR code to draw under the message |
+| `status` | server | `status`, `error` | The login state, as the `status` of `GET /prompt` |
+| `drain` | server | `draining` | The operator started or stopped a drain before a restart |
+| `answer` | client | `id`, `response`, `error` | The answer to the `prompt` or `cdm_call` with this `id`; `error` says why the client cannot answer a prompt, and the service stops at once |
+
+When the client connects, the server first sends the log records after `since`, the drain
+state, the prompts and CDM calls that the client did not answer, and the login state. A log
+record can arrive twice, after a reconnect; the client skips a `seq` it already has. Each
+prompt and CDM call goes to one path only: the channel, or the prompt routes.
+
+The server closes the channel with code `4404` when the remote session ends: a delete, an
+expiry, an eviction, or a server shutdown. The client then stops reconnecting, and its next
+request finds the remote session gone.
+
+The client polls the prompt and logs routes, and sends keep-alive requests, in these cases:
+
+- A gateway in front of the server refuses the WebSocket upgrade, or the connection fails, when
+  the client creates the remote session. The client polls for the life of the process and logs
+  the refusal at debug level only.
+- The channel drops. The client polls until it reconnects, with a backoff from 1 to 30 seconds.
+
 ### `SessionStore` internals
 
 Source: `unshackle/core/api/session_store.py`. A singleton you get from
@@ -568,24 +619,44 @@ Source: `unshackle/core/api/session_store.py`. A singleton you get from
 - **Config-driven limits.** `serve.session_ttl` (default `300`) and
   `serve.max_sessions` (default `100`) are read as properties, so config changes
   take effect without recreating the store.
-- **`create()`** evicts the least-recently-accessed remote session when at capacity,
-  then stores a new `SessionEntry`. It defaults `auth_status` to `AUTHENTICATED`, and
-  the `create` handler overrides it to `AUTHENTICATING`.
-- **`get()`** refreshes `last_accessed` through `touch()`. It returns `None` (and
-  deletes the entry) if an authenticated remote session has been idle longer than the
-  TTL. Remote sessions in `AUTHENTICATING` / `PENDING_INPUT` are exempt from TTL expiry.
-- **`cleanup_expired()`** runs every 60s: authenticated remote sessions expire at
-  `ttl`, in-flight-auth remote sessions expire at `AUTH_INPUT_TIMEOUT`. The removal of
-  a remote session cancels its `InputBridge` and deletes its cache directory (pruning
-  empty parent dirs up to, but not including, the cache root).
-- The server calls **`cancel_all_bridges()`** on shutdown, to unblock any waiting
-  auth threads.
+- **`creating()`** holds the ID of a remote session while its `create` handler works, and refuses an ID that another API
+  key or IP has. **`end_pending()`** ends such a create for a `DELETE`, and then `create()` stores nothing.
+- **`create()`** evicts the least-recently-accessed remote session of the API key that holds the most when at capacity,
+  then stores a complete `SessionEntry` from the fields of the `create` handler and publishes the `create` event.
+- **Expiry.** `get()` and `cleanup_expired()` use one rule. A remote session expires when its client is gone
+  ([Client presence](#client-presence)), also while a request holds it. A remote session that no request holds
+  also expires when it is idle for longer than `ttl`. While its login runs (`AUTHENTICATING`), the limit is
+  the larger of `ttl` and `AUTH_INPUT_TIMEOUT`.
+- **`get()`** refreshes `last_accessed` and `idle_since` through `touch()`. It returns `None` and
+  deletes the entry when the remote session has expired.
+- **`cleanup_expired()`** runs every 5s and removes each expired remote session.
+- **Removal.** Eviction, expiry and `delete()` end the remote session the same way: they cancel its
+  `InputBridge`, close its channel, send the `delete` dashboard event, schedule a staged service reload
+  and delete its cache directory (pruning empty parent dirs up to, but not including, the cache root). A request
+  that waits for the remote session then answers `SESSION_NOT_FOUND` and starts no service code. So does a request
+  whose service code waits on the client for a prompt or a CDM call, whatever that code does next. A service thread
+  that runs can still write to the cache directory, so a task deletes the directory again after the last request.
+- **`track_login(task)`** keeps each login task of `session/create`, and each task that deletes a cache directory
+  again, until it ends.
+- **Shutdown.** First, `close_channels()` cancels each `InputBridge` and closes each channel, so no request waits
+  for a client while the server waits for its requests. Then the server calls **`close()`**. It ends each open
+  remote session and deletes the cache directory of each one. It sends no dashboard event
+  and schedules no reload. It then waits up to 5 seconds for each tracked task that still runs, and stops the sweep.
+  Within that time, a login that ends deletes its cache directory again.
+- **Relay.** A server that relays to a `remote_services` server runs **`end_remote_pool()`** after `close_channels()`.
+  It starts the end of each remote login that waits, and of all idle pooled remote sessions at the same time. A list
+  call whose login it ends, or whose login comes later, gets `SERVER_DRAINING`. A request in flight finishes first. Every
+  5 seconds until it has stopped, the server ends each request that opens its lost remote session again. Then
+  **`close_remote_pool()`** ends the rest and waits up to 5 seconds for each `DELETE` request. The exit of the process
+  waits for an end that still runs.
+- **Signals.** The first `SIGTERM` starts the shutdown, and the server ignores each later one. A second Ctrl+C forces
+  the end. On Windows only Ctrl+C starts the shutdown.
 
 `SessionEntry` fields:
 
 | Field | Description |
 |---|---|
-| `session_id` | UUID4 string |
+| `session_id` | UUID4 string: the one of the create request, else one that the server makes |
 | `service_tag` | Normalized service tag |
 | `service_instance` | The authenticated service object kept alive between calls |
 | `titles` / `title_map` | Result of `get_titles()` and a `title_id → Title` map |
@@ -593,16 +664,44 @@ Source: `unshackle/core/api/session_store.py`. A singleton you get from
 | `creator_ip` | IP recorded at create time for IP-binding checks |
 | `cache_tag` | Per-session cache directory tag |
 | `input_bridge` | `InputBridge` for interactive auth, if any |
-| `auth_status` / `auth_error` | Current `AuthStatus` and last error message |
-| `created_at` / `last_accessed` | Timestamps; `last_accessed` drives TTL and LRU eviction |
+| `auth_status` / `auth_error` | Current `AuthStatus`, read from `input_bridge` (`AUTHENTICATED` without one), and last error message |
+| `presence` | `ClientPresence`: the state of the client and its last sign of life |
+| `created_at` / `last_accessed` | Timestamps; `last_accessed` drives LRU eviction |
+| `idle_since` | Monotonic time of the last access; it drives the TTL, so a step of the system clock expires no remote session |
+
+### Client presence
+
+Source: `unshackle/core/api/client_presence.py`. The server knows a client by its channel, its requests and its
+`create`. Each state has a limit for the silence of the client. At the limit, the server ends the remote session.
+
+| State | When | Limit |
+|---|---|---|
+| awaited | The client gave the remote session its ID in `create`, and has sent no request and opened no channel since | 150s |
+| polling | The client has had no channel | The TTL rule only |
+| present | The channel is open | None |
+| away | The channel closed with any code except 1000, the connection broke, or the server closed the channel | 180s, or half of `session_ttl` when that is more |
+| left | The client closed the channel with code 1000 | 90s |
+
+- **Sign of life.** A request of the client for the remote session, or a new channel, starts the time again. The end
+  of a request does not. A request after the state left makes the state away.
+- **Work in progress.** A request that still works for the client does not keep the remote session past the limit.
+- **Login.** A client that is away or left does not get the 600s of a login. Its login ends with the remote session.
+- **TTL.** The limit never makes a remote session stay for longer than the TTL rule lets it.
+- **The `DELETE`.** The client closes its channel and then sends the `DELETE`, whose answer has the login cache.
+  Thus the close does not end the remote session at once.
+- **A silent loss.** A client that the network cuts off sends no close. The server sends a ping after 20s without
+  data, and counts the client as away when no answer comes in 10s.
 
 ### Per-session cache namespacing
 
 The `create` handler builds a `Cacher` namespaced as:
 
 ```text
-_sessions/<pbkdf2_hmac(sha256, X-Secret-Key, "unshackle-session-ns", 100000)[:12]>/<session_id>/<service>
+_sessions/<pbkdf2_hmac(sha256, X-Secret-Key, "unshackle-session-ns", 100000)[:12]>/<uuid4>/<service>
 ```
+
+The server makes a new UUID for each `create`, so a `create` that takes over a session ID never shares a directory
+with the one before it.
 
 The handler writes forwarded `cache` files into that directory before authentication.
 On `DELETE`, when the login belongs to the client (`client_auth`) and the remote
@@ -627,7 +726,7 @@ suffix, which is the `Cacher` cache key the service reads it with:
 Both sides reject a cache key with a drive letter, a root, a `..` segment, an empty
 segment, or more than 8 segments before it becomes a path, so a peer cannot write
 outside the cache directory. Both sides also refuse a `cache` map with more than
-64 entries. The server skips a cache key it cannot write, such as one that names an
+256 entries, and the server refuses the request body of a remote session creation or of a search when it is larger than 8 MiB. The server also refuses a `cache` map whose files inflate to more than 16 MiB in total, with `400 INVALID_INPUT`. It checks every entry before it writes a file, and it removes the cache directory of a remote session creation that fails. The client gives a warning when it has more than 256 cache files or more than 16 MiB to send. It also stops saving the cache files that a server returns at 16 MiB. The server skips a cache key it cannot write, such as one that names an
 existing file as a directory, and logs a warning.
 
 ### Remote session info response
@@ -646,8 +745,9 @@ existing file as a directory, and logs a warning.
 }
 ```
 
-`draining` is `true` after the operator starts a drain before a restart. The client reads
-it before each title, so it knows of the restart before it occurs.
+`draining` is `true` after the operator starts a drain before a restart. The client checks
+it before each title, so it knows of the restart before it occurs. With an open remote session
+channel the client reads the `drain` message and sends no request.
 
 !!! warning "`expires_in` is the configured TTL, not time remaining"
     The `expires_in` value reports the store's configured `session_ttl`, not the
@@ -656,7 +756,9 @@ it before each title, so it knows of the restart before it occurs.
 ### Reference client: `RemoteService`
 
 Source: `unshackle/core/remote_service.py`. This is the canonical consumer of the
-remote session API and a good template for any client.
+remote session API and a good template for any client. The routes, the `AuthStatus` values,
+the error codes and the request and reply shapes that it shares with the server are in
+`unshackle/core/remote_protocol.py`.
 
 - **`RemoteClient.request`** sets `X-Secret-Key` and `User-Agent: unshackle/<version>`,
   uses the server's `timeout` from `remote_services` (default 120s) as the read timeout,
@@ -673,35 +775,90 @@ remote session API and a good template for any client.
   output cannot start before the body is ready.
 - **Retries.** The download-side HTTP session mounts an adapter with
   `Retry(total=5, backoff_factor=0.2, status_forcelist=[429, 500, 502, 503, 504])`.
-- **Flow.** `authenticate()` → `create` (+ poll `prompt` every 2s up to a 600s
-  deadline, answering `pending_input` prompts. With stdin closed the client logs an
+- **Flow.** `authenticate()` → `create` (+ open the remote session channel, or poll `prompt`
+  every 2s without it, up to a 600s deadline, answering `pending_input` prompts. With stdin closed the client logs an
   error and raises `SystemExit(1)` instead of posting an empty answer) → `get_titles()` → `get_tracks()`
   (merging returned `session_headers`/`session_cookie_jar`, re-parsing `manifests`) →
   get the licence in proxy mode or `server_cdm` mode → `close()` (`DELETE`, saving any returned
   `cache`).
+- **ID.** The client gives the remote session its ID: a version 4 UUID in the `session_id` of `create`. It uses
+  the ID of the reply, so a server that ignores the field also works.
 - **Server restarts.** The server keeps remote sessions in memory only, so a restart
   loses them all. The client recovers in two ways:
     - A drain announced through `draining`: the client finishes the current title, then
-      closes its remote session, so the drain can end and the refreshed cache comes back.
+      deletes its remote session, so the drain can end and the refreshed cache comes back.
       It waits until `/api/health` reports the restarted server without `draining`,
       opens a new remote session, and continues with the next title.
-    - A lost remote session (`SESSION_NOT_FOUND`, a connection error, a timeout, a closed
-      tunnel or a gateway error page): the client waits for `/api/health`, then checks the
-      old remote session. A live remote session takes the call again only after a connection
-      error, because a timed-out call can already have run. A lost one is replaced: the
-      client opens a new remote session, sends `titles` and the current title's `tracks`
-      again, and then sends the failed call again. A title or track that the new remote
-      session gives another ID keeps its old ID on the client, and the client sends the
-      new ID. The client matches a title by season and episode number, and a track by its
+    - A lost remote session (`SESSION_NOT_FOUND`, a connection error, an answer cut off
+      after its headers, a timeout, a closed tunnel or a gateway error page): the client waits
+      for `/api/health`, then checks the old remote session. A live remote session takes the
+      call again only after a connection error, because a timed-out call can already have run.
+      A cut-off answer counts as a connection error, so the server can run that call twice. A lost one is replaced: the
+      client deletes the old one when the server did not answer `SESSION_NOT_FOUND` for the call, and
+      saves the cache that comes back. It then opens a new remote session, sends `titles` and the current title's `tracks`
+      again, and then sends the failed call again. A title or track that the new remote session
+      gives another ID keeps its old ID on the client, and the client sends the new ID. The client matches a title by season and episode number, and a track by its
       attributes.
 
-    The client waits up to 30 minutes for the server, which covers a deploy's drain. It
-    stops with an error if the new remote session licenses differently from the old one,
+    The client waits up to 30 minutes for the server, which covers a deploy's drain. A Ctrl+C
+    ends this wait. The client stops with an error if the new remote session licenses differently from the old one,
     for example after a change to the API key's `server_cdm` grant. An interactive login
     asks for its input again.
 - **Server resolution.** `resolve_server()` reads `config.remote_services.<name>`
-  into `{url, api_key, services, server_cdm}`, injecting the `server_cdm` flag into
-  the services map as `_server_cdm`.
+  into `{url, api_key, services, server_cdm}`. It puts the `server_cdm` flag into a
+  copy of the services map as `_server_cdm`, and never changes the loaded config.
+- **Optional routes.** A call to a route that an older server can lack (the segment filter,
+  bad content key reports, the log poll) counts as empty only when the server answers 404
+  with no `error_code`. Any other error stops the call: a segment filter that fails on the
+  server stops the track download, and the client never keeps every segment in its place.
+
+### When the client ends a remote session
+
+Source: `unshackle/core/remote_lifetime.py`. One owner holds the remote session, its tunnel and its channel
+from before the first request until the server answers the `DELETE`. It closes the channel, sends the `DELETE`,
+saves the returned cache and then stops the tunnel. It does so:
+
+- when `dl` has finished every title, before the run post-scripts
+- when the process exits: `--list`, an error, or Ctrl+C in any step, also before `create` answers
+- when a signal or a closed console stops the process, or the cancel of a download job stops its worker
+- when the login or any other step of the opening fails, or `create` times out or its answer is cut off
+- when a serve that relays for a REST client closes its pooled remote session
+- when such a serve stops: each remote login that waits, and all idle pooled remote sessions at the same time
+
+The `DELETE` has a connect and read timeout of 15s each. The client sends it again only once, when a gateway answers with
+an error page or asks for the API key in the other header. It does not wait for a rate limit.
+
+A Ctrl+C during the downloads cancels the run. The client waits for the download threads and for the content keys that
+still go to the vaults, and then ends the remote session. The cancel ends each wait of a download thread within 0.5s:
+the wait for a server that restarts, for a rate limit and for a login. A cancelled thread opens no new remote session,
+and the client deletes a remote session that a thread opens at that moment. The cancel does not stop a request that the
+server already has: the client waits for its answer. A failed track is no cancel, so the next title can open
+a new remote session.
+
+While the client ends a remote session, it ignores the first Ctrl+C, so it does not lose the returned cache. The next
+Ctrl+C stops the wait at once, and the process then waits for no other end. The count of Ctrl+C is one for the process.
+When the run itself called the end, after the last title, that Ctrl+C also stops the run. On Windows, a Ctrl+C
+counts when the network read that blocks returns, so the 15s timeout limits the wait. After the end, no thread of the
+client opens a remote session again.
+
+`SIGHUP` (a closed terminal) and `SIGTERM` stop `dl`, `search` and `tunnel-test` as Ctrl+C does, with an exit code other
+than 0. Three things are different:
+
+- The `DELETE` goes first: before the wait for the download threads, for a CDM call and for the channel.
+- The process ends 8s after the first signal at the latest, also when the server does not answer.
+- A later signal changes nothing, and Ctrl+C keeps its own count.
+
+After `SIGHUP` the process writes nothing more to a terminal. A redirected output gets each line. `nohup` keeps its effect.
+Source: `unshackle/core/process_exit.py`.
+
+On Windows, a closed console window and Ctrl+Break send the `DELETE` and then end the process, without the rest of the
+Ctrl+C steps. The system gives a closed window about 5s. A kill (`SIGKILL`, a Windows task end, the cancel of a download
+job on Windows) sends no `DELETE`, so only the server ends the remote session, at its own limits.
+
+A cancelled job that uses a remote server sends the `DELETE` for at most 4s, then its worker ends.
+
+The `DELETE` can arrive while the server still works on `create`. The server then answers `200` with no cache, and
+the `create` makes no remote session, starts no login and answers `404 SESSION_NOT_FOUND`.
 
 ---
 

@@ -5,13 +5,17 @@ from __future__ import annotations
 import importlib
 import socket
 import socketserver
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
 import pytest
 
-from unshackle.core import binaries
+from unshackle.core import binaries, console, process_exit
+from unshackle.core import session as http_session
 from unshackle.core.config import config
+from unshackle.core.constants import RunCancel
+from unshackle.core.providers import anilist
 from unshackle.core.proxies.proxy import CATALOGUES
 from unshackle.core.update_checker import UpdateChecker
 
@@ -45,6 +49,34 @@ def no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_anime_id_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the AniList ID map download and its cache file out of every test."""
+    monkeypatch.setattr(anilist, "western_id_map", dict)
+
+
+@pytest.fixture(autouse=True)
+def client_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start as a client process, so a test that ran serve or a job worker cannot turn response bodies off."""
+    monkeypatch.setattr(http_session, "record_bodies", True)
+
+
+@pytest.fixture(autouse=True)
+def keep_signal_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the signal handlers and the cancel of a command or a job worker out of the pytest process."""
+    monkeypatch.setattr(process_exit, "listen", lambda *args: None)
+    monkeypatch.setattr(process_exit.Stop, "raised", False)
+    monkeypatch.setattr(RunCancel, "pressed", False)
+    monkeypatch.setattr(process_exit, "ends", set())
+
+
+@pytest.fixture(autouse=True)
+def no_worker_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the prompt and notice relay of a job worker out of the next test, whose prompt then waits for an answer."""
+    monkeypatch.setattr(console, "_prompt_handler", None)
+    monkeypatch.setattr(console, "_notice_handler", None)
+
+
+@pytest.fixture(autouse=True)
 def fresh_proxy_catalogues() -> None:
     """Fetch each proxy provider catalogue again, so one test's stub never answers another test."""
     CATALOGUES.clear()
@@ -60,6 +92,12 @@ def default_muxing(monkeypatch: pytest.MonkeyPatch) -> None:
 def default_codec_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """Name codecs with the built-in labels, whatever codec_names the local unshackle.yaml sets."""
     monkeypatch.setattr(config, "codec_names", {})
+
+
+@pytest.fixture(autouse=True)
+def no_filename_replacements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep names as sanitize_filename makes them, whatever filename_replacements the local unshackle.yaml sets."""
+    monkeypatch.setattr(config, "filename_replacements", {})
 
 
 @pytest.fixture(autouse=True)
@@ -87,7 +125,7 @@ def mux_args(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[str]]:
     class Stop(Exception):
         pass
 
-    def run(tracks: Any, ids: Optional[dict[str, int]] = None, **kwargs: Any) -> list[str]:
+    def run(tracks: Any, ids: dict[str, int] | None = None, **kwargs: Any) -> list[str]:
         captured: list[list[str]] = []
 
         def fake_popen(args: list[str], **_: object) -> None:

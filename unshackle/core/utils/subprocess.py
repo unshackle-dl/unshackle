@@ -1,8 +1,10 @@
 import json
+import re
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Optional, Sequence, Union
+from typing import Any
 
 from unshackle.core import binaries
 from unshackle.core.console import console
@@ -11,10 +13,10 @@ from unshackle.core.utilities import get_debug_logger
 
 def log_tool_run(
     label: str,
-    tool: Optional[str],
-    returncode: Optional[int],
+    tool: str | None,
+    returncode: int | None,
     *,
-    duration_ms: Optional[float] = None,
+    duration_ms: float | None = None,
     **context: object,
 ) -> None:
     """Send a structured ``tool_run`` debug-log entry for an external tool invocation.
@@ -40,6 +42,61 @@ def log_tool_run(
     )
 
 
+GLOG_PREFIX = re.compile(r"^(?:\[\d{4}/\d{6}(?:\.\d+)?:[A-Z]+:[^\]]*\]|[IWEF]\d{4} [^\]]*\])\s*")
+REASON_LINES = 3
+REASON_LINE_CHARS = 200
+
+
+def tool_reason(text: str | bytes | None) -> str:
+    """The last REASON_LINES non-empty lines of a tool's output, glog prefixes removed, as one line.
+
+    A long line keeps its start and its end, where a tool puts the cause after a long path.
+    """
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    lines = [GLOG_PREFIX.sub("", line.strip()) for line in (text or "").splitlines() if line.strip()]
+    half = REASON_LINE_CHARS // 2
+    return "; ".join(
+        line if len(line) <= REASON_LINE_CHARS else f"{line[:half]} ... {line[-half:]}"
+        for line in lines[-REASON_LINES:]
+    )
+
+
+class ToolFailed(subprocess.CalledProcessError):
+    """A non-zero tool exit; its message names the tool, the exit code, the reason (stderr, else stdout) and the command.
+
+    A negative exit is the POSIX signal that stopped the tool; a Windows NTSTATUS code shows in hex.
+    """
+
+    def __init__(self, tool: str, returncode: int, cmd: Sequence[Any], output: Any = None, stderr: Any = None) -> None:
+        super().__init__(returncode, cmd, output, stderr)
+        self.tool = tool
+
+    @property
+    def reason(self) -> str:
+        return tool_reason(self.stderr) or tool_reason(self.output)
+
+    def __str__(self) -> str:
+        reason = self.reason
+        command = " ".join(str(arg) for arg in self.cmd)
+        code = self.returncode
+        exit_text = f"signal {-code}" if code < 0 else f"exit {code:#x}" if code > 0xFFFF else f"exit {code}"
+        return f"{self.tool} failed ({exit_text}){f': {reason}' if reason else ''}; command: {command}"
+
+
+def run_tool(tool: str, args: Sequence[str | Path], label: str, **context: object) -> subprocess.CompletedProcess:
+    """Run args with its output captured as bytes, log a tool_run entry under label, and raise ToolFailed on a non-zero exit."""
+    start = time.monotonic()
+    p = subprocess.run(args, capture_output=True)
+    error = ToolFailed(tool, p.returncode, args, p.stdout, p.stderr) if p.returncode else None
+    if error:
+        context["reason"] = error.reason
+    log_tool_run(label, tool, p.returncode, duration_ms=round((time.monotonic() - start) * 1000, 1), **context)
+    if error:
+        raise error
+    return p
+
+
 FFMPEG_INCONCLUSIVE = (
     "not found for",
     "no decoder found",
@@ -59,7 +116,7 @@ FFMPEG_CHECK_TIMEOUT = 120
 FFMPEG_CHECK_TAIL = 8  # seconds
 
 
-def ffmpeg_decodes(path: Path, start: Optional[float] = None, seconds: float = 3, video: Optional[bool] = None) -> bool:
+def ffmpeg_decodes(path: Path, start: float | None = None, seconds: float = 3, video: bool | None = None) -> bool:
     """Return True when FFmpeg decodes a window of the file without an error.
 
     A wrong content key leaves the container intact and the samples as noise, which the
@@ -81,7 +138,7 @@ def ffmpeg_decodes(path: Path, start: Optional[float] = None, seconds: float = 3
     does a check that does not finish in time.
     """
     if not binaries.FFMPEG:
-        raise EnvironmentError('FFmpeg executable "ffmpeg" not found but is required.')
+        raise OSError('FFmpeg executable "ffmpeg" not found but is required.')
     ffmpeg = str(binaries.FFMPEG)
 
     def decode(window: list[str], keyframes: bool) -> bool:
@@ -140,12 +197,12 @@ def ffmpeg_decodes(path: Path, start: Optional[float] = None, seconds: float = 3
     return decode(["-t", str(seconds)], keyframes=False) and decode(tail, keyframes=False)
 
 
-def ffprobe(uri: Union[bytes, Path]) -> dict:
+def ffprobe(uri: bytes | Path) -> dict:
     """Use FFprobe on the provided data to get its track information (``-show_streams``)."""
     if not binaries.FFProbe:
-        raise EnvironmentError('FFProbe executable "ffprobe" not found but is required.')
+        raise OSError('FFProbe executable "ffprobe" not found but is required.')
 
-    args: list[Union[str, Path]] = [binaries.FFProbe, "-v", "quiet", "-of", "json", "-show_streams"]
+    args: list[str | Path] = [binaries.FFProbe, "-v", "quiet", "-of", "json", "-show_streams"]
     if isinstance(uri, Path):
         args.extend(
             ["-f", "lavfi", "-i", "movie={}[out+subcc]".format(str(uri).replace("\\", "/").replace(":", "\\\\:"))]
@@ -182,12 +239,12 @@ def ffprobe(uri: Union[bytes, Path]) -> dict:
 
 
 def run_step(
-    args: Sequence[Union[str, Path]],
+    args: Sequence[str | Path],
     *,
-    status: Optional[str] = None,
-    output: Optional[Path] = None,
+    status: str | None = None,
+    output: Path | None = None,
     label: str = "subprocess step",
-    timeout: Optional[float] = None,
+    timeout: float | None = None,
 ) -> bytes:
     """Operate a CLI step that writes to `output` (when provided). Returns stderr bytes.
 
@@ -203,9 +260,9 @@ def run_step(
     try:
         if status:
             with console.status(status, spinner="dots"):
-                p = subprocess.run(str_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+                p = subprocess.run(str_args, capture_output=True, timeout=timeout)
         else:
-            p = subprocess.run(str_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+            p = subprocess.run(str_args, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         if output is not None:
             output.unlink(missing_ok=True)

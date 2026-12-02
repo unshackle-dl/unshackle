@@ -14,17 +14,16 @@ import time
 import traceback
 import unicodedata
 import zlib
-from collections import defaultdict
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import UTC, datetime
 from fractions import Fraction
 from functools import cache
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, Union
+from typing import Any
 from urllib.parse import ParseResult, urlparse
 from uuid import uuid4
 
-import chardet
 import pycountry
 from construct import ValidationError
 from fontTools import ttLib
@@ -36,7 +35,7 @@ from unidecode import unidecode
 
 from unshackle.core.config import config
 from unshackle.core.constants import LANGUAGE_EXACT_DISTANCE, LANGUAGE_MAX_DISTANCE
-from unshackle.core.utils.redact import redact_all
+from unshackle.core.utils.redact import redact_all, redact_path
 
 """
 Utility functions for the unshackle media archival tool.
@@ -44,7 +43,6 @@ Utility functions for the unshackle media archival tool.
 This module provides various utility functions including:
 - Font discovery and fallback system for subtitle rendering
 - Cross-platform system font scanning with Windows → Linux font family mapping
-- Log file management and rotation
 - IP geolocation with caching and provider rotation
 - Language matching utilities
 - MP4/ISOBMFF box parsing
@@ -61,34 +59,6 @@ Main Font Functions:
     - find_font_with_fallbacks(): Match fonts with intelligent fallback strategies
     - suggest_font_packages(): Recommend packages to install for missing fonts
 """
-
-
-def rotate_log_file(log_path: Path, keep: int = 20) -> Path:
-    """
-    Update Log Filename and delete old log files.
-    It keeps only the 20 newest logs by default.
-    """
-    if not log_path:
-        raise ValueError("A log path must be provided")
-
-    try:
-        log_path.relative_to(Path(""))  # file name only
-    except ValueError:
-        pass
-    else:
-        log_path = config.directories.logs / log_path
-
-    log_path = log_path.parent / log_path.name.format_map(
-        defaultdict(str, name="root", time=datetime.now().strftime("%Y%m%d-%H%M%S"))
-    )
-
-    if log_path.parent.exists():
-        log_files = [x for x in log_path.parent.iterdir() if x.suffix == log_path.suffix]
-        for log_file in log_files[::-1][keep - 1 :]:
-            log_file.unlink()
-
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    return log_path
 
 
 def import_module_by_path(path: Path) -> ModuleType:
@@ -126,7 +96,7 @@ def import_module_by_path(path: Path) -> ModuleType:
 RESOLUTION_TIERS = (4320, 2160, 1440, 1080, 720, 576, 540, 480, 360, 240)
 
 
-def standard_resolution(width: Optional[int], height: Optional[int]) -> Optional[int]:
+def standard_resolution(width: int | None, height: int | None) -> int | None:
     """The resolution a release name uses: the nearest standard height within 10%, from the short side or a 16:9 width.
 
     A cropped 1920x800, a padded 1920x1088 and a 1080x1920 portrait picture are all 1080. A size with no
@@ -146,7 +116,7 @@ def standard_resolution(width: Optional[int], height: Optional[int]) -> Optional
     return tier if abs(tier - equivalent) <= tier / 10 else round(equivalent)
 
 
-def sanitize_filename(filename: str, spacer: str = ".", unicode: Optional[bool] = None) -> str:
+def sanitize_filename(filename: str, spacer: str = ".", unicode: bool | None = None) -> str:
     """
     Sanitise a string to be filename safe.
 
@@ -158,8 +128,13 @@ def sanitize_filename(filename: str, spacer: str = ".", unicode: Optional[bool] 
     transliterating them to ASCII equivalents. Pass ``unicode`` to decide that
     for one call instead of the config value. The name goes to NFC first, so
     composed and decomposed spellings of a title give the same name.
+    `filename_replacements` in config replaces text first. A word that replaces text with no letters
+    or digits gets a space on each side, so it stays a separate word.
     """
     filename = unicodedata.normalize("NFC", filename)
+    for old, new in config.filename_replacements.items():
+        word = any(c.isalnum() for c in new) and not any(c.isalnum() for c in old)
+        filename = filename.replace(old, f" {new} " if word else new)
     if not (config.unicode_filenames if unicode is None else unicode):
         filename = unidecode(filename)
         filename = re.sub(r"\[\(+", "[", filename)
@@ -177,7 +152,7 @@ def sanitize_filename(filename: str, spacer: str = ".", unicode: Optional[bool] 
     return unicodedata.normalize("NFC", filename)
 
 
-def is_close_match(language: Union[str, Language], languages: Sequence[Union[str, Language, None]]) -> bool:
+def is_close_match(language: str | Language, languages: Sequence[str | Language | None]) -> bool:
     """Examine whether a language closely matches any of the given languages."""
     languages = [x for x in languages if x]
     if not languages:
@@ -185,7 +160,7 @@ def is_close_match(language: Union[str, Language], languages: Sequence[Union[str
     return closest_match(language, list(map(str, languages)))[1] <= LANGUAGE_MAX_DISTANCE
 
 
-def valid_language(language: Any) -> Optional[str]:
+def valid_language(language: Any) -> str | None:
     """Return the language tag as text, or None when it is not a valid tag."""
     if not language:
         return None
@@ -235,7 +210,7 @@ def with_script(language: Language) -> Language:
     return language.update_dict({"script": language.maximize().script}).simplify_script()
 
 
-def language_name(language: Language) -> Optional[str]:
+def language_name(language: Language) -> str | None:
     """
     Return the name of a track language, or None for an unknown or private-use language.
 
@@ -273,7 +248,7 @@ def language_name(language: Language) -> Optional[str]:
     return name[:1].upper() + name[1:] if full.script in ("Latn", "Cyrl", "Grek", "Armn") else name
 
 
-def is_exact_match(language: Union[str, Language], languages: Sequence[Union[str, Language, None]]) -> bool:
+def is_exact_match(language: str | Language, languages: Sequence[str | Language | None]) -> bool:
     """Examine whether a language exactly matches any of the given languages."""
     languages = [x for x in languages if x]
     if not languages:
@@ -281,7 +256,7 @@ def is_exact_match(language: Union[str, Language], languages: Sequence[Union[str
     return closest_match(language, list(map(str, languages)))[1] <= LANGUAGE_EXACT_DISTANCE
 
 
-def partition_exclusions(tokens: Optional[Sequence[str]]) -> tuple[list[str], list[str]]:
+def partition_exclusions(tokens: Sequence[str] | None) -> tuple[list[str], list[str]]:
     """
     Split selection tokens into wanted values and values excluded with a leading '-'.
 
@@ -309,9 +284,14 @@ def partition_exclusions(tokens: Optional[Sequence[str]]) -> tuple[list[str], li
     return includes, excludes
 
 
+def inherited_exclusions(own: Sequence[str], own_excl: Sequence[str], fallback_excl: Sequence[str]) -> list[str]:
+    """A language flag's exclusions plus those of the flag it falls back to, unless it names languages of its own."""
+    return list(dict.fromkeys([*own_excl, *([] if own else fallback_excl)]))
+
+
 def matched_language_tags(
     tokens: Sequence[str],
-    available: Sequence[Union[str, Language, None]],
+    available: Sequence[str | Language | None],
     exact: bool = False,
     *,
     every_variant: bool = False,
@@ -341,7 +321,7 @@ def plain_subtitle_tags(tokens: Sequence[str], subtitles: Sequence[Any], exact: 
     return tags | {str(lang) for lang in sdh if tags and matching_languages(lang, list(tags), exact=True)}
 
 
-def kind_only_conflict(params: Mapping[str, Any]) -> Optional[tuple[str, str]]:
+def kind_only_conflict(params: Mapping[str, Any]) -> tuple[str, str] | None:
     """
     Return the first (kind-only flag, flag that drops its track type) pair that are both set.
 
@@ -397,7 +377,7 @@ def apply_original_language(title: Any, language: Language) -> None:
 
 def find_missing_langs(
     requested: Sequence[str],
-    available: Sequence[Union[str, Language, None]],
+    available: Sequence[str | Language | None],
     *,
     exact: bool = False,
 ) -> list[str]:
@@ -408,8 +388,8 @@ def find_missing_langs(
 
 def missing_required_langs(
     required: Sequence[str],
-    available: Sequence[Union[str, Language, None]],
-    original: Optional[Union[str, Language]] = None,
+    available: Sequence[str | Language | None],
+    original: str | Language | None = None,
     *,
     exact: bool = False,
 ) -> list[str]:
@@ -423,14 +403,14 @@ def missing_required_langs(
     return find_missing_langs(resolve_sort_langs(wanted, original, exact=exact), available, exact=exact)
 
 
-def as_requested(tokens: Sequence[str], orig_token: Optional[str]) -> str:
+def as_requested(tokens: Sequence[str], orig_token: str | None) -> str:
     """Return language tokens as the user wrote them, so 'orig' reads as 'orig' and not the language it resolved to."""
     return ", ".join("orig" if tok == orig_token else tok for tok in tokens)
 
 
 def matching_languages(
-    language: Union[str, Language],
-    available: Sequence[Union[str, Language, None]],
+    language: str | Language,
+    available: Sequence[str | Language | None],
     exact: bool = False,
     *,
     every_variant: bool = False,
@@ -469,14 +449,12 @@ class ServiceTag(str):
     """
 
 
-def original_tag(language: Union[str, Language], exact: bool = False) -> str:
+def original_tag(language: str | Language, exact: bool = False) -> str:
     """The tag to match a service-supplied language with: a ServiceTag, or the plain tag in exact mode."""
     return str(language) if exact else ServiceTag(str(language))
 
 
-def orig_token(
-    requested: Sequence[str], language: Optional[Union[str, Language]], exact: bool = False
-) -> Optional[str]:
+def orig_token(requested: Sequence[str], language: str | Language | None, exact: bool = False) -> str | None:
     """The tag 'orig' resolved to, for as_requested. None when 'orig' did not resolve or the user also named that tag."""
     if "orig" not in requested or not language:
         return None
@@ -485,7 +463,7 @@ def orig_token(
 
 
 def resolve_sort_langs(
-    tokens: Sequence[str], original: Optional[Union[str, Language]] = None, *, exact: bool = False
+    tokens: Sequence[str], original: str | Language | None = None, *, exact: bool = False
 ) -> list[str]:
     """
     Resolve language tokens for selection, exclusion and the Tracks.sort_* by_language argument.
@@ -570,7 +548,7 @@ def get_boxes(data: bytes, box_type: bytes, as_bytes: bool = False) -> Box:  # t
 
             offset = box_start + len(built)
 
-        except IOError:
+        except OSError:
             break
         except ValidationError as e:
             if box_type == b"tenc":
@@ -579,7 +557,7 @@ def get_boxes(data: bytes, box_type: bytes, as_bytes: bool = False) -> Box:  # t
             raise e
 
 
-def ap_case(text: str, keep_spaces: bool = False, stop_words: Optional[tuple[str, ...]] = None) -> str:
+def ap_case(text: str, keep_spaces: bool = False, stop_words: tuple[str, ...] | None = None) -> str:
     """
     Convert a string to title case using AP/APA style.
     Based on https://github.com/words/ap-style-title-case
@@ -637,7 +615,7 @@ COUNTRY_CODE_ALIASES = {
 }
 
 
-def get_country_name(code: str) -> Optional[str]:
+def get_country_name(code: str) -> str | None:
     """
     Convert a 2-letter country code to full country name.
 
@@ -666,7 +644,7 @@ def get_country_name(code: str) -> Optional[str]:
     return None
 
 
-def get_country_code(name: str) -> Optional[str]:
+def get_country_code(name: str) -> str | None:
     """
     Convert a country name to its 2-letter ISO 3166-1 alpha-2 code.
 
@@ -730,8 +708,8 @@ def try_ensure_utf8(data: bytes) -> bytes:
     Parameters:
         data: Input data that may or may not yet be UTF-8 or another encoding.
 
-    Returns the input data encoded in UTF-8 if successful. If unable to detect the
-    encoding of the input data, then this function returns the original data as-received.
+    Returns the data as-is when it is valid UTF-8 after decompression, else decoded as
+    CP-1252 with unknown bytes replaced and encoded in UTF-8.
     """
     if data[:2] == b"\x1f\x8b":
         try:
@@ -748,19 +726,7 @@ def try_ensure_utf8(data: bytes) -> bytes:
         data.decode("utf8")
         return data
     except UnicodeDecodeError:
-        try:
-            # CP-1252 is a superset of latin1 but has gaps. Replace unknown
-            # characters instead of failing on them.
-            return data.decode("cp1252", errors="replace").encode("utf8")
-        except UnicodeDecodeError:
-            try:
-                # last ditch effort to detect encoding
-                detection_result = chardet.detect(data)
-                if not detection_result["encoding"]:
-                    return data.decode("utf-8", errors="replace").encode("utf-8")
-                return data.decode(detection_result["encoding"], errors="replace").encode("utf8")
-            except (UnicodeDecodeError, LookupError):
-                return data.decode("utf-8", errors="replace").encode("utf-8")
+        return data.decode("cp1252", errors="replace").encode("utf8")
 
 
 def get_free_port() -> int:
@@ -776,7 +742,7 @@ def get_free_port() -> int:
         return s.getsockname()[1]
 
 
-def get_extension(value: Union[str, Path, ParseResult]) -> Optional[str]:
+def get_extension(value: str | Path | ParseResult) -> str | None:
     """
     Get a URL or Path file extension/suffix.
 
@@ -796,7 +762,7 @@ def get_extension(value: Union[str, Path, ParseResult]) -> Optional[str]:
     return None
 
 
-def extract_font_family(font_path: Path) -> Optional[str]:
+def extract_font_family(font_path: Path) -> str | None:
     """
     Extract font family name from TTF/OTF file using fontTools.
 
@@ -961,7 +927,7 @@ FONT_ALIASES = {
 }
 
 
-def find_case_insensitive(font_name: str, fonts: dict[str, Path]) -> Optional[Path]:
+def find_case_insensitive(font_name: str, fonts: dict[str, Path]) -> Path | None:
     """
     Find a font by a case-insensitive name.
 
@@ -979,7 +945,7 @@ def find_case_insensitive(font_name: str, fonts: dict[str, Path]) -> Optional[Pa
     return None
 
 
-def find_font_with_fallbacks(font_name: str, system_fonts: dict[str, Path]) -> Optional[Path]:
+def find_font_with_fallbacks(font_name: str, system_fonts: dict[str, Path]) -> Path | None:
     """
     Find a font by name, with intelligent fallbacks.
 
@@ -1060,7 +1026,7 @@ def suggest_font_packages(missing_fonts: list[str]) -> dict[str, list[str]]:
             needed_aliases.update(FONT_ALIASES[font])
 
     # Map needed aliases to packages
-    for package_name, package_info in FONT_PACKAGES.items():
+    for package_info in FONT_PACKAGES.values():
         provided_fonts = package_info["fonts"]
         matching_fonts = [f for f in provided_fonts if f in needed_aliases]
         if matching_fonts:
@@ -1111,7 +1077,7 @@ class DebugLogger:
     This makes it easy to parse, filter, and analyse logs programmatically.
     """
 
-    def __init__(self, log_path: Optional[Path] = None, enabled: bool = False, log_keys: bool = False) -> None:
+    def __init__(self, log_path: Path | None = None, enabled: bool = False, log_keys: bool = False) -> None:
         """
         Initialise the debug logger.
 
@@ -1156,13 +1122,14 @@ class DebugLogger:
         level: str = "DEBUG",
         operation: str = "",
         message: str = "",
-        context: Optional[dict[str, Any]] = None,
-        service: Optional[str] = None,
-        error: Optional[BaseException] = None,
-        request: Optional[dict[str, Any]] = None,
-        response: Optional[dict[str, Any]] = None,
-        duration_ms: Optional[float] = None,
-        success: Optional[bool] = None,
+        context: dict[str, Any] | None = None,
+        service: str | None = None,
+        error: BaseException | None = None,
+        request: dict[str, Any] | None = None,
+        response: dict[str, Any] | None = None,
+        duration_ms: float | None = None,
+        success: bool | None = None,
+        raw: bool = False,
         **kwargs: Any,
     ) -> None:
         """
@@ -1179,70 +1146,71 @@ class DebugLogger:
             response: Response details (status, headers, body)
             duration_ms: Operation duration in milliseconds
             success: Whether the operation succeeded
+            raw: True to write the values as received, with only the local folder prefixes redacted
             **kwargs: Additional fields to include in the log entry
         """
         if not self.enabled or not self.file_handle:
             return
 
-        entry: dict[str, Any] = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "session_id": self.session_id,
-            "level": level,
-        }
-
-        if operation:
-            entry["operation"] = operation
-        if message:
-            entry["message"] = redact_all(message)
-        if service:
-            entry["service"] = service
-        if context:
-            entry["context"] = self.sanitize_data(context)
-        if request:
-            entry["request"] = self.sanitize_data(request)
-        if response:
-            entry["response"] = self.sanitize_data(response)
-        if duration_ms is not None:
-            entry["duration_ms"] = duration_ms
-        if success is not None:
-            entry["success"] = success
-
-        if error:
-            entry["error"] = {
-                "type": type(error).__name__,
-                "message": redact_all(str(error)),
-                "traceback": [
-                    redact_all(line) for line in traceback.format_exception(type(error), error, error.__traceback__)
-                ],
+        try:
+            entry: dict[str, Any] = {
+                "timestamp": datetime.now(UTC).isoformat(),
+                "session_id": self.session_id,
+                "level": level,
             }
 
-        for key, value in kwargs.items():
-            if key not in entry:
-                entry[key] = self.sanitize_data(value)
+            if operation:
+                entry["operation"] = operation
+            if message:
+                entry["message"] = self.sanitize_data(message, raw)
+            if service:
+                entry["service"] = service
+            if context:
+                entry["context"] = self.sanitize_data(context, raw)
+            if request:
+                entry["request"] = self.sanitize_data(request, raw)
+            if response:
+                entry["response"] = self.sanitize_data(response, raw)
+            if duration_ms is not None:
+                entry["duration_ms"] = duration_ms
+            if success is not None:
+                entry["success"] = success
 
-        try:
+            if error:
+                entry["error"] = {
+                    "type": type(error).__name__,
+                    "message": redact_all(str(error)),
+                    "traceback": [
+                        redact_all(line) for line in traceback.format_exception(type(error), error, error.__traceback__)
+                    ],
+                }
+
+            for key, value in kwargs.items():
+                if key not in entry:
+                    entry[key] = self.sanitize_data(value, raw)
+
             self.file_handle.write(json.dumps(entry, default=str) + "\n")
             self.file_handle.flush()
         except Exception as e:
             print(f"Failed to write debug log: {e}", file=sys.stderr)
 
-    def sanitize_data(self, data: Any) -> Any:
+    def sanitize_data(self, data: Any, raw: bool = False) -> Any:
         """
         Sanitise data for JSON serialization.
-        Handles complex objects and removes sensitive information.
+        Handles complex objects and removes sensitive information. ``raw`` redacts only the local folder prefixes.
         """
         if data is None:
             return None
 
         if isinstance(data, str):
             # mask secrets, collapse content/CDN URLs, and strip local path prefixes
-            return redact_all(data)
+            return redact_path(data) if raw else redact_all(data)
 
         if isinstance(data, (int, float, bool)):
             return data
 
         if isinstance(data, (list, tuple)):
-            return [self.sanitize_data(item) for item in data]
+            return [self.sanitize_data(item, raw) for item in data]
 
         if isinstance(data, dict):
             sanitized = {}
@@ -1260,12 +1228,12 @@ class DebugLogger:
                     and not any(safe in key_lower for safe in ["_count", "_id", "_type", "kid", "keys_", "key_found"])
                 )
 
-                should_redact = is_always_sensitive or (is_key_field and not self.log_keys)
+                should_redact = not raw and (is_always_sensitive or (is_key_field and not self.log_keys))
 
                 if should_redact:
                     sanitized[key] = "[REDACTED]"
                 else:
-                    sanitized[key] = self.sanitize_data(value)
+                    sanitized[key] = self.sanitize_data(value, raw)
             return sanitized
 
         if isinstance(data, bytes):
@@ -1281,55 +1249,6 @@ class DebugLogger:
             return str(data)
         except Exception:
             return f"[{type(data).__name__}]"
-
-    def log_operation_start(self, operation: str, **kwargs: Any) -> str:
-        """
-        Log the start of an operation and return an operation ID.
-
-        Args:
-            operation: Name of the operation
-            **kwargs: Additional context
-
-        Returns:
-            Operation ID you can use to log the end of the operation
-        """
-        op_id = str(uuid4())[:8]
-        self.log(
-            level="DEBUG",
-            operation=f"{operation}_start",
-            message=f"Starting operation: {operation}",
-            operation_id=op_id,
-            **kwargs,
-        )
-        return op_id
-
-    def log_operation_end(
-        self,
-        operation: str,
-        operation_id: str,
-        success: bool = True,
-        duration_ms: Optional[float] = None,
-        **kwargs: Any,
-    ) -> None:
-        """
-        Log the end of an operation.
-
-        Args:
-            operation: Name of the operation
-            operation_id: Operation ID from log_operation_start
-            success: Whether the operation succeeded
-            duration_ms: Operation duration in milliseconds
-            **kwargs: Additional context
-        """
-        self.log(
-            level="INFO" if success else "ERROR",
-            operation=f"{operation}_end",
-            message=f"Finished operation: {operation}",
-            operation_id=operation_id,
-            success=success,
-            duration_ms=duration_ms,
-            **kwargs,
-        )
 
     def log_service_call(self, method: str, url: str, **kwargs: Any) -> None:
         """
@@ -1405,10 +1324,10 @@ class DebugLogger:
 
 
 # Global debug logger instance
-debug_logger: Optional[DebugLogger] = None
+debug_logger: DebugLogger | None = None
 
 
-def get_debug_logger() -> Optional[DebugLogger]:
+def get_debug_logger() -> DebugLogger | None:
     """Get the global debug logger instance."""
     return debug_logger
 
@@ -1466,7 +1385,7 @@ def timed_operation(operation: str, *, level: str = "DEBUG", message: str = "", 
     )
 
 
-def init_debug_logger(log_path: Optional[Path] = None, enabled: bool = False, log_keys: bool = False) -> None:
+def init_debug_logger(log_path: Path | None = None, enabled: bool = False, log_keys: bool = False) -> None:
     """
     Initialise the global debug logger.
 

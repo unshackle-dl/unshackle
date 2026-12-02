@@ -6,11 +6,9 @@ from datetime import date
 
 import pytest
 
-from unshackle.commands.dl import dl
-from unshackle.core.api.handlers import serialize_title
 from unshackle.core.config import Config, config
-from unshackle.core.remote_service import build_title
 from unshackle.core.titles.episode import Episode
+from unshackle.core.wire import build_title, serialize_title, title_to_meta
 
 SERIES = "{title}.{year?}.{season_episode}.{episode_name?}.{quality?}-{tag?}"
 SPORTS = "{title}.{year?}.{date?}.{episode_name}.{quality?}-{tag?}"
@@ -86,17 +84,17 @@ def test_a_non_sport_episode_ignores_the_sports_template(templates):
 
 
 def test_the_sport_flag_survives_the_remote_round_trip():
-    rebuilt = build_title(serialize_title(make_episode()), "TEST", fallback_id="x")
+    rebuilt = build_title(serialize_title(make_episode(), None), "TEST", fallback_id="x")
     assert isinstance(rebuilt, Episode) and rebuilt.sport
 
 
 def test_the_sport_flag_survives_the_export_round_trip():
-    rebuilt = build_title(dl.title_to_meta(make_episode()), "TEST", fallback_id="x")
+    rebuilt = build_title(title_to_meta(make_episode()), "TEST", fallback_id="x")
     assert isinstance(rebuilt, Episode) and rebuilt.sport
 
 
 def test_a_non_sport_episode_sends_no_sport_key():
-    assert "sport" not in serialize_title(make_episode(sport=False))
+    assert "sport" not in serialize_title(make_episode(sport=False), None)
 
 
 def test_sports_templates_validate_without_warnings(recwarn):

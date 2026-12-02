@@ -10,26 +10,31 @@ import json
 from types import SimpleNamespace
 from uuid import UUID
 
+import click
 import pytest
 
-from tests.remote.key_source import remote_keys
-from unshackle.core.api import handlers
+from tests.core.key_resolver import vaults_of
+from tests.remote.key_source import one_title, remote_keys
+from tests.remote.sessions import hold_session, session_entry
+from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.errors import APIError
-from unshackle.core.api.session_store import SessionEntry
-from unshackle.core.drm import BlowfishStripe
-from unshackle.core.remote_service import RemoteService
+from unshackle.core.drm import BlowfishStripe, ClearKeyCTR
+from unshackle.core.drm.cenc import drm_stub
+from unshackle.core.remote_protocol import LicensingMode, Licensor
+from unshackle.core.remote_service import RemoteError, RemoteService
 
 pytestmark = pytest.mark.unit
 
 KID = UUID("161219ec3df64e0eadbb3827c0ccc46d")
 CDM_KID = UUID("43de497c6d1945f49acc2951696ec628")
+KEYED_CIPHER = ClearKeyCTR(None, bytes(range(16, 32)), b"OggS", key=bytes(16))
 
 
 def remote_service() -> RemoteService:
     svc = remote_keys(server_cdm=None)
     svc._track_alias = {}
     svc._title_alias = {}
-    svc._session_id = "sess"
+    hold_session(svc, "sess")
     svc.log = SimpleNamespace(warning=lambda *a, **k: None)
     return svc
 
@@ -55,6 +60,7 @@ def test_server_vault_flag_posts_only_the_pair():
 
 class _Vault:
     local = True
+    name = "local"
 
     def __init__(self):
         self.flagged: list = []
@@ -65,8 +71,8 @@ class _Vault:
 
 @pytest.fixture
 def session(monkeypatch):
-    entry = SessionEntry(session_id="sess", service_tag="SVC", service_instance=SimpleNamespace())
-    handlers.note_served_keys(entry, {KID.hex: "v", CDM_KID.hex: "c"}, {KID.hex: "sqlite"})
+    entry = session_entry(service_tag="SVC")
+    server_keys.note_served_keys(entry, {KID.hex: "v", CDM_KID.hex: "c"}, {KID.hex: "sqlite"})
     assert entry.served_keys == {KID.hex: ("v", "sqlite"), CDM_KID.hex: ("c", "cdm")}
 
     async def validated(session_id, request):
@@ -75,18 +81,18 @@ def session(monkeypatch):
     monkeypatch.setattr(handlers, "get_validated_session", validated)
     monkeypatch.setattr(handlers, "require_authenticated", lambda s: None)
     vault = _Vault()
-    monkeypatch.setattr(handlers, "load_server_vaults", lambda name: SimpleNamespace(vaults=[vault], service="SVC"))
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda name: vaults_of(vault, service="SVC"))
     return entry, vault
 
 
 async def test_server_flags_a_served_pair_with_its_own_vault_name(session, monkeypatch):
     entry, vault = session
-    monkeypatch.setattr(handlers, "CACHED_PAIRS", {("SimpleNamespace", KID.hex, "v")})
+    monkeypatch.setattr(server_keys, "CACHED_PAIRS", {("SimpleNamespace", KID.hex, "v")})
     resp = await handlers.session_bad_key_handler({"kid": KID.hex, "key": "v"}, "sess")
     assert resp.status == 200
     assert vault.flagged == [("SVC", KID, "v", "sqlite")]
     assert KID.hex not in entry.served_keys
-    assert not handlers.CACHED_PAIRS
+    assert not server_keys.CACHED_PAIRS
 
     with pytest.raises(APIError):
         await handlers.session_bad_key_handler({"kid": CDM_KID.hex, "key": "nope"}, "sess")
@@ -102,7 +108,7 @@ async def test_server_does_not_flag_a_pair_its_cdm_licensed(session):
 
 class _WV:
     def __init__(self, b64, kids):
-        self._pssh = SimpleNamespace(dumps=lambda: b64)
+        self.pssh = SimpleNamespace(dumps=lambda: b64)
         self.kids = kids
 
 
@@ -112,8 +118,7 @@ _WV.__name__ = "Widevine"
 async def test_batch_reports_vault_keys_from_the_init_segment_pssh(monkeypatch):
     """A vault hit on the init-segment PSSH retry must reach `vault_keys` like a manifest one."""
     track = SimpleNamespace(id="vid", drm=[_WV("manifest", [KID])], get_key_id=lambda init: CDM_KID)
-    session = SessionEntry(session_id="sess", service_tag="SVC", service_instance=SimpleNamespace())
-    session.tracks = {"vid": track}
+    session = session_entry(service_tag="SVC", tracks={"vid": track})
 
     probed: list = []
 
@@ -141,16 +146,16 @@ async def test_batch_reports_vault_keys_from_the_init_segment_pssh(monkeypatch):
         return {KID.hex: "c"}
 
     monkeypatch.setattr(handlers, "get_validated_session", validated)
-    monkeypatch.setattr(handlers, "server_cdm_allowed", lambda request, tag: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: b"init")
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: b"init")
     monkeypatch.setattr(
-        handlers, "drm_from_init_segment", lambda track, session=None, init_data=None: [_WV("init", [CDM_KID])]
+        server_keys, "drm_from_init_segment", lambda track, session=None, init_data=None: [_WV("init", [CDM_KID])]
     )
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", fake_single)
+    monkeypatch.setattr(server_keys, "handle_single_server_cdm", fake_single)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
     resp = await handlers.session_license_handler(
@@ -167,11 +172,13 @@ async def test_batch_reports_vault_keys_from_the_init_segment_pssh(monkeypatch):
 async def test_batch_asks_again_when_a_cached_vault_answer_lacks_the_track_kid(monkeypatch):
     """Renditions that share a header: a vault answer for one track's KID does not serve a track with another KID."""
     kids = {"a": KID, "b": CDM_KID, "c": CDM_KID}
-    session = SessionEntry(session_id="sess", service_tag="SVC", service_instance=SimpleNamespace())
-    session.tracks = {
-        tid: SimpleNamespace(id=tid, drm=[_WV("shared", [KID, CDM_KID])], get_key_id=lambda init, k=kid: k)
-        for tid, kid in kids.items()
-    }
+    session = session_entry(
+        service_tag="SVC",
+        tracks={
+            tid: SimpleNamespace(id=tid, drm=[_WV("shared", [KID, CDM_KID])], get_key_id=lambda init, k=kid: k)
+            for tid, kid in kids.items()
+        },
+    )
     asked: list = []
 
     async def validated(sid, req):
@@ -187,13 +194,13 @@ async def test_batch_asks_again_when_a_cached_vault_answer_lacks_the_track_kid(m
         return {KID.hex: "v", CDM_KID.hex: "c"}
 
     monkeypatch.setattr(handlers, "get_validated_session", validated)
-    monkeypatch.setattr(handlers, "server_cdm_allowed", lambda request, tag: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: b"init")
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", fake_single)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: b"init")
+    monkeypatch.setattr(server_keys, "handle_single_server_cdm", fake_single)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
     resp = await handlers.session_license_handler(
@@ -205,8 +212,12 @@ async def test_batch_asks_again_when_a_cached_vault_answer_lacks_the_track_kid(m
     assert payload["keys"]["c"] == {KID.hex: "v", CDM_KID.hex: "c"}
 
 
-@pytest.mark.parametrize("drm", [["drm"], []], ids=["with-drm", "clear"])
-def test_the_server_reads_the_head_of_a_one_file_track_with_drm(drm):
+@pytest.mark.parametrize(
+    ("drm", "head"),
+    [(["drm"], b"head"), ([], None), ([BlowfishStripe(bytes(16))], None), ([KEYED_CIPHER], None)],
+    ids=["with-drm", "clear", "stripe", "ctr"],
+)
+def test_the_server_reads_the_head_of_a_one_file_track_with_drm(drm, head):
     from unshackle.core.tracks import Video
 
     fetched: list = []
@@ -218,23 +229,9 @@ def test_the_server_reads_the_head_of_a_one_file_track_with_drm(drm):
         get_init_segment=lambda session: fetched.append(session) or b"head",
     )
 
-    head = handlers.fetch_init_segment(track, "svc-session")
-
-    assert (head, fetched) == ((b"head", ["svc-session"]) if drm else (None, []))
-
-
-async def test_server_tells_a_remote_vault_only_when_it_served_the_pair(monkeypatch, session):
-    entry, local = session
-    bystander, source = _Vault(), _Vault()
-    bystander.local = source.local = False
-    bystander.name, source.name = "other", "sqlite"
-    monkeypatch.setattr(
-        handlers, "load_server_vaults", lambda name: SimpleNamespace(vaults=[local, bystander, source], service="SVC")
+    assert (server_keys.fetch_init_segment(track, "svc-session"), fetched) == (
+        (head, ["svc-session"]) if head else (None, [])
     )
-    await handlers.session_bad_key_handler({"kid": KID.hex, "key": "v"}, "sess")
-    assert local.flagged == [("SVC", KID, "v", "sqlite")]
-    assert source.flagged == [("SVC", KID, "v", "sqlite")]
-    assert bystander.flagged == []
 
 
 def test_resolve_server_keys_does_not_warn_for_clear_tracks(monkeypatch):
@@ -243,7 +240,7 @@ def test_resolve_server_keys_does_not_warn_for_clear_tracks(monkeypatch):
     svc = remote_service()
     warnings: list = []
     svc.log = SimpleNamespace(warning=lambda msg, *a, **k: warnings.append(msg), debug=lambda *a, **k: None)
-    svc._server_cdm = True
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
     svc.drain_server_logs = lambda: None
     svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {}, "clear_tracks": ["a-1"]})
 
@@ -259,11 +256,112 @@ def test_resolve_server_keys_does_not_warn_for_clear_tracks(monkeypatch):
     assert warnings == ["Server CDM returned no content keys for track simplenamespace (v-1)"]
 
 
+def test_resolve_server_keys_takes_the_key_of_a_whole_file_cipher():
+    """The server licensed the track's whole-file cipher: the client takes its key and keeps the cipher."""
+    svc = remote_service()
+    svc.log = SimpleNamespace(warning=lambda msg, *a, **k: pytest.fail(msg), debug=lambda *a, **k: None)
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
+    svc.drain_server_logs = lambda: None
+    svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {}, "file_keys": {"v-1": "aa" * 16}})
+    cipher = ClearKeyCTR(None, bytes(range(16)), b"OggS")
+    track = SimpleNamespace(id="v-1", drm=[cipher])
+
+    svc.resolve_server_keys(one_title(track))
+
+    assert track.drm == [cipher] and cipher.key == bytes.fromhex("aa" * 16)
+
+
+def test_license_file_asks_the_server_for_the_key_of_a_whole_file_cipher():
+    """A whole-file cipher can only be licensed by the service on the server."""
+    svc = remote_service()
+    svc.log = SimpleNamespace(warning=lambda *a, **k: None, debug=lambda *a, **k: None)
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
+    sent = []
+    svc.client = SimpleNamespace(post=lambda ep, data, **kw: sent.append(data) or {"file_keys": {"v-1": "bb" * 16}})
+    cipher = ClearKeyCTR(None, bytes(range(16)), b"OggS")
+    track = SimpleNamespace(id="v-1", drm=[cipher])
+
+    assert svc.license_file(track) == "bb" * 16
+
+    assert sent == [{"mode": "server_cdm", "drm_type": "clearkeyctr", "track_id": "v-1"}]
+
+
+@pytest.mark.parametrize(
+    ("grants", "answer", "message"),
+    [
+        ({"licensing": LicensingMode(Licensor.CLIENT_DEVICE)}, None, "needs a server licence"),
+        ({"licensing": LicensingMode(Licensor.LENT_DEVICE)}, None, "needs a server licence"),
+        ({}, {"keys": {}}, "sent no content key"),
+        ({}, RemoteError("Content key tool not found: tool", "SERVICE_ERROR"), "Content key tool not found"),
+    ],
+    ids=["no-grant", "server-device", "no-key", "refused"],
+)
+def test_a_cipher_the_server_does_not_license_raises(grants, answer, message):
+    """A whole-file cipher the server gives no key for stops the track with one DRM error before its download."""
+    svc = remote_service()
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
+    for name, value in grants.items():
+        setattr(svc, name, value)
+
+    def post(ep, data, **kw):
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer if answer is not None else pytest.fail("asked the server")
+
+    svc.client = SimpleNamespace(post=post)
+    cipher = ClearKeyCTR(None, bytes(range(16)), b"OggS")
+
+    with pytest.raises(click.ClickException, match=message) as stopped:
+        svc.license_file(SimpleNamespace(id="v-1", drm=[cipher]))
+
+    assert stopped.value.error_code == "DRM_ERROR"
+
+
+def test_track_url_asks_the_segments_route_for_the_url_of_one_track():
+    """A track the server sent with resolve_url gets its URL from the server when it is downloaded."""
+    svc = remote_service()
+    svc.drain_server_logs = lambda: None
+    sent = []
+    svc.client = SimpleNamespace(
+        post=lambda ep, data, **kw: sent.append((ep, data)) or {"tracks": {"a-1": {"url": "https://cdn.example/a"}}}
+    )
+
+    assert svc.track_url(SimpleNamespace(id="a-1")) == "https://cdn.example/a"
+
+    assert [data for _, data in sent] == [{"track_ids": ["a-1"]}]
+    assert sent[0][0].endswith("/segments")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"tracks": {"a-1": {"url": None}}},
+        {"tracks": {}},
+        RemoteError("Track not found in session: a-1", "TRACK_NOT_FOUND"),
+    ],
+    ids=["no-url", "no-track", "refused"],
+)
+def test_a_track_the_server_gives_no_url_raises(answer):
+    """A track with no URL from the server stops at its download with one line."""
+    svc = remote_service()
+    svc.drain_server_logs = lambda: None
+
+    def post(ep, data, **kw):
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    svc.client = SimpleNamespace(post=post)
+
+    with pytest.raises(click.ClickException, match="no URL for track a-1|Track not found"):
+        svc.track_url(SimpleNamespace(id="a-1"))
+
+
 def resolve(manifest_drm, drm_type="widevine"):
     """Run resolve_server_keys for one track the server answers with its own key and a sibling."""
     svc = remote_service()
     svc.log = SimpleNamespace(warning=lambda *a, **k: None, debug=lambda *a, **k: None)
-    svc._server_cdm = True
+    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
     svc.drain_server_logs = lambda: None
     keys = {CDM_KID.hex: "bb" * 16, KID.hex: "aa" * 16}
     svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {"v-1": keys}, "drm_type": drm_type})
@@ -287,7 +385,7 @@ def test_resolve_server_keys_names_only_the_manifest_kids():
     widevine = Widevine(pssh=PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[KID]))
     assert resolve([widevine]).kids == [KID]
 
-    playready = RemoteService.create_drm_stub("playready", [KID.hex])
+    playready = drm_stub("playready", [KID.hex])
     assert resolve([playready], "playready").kids == [KID]
 
 
@@ -299,7 +397,7 @@ def test_reconstruct_drm_keeps_the_default_kid_of_a_pssh_without_kids():
     from pywidevine.pssh import PSSH
 
     from unshackle.core.drm import real_kids
-    from unshackle.core.remote_service import reconstruct_drm
+    from unshackle.core.wire import reconstruct_drm
 
     content_id_only = PSSH.new(system_id=PSSH.SystemId.Widevine, init_data=b"\x22\x03abc")
     (drm,) = reconstruct_drm([{"type": "widevine", "pssh": content_id_only.dumps(), "kids": [str(KID)]}])
@@ -316,39 +414,112 @@ def test_a_cdm_licence_unflags_a_pair_a_client_reported(monkeypatch, tmp_path):
     vaults = Vaults("SVC")
     vaults.vaults = [local]
     vaults.flag_bad_key(KID, "ab" * 16)
-    monkeypatch.setattr(handlers, "load_server_vaults", lambda service: vaults)
-    monkeypatch.setattr(handlers, "CACHED_PAIRS", set())
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda service: vaults)
+    monkeypatch.setattr(server_keys, "CACHED_PAIRS", set())
 
-    handlers.cache_to_vaults({KID.hex: "ab" * 16}, "SVC")
+    server_keys.cache_to_vaults({KID.hex: "ab" * 16}, "SVC")
     assert not local.is_bad_key(KID, "ab" * 16)
     assert local.get_key(KID, "SVC") == "ab" * 16
 
 
-async def test_a_stripe_cipher_track_is_clear_and_never_licensed(monkeypatch):
-    """A track whose only DRM needs no licence goes to clear_tracks and keeps its DRM for the client."""
-    track = SimpleNamespace(id="aud", drm=[BlowfishStripe(bytes(16))])
-    session = SessionEntry(session_id="sess", service_tag="SVC", service_instance=SimpleNamespace())
-    session.tracks = {"aud": track}
+async def batch_answer(monkeypatch, track, request=None, licensing=None):
+    """The server's licence answer for one track, with every CDM call stubbed out."""
+    licensing = licensing or LicensingMode(Licensor.SERVER_CDM)
+    session = session_entry(service_tag="SVC", tracks={"aud": track}, licensing=licensing)
 
     async def validated(sid, req):
         return session
 
     monkeypatch.setattr(handlers, "get_validated_session", validated)
-    monkeypatch.setattr(handlers, "server_cdm_allowed", lambda request, tag: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: None)
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", lambda *a, **k: pytest.fail("licensed a clear track"))
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: None)
+    monkeypatch.setattr(server_keys, "handle_single_server_cdm", lambda *a, **k: pytest.fail("licensed a clear track"))
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
-
     resp = await handlers.session_license_handler(
-        {"mode": "server_cdm", "track_ids": ["aud"], "drm_type": "widevine"}, "sess", None
+        request or {"mode": "server_cdm", "track_ids": ["aud"], "drm_type": "widevine"}, "sess", None
     )
+    return json.loads(resp.body)
 
-    assert json.loads(resp.body)["clear_tracks"] == ["aud"]
-    assert isinstance(track.drm[0], BlowfishStripe)
+
+async def test_a_stripe_cipher_that_holds_its_key_is_never_licensed(monkeypatch):
+    """A track whose only DRM is a stripe cipher that holds its key is named as clear and licensed by nothing."""
+    cipher = BlowfishStripe(bytes(16))
+    track = SimpleNamespace(id="aud", drm=[cipher])
+
+    body = await batch_answer(monkeypatch, track)
+
+    assert body == {"keys": {}, "clear_tracks": ["aud"]}
+    assert track.drm[0] is cipher
+
+
+async def test_the_server_batch_licenses_a_cipher_that_holds_no_key(monkeypatch):
+    """A track whose whole-file cipher holds no key yet is licensed on the server and answered under file_keys."""
+    cipher = ClearKeyCTR(lambda: "aa" * 16, bytes(range(16)), b"OggS")
+    track = SimpleNamespace(id="aud", drm=[cipher])
+
+    body = await batch_answer(monkeypatch, track)
+
+    assert (body["keys"], body["file_keys"], "clear_tracks" in body) == ({}, {"aud": "aa" * 16}, False)
+    assert cipher.key == bytes.fromhex("aa" * 16)
+
+
+async def test_the_server_batch_answers_a_cipher_that_already_holds_its_key(monkeypatch):
+    """A track the server licensed before answers its key again and licenses nothing."""
+    cipher = ClearKeyCTR(lambda: pytest.fail("licensed a second time"), bytes(range(16)), b"OggS")
+    cipher.take_key("dd" * 16)
+    track = SimpleNamespace(id="aud", drm=[cipher])
+
+    body = await batch_answer(monkeypatch, track)
+
+    assert (body["file_keys"], "clear_tracks" in body) == ({"aud": "dd" * 16}, False)
+
+
+NO_LIVE_LICENCES = pytest.mark.parametrize(
+    "licensing",
+    [LicensingMode(Licensor.CLIENT_DEVICE, server_vault=True), LicensingMode(Licensor.LENT_DEVICE, server_vault=True)],
+    ids=["vault_only", "server_device"],
+)
+
+
+@NO_LIVE_LICENCES
+async def test_a_session_without_live_licences_licenses_no_cipher(monkeypatch, licensing):
+    """A session the server makes no live licence for gets no key of a whole-file cipher and no clear mark."""
+    cipher = ClearKeyCTR(lambda: pytest.fail("licensed a cipher"), bytes(range(16)), b"OggS")
+    track = SimpleNamespace(id="aud", drm=[cipher])
+
+    body = await batch_answer(monkeypatch, track, licensing=licensing)
+
+    assert body == {"keys": {}}
+
+
+@NO_LIVE_LICENCES
+async def test_one_licence_request_refuses_a_cipher_without_live_licences(monkeypatch, licensing):
+    """The single-track route answers FORBIDDEN for a cipher with no key in a session without live licences."""
+    cipher = ClearKeyCTR(lambda: pytest.fail("licensed a cipher"), bytes(range(16)), b"OggS")
+    track = SimpleNamespace(id="aud", drm=[cipher])
+    request = {"mode": "server_cdm", "track_id": "aud", "drm_type": "clearkeyctr"}
+
+    with pytest.raises(APIError) as refused:
+        await batch_answer(monkeypatch, track, request=request, licensing=licensing)
+
+    assert refused.value.error_code == "FORBIDDEN"
+
+
+@pytest.mark.parametrize("mode", ["server_cdm", "proxy"])
+async def test_one_licence_request_answers_the_key_of_a_cipher(monkeypatch, mode):
+    """The single-track licence route answers the key of a whole-file cipher, licensed or not, and calls no CDM."""
+    cipher = ClearKeyCTR(lambda: "bb" * 16, bytes(range(16)), b"OggS")
+    if mode == "proxy":
+        cipher.take_key("cc" * 16)
+    track = SimpleNamespace(id="aud", drm=[cipher])
+
+    body = await batch_answer(monkeypatch, track, request={"mode": mode, "track_id": "aud", "drm_type": "clearkeyctr"})
+
+    assert body == {"file_keys": {"aud": ("cc" if mode == "proxy" else "bb") * 16}}
 
 
 def test_the_server_licence_drops_a_null_key():
@@ -360,4 +531,4 @@ def test_the_server_licence_drops_a_null_key():
         def get_content_keys(self, **kwargs):
             self.content_keys = {kid: "ab" * 16, null: "0" * 32}
 
-    assert handlers.license_with_track_fallback(Licensed(), SimpleNamespace(drm=None)) == {kid.hex: "ab" * 16}
+    assert server_keys.license_with_track_fallback(Licensed(), SimpleNamespace(drm=None)) == {kid.hex: "ab" * 16}

@@ -5,8 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from unshackle.core.api import handlers
-from unshackle.core.api.errors import APIError, APIErrorCode
+from unshackle.core.api import handlers, job_admission
+from unshackle.core.api.errors import APIError
+from unshackle.core.remote_protocol import APIErrorCode
 
 pytestmark = pytest.mark.unit
 
@@ -35,26 +36,10 @@ def request(key):
     return SimpleNamespace(headers={"X-Secret-Key": key} if key else {})
 
 
-@pytest.mark.parametrize(("key", "allowed"), ENTITLEMENTS)
-def test_server_cdm_allowed(serve_users, key, allowed):
-    assert handlers.server_cdm_allowed(request(key)) is allowed
-
-
-@pytest.mark.parametrize(("service", "allowed"), [("EXAMPLE1", True), ("EXAMPLE2", False), (None, False)])
-def test_server_cdm_service_list(serve_users, service, allowed):
-    assert handlers.server_cdm_allowed(request("tier2key"), service) is allowed
-
-
-@pytest.mark.parametrize(("service", "allowed"), [("EXAMPLE1", True), ("EXAMPLE2", False)])
-def test_server_cdm_bare_tag(serve_users, service, allowed):
-    # A bare tag gates one service. It must not read as a truthy value that opens every service.
-    assert handlers.server_cdm_allowed(request("tier2strkey"), service) is allowed
-
-
 def test_download_gate_uses_job_service(serve_users):
-    handlers.enforce_download_gates({"service": "EXAMPLE1"}, request("tier2key"))
+    job_admission.enforce_download_gates({"service": "EXAMPLE1"}, request("tier2key"))
     with pytest.raises(APIError):
-        handlers.enforce_download_gates({"service": "EXAMPLE2"}, request("tier2key"))
+        job_admission.enforce_download_gates({"service": "EXAMPLE2"}, request("tier2key"))
 
 
 @pytest.mark.parametrize(("service", "allowed"), [("EXAMPLE1", True), ("EXAMPLE2", False)])
@@ -76,6 +61,7 @@ async def test_retry_gate_uses_job_service(serve_users, monkeypatch, service, al
     monkeypatch.setattr(dm, "get_download_manager", lambda: manager)
     monkeypatch.setattr(handlers, "owns_job", lambda job, request: True)
     monkeypatch.setattr(handlers, "validate_service", lambda tag, request=None: tag)
+    monkeypatch.setattr(handlers.Services, "load", lambda tag: SimpleNamespace())
 
     if allowed:
         response = await handlers.retry_download_job_handler("job1", request("tier2key"))
@@ -86,20 +72,16 @@ async def test_retry_gate_uses_job_service(serve_users, monkeypatch, service, al
         assert ei.value.error_code == APIErrorCode.FORBIDDEN
 
 
-def test_no_request_allows(serve_users):
-    assert handlers.server_cdm_allowed(None) is True
-
-
 @pytest.mark.parametrize(("key", "allowed"), ENTITLEMENTS)
 def test_download_gate_follows_entitlement(serve_users, key, allowed):
     # A download job licenses with the server CDM, so submission obeys the same gate.
     if allowed:
-        handlers.enforce_download_gates({}, request(key))
+        job_admission.enforce_download_gates({}, request(key))
     else:
         with pytest.raises(APIError) as ei:
-            handlers.enforce_download_gates({}, request(key))
+            job_admission.enforce_download_gates({}, request(key))
         assert ei.value.error_code == APIErrorCode.FORBIDDEN
 
 
 def test_download_gate_without_request(serve_users):
-    handlers.enforce_download_gates({})
+    job_admission.enforce_download_gates({})

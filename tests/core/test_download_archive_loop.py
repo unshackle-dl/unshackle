@@ -9,26 +9,28 @@ import pytest
 import requests
 
 from unshackle.commands.dl import dl
-from unshackle.core.api.handlers import DEFAULT_DOWNLOAD_PARAMS
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
+from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
 from unshackle.core.download_archive import DownloadArchive
+from unshackle.core.title_source import TitleSource
 from unshackle.core.titles import Episode, Series
 from unshackle.core.tracks import Audio, Tracks, Video
 
 
-class EXAMPLE:
+class EXAMPLE(TitleSource):
     NO_SUBTITLES = True
 
     def __init__(self, height=720, count=1):
         self.height = height
         self.count = count
         self.session = requests.Session()
+        self.ctx = None
 
     def authenticate(self, *args):
         pass
 
-    def get_titles_cached(self):
+    def get_titles(self):
         return Series(
             Episode(id_=f"example-episode-{n}", service=EXAMPLE, title="Example", season=1, number=n, language="en")
             for n in range(1, self.count + 1)
@@ -82,7 +84,7 @@ def run(monkeypatch, tmp_path):
     monkeypatch.setattr(config.directories, "downloads", tmp_path / "downloads")
     monkeypatch.setattr(config.directories, "temp", tmp_path / "temp")
     monkeypatch.setattr(config, "subtitle", {})
-    monkeypatch.setattr(module.providers, "search_metadata", lambda *a, **k: None)
+    monkeypatch.setattr("unshackle.core.providers.search_metadata", lambda *a, **k: None)
     monkeypatch.setattr(
         module, "load_tracks", lambda service, title, **k: setattr(title, "tracks", service.get_tracks(title))
     )

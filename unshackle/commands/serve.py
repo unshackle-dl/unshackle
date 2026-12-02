@@ -10,13 +10,14 @@ from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import click
 from aiohttp import web
 
 import unshackle.core.config as config_module
 from unshackle.core import binaries
+from unshackle.core import session as http_session
 from unshackle.core.api import cors_middleware, no_5xx_middleware, setup_routes
 from unshackle.core.api.compression import compression_middleware
 from unshackle.core.api.events import publish_refresh_events, publish_service_event
@@ -27,26 +28,24 @@ from unshackle.core.api.handlers import (
     dashboard_authentication,
     dashboard_key,
     drop_identity_cache,
-    key_config_error,
     rate_limit_response,
     request_secret_key,
     server_account_regions,
-    server_cdm_max_height_error,
     validate_server_accounts,
 )
+from unshackle.core.api.key_policy import KeyPolicy, api_keys, rate_limit_error
 from unshackle.core.api.stats import (
     cdm_log_middleware,
     key_id,
-    key_rate_limit,
-    rate_limit_error,
     ring,
     stats,
     stats_middleware,
 )
 from unshackle.core.config import Config, config
 from unshackle.core.console import console
-from unshackle.core.constants import context_settings
+from unshackle.core.constants import HTTP_LOGGERS, context_settings
 from unshackle.core.downloaders import format_speed, parse_speed_limit, set_speed_limit
+from unshackle.core.remote_protocol import HEALTH_ROUTE
 
 
 class _MaskAccessKey(logging.Filter):
@@ -59,17 +58,33 @@ class _MaskAccessKey(logging.Filter):
 
 
 def _install_session_store(app: web.Application) -> None:
-    """Start the remote session store's idle sweep with the app and stop it, bridges included, on cleanup."""
+    """Start the remote session store's idle sweep with the app and close the store on cleanup.
+
+    aiohttp raises on each SIGTERM, and a second one would end the cleanup before it closes the store. After its cleanup
+    it restores the default action, and so does the exit of Python for each Python handler: one more SIGTERM would then
+    kill a server that has ended well. A loop on Windows takes no handler.
+    """
     from unshackle.core.api.session_store import get_session_store
 
     session_store = get_session_store()
+    stopping = False
+
+    def stop_once() -> None:
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            raise web.GracefulExit
 
     async def start(_app: web.Application) -> None:
+        with suppress(NotImplementedError):
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop_once)
         await session_store.start_cleanup_loop()
 
     async def stop(_app: web.Application) -> None:
-        await session_store.cancel_all_bridges()
-        await session_store.stop_cleanup_loop()
+        await session_store.close()
+        if stopping:
+            asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
     app.on_startup.append(start)
     app.on_cleanup.append(stop)
@@ -133,7 +148,7 @@ RESTART_KEYS = ("remote_only", "services_refresh_interval")
 log = logging.getLogger("serve")
 
 
-def _prepare_serve(serve: dict, no_key: bool, app_config: Any = None) -> Optional[str]:
+def _prepare_serve(serve: dict, no_key: bool, app_config: Any = None) -> str | None:
     """Glob the device directories into ``serve``, validate it in place and return the api_secret.
 
     ``app_config`` is the config ``serve`` belongs to, so a reload checks key devices against the new file.
@@ -158,7 +173,7 @@ def _prepare_serve(serve: dict, no_key: bool, app_config: Any = None) -> Optiona
     try:
         parse_speed_limit(serve.get("global_speed_limit"))
     except ValueError as e:
-        raise ValueError(f"serve.global_speed_limit: {e}")
+        raise ValueError(f"serve.global_speed_limit: {e}") from e
 
     users = serve.get("users", {})
     if isinstance(users, dict):
@@ -172,29 +187,21 @@ def _prepare_serve(serve: dict, no_key: bool, app_config: Any = None) -> Optiona
             raise ValueError(f"serve.tiers.{tier_name} must be a mapping of setting to value")
         if problem := rate_limit_error(f"serve.tiers.{tier_name}", tier_cfg.get("rate_limit")):
             raise ValueError(problem)
-    for user_key, user_cfg in users.items() if isinstance(users, dict) else []:
-        user_services = user_cfg.get("services") if isinstance(user_cfg, dict) else None
-        username = user_cfg.get("username", user_key[:8] + "...") if isinstance(user_cfg, dict) else user_key[:8]
-        if user_services:
+    for user_key in api_keys(serve):
+        policy = KeyPolicy.of(user_key, serve)
+        username = policy.username or user_key[:8] + "..."
+        if user_services := (policy.entry or {}).get("services"):
             log.info(f"User '{username}' restricted to services: {', '.join(user_services)}")
-        tier = user_cfg.get("tier") if isinstance(user_cfg, dict) else None
-        if tier and tier not in tiers:
-            raise ValueError(f"serve.users.{username}.tier: no such tier '{tier}' under serve.tiers")
-        if isinstance(user_cfg, dict):
-            if problem := rate_limit_error(f"serve.users.{username}", user_cfg.get("rate_limit")):
-                raise ValueError(problem)
-            if problem := server_cdm_max_height_error(f"serve.users.{username}", user_cfg.get("server_cdm_max_height")):
-                raise ValueError(problem)
-            if problem := key_config_error(f"serve.users.{username}", user_cfg, app_config):
-                raise ValueError(problem)
-        limit = key_rate_limit(user_key, serve)
+        if problem := policy.entry_error(f"serve.users.{username}", app_config):
+            raise ValueError(problem)
+        limit = policy.rate_limit
         if limit:
             log.info(f"User '{username}' rate limited to {limit} requests/hour")
     return api_secret
 
 
 def _build_cdm_config(
-    serve: dict, api_secret: Optional[str], serve_widevine: bool, serve_playready: bool
+    serve: dict, api_secret: str | None, serve_widevine: bool, serve_playready: bool
 ) -> tuple[dict, dict]:
     """The ``app["config"]`` for the main app and the PlayReady sub-app, derived from a prepared ``serve``.
 
@@ -265,13 +272,15 @@ def reload_config(app: web.Application, *, no_key: bool, serve_widevine: bool, s
         fresh = Config.from_yaml(config_module.config_path)
         serve = fresh.serve
         api_secret = _prepare_serve(serve, no_key, fresh)
-    except Exception as e:
-        log.error(f"Config reload rejected, keeping the running config: {e}")
+    except (Exception, SystemExit) as e:
+        log.error(f"Config reload rejected, keeping the running config: {str(e).removeprefix('ERROR: ')}")
         return False
 
     changed = [k for k in RESTART_KEYS if serve.get(k) != config.serve.get(k)]
     if serve_playready and bool(serve.get("playready_devices")) != ("playready_app" in app):
         changed.append("playready_devices (first device added or last removed)")
+    if dashboard_key(serve) and not any(r.canonical.startswith(DASHBOARD_PREFIX) for r in app.router.resources()):
+        changed.append("dashboard.key (dashboard off at startup)")
     if changed:
         log.warning(f"Config reload skipped, restart to apply: {', '.join(changed)}")
         return False
@@ -409,6 +418,8 @@ def serve(
     from pyplayready.remote import serve as pyplayready_serve
     from pywidevine import serve as pywidevine_serve
 
+    http_session.record_bodies = False
+
     if quiet:
         logging.basicConfig(
             force=True,
@@ -437,6 +448,12 @@ def serve(
         logging.getLogger("api").setLevel(logging.WARNING)
         logging.getLogger("api.remote").setLevel(logging.WARNING)
     ring.setFormatter(logging.Formatter("%(message)s"))
+    ring.addFilter(
+        lambda record: (
+            record.levelno > logging.DEBUG
+            or not (record.name == "RnetSession" or record.name.split(".")[0] in HTTP_LOGGERS)
+        )
+    )
     if not debug:
         ring.addFilter(lambda record: record.name != "aiohttp.access")
     logging.getLogger().addHandler(ring)
@@ -466,7 +483,7 @@ def serve(
         try:
             api_secret = _prepare_serve(config.serve, no_key)
         except ValueError as e:
-            raise click.ClickException(str(e))
+            raise click.ClickException(str(e)) from e
 
         remote_only = remote_only or config.serve.get("remote_only", False)
         if remote_only:
@@ -491,12 +508,14 @@ def serve(
             try:
                 server_accounts = validate_server_accounts()
             except ValueError as e:
-                raise click.ClickException(str(e))
+                raise click.ClickException(str(e)) from e
             for tag in server_accounts:
                 regions = server_account_regions(tag) or {}
                 covered = list(regions.get("regions") or []) + (["global"] if regions.get("global") else [])
                 log.info(f"Server accounts for {tag}: {', '.join(covered)}")
-            if config.key_vaults and not any(v.get("type") == "SQLite" for v in config.key_vaults):
+            from unshackle.core.vaults import flag_stores
+
+            if config.key_vaults and not flag_stores(config.key_vaults):
                 log.warning(
                     "No SQLite key vault configured: a content key a remote client proves wrong cannot be flagged"
                 )
@@ -549,15 +568,15 @@ def serve(
                     known = bool(secret_key) and any(
                         hmac.compare_digest(secret_key, k) for k in request.app["config"]["users"]
                     )
-                    if request.path != "/api/health" and secret_key and known:
+                    if request.path != HEALTH_ROUTE and secret_key and known:
                         limited = rate_limit_response(secret_key)
                         if limited is not None:
                             return limited
                     if serve_playready_flag and request.path in ("/playready", "/playready/"):
                         response = await handler(request)
-                    elif secret_key and not request.headers.get("X-Secret-Key"):
-                        if not known:
-                            return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
+                    elif secret_key and not known:
+                        return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
+                    elif secret_key and (request.path.startswith("/api/") or not request.headers.get("X-Secret-Key")):
                         response = await handler(request)
                     else:
                         response = await pywidevine_serve.authentication(request, handler)
@@ -569,7 +588,7 @@ def serve(
                             f"https://git.gay/ready-dl/pyplayready serve v{pyplayready_version}"
                         )
 
-                    if request.path != "/api/health" and secret_key and known:
+                    if request.path != HEALTH_ROUTE and secret_key and known:
                         add_rate_limit_headers(response, secret_key)
                     return response
 

@@ -4,8 +4,9 @@ Same localhost-server shape as the DASH collapse test. Each parser downloads one
 track twice, with ``merge_segments`` off and on, and the two output files must be byte
 identical with no segment directory left behind, and the rolling run must report no Merging
 phase (the post-download run must). A second HLS case with a discontinuity checks that an
-ineligible playlist keeps the post-download merge and still produces the same bytes. A stalled
-drain must raise and leave no output file.
+ineligible playlist keeps the post-download merge and still produces the same bytes. The shared
+download, rolling merge and decrypt hand-off are tested on their own in test_segment_pipeline.
+The last test runs Track.download for each descriptor and counts the TRACK_DOWNLOADED events.
 """
 
 from __future__ import annotations
@@ -14,23 +15,34 @@ import threading
 from concurrent.futures import Future
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+import requests
 from Cryptodome.Cipher import AES
 from Cryptodome.Util.Padding import pad
 from pywidevine.pssh import PSSH
 
+from tests.core.key_resolver import MemoryVault, resolver, vaults_of
 from tests.core.test_hls_kid_from_init import KEY_LINE, no_kid_pssh
 from tests.core.test_ism_init import piff_fragment
+from unshackle.core import constants
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
-from unshackle.core.drm import Widevine
-from unshackle.core.manifests import HLS, ISM
+from unshackle.core.downloaders import requests as requests_downloader
+from unshackle.core.drm import ClearKeyCENC, MonaLisa, Widevine
+from unshackle.core.drm import cenc as cenc_module
+from unshackle.core.drm import verify
+from unshackle.core.events import events
+from unshackle.core.manifests import DASH, HLS, ISM
+from unshackle.core.manifests import dash as dash_module
 from unshackle.core.manifests import hls as hls_module
-from unshackle.core.manifests import ism as ism_module
-from unshackle.core.manifests.dash import RollingMerge
+from unshackle.core.manifests import segment_pipeline
 from unshackle.core.manifests.ism_init import PIFF_SENC_UUID
+from unshackle.core.tracks import Video
+from unshackle.core.tracks import track as track_module
 from unshackle.core.tracks.track import DownloadContext
 
 INIT = bytes(range(100))
@@ -57,6 +69,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+@pytest.fixture(autouse=True)
+def no_ffprobe(monkeypatch):
+    """The fake init segments hold no stream for FFprobe to read, so the KID probe goes on to the boxes."""
+    monkeypatch.setattr(cenc_module, "ffprobe", lambda data: {})
 
 
 @pytest.fixture
@@ -126,6 +144,29 @@ def ism_track(srv):
     return ISM.from_text(manifest, f"{base(srv)}x.ism/manifest").to_tracks().audio[0]
 
 
+def dash_track(srv):
+    segment_urls = "\n".join(f'          <SegmentURL media="part{i}.m4s"/>' for i in range(len(PARTS)))
+    mpd = f"""<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">
+  <BaseURL>{base(srv)}</BaseURL>
+  <Period id="0">
+    <AdaptationSet contentType="video" mimeType="video/mp4" lang="en">
+      <Representation id="v0" codecs="avc1.640028" bandwidth="1000000" width="1920" height="1080">
+        <SegmentList timescale="1">
+          <Initialization sourceURL="init.mp4"/>
+{segment_urls}
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"""
+    return DASH.from_text(mpd, url=f"{base(srv)}manifest.mpd").to_tracks(language="en").videos[0]
+
+
+def widevine() -> Widevine:
+    return Widevine(pssh=PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[KID]))
+
+
 def download_both_ways(parser, make, tmp_path, monkeypatch, expect_rolling: bool) -> tuple[bytes, bytes]:
     monkeypatch.setattr(config, "merge_segments", False)
     plain = make_ctx(tmp_path, "plain.mp4")
@@ -159,14 +200,18 @@ def test_ism_rolling_matches_post_merge(server, tmp_path, monkeypatch):
     assert len(rolling) > len(b"".join(PARTS))
 
 
-@pytest.mark.parametrize("parser, make", [(HLS, hls_track), (ISM, lambda srv, _d=None: ism_track(srv))])
+@pytest.mark.parametrize(
+    "parser, make",
+    [(HLS, lambda srv: hls_track(srv, False)), (ISM, ism_track), (DASH, dash_track)],
+    ids=["hls", "ism", "dash"],
+)
 def test_incomplete_rolling_merge_raises_and_leaves_no_output(server, tmp_path, monkeypatch, parser, make):
     monkeypatch.setattr(config, "merge_segments", True)
     # a drain that never reaches the end must not ship a short file as a finished track
-    monkeypatch.setattr(RollingMerge, "add", lambda self, *a, **kw: None)
+    monkeypatch.setattr(segment_pipeline.RollingMerge, "add", lambda self, *a, **kw: None)
     ctx = make_ctx(tmp_path, "short.mp4")
     with pytest.raises(FileNotFoundError, match="Rolling merge appended 0 of"):
-        parser.download_track(make(server, False), ctx)
+        parser.download_track(make(server), ctx)
     assert not ctx.save_path.exists()
 
 
@@ -179,13 +224,15 @@ class FakeDRM:
 class FakeSegmentDecrypter:
     """Per-segment decryption that hands each segment straight back, with a fixed decrypted init."""
 
+    track_keys: list[str] = []
+
     def __init__(self, drm, init_content, workdir, max_workers):
         self.submitted: list = []
 
     def init_bytes(self) -> bytes:
         return DECRYPTED_INIT
 
-    def submit(self, segment) -> Future:
+    def submit(self, segment, output) -> Future:
         self.submitted.append(segment)
         future: Future = Future()
         future.set_result(segment)
@@ -198,23 +245,40 @@ class FakeSegmentDecrypter:
         pass
 
 
-def no_decrypt(monkeypatch, module):
-    # the merged file is compared byte for byte, so the decrypt step and its check are stubbed
-    monkeypatch.setattr(module, "decrypt_track", lambda *a, **kw: None)
-    monkeypatch.setattr(module, "assert_fragments_decrypted", lambda *a, **kw: None)
+def no_decrypt(monkeypatch, mark: bytes = b"") -> list[tuple[object, bool]]:
+    """Stub the decrypt step and its check, and return the (drm, decrypt) of each decrypt call.
+
+    The merged file is compared byte for byte; the stub puts `mark` in front of it. The pipeline decrypts
+    a merged track; HLS itself decrypts each key range of a post-download merge.
+    """
+    calls: list[tuple[object, bool]] = []
+
+    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None):
+        calls.append((drm, decrypt))
+        if mark:
+            path.write_bytes(mark + path.read_bytes())
+
+    for module in (segment_pipeline, hls_module):
+        monkeypatch.setattr(module, "decrypt_track", decrypt_track)
+    monkeypatch.setattr(segment_pipeline, "assert_fragments_decrypted", lambda *a, **kw: None)
+    return calls
 
 
 def test_ism_encrypted_rolling_matches_post_merge(server, tmp_path, monkeypatch):
     for i, part in enumerate(PIFF_PARTS):
         server.routes[f"/x.ism/part{i}.m4s"] = part
-    no_decrypt(monkeypatch, ism_module)
+    decrypted = no_decrypt(monkeypatch)
+    drms: list[FakeDRM] = []
 
     def make():
         track = ism_track(server)
-        track.drm = [FakeDRM()]
+        drms.append(FakeDRM())
+        track.drm = [drms[-1]]
         return track
 
     plain, rolling = download_both_ways(ISM, make, tmp_path, monkeypatch, True)
+    # each run hands its licensed DRM to the decrypt step
+    assert decrypted == [(drms[0], True), (drms[1], True)]
     assert rolling == plain
     # every fragment went through the PIFF to CENC rewrite, and the head carries the KID
     assert PIFF_SENC_UUID not in rolling
@@ -228,11 +292,11 @@ def test_ism_encrypted_rolling_matches_post_merge(server, tmp_path, monkeypatch)
 def test_hls_segment_decrypt_rolling_writes_decrypted_init(server, tmp_path, monkeypatch):
     monkeypatch.setattr(hls_module, "can_use", lambda *a, **kw: True)
     monkeypatch.setattr(hls_module, "SegmentDecrypter", FakeSegmentDecrypter)
-    no_decrypt(monkeypatch, hls_module)
+    decrypted = no_decrypt(monkeypatch)
 
     def make():
         track = hls_track(server, False)
-        track.drm = [Widevine(pssh=PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[KID]))]
+        track.drm = [widevine()]
         return track
 
     def download(name, merge_segments):
@@ -248,6 +312,135 @@ def test_hls_segment_decrypt_rolling_writes_decrypted_init(server, tmp_path, mon
     assert "Decrypting" in rolling.statuses
     assert rolling.save_path.read_bytes() == plain.save_path.read_bytes() == DECRYPTED_INIT + b"".join(PARTS)
     assert not rolling.save_dir.exists() or not list(rolling.save_dir.glob("*"))
+    # the segments are already clear, so the decrypt step only checks them
+    assert [decrypt for _, decrypt in decrypted] == [False, False]
+
+
+def test_dash_hands_the_drm_to_the_decrypt_step(server, tmp_path, monkeypatch):
+    decrypted = no_decrypt(monkeypatch)
+    drm = FakeDRM()
+    track = dash_track(server)
+    track.drm = [drm]
+    monkeypatch.setattr(config, "merge_segments", False)
+    ctx = make_ctx(tmp_path, "dash.mp4")
+    DASH.download_track(track, ctx)
+    assert decrypted == [(drm, True)]
+    assert ctx.save_path.read_bytes() == INIT + b"".join(PARTS)
+    assert track.drm is None
+
+
+@pytest.mark.parametrize("merge_segments", [False, True], ids=["post-merge", "rolling"])
+def test_dash_segment_decrypt_writes_decrypted_init_and_only_checks(server, tmp_path, monkeypatch, merge_segments):
+    monkeypatch.setattr(dash_module, "can_use", lambda *a, **kw: True)
+    monkeypatch.setattr(dash_module, "SegmentDecrypter", FakeSegmentDecrypter)
+    monkeypatch.setattr(config, "merge_segments", merge_segments)
+    decrypted = no_decrypt(monkeypatch)
+    track = dash_track(server)
+    track.drm = [widevine()]
+    ctx = make_ctx(tmp_path, "dash.mp4")
+    ctx.license_widevine = lambda *a, **kw: None
+    DASH.download_track(track, ctx)
+    assert ctx.save_path.read_bytes() == DECRYPTED_INIT + b"".join(PARTS)
+    assert [decrypt for _, decrypt in decrypted] == [False]
+
+
+@pytest.mark.parametrize("site", ["session-drm", "monalisa"])
+def test_hls_licence_failure_cancels_the_other_tracks(server, tmp_path, monkeypatch, site):
+    if site == "monalisa":
+        # extract_keys needs a real device file
+        monkeypatch.setattr(MonaLisa, "extract_keys", lambda self: None)
+        drm = MonaLisa("ticket", Path("unused.mld"))
+    else:
+        drm = widevine()
+    track = hls_track(server, False)
+    track.drm = [drm]
+    licensed: list[object] = []
+
+    def refuse(drm, **kw):
+        licensed.append(drm)
+        raise PermissionError("EXAMPLE licence refused")
+
+    ctx = make_ctx(tmp_path, "refused.mp4")
+    ctx.license_widevine = refuse
+    with pytest.raises(PermissionError, match="EXAMPLE licence refused"):
+        HLS.download_track(track, ctx)
+    assert licensed == [drm]
+    assert DOWNLOAD_CANCELLED.is_set()
+    assert ctx.statuses[-2:] == ["LICENSING", "[red]FAILED"]
+
+
+@pytest.mark.parametrize("mode", ["segments", "core-whole", "service-whole", "service-whole-keeps-cipher"])
+@pytest.mark.parametrize("playlist", ["plain", "discontinuity", "init"])
+@pytest.mark.parametrize("hooked", [False, True])
+def test_hls_monalisa_decrypts_every_segment_once(server, tmp_path, monkeypatch, mode, playlist, hooked):
+    """A segment tool runs per segment, a whole-track tool on each merged block or in the service's downloader.
+
+    With the hook of dl installed, the content key resolver runs the whole-track decrypt.
+    """
+    monkeypatch.setattr(MonaLisa, "extract_keys", lambda self: None)
+    monkeypatch.setattr(
+        HLS,
+        "merge_segments",
+        staticmethod(
+            lambda segments, save_path, progress=None: save_path.write_bytes(b"".join(map(Path.read_bytes, segments)))
+        ),
+    )
+    runs: list[bytes] = []
+
+    def run_tool(self, path, output_path=None, *, timeout=None):
+        runs.append(path.read_bytes())
+        (output_path or path).write_bytes(path.read_bytes().swapcase())
+
+    monkeypatch.setattr(MonaLisa, "_execute_decrypt", run_tool)
+
+    hook = resolver(vaults_of(MemoryVault())).decrypt_verified if hooked else None
+    monkeypatch.setattr(verify, "DECRYPT_HOOK", hook)
+    parts = [b"CIPHER%d" % i + b"X" * (50 + i) for i in range(len(PARTS))]
+    for i, part in enumerate(parts):
+        server.routes[f"/part{i}.m4s"] = part
+    lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:4"]
+    server.routes["/init.mp4"] = b"INIT"
+    if playlist == "init":
+        lines.append('#EXT-X-MAP:URI="init.mp4"')
+    for i in range(len(parts)):
+        if playlist == "discontinuity" and i == 2:
+            lines.append("#EXT-X-DISCONTINUITY")
+        lines += ["#EXTINF:4.0,", f"part{i}.m4s"]
+    server.routes["/v.m3u8"] = "\n".join([*lines, "#EXT-X-ENDLIST"]).encode()
+    track = Video(url=f"{base(server)}v.m3u8", language="en", codec=Video.Codec.HEVC, descriptor=Video.Descriptor.HLS)
+    drm = MonaLisa("ticket", Path("unused.mld"), segment_decrypt=mode == "segments")
+    drm._kid, drm._key = KID, "00" * 16
+    track.drm = [drm]
+
+    if mode.startswith("service"):
+
+        def download(**kwargs):
+            segments = []
+            for status in requests_downloader(**kwargs):
+                if status.get("file_downloaded"):
+                    segments.append(status["file_downloaded"])
+                yield status
+            folder = segments[0].parent
+            merged = folder.parent / "segments_encrypted.ts"
+            merged.write_bytes(b"".join(s.read_bytes() for s in sorted(segments)))
+            out = folder.parent / "out.mp4"
+            drm.decrypt(merged, out)
+            for segment in segments:
+                segment.unlink()
+            out.rename(folder / "000.mp4")
+            if mode == "service-whole":
+                merged.unlink()
+
+        track.downloader = download
+
+    ctx = make_ctx(tmp_path, "monalisa.mp4")
+    ctx.license_widevine = lambda *a, **kw: None
+    HLS.download_track(track, ctx)
+    init = b"INIT" if playlist == "init" and not mode.startswith("service") else b""
+    plain = b"".join(parts).swapcase()
+    assert ctx.save_path.read_bytes() == (init.swapcase() if mode == "core-whole" else init) + plain
+    expected = {"segments": len(parts), "core-whole": 2 if playlist == "discontinuity" else 1}
+    assert len(runs) == expected.get(mode, 1)
 
 
 def test_hls_aes128_keeps_post_merge(server, tmp_path, monkeypatch):
@@ -272,7 +465,7 @@ def test_hls_rekey_takes_the_kid_from_the_init_segment_of_the_new_key(server, tm
     later_kid = UUID(hex="22222222222222222222222222222222")
     later_init = bytes(range(100, 200))
     server.routes["/init2.mp4"] = later_init
-    no_decrypt(monkeypatch, hls_module)
+    no_decrypt(monkeypatch)
     monkeypatch.setattr(config, "merge_segments", False)
 
     def key_line(content_id: bytes) -> str:
@@ -296,3 +489,179 @@ def test_hls_rekey_takes_the_kid_from_the_init_segment_of_the_new_key(server, tm
     HLS.download_track(track, ctx)
 
     assert licensed == [KID, later_kid]
+
+
+@pytest.mark.parametrize("system", ["Widevine", "ClearKeyCENC"])
+@pytest.mark.parametrize("kind", ["dash", "hls", "ism", "url"])
+def test_each_manifest_kind_licenses_through_the_licence_step(server, tmp_path, monkeypatch, kind, system):
+    """A licence-only run of every download path: the step picks the systems and the KID for each kind.
+
+    The fake inits name no KID, so DASH and URL pass none, and HLS and ISM take the KID their DRM names.
+    """
+    drm = widevine() if system == "Widevine" else ClearKeyCENC(kids=[KID])
+    licensed: list[tuple[object, object]] = []
+
+    def licence(drm, track_kid=None):
+        licensed.append((drm, track_kid))
+
+    track = make_track(server, kind, encrypted=False)
+    track.drm = [drm]
+    ctx = make_ctx(tmp_path, f"{kind}.mp4")
+    ctx.license_widevine = licence
+    monkeypatch.setattr(constants.DOWNLOAD_LICENCE_ONLY, "is_set", lambda: True)
+
+    if kind == "url":
+        track.download(requests.Session(), licence, progress=ctx.progress)
+    else:
+        {"dash": DASH, "hls": HLS, "ism": ISM}[kind].download_track(track, ctx)
+
+    expected = {
+        ("dash", "Widevine"): [(drm, None)],
+        ("dash", "ClearKeyCENC"): [(drm, None)],
+        ("hls", "Widevine"): [(drm, KID)],
+        ("hls", "ClearKeyCENC"): [],
+        ("ism", "Widevine"): [(drm, KID)],
+        ("ism", "ClearKeyCENC"): [],
+        ("url", "Widevine"): [(drm, None)],
+        ("url", "ClearKeyCENC"): [(drm, None)],
+    }
+    assert licensed == expected[(kind, system)]
+
+
+MARK = b"clear:"
+
+
+def make_track(srv, kind: str, encrypted: bool):
+    if kind == "url":
+        track = Video(url=f"{base(srv)}init.mp4", language="en", descriptor=Video.Descriptor.URL)
+    elif kind == "ism":
+        if encrypted:
+            for i, part in enumerate(PIFF_PARTS):
+                srv.routes[f"/x.ism/part{i}.m4s"] = part
+        track = ism_track(srv)
+    elif kind == "hls":
+        track = hls_track(srv, False)
+    else:
+        track = dash_track(srv)
+    if encrypted:
+        track.drm = [widevine()]
+    return track
+
+
+@pytest.mark.parametrize("encrypted", [False, True], ids=["clear", "drm"])
+@pytest.mark.parametrize(
+    "kind, merge_segments",
+    [("dash", False), ("dash", True), ("hls", False), ("hls", True), ("ism", False), ("ism", True), ("url", False)],
+    ids=["dash-post-merge", "dash-rolling", "hls-post-merge", "hls-rolling", "ism-post-merge", "ism-rolling", "url"],
+)
+def test_track_downloaded_fires_once_on_the_decrypted_file(
+    server, tmp_path, monkeypatch, kind, merge_segments, encrypted
+):
+    monkeypatch.setattr(config.directories, "temp", tmp_path)
+    monkeypatch.setattr(config, "merge_segments", merge_segments)
+    monkeypatch.setattr(track_module.Track, "get_key_id", lambda *a, **kw: None)
+    no_decrypt(monkeypatch, mark=MARK)
+    order: list[str] = []
+    downloaded: list[tuple[object, bytes]] = []
+
+    def on_downloaded(track):
+        order.append("downloaded")
+        downloaded.append((track.drm, track.path.read_bytes()[: len(MARK)]))
+
+    def on_decrypted(track, drm, segment):
+        order.append("decrypted")
+
+    events.subscribe(events.Types.TRACK_DOWNLOADED, on_downloaded)
+    events.subscribe(events.Types.TRACK_DECRYPTED, on_decrypted)
+    try:
+        make_track(server, kind, encrypted).download(
+            requests.Session(), partial(lambda *a, **kw: None), progress=partial(lambda **kw: None)
+        )
+    finally:
+        events.unsubscribe(events.Types.TRACK_DOWNLOADED, on_downloaded)
+        events.unsubscribe(events.Types.TRACK_DECRYPTED, on_decrypted)
+
+    assert order.count("downloaded") == 1 and order[-1] == "downloaded"
+    drm, head = downloaded[0]
+    assert not drm
+    assert (head == MARK) == encrypted
+
+
+@pytest.mark.parametrize(
+    "kind, merge_segments",
+    [("dash", True), ("hls", False), ("hls", True), ("ism", True), ("url", False)],
+    ids=["dash", "hls-post-merge", "hls-rolling", "ism", "url"],
+)
+def test_a_service_sample_decrypt_runs_before_track_downloaded(server, tmp_path, monkeypatch, kind, merge_segments):
+    monkeypatch.setattr(config.directories, "temp", tmp_path)
+    monkeypatch.setattr(config, "merge_segments", merge_segments)
+    monkeypatch.setattr(segment_pipeline, "assert_fragments_decrypted", lambda *a, **kw: None)
+    entries: list[int] = []
+
+    def decrypt_file(path, key_for):
+        entries.append(key_for(None, SimpleNamespace(index=1)))
+        path.write_bytes(MARK + path.read_bytes())
+
+    monkeypatch.setattr(segment_pipeline.cbcs, "decrypt_file", decrypt_file)
+    order: list[tuple[str, object]] = []
+
+    def downloaded(track):
+        order.append(("downloaded", track.path.read_bytes()[: len(MARK)]))
+
+    def decrypted(track, drm, segment):
+        order.append(("decrypted", drm))
+
+    events.subscribe(events.Types.TRACK_DOWNLOADED, downloaded)
+    events.subscribe(events.Types.TRACK_DECRYPTED, decrypted)
+    try:
+        make_track(server, kind, encrypted=False).download(
+            requests.Session(),
+            partial(lambda *a, **kw: None),
+            progress=partial(lambda **kw: None),
+            sample_decrypter=lambda entry: f"key{entry}",
+        )
+    finally:
+        events.unsubscribe(events.Types.TRACK_DOWNLOADED, downloaded)
+        events.unsubscribe(events.Types.TRACK_DECRYPTED, decrypted)
+
+    assert entries == ["key1"]
+    assert order == [("decrypted", None), ("downloaded", MARK)]
+
+
+def test_a_url_track_decrypts_with_its_track_kid(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(config.directories, "temp", tmp_path)
+    monkeypatch.setattr(track_module.Track, "get_key_id", lambda *a, **kw: KID)
+    monkeypatch.setattr(segment_pipeline, "assert_fragments_decrypted", lambda *a, **kw: None)
+    kids: list[UUID | None] = []
+
+    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None):
+        kids.append(track_kid)
+
+    monkeypatch.setattr(segment_pipeline, "decrypt_track", decrypt_track)
+    make_track(server, "url", encrypted=True).download(
+        requests.Session(), partial(lambda *a, **kw: None), progress=partial(lambda **kw: None)
+    )
+
+    assert kids == [KID]
+
+
+@pytest.mark.parametrize("kind", ["dash", "hls", "ism", "url"])
+def test_a_failing_track_downloaded_hook_fails_the_track_and_removes_its_file(server, tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(config.directories, "temp", tmp_path)
+    ctx = make_ctx(tmp_path, "unused")
+
+    def reject(track):
+        raise ValueError("EXAMPLE rejected the track")
+
+    events.subscribe(events.Types.TRACK_DOWNLOADED, reject)
+    try:
+        with pytest.raises(ValueError, match="EXAMPLE rejected the track"):
+            make_track(server, kind, encrypted=False).download(
+                requests.Session(), partial(lambda *a, **kw: None), progress=ctx.progress
+            )
+    finally:
+        events.unsubscribe(events.Types.TRACK_DOWNLOADED, reject)
+
+    assert DOWNLOAD_CANCELLED.is_set()
+    assert ctx.statuses[-1] == "[red]FAILED"
+    assert not list(tmp_path.glob("Video_*")) and not list(tmp_path.glob("Audio_*"))

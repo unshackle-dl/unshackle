@@ -41,24 +41,26 @@ then decrypts the file with those keys.
 
 ## Supported DRM systems
 
-unshackle implements six DRM systems. Only the first two need a device file and a
+unshackle implements seven DRM systems. Only the first two need a device file and a
 license-server handshake. The rest are special cases.
 
 | System | Device file | License flow | Decryption |
 |--------|-------------|--------------|------------|
 | **Widevine** (Google) | `.wvd` | CDM challenge → license server → CDM parses → keys | shaka-packager / mp4decrypt |
 | **PlayReady** (Microsoft) | `.prd` | CDM challenge (WRM header) → license server → CDM parses → keys | shaka-packager / mp4decrypt |
-| **ClearKey (CENC)**, W3C EME `org.w3.clearkey` | none | JSON `{"kids":[...],"type":"temporary"}` → license server returns a JWK Set. No CDM. | shaka-packager / mp4decrypt |
+| **ClearKey (CENC)**, W3C EME `org.w3.clearkey` or the W3C common PSSH | none | JSON `{"kids":[...],"type":"temporary"}` → license server returns a JWK Set. No CDM. | shaka-packager / mp4decrypt |
 | **ClearKey (HLS)**, AES-128 `EXT-X-KEY` | none | Key fetched directly from a URI or `data:` URL. No CDM, no challenge. | in-process AES-CBC |
-| **MonaLisa** (proprietary, WASM) | `.mld` | Ticket from the service API; keys extracted locally via WASM. No license server. | ML-Worker binary + AES-ECB, per segment |
+| **MonaLisa** (proprietary, WASM) | `.mld` | Ticket from the service API; keys extracted locally via WASM. No license server. | External tool that the service names, per segment or on the whole track |
 | **Blowfish stripe** | none | The service gives the per-track key. No CDM, no license server. | in-process Blowfish-CBC on every third 2048-byte chunk |
+| **ClearKey (CTR)**, AES-128-CTR | none | The service gives the per-track key and IV. No CDM, no license server. | in-process AES-CTR over the whole file |
 
-!!! warning "Two different ClearKeys"
-    "ClearKey (HLS)" and "ClearKey (CENC)" are entirely different systems that happen
-    to share a name. The HLS variant is the AES-128 content key that an `EXT-X-KEY`
+!!! warning "Three different ClearKeys"
+    "ClearKey (HLS)", "ClearKey (CENC)" and "ClearKey (CTR)" are entirely different systems that
+    happen to share a name. The HLS variant is the AES-128 content key that an `EXT-X-KEY`
     tag references, and unshackle decrypts it in-process. The CENC variant is the W3C
     EME `org.w3.clearkey` scheme. It delivers keys as a JWK Set, and shaka-packager or
-    mp4decrypt decrypts it like Widevine. Neither involves a device file.
+    mp4decrypt decrypts it like Widevine. The CTR variant is one AES-CTR stream over a
+    whole file, with the content key and the IV that the service gives. None of them involves a device file.
 
 ### Widevine vs PlayReady
 
@@ -74,6 +76,17 @@ The differences that matter to you are:
 To download a Widevine-protected title you need a `.wvd` device. For PlayReady you
 need a `.prd` device. You can hold both, and unshackle automatically selects the
 appropriate one for each track.
+
+!!! note "HLS tracks with only a FairPlay key tag"
+    unshackle has no FairPlay CDM. When each `EXT-X-KEY` of an fMP4 playlist is sample encryption
+    for a DRM system that unshackle cannot license, such as FairPlay, unshackle reads the key ID from
+    the init segment and asks for the licence with your PlayReady or Widevine device. unshackle reads one
+    key ID from each init segment. So it licenses a playlist that changes its content key correctly only
+    when each content key has its own init segment with a real key ID, after an `EXT-X-DISCONTINUITY`. This works
+    only when the licence server of the platform also issues that content key for that DRM system. MPEG-TS SAMPLE-AES stops with an error.
+    Each key ID must name one content key: a playlist that encrypts two blocks with two content keys under
+    one key ID gives wrong frames. A clear part under `METHOD=NONE` must have its own init segment, or the
+    track stops with an error.
 
 !!! info "Obtaining device files"
     A `.wvd` or `.prd` encodes the private keys of a real client device. unshackle
@@ -141,6 +154,7 @@ The `wvd` command group manages `.wvd` files.
 
     `delete` removes a device (with a confirmation prompt). `dump` extracts a
     device's contents (metadata, private key, Client ID, VMP) into a folder.
+    `dump` does not write into a device folder that is not empty.
 
 !!! warning "v1 WVD files must be migrated"
     If loading a device fails with a message about a "v1 WVD file", it was made with
@@ -167,8 +181,8 @@ The `prd` command group creates and maintains `.prd` files.
     $ unshackle prd new ./device_folder/
     ```
 
-    unshackle makes a fresh leaf certificate and writes the device to the PRDs
-    directory (or to `-o/--output`). Use `-e/--encryption_key` and `-s/--signing_key`
+    unshackle makes a fresh leaf certificate. The device goes into the folder that
+    you give, or into the PRDs directory when you give two files, or to `-o/--output`. Use `-e/--encryption_key` and `-s/--signing_key`
     to supply your own ECC keys instead of generating them.
 
 === "Reprovision"
@@ -191,6 +205,17 @@ The `prd` command group creates and maintains `.prd` files.
     test server and prints the returned keys, confirming the device works.
     `-sl/--security-level` accepts `150`, `2000`, or `3000` (default `2000`).
     `-c/--ckt` accepts `aesctr` or `aescbc`.
+
+=== "Export / inspect"
+
+    ```console
+    $ unshackle prd export ./data/PRDs/mydevice.prd -o ./out
+    $ unshackle prd inspect -d ./data/PRDs/mydevice.prd
+    ```
+
+    `export` writes the group key and group certificate of a device into a folder.
+    `inspect` shows each certificate in the chain of a device (`-d`) or of a chain
+    file (`-c`).
 
 ## Selecting which device to use: the `cdm` config
 
@@ -453,6 +478,10 @@ decrypts each segment in-process with AES-CBC. There is no device, no CDM, and n
 license challenge, so you do not set anything up. unshackle decrypts such tracks
 automatically during download.
 
+The `EXT-X-KEY` URI must return a content key of exactly 16 bytes, or the download stops with an error.
+If a decrypted segment has no valid PKCS7 padding, unshackle keeps the output and
+logs one warning for the track, because the content key is possibly wrong.
+
 ### ClearKey over CENC (W3C EME `org.w3.clearkey`)
 
 The CENC ClearKey scheme is a proper license flow, but the "license server"
@@ -467,6 +496,33 @@ It sends this to the manifest's license URL (or to whatever a service's ClearKey
 license hook returns) and reads the JSON Web Key set back. You do not need a device
 file. The decrypted file still goes through shaka-packager or mp4decrypt like any
 other CENC track, so the `decryption` setting applies.
+
+A DASH manifest can also give the KID of a ClearKey track with only the W3C common PSSH
+(`urn:uuid:1077efec-c0b2-4d02-ace3-3c1e52e2fb4b`). The common PSSH can name KIDs for any DRM
+system, so unshackle reads it as ClearKey (CENC) only when the manifest and the init segment
+give no other DRM system. This scheme has no license URL in the manifest, so the content key
+must come from the service's ClearKey license hook or from a key vault.
+
+### ClearKey over a whole file (AES-CTR)
+
+Some services encrypt one whole audio file with AES-128-CTR and give the content key and
+the IV with the track. unshackle decrypts the file in-process after the download. There is
+no device, no CDM and no license challenge. The licence step of a download or of a `--skip-dl` run licenses
+the content key, so `--list` asks for none. The IV, the length of the header in front of the media and the
+signature the file must start with travel with the track list.
+
+Over `--remote` the track list carries no content key. After the track selection the client asks the server
+for the content key of each chosen track, and then it decrypts the file itself. The server licenses only for an
+API key with the `server_cdm` grant for the service. Without it, or in a remote session on the server's device, the
+track stops with one error before its download. A decrypted file with another
+signature raises an error and stays encrypted. A decrypted file in a paged AAC container (`SpAC`) becomes an
+`.m4a` file that declares HE-AACv2 and whose edit list removes the coder delay, so the file has the length of the
+track. This needs [MP4Box](../getting-started/installation.md#recommended-and-optional-tools) on the machine that
+decrypts, the client over `--remote`. Without it the file becomes one ADTS stream, which the mux step packs into
+an `.m4a` file that keeps the coder delay.
+
+The client must know this cipher as well as the server: a client without it drops the DRM entry without a
+log and saves the encrypted file.
 
 ## Widevine and PlayReady on the same title
 
@@ -523,6 +579,8 @@ unshackle dl --skip-dl --all-drm --export EXAMPLE 81234567
       system does not license, so the title fails unless you use `--best-available`.
     - An HLS playlist that changes its `EXT-X-KEY` entries part-way: only the first set
       licenses with the second system.
+    - An HLS playlist with only FairPlay key tags: the DRM system of the configured CDM
+      licenses it.
     - A remote session that the server CDM licenses, and `unshackle import`. unshackle
       shows a warning and ignores the flag.
     - A remote CDM that stores content keys can answer without a challenge to the service.
@@ -545,7 +603,7 @@ control this trade-off on the `dl` command:
 | Flag | Effect |
 |------|--------|
 | `--vaults-only` | Never send a license request; use only cached/vault keys. Fails if a content key is missing. |
-| `--cdm-only` | Ignore vaults for sourcing keys and always perform a fresh license request. Over a `server_cdm` remote session the server still reads its own vaults; the flag only skips the client's decode check on the key it gets back. |
+| `--cdm-only` | Ignore vaults for sourcing keys and always perform a fresh license request. Over `--remote`, your own CDM licenses each track, and the run uses neither the server CDM nor the server vault. A remote session on the server's device fails, and so does a run with no local CDM. |
 | `--cdm <name>` | Use the named CDM device for this run instead of the one the `cdm` config maps for the service. Over `--remote`, that device licenses the remote session, not the server CDM. |
 
 See [key vaults](vaults.md) for how to configure vault backends.
@@ -558,7 +616,7 @@ A few configuration toggles help when a title will not decrypt:
 |------------|---------|--------|
 | `debug` | `false` | Global debug output. |
 | `debug_keys` | `false` | Log decryption keys. |
-| `debug_requests` | `false` | Log HTTP requests. |
+| `debug_requests` | `false` | Log HTTP requests to the console with `-d`, and each request with its response body to the [JSON debug log](troubleshooting.md#debug-requests). The log then holds tokens and content keys as received. |
 
 ```yaml title="unshackle.yaml"
 debug_keys: true

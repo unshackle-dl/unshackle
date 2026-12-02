@@ -7,7 +7,7 @@ import re
 from collections.abc import Generator
 from datetime import datetime
 from http.cookiejar import CookieJar
-from typing import Any, Optional, Union
+from typing import Any
 
 import click
 from langcodes import Language
@@ -31,10 +31,10 @@ class EXAMPLE(Service):
     every framework feature in one place. Music is the one exception: it has its
     own reference service, MUSIC_EXAMPLE.
 
-    Version: 2.1.0
+    Version: 2.2.0
     Author: sp4rk.y
-    Date: 2026-08-23
-    Authorization: Cookies + Credentials
+    Date: 2026-11-26
+    Authorization: Cookies, Credentials or a QR code scanned in the app
     Geofence: US, UK
     Robustness:
         Widevine:
@@ -53,6 +53,7 @@ class EXAMPLE(Service):
     Feature map (where to look):
         __init__              TrackRequest read/override, CDM-aware codec gating
         authenticate          cookies AND credentials, JWT decode, token cache+refresh
+        scan_login            QR code login: wait_for_approval(qr=...) hands the code to the client
         search                SearchResult generator
         get_titles            Movies / Series + data passthrough
         get_tracks            DASH variant fan-out (default) + HLS/ISM alternates
@@ -68,8 +69,8 @@ class EXAMPLE(Service):
 
     # ALIASES: extra CLI tags that resolve to this service (e.g. `dl EX ...`).
     ALIASES = ("EX", "DOMAIN")
-    # GEOFENCE: regions required; the framework warns/blocks if proxy region mismatches.
-    GEOFENCE = ("US", "UK")
+    # GEOFENCE: regions required; the framework warns if the proxy exit region is not one of them.
+    GEOFENCE = ("US", "GB")
     # GEOBLOCK: the negative form; regions where the service refuses to work, all others allowed.
     # GEOBLOCK = ("GB",)
     # TITLE_RE: named groups (?P<...>) parsed in get_titles(). Accepts URL or bare id.
@@ -79,6 +80,10 @@ class EXAMPLE(Service):
     # ANIME: this catalogue is anime, so metadata lookups ask AniList first. Set it False (the
     # default) on a mixed catalogue and flag the anime titles individually in get_titles().
     ANIME = True
+    # METADATA_PROVIDER: the metadata provider this catalogue resolves through ("tmdb", "tvdb", ...).
+    # Lookups ask it first, ahead of AniList. It never adds one that the user's metadata_providers
+    # leaves out. Set it when one index matches the names this service gives better than the default order.
+    METADATA_PROVIDER = None
     # ANONYMOUS_SEARCH: set True only when search() needs no login and no state from
     # authenticate(). A search then skips the cookie load, authenticate() and the cookie save.
     ANONYMOUS_SEARCH = False
@@ -161,9 +166,9 @@ class EXAMPLE(Service):
             self.track_request.ranges = [Video.Range.SDR]
 
         if self.config is None:
-            raise EnvironmentError("config.yaml is missing for this service.")
+            raise OSError("config.yaml is missing for this service.")
 
-    def authenticate(self, cookies: Optional[CookieJar] = None, credential: Optional[Credential] = None) -> None:
+    def authenticate(self, cookies: CookieJar | None = None, credential: Credential | None = None) -> None:
         # Loads the cookie jar into self.session and stores self.credential.
         super().authenticate(cookies, credential)
 
@@ -187,7 +192,7 @@ class EXAMPLE(Service):
             if cookies:
                 jwt_token = next((c.value for c in cookies if c.name == "streamco_token"), None)
                 if not jwt_token:
-                    raise EnvironmentError("Cookie 'streamco_token' not found in jar.")
+                    raise OSError("Cookie 'streamco_token' not found in jar.")
                 payload = json.loads(base64.urlsafe_b64decode(jwt_token.split(".")[1] + "==").decode())
                 body = {"token": jwt_token, "profileId": payload.get("profileId")}
             elif credential:
@@ -195,13 +200,36 @@ class EXAMPLE(Service):
                 otp = self.request_input("Enter the OTP sent to your device: ")
                 body = {"username": credential.username, "password": credential.password, "otp": otp}
             else:
-                raise EnvironmentError("Service requires either Cookies or Credentials.")
+                body = None
 
-            token = self.session.post(url=self.config["endpoints"]["login"], data=body).json()
+            if body:
+                token = self.session.post(url=self.config["endpoints"]["login"], data=body).json()
+            else:
+                token = self.scan_login()
             cache.set(data=token, expiration=token.get("expires_in"))
 
         self.token = cache.data["token"]
         self.user_id = cache.data.get("userId")
+
+    def scan_login(self) -> dict[str, Any]:
+        """Log in with a QR code the user scans in the app, for a run with no cookies or credentials."""
+        device = self.session.post(url=self.config["endpoints"]["device_code"]).json()
+        # Pass the QR code's TEXT as qr= (the URL the app encodes); for a PNG, read_qr_image(png). The local
+        # terminal draws it, and over `serve` a --remote client or the REST job's UI draws it.
+        # Keep the URL and code in the message too, for a terminal that cannot draw the code.
+        # `request_input(prompt, qr=...)` takes the same argument when the user must type an answer.
+        return self.wait_for_approval(
+            f"Scan the QR code with the app, or open {device['verification_uri']} and enter {device['user_code']}",
+            check=lambda: self.poll_scan_login(device["device_code"]),
+            timeout=device.get("expires_in", 300),
+            interval=device.get("interval", 5),
+            qr=device["verification_uri_complete"],
+        )
+
+    def poll_scan_login(self, device_code: str) -> dict[str, Any] | None:
+        """The token once the user approves the scan, None while the approval is pending."""
+        res = self.session.post(url=self.config["endpoints"]["device_token"], data={"device_code": device_code})
+        return res.json() if res.ok else None
 
     def search(self) -> Generator[SearchResult, None, None]:
         results = self.session.get(
@@ -282,6 +310,8 @@ class EXAMPLE(Service):
                 # Per-title override of the ANIME class attr, for a mixed catalogue. Leave it
                 # None (the default) and the title inherits the service's ANIME value.
                 episodes[-1].anime = metadata.get("category") == "anime"
+                # Per-title override of METADATA_PROVIDER. None inherits the class value.
+                # episodes[-1].metadata_provider = "tvdb"
         return Series(episodes)
 
     # DEFAULT (shown live): this service needs a SEPARATE manifest per codec/range,
@@ -289,7 +319,7 @@ class EXAMPLE(Service):
     # codec x range in the TrackRequest, handles HYBRID (HDR10 + DV merge), and -
     # when --best-available is set - skips combos the service can't deliver.
     def get_tracks(self, title: Title_T) -> Tracks:
-        def fetch_variant(title: Title_T, codec: Optional[Video.Codec], range_: Video.Range) -> Tracks:
+        def fetch_variant(title: Title_T, codec: Video.Codec | None, range_: Video.Range) -> Tracks:
             vcodec_str = "H265" if codec == Video.Codec.HEVC else "H264"
             self.log.info(f" + Fetching {vcodec_str} {range_.name} manifest")
             tracks = self.fetch_dash_manifest(title, vcodec=vcodec_str, range_=range_)
@@ -455,11 +485,11 @@ class EXAMPLE(Service):
             unique.setdefault(chapter.timestamp, chapter)
         return Chapters(sorted(unique.values(), key=lambda c: c.timestamp))
 
-    def get_widevine_service_certificate(self, **_: Any) -> Optional[str]:
+    def get_widevine_service_certificate(self, **_: Any) -> str | None:
         # Returning the service cert enables privacy-mode license requests.
         return self.config.get("certificate")
 
-    def get_widevine_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> Optional[Union[bytes, str]]:
+    def get_widevine_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes | str | None:
         # `track` is passed so you can use its per-segment PSSH if the service rotates keys.
         license_url = self.license_data.get("url") or self.config["endpoints"].get("widevine_license")
         if not license_url:
@@ -481,9 +511,7 @@ class EXAMPLE(Service):
         except (ValueError, KeyError):
             return response.content
 
-    def get_playready_license(
-        self, *, challenge: bytes, title: Title_T, track: AnyTrack
-    ) -> Optional[Union[bytes, str]]:
+    def get_playready_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes | str | None:
         license_url = self.config["endpoints"].get("playready_license")
         if not license_url:
             raise ValueError("PlayReady license endpoint not configured")
@@ -495,9 +523,7 @@ class EXAMPLE(Service):
         response.raise_for_status()
         return response.content
 
-    def get_clearkey_license(
-        self, *, challenge: bytes, title: Title_T, track: AnyTrack
-    ) -> Optional[Union[bytes, str, dict]]:
+    def get_clearkey_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes | str | dict | None:
         # DASH org.w3.clearkey: `challenge` is the W3C JSON license request; return the
         # JWK Set response. Omit this method entirely when the manifest carries a Laurl:
         # the framework then POSTs the challenge there with no service code at all.

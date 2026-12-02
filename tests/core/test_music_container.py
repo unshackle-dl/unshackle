@@ -13,12 +13,11 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
 
 import mutagen
 import pytest
 
-from tests.core.test_music_tagger_roundtrip import make_song
+from tests.core.test_music_tagger_roundtrip import ffmpeg, make_song
 from unshackle.core import binaries
 from unshackle.core.music.tagger import write_music_metadata
 from unshackle.core.tracks import Audio
@@ -27,7 +26,7 @@ pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="requires
 
 
 def encode(path: Path, encoder: str, *extra_args: str) -> Path:
-    subprocess.run(
+    ffmpeg(
         [
             "ffmpeg",
             "-nostdin",
@@ -47,8 +46,7 @@ def encode(path: Path, encoder: str, *extra_args: str) -> Path:
             "-2",  # flac and opus in mp4 are flagged experimental by the muxer
             *extra_args,
             str(path),
-        ],
-        check=True,
+        ]
     )
     return path
 
@@ -148,7 +146,7 @@ def test_a_failed_remux_keeps_the_source_and_removes_its_partial_file(tmp_path: 
     assert not list(tmp_path.glob("track_music*")), "a failed remux must not leave a partial file"
 
 
-def make_track(path: Path, codec: Optional[Audio.Codec]) -> Audio:
+def make_track(path: Path, codec: Audio.Codec | None) -> Audio:
     track = Audio(id_="a1", url="https://example.test/a1.mp4", language="en", codec=codec)
     track.path = path
     return track
@@ -167,7 +165,7 @@ def make_track(path: Path, codec: Optional[Audio.Codec]) -> Audio:
     ],
 )
 def test_the_file_codec_decides_the_container(
-    tmp_path: Path, encoder: str, fmt: str, declared: Optional[Audio.Codec], extension: str, probed: Audio.Codec
+    tmp_path: Path, encoder: str, fmt: str, declared: Audio.Codec | None, extension: str, probed: Audio.Codec
 ) -> None:
     """Every track downloads under a .mp4 name, and a service can declare no codec or the wrong one."""
     track = make_track(encode(tmp_path / "track.mp4", encoder, "-f", fmt), declared)

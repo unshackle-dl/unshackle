@@ -5,16 +5,17 @@ import logging
 import subprocess
 import time
 from collections import OrderedDict, defaultdict
+from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Hashable, Optional, Sequence, Union, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin
 
 from requests import Session
 
 from unshackle.core.binaries import FFProbe
 from unshackle.core.constants import TrackT
-from unshackle.core.session import RnetSession, utf8_text
+from unshackle.core.session import RnetSession, unrecorded, utf8_text
 from unshackle.core.utils.subprocess import log_tool_run
 
 if TYPE_CHECKING:
@@ -37,19 +38,19 @@ class Segment:
     url: str
     # The original byte-range string (e.g. "0-1023"), preserved as the segment's
     # identity so distinct ranges of one file are never confused with each other.
-    byte_range: Optional[str]
+    byte_range: str | None
     # Size in bytes when derivable without a request (from a byte range); else None.
-    known_size: Optional[int]
+    known_size: int | None
     duration: float
 
 
 def measure_real_bitrate(
-    track: "Track",
-    session: Union[Session, RnetSession],
+    track: Track,
+    session: Session | RnetSession,
     *,
     samples: int = 40,
     log: logging.Logger,
-) -> Optional[int]:
+) -> int | None:
     """
     Probe a track's actual media size to compute its real average bitrate.
 
@@ -117,7 +118,7 @@ def measure_real_bitrate(
 
 def apply_real_bitrates(
     tracks: list[TrackT],
-    session: Union[Session, RnetSession],
+    session: Session | RnetSession,
     *,
     log: logging.Logger,
     group_key: Callable[[TrackT], Hashable],
@@ -156,8 +157,8 @@ def apply_real_bitrates(
 
 
 def probe_batch(
-    tracks: Sequence["Track"],
-    session: Union[Session, RnetSession],
+    tracks: Sequence[Track],
+    session: Session | RnetSession,
     *,
     log: logging.Logger,
     workers: int,
@@ -166,7 +167,7 @@ def probe_batch(
     if not tracks:
         return
 
-    def probe_one(track: "Track") -> tuple["Track", Optional[int]]:
+    def probe_one(track: Track) -> tuple[Track, int | None]:
         return track, measure_real_bitrate(track, track.session or session, log=log)
 
     with ThreadPoolExecutor(max_workers=min(workers, len(tracks))) as executor:
@@ -176,7 +177,7 @@ def probe_batch(
             declared = getattr(track, "bitrate", None)
             if declared and declared != measured:
                 log.debug(f"{track.id}: bitrate {declared // 1000} → {measured // 1000} kb/s (real)")
-            setattr(track, "bitrate", measured)
+            track.bitrate = measured  # type: ignore[attr-defined]
 
 
 def dedupe(segments: list[Segment]) -> list[Segment]:
@@ -191,7 +192,7 @@ def dedupe(segments: list[Segment]) -> list[Segment]:
     whose duration is the sum they cover. Distinct byte ranges of one file (different offsets) are
     kept individual so their sizes still add up to the full track.
     """
-    merged: OrderedDict[tuple[str, Optional[str]], Segment] = OrderedDict()
+    merged: OrderedDict[tuple[str, str | None], Segment] = OrderedDict()
     for segment in segments:
         key = (segment.url, segment.byte_range)
         existing = merged.get(key)
@@ -212,10 +213,10 @@ def pick_samples(segments: list[Segment], samples: int) -> list[Segment]:
     return [segments[i] for i in indices]
 
 
-def probe_size(segment: Segment, session: Union[Session, RnetSession]) -> Optional[int]:
+def probe_size(segment: Segment, session: Session | RnetSession) -> int | None:
     """Return a segment's byte size with a HEAD request, falling back to a ranged GET. Validates status."""
     try:
-        res = session.head(segment.url, allow_redirects=True, timeout=PROBE_TIMEOUT)
+        res = unrecorded(session, "head", segment.url, allow_redirects=True, timeout=PROBE_TIMEOUT)
         if getattr(res, "status_code", 0) in (200, 206):
             content_length = res.headers.get("Content-Length")
             if content_length:
@@ -227,7 +228,7 @@ def probe_size(segment: Segment, session: Union[Session, RnetSession]) -> Option
     # Require a 206 so a server that ignores Range (returning the whole 200 body)
     # is not mistaken for a valid size or downloaded wholesale.
     try:
-        res = session.get(segment.url, headers={"Range": "bytes=0-0"}, timeout=PROBE_TIMEOUT)
+        res = unrecorded(session, "get", segment.url, headers={"Range": "bytes=0-0"}, timeout=PROBE_TIMEOUT)
         if getattr(res, "status_code", 0) == 206:
             content_range = res.headers.get("Content-Range")
             if content_range and "/" in content_range:
@@ -240,7 +241,7 @@ def probe_size(segment: Segment, session: Union[Session, RnetSession]) -> Option
     return None
 
 
-def range_size(byte_range: Optional[str]) -> Optional[int]:
+def range_size(byte_range: str | None) -> int | None:
     """Size in bytes of a ``start-end`` media range, inclusive."""
     if not byte_range or "-" not in byte_range:
         return None
@@ -255,8 +256,8 @@ def range_size(byte_range: Optional[str]) -> Optional[int]:
 
 
 def uniform_segments(
-    raw_segments: list[tuple[str, Optional[str]]],
-    total_duration: Optional[float],
+    raw_segments: list[tuple[str, str | None]],
+    total_duration: float | None,
 ) -> list[Segment]:
     """
     Assemble Segments giving each an equal share of the total duration.
@@ -273,7 +274,45 @@ def uniform_segments(
     return [Segment(url, byte_range, range_size(byte_range), per_segment) for url, byte_range in raw_segments]
 
 
-def extract_dash(track: "Track", session: Union[Session, RnetSession]) -> list[Segment]:
+def manifest_seconds(track: Track) -> float | None:
+    """The playing time of a DASH or ISM track from the manifest it holds, else None; it sends no request.
+
+    A DASH track counts the content periods that carry its Representation, else the whole presentation.
+    """
+    from unshackle.core.manifests import DASH
+
+    if (dash := track.data.get("dash")) and (manifest := dash.get("manifest")) is not None:
+        filtered = dash.get("filtered_period_ids", [])
+        rep_id = dash.get("representation_id") or dash["representation"].get("id")
+        durations = [
+            duration
+            for period, duration in zip(manifest.findall("Period"), DASH.period_durations(manifest), strict=True)
+            if DASH.is_content_period(period, filtered)
+            and (period is dash.get("period") or DASH.resolve_representation(period, rep_id, dash["adaptation_set"]))
+        ]
+        if durations and None not in durations:
+            return sum(cast(list[float], durations))
+        total = manifest.get("mediaPresentationDuration")
+        return DASH.pt_to_sec(total) if total else None
+    if (ism := track.data.get("ism")) and (manifest := ism.get("manifest")) is not None:
+        ticks = int(manifest.get("Duration") or 0)
+        timescale = int(manifest.get("TimeScale") or ISM_DEFAULT_TIMESCALE)
+        return ticks / timescale if ticks and timescale else None
+    return None
+
+
+def playlist_size(bitrate: int | None, segments: list[Any]) -> float:
+    """The bytes of HLS media segments from their playlist; it sends no request.
+
+    It is the sum of the EXT-X-BYTERANGE lengths when each segment has one, else the bitrate times the EXTINF time.
+    """
+    parsed = hls_segments(segments)
+    if parsed and all(segment.known_size is not None for segment in parsed):
+        return float(sum(segment.known_size or 0 for segment in parsed))
+    return (bitrate or 0) * sum(segment.duration for segment in parsed) / 8
+
+
+def extract_dash(track: Track, session: Session | RnetSession) -> list[Segment]:
     from unshackle.core.manifests import DASH
 
     data = track.data["dash"]
@@ -286,11 +325,10 @@ def extract_dash(track: "Track", session: Union[Session, RnetSession]) -> list[S
     track_url = track.url if isinstance(track.url, str) else track.url[0]
 
     periods = manifest.findall("Period")
-    durations = dict(zip(map(id, periods), DASH.period_durations(manifest)))
+    durations = dict(zip(map(id, periods), DASH.period_durations(manifest), strict=True))
     content_periods = [p for p in periods if DASH.is_content_period(p, filtered_period_ids)]
 
-    raw_segments: list[tuple[str, Optional[str]]] = []
-    kept: list[Optional[float]] = []
+    raw_segments: list[tuple[str, str | None]] = []
     for period in content_periods:
         # rep ids are only unique within an AdaptationSet, so resolve like DASH.download_track
         if period is stored_period:
@@ -311,29 +349,26 @@ def extract_dash(track: "Track", session: Union[Session, RnetSession]) -> list[S
             duration=durations[id(period)],
         )
         raw_segments.extend(period_segments)
-        kept.append(durations[id(period)])
 
-    # the kept periods only, so filtered ad time does not lower the estimate
-    total_duration: Optional[float] = sum(cast(list[float], kept)) if kept and None not in kept else None
-    mpd_duration = manifest.get("mediaPresentationDuration")
-    if total_duration is None and mpd_duration:
-        total_duration = DASH.pt_to_sec(mpd_duration)
-
-    return uniform_segments(raw_segments, total_duration)
+    return uniform_segments(raw_segments, manifest_seconds(track))
 
 
-def extract_hls(track: "Track", session: Union[Session, RnetSession]) -> list[Segment]:
+def extract_hls(track: Track, session: Session | RnetSession) -> list[Segment]:
     import m3u8
 
     playlist_url = track.url if isinstance(track.url, str) else track.url[0]
     res = session.get(playlist_url, timeout=PROBE_TIMEOUT)
     playlist = m3u8.loads(utf8_text(res), uri=playlist_url)
+    return hls_segments(playlist.segments)
 
+
+def hls_segments(segments: list[Any]) -> list[Segment]:
+    """Parsed HLS media segments as Segments, each with its EXT-X-BYTERANGE length when it has one."""
     out: list[Segment] = []
-    for segment in playlist.segments:
+    for segment in segments:
         url = urljoin(segment.base_uri or "", segment.uri)
         byte_range = segment.byterange  # "<length>[@<offset>]"
-        known_size: Optional[int] = None
+        known_size: int | None = None
         if byte_range:
             length = byte_range.split("@")[0].strip()
             if length.isdigit():
@@ -343,25 +378,18 @@ def extract_hls(track: "Track", session: Union[Session, RnetSession]) -> list[Se
     return out
 
 
-def extract_ism(track: "Track", session: Union[Session, RnetSession]) -> list[Segment]:
-    data = track.data["ism"]
-    segments: list[str] = data.get("segments") or []
-    manifest = data["manifest"]
-
-    timescale = int(manifest.get("TimeScale") or ISM_DEFAULT_TIMESCALE)
-    duration_ticks = int(manifest.get("Duration") or 0)
-    total_duration = (duration_ticks / timescale) if timescale else 0.0
-
-    return uniform_segments([(url, None) for url in segments], total_duration)
+def extract_ism(track: Track, session: Session | RnetSession) -> list[Segment]:
+    segments: list[str] = track.data["ism"].get("segments") or []
+    return uniform_segments([(url, None) for url in segments], manifest_seconds(track))
 
 
-def extract_url(track: "Track", session: Union[Session, RnetSession], *, log: logging.Logger) -> list[Segment]:
+def extract_url(track: Track, session: Session | RnetSession, *, log: logging.Logger) -> list[Segment]:
     """Single-file track: one whole-file URL with the duration from leftover manifest data."""
     url = track.url if isinstance(track.url, str) else (track.url[0] if track.url else None)
     if not url:
         return []
 
-    duration: Optional[float] = None
+    duration: float | None = None
     dash_data = track.data.get("dash")
     if dash_data and dash_data.get("manifest") is not None:
         from unshackle.core.manifests import DASH
@@ -370,13 +398,7 @@ def extract_url(track: "Track", session: Union[Session, RnetSession], *, log: lo
         if mpd_duration:
             duration = DASH.pt_to_sec(mpd_duration)
     else:
-        ism_data = track.data.get("ism")
-        if ism_data and ism_data.get("manifest") is not None:
-            manifest = ism_data["manifest"]
-            timescale = int(manifest.get("TimeScale") or ISM_DEFAULT_TIMESCALE)
-            duration_ticks = int(manifest.get("Duration") or 0)
-            if timescale and duration_ticks:
-                duration = duration_ticks / timescale
+        duration = manifest_seconds(track)
 
     if not duration or duration <= 0:
         # Some services clear the manifest data after collapsing to a single
@@ -388,7 +410,7 @@ def extract_url(track: "Track", session: Union[Session, RnetSession], *, log: lo
     return [Segment(url, None, None, duration)]
 
 
-def ffprobe_duration(url: str, session: Union[Session, RnetSession], *, log: logging.Logger) -> Optional[float]:
+def ffprobe_duration(url: str, session: Session | RnetSession, *, log: logging.Logger) -> float | None:
     """
     Read a single-file track's duration (seconds) without a manifest.
 
@@ -410,10 +432,10 @@ def ffprobe_duration(url: str, session: Union[Session, RnetSession], *, log: log
     return duration
 
 
-def ranged_get(url: str, session: Union[Session, RnetSession], byte_range: str) -> Optional[bytes]:
+def ranged_get(url: str, session: Session | RnetSession, byte_range: str) -> bytes | None:
     """Fetch a byte range, only accepting a real 206 partial response (never a full 200 body)."""
     try:
-        res = session.get(url, headers={"Range": byte_range}, timeout=PROBE_TIMEOUT)
+        res = unrecorded(session, "get", url, headers={"Range": byte_range}, timeout=PROBE_TIMEOUT)
         if getattr(res, "status_code", 0) != 206:
             return None
         content = getattr(res, "content", None)
@@ -422,7 +444,7 @@ def ranged_get(url: str, session: Union[Session, RnetSession], byte_range: str) 
         return None
 
 
-def probe_bytes_duration(data: Optional[bytes], log: logging.Logger) -> Optional[float]:
+def probe_bytes_duration(data: bytes | None, log: logging.Logger) -> float | None:
     """Pipe media bytes to FFprobe and return the container or track duration in seconds."""
     if not data:
         return None
@@ -432,8 +454,7 @@ def probe_bytes_duration(data: Optional[bytes], log: logging.Logger) -> Optional
         result = subprocess.run(
             [ffprobe_bin, "-v", "error", "-show_entries", "format=duration:stream=duration", "-of", "json", "pipe:"],
             input=data,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=60,
         )
         log_tool_run(

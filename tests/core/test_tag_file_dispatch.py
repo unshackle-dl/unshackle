@@ -139,3 +139,37 @@ def test_a_matroska_tagger_fault_warns_and_never_raises(
     with caplog.at_level("WARNING", logger="TAGS"):
         tags_module.tag_file(Path("04. Example Track.mka"), make_song(), session=SESSION)
     assert "mkvpropedit not found" in caplog.text
+
+
+def test_the_tag_lookup_passes_the_service_provider(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(config, "tag_imdb_tmdb", True)
+    monkeypatch.setattr(tags_module, "get_available_providers", lambda: [object()])
+    monkeypatch.setattr(tags_module, "resolve_by_ids", lambda *a, **kw: seen.append(kw) or None)
+
+    tags_module.tag_file(
+        Path("Some Movie.mkv"), Movie(id_="movie-0001", service=DummyService, name="Some Movie"), prefer="tmdb"
+    )
+
+    assert seen and seen[0]["prefer"] == "tmdb"
+
+
+@pytest.mark.parametrize(
+    ("title", "season"),
+    [
+        (Episode(id_="episode-0001", service=DummyService, title="Some Show", season=3, number=2), 3),
+        (Movie(id_="movie-0001", service=DummyService, name="Some Movie"), None),
+    ],
+    ids=["episode", "movie"],
+)
+def test_the_tag_lookup_passes_the_season(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, title: Any, season: int | None
+) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(config, "tag_imdb_tmdb", True)
+    monkeypatch.setattr(tags_module, "get_available_providers", lambda: [object()])
+    monkeypatch.setattr(tags_module, "resolve_by_ids", lambda *a, **kw: seen.append(kw) or None)
+
+    tags_module.tag_file(Path("Some Title.mkv"), title)
+
+    assert seen and seen[0]["season"] == season

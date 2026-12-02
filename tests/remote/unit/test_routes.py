@@ -16,10 +16,13 @@ from aiohttp import web
 
 from unshackle.core.api import routes
 from unshackle.core.api.compression import compression_middleware
-from unshackle.core.api.errors import APIError, APIErrorCode
+from unshackle.core.api.errors import APIError
 from unshackle.core.api.routes import api_handler, cors_middleware, heartbeat, setup_routes
+from unshackle.core.remote_protocol import APIErrorCode
 
 pytestmark = pytest.mark.unit
+
+ABOVE_APP_LIMIT = 2 * 1024 * 1024
 
 
 @pytest.fixture
@@ -337,6 +340,38 @@ async def test_services_load_errors_go_to_the_admin_key_only(
     assert admin["load_errors"] == ["BAD: failed to import - ImportError: boom"]
 
 
+@pytest.mark.parametrize(
+    "path", ["/api/maintenance/clear-cache", "/api/maintenance/clear-temp", "/api/maintenance/refresh-services"]
+)
+async def test_maintenance_needs_an_admin_key(make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch, path) -> None:
+    from unshackle.commands import env
+    from unshackle.core import services as services_module
+    from unshackle.core.config import config
+
+    monkeypatch.setattr(env, "clear_directory", lambda path: (0, 0))
+    monkeypatch.setattr(services_module, "refresh_and_reload", lambda busy: [])
+    monkeypatch.setattr(config, "serve", {"api_secret": "admin", "users": {"user": {}, "boss": {"admin": True}}})
+    client = await aiohttp_client(make_app())
+    user = await client.post(path, headers={"X-Secret-Key": "user"})
+    assert user.status == 403
+    assert (await user.json())["error_code"] == "FORBIDDEN"
+    for key in ("admin", "boss"):
+        assert (await client.post(path, headers={"X-Secret-Key": key})).status == 200, key
+
+
+async def test_config_sends_directories_to_an_admin_key_only(
+    make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unshackle.core.config import config
+
+    monkeypatch.setattr(config, "serve", {"api_secret": "admin", "users": {"user": {}}})
+    client = await aiohttp_client(make_app())
+    user = await (await client.get("/api/config", headers={"X-Secret-Key": "user"})).json()
+    admin = await (await client.get("/api/config", headers={"X-Secret-Key": "admin"})).json()
+    assert "directories" not in user["config"]
+    assert set(admin["config"]["directories"]) == {"downloads", "temp", "cache"}
+
+
 async def test_health_needs_an_api_key(make_app, aiohttp_client) -> None:
     app = make_app(remote_only=True, with_auth_middleware=True)
     app["config"]["users"]["good-key"] = {}
@@ -388,3 +423,30 @@ def test_setup_routes_with_docs_registers_each_route_once() -> None:
     routes_with_docs = Counter((r.method, r.resource.canonical) for r in documented.router.routes())
     assert max(routes_with_docs.values()) == 1
     assert {route for route in routes_with_docs if not route[1].startswith("/api/docs")} == set(collect_paths(plain))
+
+
+@pytest.mark.parametrize(
+    "path, handler", [("/api/session/create", "session_create_handler"), ("/api/search", "search_handler")]
+)
+async def test_a_login_route_reads_a_body_above_the_application_limit(
+    path: str, handler: str, make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def echo(data: dict, request: web.Request) -> web.Response:
+        return web.json_response({"size": len(data["cache"]["a"])})
+
+    monkeypatch.setattr(routes, handler, echo)
+    client = await aiohttp_client(make_app())
+
+    taken = await client.post(path, json={"cache": {"a": "x" * ABOVE_APP_LIMIT}})
+    refused = await client.post(path, json={"cache": {"a": "x" * routes.MAX_LOGIN_BODY_BYTES}})
+
+    assert await taken.json() == {"size": ABOVE_APP_LIMIT}
+    assert (await refused.json())["error_code"] == APIErrorCode.INVALID_INPUT.value
+
+
+async def test_another_route_keeps_the_application_body_limit(make_app, aiohttp_client) -> None:
+    client = await aiohttp_client(make_app())
+
+    refused = await client.post("/api/list-titles", json={"cache": {"a": "x" * ABOVE_APP_LIMIT}})
+
+    assert "Too Large" in (await refused.json())["details"]["error"]

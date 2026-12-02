@@ -9,11 +9,12 @@ import re
 import shutil
 import subprocess
 import time
-from contextlib import ExitStack, closing, suppress
+from collections.abc import Callable
+from contextlib import suppress
 from functools import partial
-from itertools import accumulate
+from itertools import accumulate, pairwise
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Optional, Union, cast
+from typing import Any, BinaryIO, cast
 from urllib.parse import urljoin, urlparse
 from uuid import UUID
 from zlib import crc32
@@ -23,30 +24,44 @@ import m3u8
 import requests
 from langcodes import Language, tag_is_valid
 from m3u8 import M3U8
-from pyplayready.system.pssh import PSSH as PR_PSSH
-from pywidevine.cdm import Cdm as WidevineCdm
 from pywidevine.pssh import PSSH as WV_PSSH
 from requests import Session
 
 from unshackle.core import binaries
-from unshackle.core.cdm.detect import cdm_type_stub, is_playready_cdm, is_widevine_cdm
+from unshackle.core.cdm.detect import cdm_system, cdm_type_stub, is_playready_cdm, is_widevine_cdm
 from unshackle.core.config import config
-from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, AnyTrack
+from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.drm import DRM_T, ClearKey, ClearKeyCENC, MonaLisa, PlayReady, Widevine
+from unshackle.core.drm.cenc import (
+    PLACEHOLDER_KIDS,
+    PLAYREADY_ID,
+    WIDEVINE_ID,
+    cenc_key,
+    drm_stub,
+    hls_key_drm,
+    init_pssh_kid,
+    is_clear_init,
+    key_data,
+    key_system,
+)
 from unshackle.core.drm.segment_decrypt import SegmentDecrypter, can_use
 from unshackle.core.drm.verify import decrypt_track
 from unshackle.core.events import events
-from unshackle.core.manifests.dash import (
-    PeriodRebase,
-    RollingMerge,
+from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
+from unshackle.core.manifests.hls_keys import KeySpan, key_spans, keyformat
+from unshackle.core.manifests.segment_pipeline import (
     append_segment,
-    mdhd_timescale,
-    missing_language,
-    rebase_webvtt_files,
+    check_decrypted,
+    check_merged,
+    complete_track,
+    fetch_segments,
+    license_drm,
+    licensing,
 )
-from unshackle.core.session import RnetResponse, RnetSession, utf8_text
-from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video, resume
-from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, assert_fragments_decrypted
+from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
+from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
+from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track
 from unshackle.core.utilities import get_extension, is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
@@ -59,9 +74,9 @@ class HLS:
     def __init__(
         self,
         manifest: M3U8,
-        session: Optional[Union[Session, RnetSession]] = None,
-        url: Optional[str] = None,
-        raw_text: Optional[str] = None,
+        session: Session | RnetSession | None = None,
+        url: str | None = None,
+        raw_text: str | None = None,
     ) -> None:
         if not manifest:
             raise ValueError("HLS manifest must be provided.")
@@ -76,7 +91,7 @@ class HLS:
         self.raw_text = raw_text
 
     @classmethod
-    def from_url(cls, url: str, session: Optional[Union[Session, RnetSession]] = None, **args: Any) -> HLS:
+    def from_url(cls, url: str, session: Session | RnetSession | None = None, **args: Any) -> HLS:
         if not url:
             raise requests.URLRequired("HLS manifest URL must be provided.")
         if not isinstance(url, str):
@@ -147,9 +162,7 @@ class HLS:
         return out
 
     @staticmethod
-    def select_audio_codec(
-        candidates: Optional[list[tuple[str, Audio.Codec]]], uri: Optional[str]
-    ) -> Optional[Audio.Codec]:
+    def select_audio_codec(candidates: list[tuple[str, Audio.Codec]] | None, uri: str | None) -> Audio.Codec | None:
         """
         Choose the Audio Codec of one rendition from the codecs its variant declares.
 
@@ -182,7 +195,7 @@ class HLS:
             )
         return candidates[0][1]
 
-    def to_tracks(self, language: Optional[Union[str, Language]]) -> Tracks:
+    def to_tracks(self, language: str | Language | None) -> Tracks:
         """
         Convert a Variant Playlist M3U(8) document to Video, Audio and Subtitle Track objects.
 
@@ -191,6 +204,7 @@ class HLS:
 
         All Track objects' URL will be to another M3U(8) document. However, these documents
         will be Invariant Playlists and contain the list of segments URIs among other metadata.
+        A variant or a media entry that the master lists twice with the same attributes gets one track.
         """
         session_keys = list(self.manifest.session_keys or [])
         if not session_keys:
@@ -216,8 +230,10 @@ class HLS:
                 seen.add(mime)
 
         cc_by_group_id: dict[str, list[dict[str, Any]]] = {}
+        cc_entries: set[str] = set()
         for media in self.manifest.media:
-            if media.type == "CLOSED-CAPTIONS":
+            if media.type == "CLOSED-CAPTIONS" and str(media) not in cc_entries:
+                cc_entries.add(str(media))
                 cc_by_group_id.setdefault(media.group_id, []).append(
                     {
                         "language": media.language,
@@ -227,6 +243,7 @@ class HLS:
                     }
                 )
         tracks = Tracks()
+        skipped = 0
 
         supplemental_codecs = self.supplemental_codecs_by_uri()
 
@@ -234,14 +251,29 @@ class HLS:
             (raw.get("stream_info") or {}).get("req_video_layout")
             for raw in (getattr(self.manifest, "data", None) or {}).get("playlists", [])
         ]
-        for playlist, video_layout in zip(self.manifest.playlists, video_layouts):
-            video_codec: Optional[Video.Codec] = None
+        variants: set[str] = set()
+        for playlist, video_layout in zip(self.manifest.playlists, video_layouts, strict=False):
+            variant = str(playlist)
+            if variant in variants:
+                continue
+            variants.add(variant)
+            video_codec: Video.Codec | None = None
+            audio_codec: Audio.Codec | None = None
             primary_track_type: type[Audio] | type[Video]
             try:
                 # TODO: Any better way to figure out the primary track type?
                 if playlist.stream_info.codecs:
                     video_codec = Video.Codec.from_codecs(playlist.stream_info.codecs)
             except ValueError:
+                with suppress(ValueError):
+                    audio_codec = Audio.Codec.from_codecs(playlist.stream_info.codecs)
+                if audio_codec is None or playlist.stream_info.resolution:
+                    logging.getLogger("HLS").warning(
+                        f"Skipped HLS variant '{safe_display_url(playlist.uri)}': "
+                        f"unsupported codec '{playlist.stream_info.codecs}'"
+                    )
+                    skipped += 1
+                    continue
                 primary_track_type = Audio
             else:
                 primary_track_type = Video
@@ -261,13 +293,9 @@ class HLS:
 
             tracks.add(
                 primary_track_type(
-                    id_=hex(crc32(str(playlist).encode()))[2:],
+                    id_=hex(crc32(variant.encode()))[2:],
                     url=urljoin(playlist.base_uri, playlist.uri),
-                    codec=(
-                        cast(Any, primary_track_type.Codec.from_codecs(playlist.stream_info.codecs))
-                        if playlist.stream_info.codecs
-                        else None
-                    ),
+                    codec=cast(Any, video_codec or audio_codec),
                     language=language,  # HLS manifests do not seem to have language info
                     is_original_lang=True,  # TODO: All we can do is assume Yes
                     bitrate=playlist.stream_info.average_bandwidth or playlist.stream_info.bandwidth,
@@ -294,9 +322,12 @@ class HLS:
                 )
             )
 
+        entries: set[str] = set()
         for media in self.manifest.media:
-            if not media.uri:
+            entry = str(media)
+            if not media.uri or entry in entries:
                 continue
+            entries.add(entry)
 
             joc = 0
             track_type: type[Audio] | type[Subtitle]
@@ -329,7 +360,7 @@ class HLS:
 
             tracks.add(
                 track_type(
-                    id_=hex(crc32(str(media).encode()))[2:],
+                    id_=hex(crc32(entry.encode()))[2:],
                     url=urljoin(media.base_uri, media.uri),
                     codec=codec,
                     language=track_lang,  # HLS media may not have language info, fallback if needed
@@ -373,6 +404,9 @@ class HLS:
             except Exception as e:
                 logging.getLogger("HLS").debug(f"TS probe failed for {video.url}: {e!r}")
 
+        if skipped and not tracks:
+            raise ValueError(f"No HLS variant has a supported codec: {skipped} skipped")
+
         if self.url:
             tracks.manifest_url = self.url
 
@@ -395,8 +429,8 @@ class HLS:
 
     @staticmethod
     def probe_ts_info(
-        variant_url: str, session: Optional[Union[Session, RnetSession]] = None
-    ) -> Optional[tuple[int, int, Video.Codec]]:
+        variant_url: str, session: Session | RnetSession | None = None
+    ) -> tuple[int, int, Video.Codec] | None:
         """Probe the first TS segment of a variant playlist to extract resolution and codec."""
         if not session:
             session = run_proxy.fallback_session()
@@ -409,13 +443,13 @@ class HLS:
         seg_uri = urljoin(variant_url, variant.segments[0].uri)
 
         # Download only the first 8KB: SPS is always near the start of the first TS packet
-        res = session.get(seg_uri, headers={"Range": "bytes=0-8191"})
+        res = unrecorded(session, "get", seg_uri, headers={"Range": "bytes=0-8191"})
         data = res.content
 
         return HLS.parse_ts_video_info(data)
 
     @staticmethod
-    def parse_ts_video_info(data: bytes) -> Optional[tuple[int, int, Video.Codec]]:
+    def parse_ts_video_info(data: bytes) -> tuple[int, int, Video.Codec] | None:
         """Parse H.264/H.265 NAL units from TS segment data to extract resolution and codec."""
 
         class _BitReader:
@@ -570,10 +604,10 @@ class HLS:
 
     @staticmethod
     def resolve_segment_key(
-        segment_keys: list[Union[m3u8.model.SessionKey, m3u8.model.Key]],
+        segment_keys: list[m3u8.model.SessionKey | m3u8.model.Key],
         cdm: object,
-        drm_preference: Optional[str] = None,
-    ) -> Optional[m3u8.Key]:
+        drm_preference: str | None = None,
+    ) -> m3u8.Key | None:
         """Pick the EXT-X-KEY for a segment, preferring one the CDM can handle."""
         if cdm:
             cdm_segment_keys = HLS.filter_keys_for_cdm(segment_keys, cdm, drm_preference)
@@ -583,7 +617,7 @@ class HLS:
 
     @staticmethod
     def fetch_init_section(
-        session: Union[Session, RnetSession],
+        session: Session | RnetSession,
         init_section: m3u8.model.InitializationSection,
         range_offset: int,
     ) -> tuple[bytes, int]:
@@ -595,10 +629,7 @@ class HLS:
         else:
             init_range_header = {}
 
-        res = session.get(
-            url=urljoin(init_section.base_uri, init_section.uri),
-            headers=init_range_header,
-        )
+        res = unrecorded(session, "get", urljoin(init_section.base_uri, init_section.uri), headers=init_range_header)
 
         if not isinstance(res, (requests.Response, RnetResponse)):
             raise TypeError(f"Expected response to be requests.Response or rnet.Response, not {type(res)}")
@@ -608,36 +639,24 @@ class HLS:
     @staticmethod
     def single_init_no_rotation(
         wanted_segments: list[Any],
-        initial_key: Optional[m3u8.Key],
+        spans: list[KeySpan],
+        initial_key: m3u8.Key | None,
         cdm: object,
-        drm_preference: Optional[str] = None,
+        drm_preference: str | None = None,
     ) -> bool:
         """Whether every wanted segment shares one init segment and one EXT-X-KEY, with no discontinuity.
 
         Only then does the track merge into a single file with one init segment and one set of
         content keys, which segment-by-segment decryption needs.
         """
-        if not wanted_segments:
+        if len(spans) != 1 or not spans[0].init_section or any(s.discontinuity for s in wanted_segments[1:]):
             return False
 
-        first = wanted_segments[0]
-        if not first.init_section:
-            return False
-
-        first_keys = list(getattr(first, "keys", None) or [])
-        for segment in wanted_segments[1:]:
-            if segment.discontinuity or segment.init_section != first.init_section:
-                return False
-            # the merge loop treats a segment without its own EXT-X-KEY as "key unchanged"
-            segment_keys = list(getattr(segment, "keys", None) or [])
-            if segment_keys and segment_keys != first_keys:
-                return False
-
-        if not first_keys:
+        if not spans[0].keys:
             return True
-        # the merge loop re-resolves the content key per segment; a pick other than the one already
+        # the merge loop re-resolves the content key of the span; a pick other than the one already
         # licensed would re-key mid-track, which one pass of segment decryption cannot follow
-        return initial_key is not None and HLS.resolve_segment_key(first_keys, cdm, drm_preference) == initial_key
+        return initial_key is not None and HLS.resolve_segment_key(spans[0].keys, cdm, drm_preference) == initial_key
 
     @staticmethod
     def download_track(track: AnyTrack, ctx: DownloadContext) -> None:
@@ -645,16 +664,12 @@ class HLS:
         save_path = ctx.save_path
         save_dir = ctx.save_dir
         progress = ctx.progress
-        proxy = ctx.proxy
-        max_workers = ctx.max_workers
-        adaptive = ctx.adaptive_workers
-        processes = ctx.download_processes
         license_widevine = ctx.license_widevine
         cdm = ctx.cdm
 
-        if proxy:
+        if ctx.proxy:
             if isinstance(session, Session):
-                session.proxies.update({"all": proxy})
+                session.proxies.update({"all": ctx.proxy})
 
         log = logging.getLogger("HLS")
         assert isinstance(track.url, str)
@@ -690,15 +705,37 @@ class HLS:
             del content[track.sample_slice(starts, window=config.sample)]
             unwanted_segments += content
 
+        wanted_segments = [seg for seg in master.segments if seg not in unwanted_segments]
+        if ctx.on_segments:
+            ctx.on_segments(track, wanted_segments)
+
         # Get session DRM as fallback but prefer media playlist keys for accurate KID matching
-        if track.drm:
-            session_drm = track.get_drm_for_cdm(cdm)
-        else:
-            session_drm = None
+        session_drm = track.get_drm_for_cdm(cdm) if track.drm else None
+        bridge_drm = None
+        bridge_kids: list[UUID] = []
+        if session_drm is None and (system := cdm_system(cdm)):
+            bridge_kids = HLS.get_bridge_kids(master, wanted_segments, track, session)
+            bridge_drm = HLS.bridge_stub(system, bridge_kids) if bridge_kids else None
+        if bridge_drm:
+            HLS.drop_unsupported_keys(master)
+            session_drm = bridge_drm
+            track.drm = [bridge_drm]
+            log.debug(
+                f"{track.id}: licensing key IDs {', '.join(kid.hex for kid in bridge_kids)} "
+                f"of its init segments as {bridge_drm.NAME}"
+            )
+        elif isinstance(session_drm, (Widevine, PlayReady)) and HLS.drop_unsupported_keys(master):
+            log.debug(f"{track.id}: its key tags name key systems unshackle cannot license, using the DRM of the track")
+
+        spans = key_spans(master, wanted_segments)
+        keyed_spans = [span for span in spans if span.keys]
+        if not isinstance(session_drm, (Widevine, PlayReady)):
+            for span in keyed_spans:
+                HLS.resolve_segment_key(span.keys, cdm, track.drm_preference)
 
         initial_drm_licensed = False
         initial_drm_key = None  # Track the EXT-X-KEY used for initial licensing
-        media_keys = [k for k in (master.keys or []) if k is not None]
+        media_keys = list({id(key): key for span in keyed_spans for key in span.keys if key}.values())
         if media_keys:
             cdm_media_keys = HLS.filter_keys_for_cdm(media_keys, cdm, track.drm_preference)
             media_playlist_key = HLS.get_supported_key(cdm_media_keys) if cdm_media_keys else None
@@ -707,11 +744,12 @@ class HLS:
                 init_kid = (
                     None
                     if media_playlist_key.method == "AES-128"
-                    else HLS.get_track_kid_from_init(master, track, session)
+                    else HLS.get_track_kid_from_init(
+                        master, track, session, next(s.init_section for s in spans if media_playlist_key in s.keys)
+                    )
                 )
                 media_drm = HLS.get_drm(media_playlist_key, session, **({"kid": init_kid} if init_kid else {}))
                 if isinstance(media_drm, (Widevine, PlayReady)):
-                    track_kid = init_kid or media_drm.kid
                     # Preserve pre-existing keys (e.g. from server_cdm)
                     if track.drm:
                         for existing_drm in track.drm:
@@ -720,19 +758,10 @@ class HLS:
                     track.drm = [media_drm]
                     if DOWNLOAD_ALL_DRM.is_set():
                         track.drm += HLS.alternate_drm(media_keys, media_drm, session, init_kid)
-                    try:
-                        if not license_widevine:
-                            raise ValueError("license_widevine func must be supplied to use DRM")
-                        progress(downloaded="LICENSING")
-                        license_widevine(media_drm, track_kid=track_kid)
-                        progress(downloaded="[yellow]LICENSED")
-                        initial_drm_licensed = True
-                        initial_drm_key = media_playlist_key
-                        session_drm = media_drm
-                    except Exception:  # noqa
-                        DOWNLOAD_CANCELLED.set()  # skip pending track downloads
-                        progress(downloaded="[red]FAILED")
-                        raise
+                    license_drm(track, media_drm, ctx, init_kid)
+                    initial_drm_licensed = True
+                    initial_drm_key = media_playlist_key
+                    session_drm = media_drm
                 elif isinstance(media_drm, ClearKey):
                     # AES-128 (ClearKey) needs no license server - the key is already fetched.
                     track.drm = [media_drm]
@@ -740,52 +769,34 @@ class HLS:
                     initial_drm_key = media_playlist_key
                     initial_drm_licensed = True
 
-        if not initial_drm_licensed and session_drm and isinstance(session_drm, (Widevine, PlayReady)):
-            try:
-                if not license_widevine:
-                    raise ValueError("license_widevine func must be supplied to use DRM")
-                track_kid = HLS.get_track_kid_from_init(master, track, session) or session_drm.kid
-                progress(downloaded="LICENSING")
-                license_widevine(session_drm, track_kid=track_kid)
-                progress(downloaded="[yellow]LICENSED")
-            except Exception:  # noqa
-                DOWNLOAD_CANCELLED.set()  # skip pending track downloads
-                progress(downloaded="[red]FAILED")
-                raise
-
-        if not initial_drm_licensed and session_drm and isinstance(session_drm, MonaLisa):
-            try:
-                if not license_widevine:
-                    raise ValueError("license_widevine func must be supplied to use DRM")
-                progress(downloaded="LICENSING")
-                license_widevine(session_drm)
-                progress(downloaded="[yellow]LICENSED")
-            except Exception:  # noqa
-                DOWNLOAD_CANCELLED.set()  # skip pending track downloads
-                progress(downloaded="[red]FAILED")
-                raise
+        if not initial_drm_licensed:
+            for kid in bridge_kids or (None,):
+                license_drm(
+                    track, session_drm, ctx, kid, probe=lambda: HLS.get_track_kid_from_init(master, track, session)
+                )
 
         if DOWNLOAD_LICENCE_ONLY.is_set():
             # a playlist can change its key part-way, and only the download loop licenses the later keys
             licensed_keys = [initial_drm_key]
-            for segment in master.segments:
-                if not segment.keys or segment in unwanted_segments:
-                    continue
-                key = HLS.resolve_segment_key(segment.keys, cdm, track.drm_preference)
+            for span in keyed_spans:
+                key = HLS.resolve_segment_key(span.keys, cdm, track.drm_preference)
                 if key is None or key.method == "AES-128" or key in licensed_keys:
                     continue
                 licensed_keys.append(key)
-                later_drm = HLS.get_drm_or_probe(key, master, track, session, segment.init_section)
-                if isinstance(later_drm, (Widevine, PlayReady)) and license_widevine:
-                    license_widevine(later_drm, track_kid=later_drm.kid)
+                later_drm = HLS.get_drm_or_probe(key, master, track, session, span.init_section)
+                license_drm(track, later_drm, ctx)
             progress(downloaded="[yellow]SKIPPED")
             return
 
+        if bridge_drm:
+            content_keys = bridge_drm.content_keys
+            missing = [k for k in bridge_kids[1:] if k not in content_keys] if content_keys else bridge_kids[:1]
+            if missing:
+                raise bridge_drm.Exceptions.CEKNotFound(f"No content key for KID {missing[0].hex} of track {track.id}")
+
         # Downloaded segment files are named by post-filter index; map that back to the wanted
         # segment so the IV uses the absolute media sequence number, not the download index.
-        wanted_segments = [seg for seg in master.segments if seg not in unwanted_segments]
-
-        single_init = HLS.single_init_no_rotation(wanted_segments, initial_drm_key, cdm, track.drm_preference)
+        single_init = HLS.single_init_no_rotation(wanted_segments, spans, initial_drm_key, cdm, track.drm_preference)
         use_segment_decrypt = (
             isinstance(session_drm, (Widevine, PlayReady)) and can_use(session_drm, config.decryption) and single_init
         )
@@ -798,8 +809,6 @@ class HLS:
 
         total_segments = len(master.segments) - len(unwanted_segments)
         progress(total=total_segments)
-
-        downloader = track.downloader
 
         urls: list[dict[str, Any]] = []
         segment_durations: list[int] = []
@@ -828,39 +837,32 @@ class HLS:
 
         segment_save_dir = save_dir / "segments"
 
-        # no resume for AES-128/ClearKey: in-place decryption at merge time makes numbered files ambiguous
-        # per-segment decryption rewrites each segment in place, so a segment kept from an
-        # earlier run would either be decrypted twice or never at all
-        resumable_drm = (
-            not use_segment_decrypt
-            and not use_rolling_merge
-            and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)))
-            and not any(key and key.method == "AES-128" for key in (master.keys or []))
-        )
-        # media_sequence feeds AES IVs; total_segments pins the OnSegmentFilter verdict (shifts every index)
-        digest = resume.fingerprint(
+        map_data: tuple[m3u8.model.InitializationSection, bytes] | None = None
+        if use_segment_decrypt or use_rolling_merge:
+            init_section = wanted_segments[0].init_section
+            init_content, _ = HLS.fetch_init_section(session, init_section, 0)
+            map_data = (init_section, init_content)
+            use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
+
+        segment_decrypter: SegmentDecrypter | None = None
+        if use_segment_decrypt:
+            assert isinstance(session_drm, (Widevine, PlayReady, ClearKeyCENC))
+            segment_decrypter = SegmentDecrypter(session_drm, init_content, save_dir.parent, ctx.max_workers)
+
+        store = SegmentStore(track, save_dir)
+        store.open(
             track.url,
             [(url["url"], url["headers"].get("Range")) for url in urls],
+            # media_sequence feeds AES IVs; total_segments pins the OnSegmentFilter verdict (shifts every index)
             extra=[str(getattr(master, "media_sequence", None) or 0), str(total_segments)],
+            mode=DownloadMode(
+                segment_keys=segment_decrypter.track_keys if segment_decrypter else (),
+                rolling_merge=use_rolling_merge,
+                drm=session_drm,
+                aes128=any(key and key.method == "AES-128" for key in (master.keys or [])),
+            ),
         )
-        if not (config.continue_downloads and resumable_drm and resume.reusable(save_dir, digest)):
-            shutil.rmtree(save_dir, ignore_errors=True)
-        segment_save_dir.mkdir(parents=True, exist_ok=True)
-        if config.continue_downloads and resumable_drm:
-            resume.write_sidecar(save_dir, digest)
-
-        downloader_args: dict[str, Any] = dict(
-            urls=urls,
-            output_dir=segment_save_dir,
-            filename="{i:0%d}{ext}" % len(str(len(urls))),
-            headers=session.headers,
-            cookies=session.cookies,
-            proxy=proxy,
-            max_workers=max_workers,
-            session=session,
-            adaptive=adaptive,
-            processes=processes,
-        )
+        segment_save_dir.mkdir(exist_ok=True)
 
         log_event(
             "manifest_hls_download_start",
@@ -876,73 +878,25 @@ class HLS:
             },
         )
 
-        map_data: Optional[tuple[m3u8.model.InitializationSection, bytes]] = None
-        segment_decrypter: Optional[SegmentDecrypter] = None
-        if use_segment_decrypt or use_rolling_merge:
-            init_section = wanted_segments[0].init_section
-            init_content, _ = HLS.fetch_init_section(session, init_section, 0)
-            map_data = (init_section, init_content)
-            use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
-        if use_segment_decrypt:
-            assert isinstance(session_drm, (Widevine, PlayReady, ClearKeyCENC))
-            segment_decrypter = SegmentDecrypter(session_drm, init_content, save_dir.parent, max_workers)
+        merger, decrypted_init = fetch_segments(
+            track,
+            ctx,
+            session,
+            "HLS",
+            urls,
+            segment_save_dir,
+            f"{{i:0{len(str(len(urls)))}}}{{ext}}",
+            store,
+            rolling=use_rolling_merge,
+            init=map_data[1] if map_data else None,
+            decrypter=segment_decrypter,
+        )
 
-        merger: Optional[RollingMerge] = None
-        try:
-            with ExitStack() as stack:
-                if use_rolling_merge:
-                    output = stack.enter_context(open(save_path, "wb"))
-                    output.write(segment_decrypter.init_bytes() if segment_decrypter else init_content)
-                    merger = RollingMerge(output)
-
-                stream = stack.enter_context(closing(downloader(**downloader_args)))
-                for status_update in stream:
-                    file_downloaded = status_update.get("file_downloaded")
-                    if file_downloaded:
-                        future = segment_decrypter.submit(file_downloaded) if segment_decrypter else None
-                        events.emit(events.Types.SEGMENT_DOWNLOADED, track=track, segment=file_downloaded)
-                        if merger:
-                            merger.add(int(file_downloaded.stem), file_downloaded, future)
-                    else:
-                        downloaded = status_update.get("downloaded")
-                        if downloaded and downloaded.endswith("/s"):
-                            status_update["downloaded"] = f"HLS {downloaded}"
-                        progress(**status_update)
-        except BaseException:
-            if segment_decrypter:
-                segment_decrypter.close()
-            if merger:
-                save_path.unlink(missing_ok=True)
-            raise
-
-        for control_file in segment_save_dir.glob("*.!dev"):
-            control_file.unlink(missing_ok=True)
-
-        # merge mutates segment files in place from here on; withdraw the reuse proof
-        resume.clear_sidecar(save_dir)
+        store.merging()
 
         if merger:
-            if segment_decrypter:
-                segment_decrypter.finish()
-            if merger.merged != total_segments:
-                error_msg = f"Rolling merge appended {merger.merged} of {total_segments} segments: {save_dir}"
-                log_event(
-                    "manifest_hls_rolling_merge_incomplete",
-                    level="ERROR",
-                    message=error_msg,
-                    context={
-                        "track_id": getattr(track, "id", None),
-                        "track_type": track.__class__.__name__,
-                        "save_dir": str(save_dir),
-                        "merged": merger.merged,
-                        "total_segments": total_segments,
-                        "downloader": "requests",
-                    },
-                )
-                save_path.unlink(missing_ok=True)
-                raise FileNotFoundError(error_msg)
-            if save_dir.name.endswith("_segments"):
-                shutil.rmtree(save_dir, ignore_errors=True)
+            check_merged(merger, total_segments, track, ctx, "HLS")
+            store.complete()
             log_event(
                 "manifest_hls_download_complete",
                 level="DEBUG",
@@ -956,15 +910,7 @@ class HLS:
                     "downloader": "requests",
                 },
             )
-            if session_drm:
-                progress(downloaded="Decrypting", completed=0, total=None)
-                decrypt_track(session_drm, save_path, license_widevine, decrypt=not segment_decrypter)
-                assert_fragments_decrypted(save_path)
-                track.drm = None
-                events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=session_drm, segment=None)
-            progress(downloaded="Downloaded", completed=100, total=100)
-            track.path = save_path
-            events.emit(events.Types.TRACK_DOWNLOADED, track=track)
+            complete_track(track, ctx, session_drm, decrypt=not segment_decrypter)
             return
 
         progress(total=total_segments, completed=0, downloaded="Merging")
@@ -975,150 +921,158 @@ class HLS:
         # First segment's Media Sequence Number - used as the AES-128 IV when EXT-X-KEY has
         # no explicit IV (RFC 8216 §5.2), where each segment's IV is its sequence number.
         media_sequence_start = getattr(master, "media_sequence", None) or 0
-        decrypted_init: Optional[bytes] = None
-        encryption_data: Optional[tuple[Optional[m3u8.Key], DRM_T]] = None
+        encryption_data: tuple[m3u8.Key | None, DRM_T] | None = None
         if session_drm:
             encryption_data = (initial_drm_key, session_drm)
 
+        def merge(to: Path, via: list[Path], delete: bool = False, include_map_data: bool = False) -> None:
+            """
+            Merge all files to a given path, optionally including map data.
+
+            Parameters:
+                to: The output file with all merged data.
+                via: List of files to merge, in sequence.
+                delete: Delete each source file after this function merges it.
+                include_map_data: Whether to include the init map data.
+            """
+            store.rewriting()
+            prepend = include_map_data and map_data and map_data[1]
+            if len(via) == 1 and not prepend and delete:
+                try:
+                    os.replace(via[0], to)
+                    return
+                except OSError:
+                    pass
+            with open(to, "wb") as x:
+                if prepend:
+                    assert map_data is not None
+                    x.write(map_data[1])
+                for file in via:
+                    with open(file, "rb") as segment:
+                        shutil.copyfileobj(segment, x, 1024 * 1024)
+                    x.flush()
+                    if delete:
+                        file.unlink()
+
+        def decrypt(include_this_segment: bool) -> Path | None:
+            """
+            Decrypt all segments that uses the currently set DRM.
+
+            This function merges every segment of this DRM together in sequence, adds
+            the init data (if any) at the start, and then deletes the segment files. It
+            then decrypts the merged file. The merged and decrypted file names state the
+            range of segments the file holds.
+
+            Parameters:
+                include_this_segment: Whether to include the current segment in the
+                    list of segments to merge and decrypt. This should be False if
+                    decrypting on EXT-X-KEY changes, or True when decrypting on the
+                    last segment.
+
+            Returns the decrypted path.
+            """
+            nonlocal map_data
+            assert encryption_data is not None
+            drm = encryption_data[1]
+            first_segment_i = next(
+                (int(file.stem) for file in sorted(segment_save_dir.iterdir()) if file.stem.isdigit()), None
+            )
+            last_segment_i = max(0, i - int(not include_this_segment))
+            if first_segment_i is None or first_segment_i > last_segment_i:
+                return None
+            range_len = (last_segment_i - first_segment_i) + 1
+
+            segment_range = f"{str(first_segment_i).zfill(name_len)}-{str(last_segment_i).zfill(name_len)}"
+            ext = get_extension(wanted_segments[last_segment_i].uri) or ""
+            merged_path = segment_save_dir / f"{segment_range}{ext}"
+            decrypted_path = segment_save_dir / f"{merged_path.stem}_decrypted{merged_path.suffix}"
+
+            files = [
+                file
+                for file in sorted(segment_save_dir.iterdir())
+                if file.stem.isdigit() and first_segment_i <= int(file.stem) <= last_segment_i
+            ]
+            if not files:
+                raise ValueError(f"None of the segment files for {segment_range} exist...")
+            elif len(files) != range_len and not (isinstance(drm, MonaLisa) and drm.track_decrypted):
+                raise ValueError(f"Missing {range_len - len(files)} segment files for {segment_range}...")
+
+            if isinstance(drm, (Widevine, PlayReady)):
+                if segment_decrypter:
+                    if not map_data:
+                        raise ValueError("Segment decryption needs an EXT-X-MAP init segment.")
+                    assert decrypted_init is not None
+                    map_data = (map_data[0], decrypted_init)
+                merge(to=merged_path, via=files, delete=True, include_map_data=True)
+                decrypt_track(drm, merged_path, license_widevine, decrypt=not segment_decrypter, track=track)
+                check_decrypted(track, merged_path, drm)
+                merged_path.rename(decrypted_path)
+            elif isinstance(drm, MonaLisa) and not drm.supports_segment_decrypt:
+                merge(to=merged_path, via=files, delete=True, include_map_data=not drm.track_decrypted)
+                decrypt_track(drm, merged_path, license_widevine, track=track)
+                merged_path.rename(decrypted_path)
+            else:
+                # AES segments must be decrypted individually before merging: each segment
+                # likely carries its own 16-byte padding
+                key_obj = encryption_data[0]
+                store.rewriting()
+                # AES-128 with no explicit IV: each segment's IV is its media sequence
+                # number (RFC 8216 §5.2). Without this the engine used a zero IV and the
+                # output decrypted to garbage.
+                seq_iv = isinstance(drm, ClearKey) and not (key_obj and key_obj.iv)
+                for file in files:
+                    if seq_iv and isinstance(drm, ClearKey) and file.stem.isdigit():
+                        download_i = int(file.stem)
+                        seq = getattr(wanted_segments[download_i], "media_sequence", None)
+                        if seq is None:
+                            seq = media_sequence_start + download_i
+                        drm.iv = int(seq).to_bytes(16, "big")
+                    drm.decrypt(file)
+                merge(to=merged_path, via=files, delete=True, include_map_data=True)
+
+            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=decrypted_path)
+
+            return decrypted_path
+
+        def merge_discontinuity(include_this_segment: bool, include_map_data: bool = True) -> None:
+            """
+            Merge all segments of the discontinuity.
+
+            The caller must download every segment file of this discontinuity first.
+            The caller must also decrypt them, when they need decryption.
+
+            Parameters:
+                include_this_segment: Whether to include the current segment in the
+                    list of segments to merge and decrypt. This should be False if
+                    decrypting on EXT-X-KEY changes, or True when decrypting on the
+                    last segment.
+                include_map_data: Whether to prepend the init map data before the
+                    segment files when merging.
+            """
+            last_segment_i = max(0, i - int(not include_this_segment))
+
+            files = [
+                file
+                for file in sorted(segment_save_dir.iterdir())
+                if int(file.stem.replace("_decrypted", "").split("-")[-1]) <= last_segment_i
+            ]
+            if files:
+                to_dir = segment_save_dir.parent
+                to_path = to_dir / f"{str(discon_i).zfill(name_len)}{files[-1].suffix}"
+                merge(to=to_path, via=files, delete=True, include_map_data=include_map_data)
+
+        span_starts = {span.start: span for span in keyed_spans}
         i = -1
         for real_i, segment in enumerate(master.segments):
+            is_last_segment = (real_i + 1) == len(master.segments)
+            new_span = None
+
             if segment not in unwanted_segments:
                 i += 1
+                new_span = span_starts.get(i)
+                key = HLS.resolve_segment_key(new_span.keys, cdm, track.drm_preference) if new_span else None
+                key_changed = bool(new_span and i and encryption_data and encryption_data[0] != key)
 
-            is_last_segment = (real_i + 1) == len(master.segments)
-
-            def merge(to: Path, via: list[Path], delete: bool = False, include_map_data: bool = False) -> None:
-                """
-                Merge all files to a given path, optionally including map data.
-
-                Parameters:
-                    to: The output file with all merged data.
-                    via: List of files to merge, in sequence.
-                    delete: Delete each source file after this function merges it.
-                    include_map_data: Whether to include the init map data.
-                """
-                prepend = include_map_data and map_data and map_data[1]
-                if len(via) == 1 and not prepend and delete:
-                    try:
-                        os.replace(via[0], to)
-                        return
-                    except OSError:
-                        pass
-                with open(to, "wb") as x:
-                    if prepend:
-                        assert map_data is not None
-                        x.write(map_data[1])
-                    for file in via:
-                        with open(file, "rb") as segment:
-                            shutil.copyfileobj(segment, x, 1024 * 1024)
-                        x.flush()
-                        if delete:
-                            file.unlink()
-
-            def decrypt(include_this_segment: bool) -> Optional[Path]:
-                """
-                Decrypt all segments that uses the currently set DRM.
-
-                This function merges every segment of this DRM together in sequence, adds
-                the init data (if any) at the start, and then deletes the segment files. It
-                then decrypts the merged file. The merged and decrypted file names state the
-                range of segments the file holds.
-
-                Parameters:
-                    include_this_segment: Whether to include the current segment in the
-                        list of segments to merge and decrypt. This should be False if
-                        decrypting on EXT-X-KEY changes, or True when decrypting on the
-                        last segment.
-
-                Returns the decrypted path.
-                """
-                nonlocal map_data, decrypted_init
-                assert encryption_data is not None
-                drm = encryption_data[1]
-                first_segment_i = next(
-                    (int(file.stem) for file in sorted(segment_save_dir.iterdir()) if file.stem.isdigit()), None
-                )
-                last_segment_i = max(0, i - int(not include_this_segment))
-                if first_segment_i is None or first_segment_i > last_segment_i:
-                    return None
-                range_len = (last_segment_i - first_segment_i) + 1
-
-                segment_range = f"{str(first_segment_i).zfill(name_len)}-{str(last_segment_i).zfill(name_len)}"
-                ext = get_extension(wanted_segments[last_segment_i].uri) or ""
-                merged_path = segment_save_dir / f"{segment_range}{ext}"
-                decrypted_path = segment_save_dir / f"{merged_path.stem}_decrypted{merged_path.suffix}"
-
-                files = [
-                    file
-                    for file in sorted(segment_save_dir.iterdir())
-                    if file.stem.isdigit() and first_segment_i <= int(file.stem) <= last_segment_i
-                ]
-                if not files:
-                    raise ValueError(f"None of the segment files for {segment_range} exist...")
-                elif len(files) != range_len:
-                    raise ValueError(f"Missing {range_len - len(files)} segment files for {segment_range}...")
-
-                if isinstance(drm, (Widevine, PlayReady)):
-                    if segment_decrypter:
-                        if not map_data:
-                            raise ValueError("Segment decryption needs an EXT-X-MAP init segment.")
-                        if decrypted_init is None:
-                            decrypted_init = segment_decrypter.finish()
-                        map_data = (map_data[0], decrypted_init)
-                    merge(to=merged_path, via=files, delete=True, include_map_data=True)
-                    decrypt_track(drm, merged_path, license_widevine, decrypt=not segment_decrypter)
-                    assert_fragments_decrypted(merged_path)
-                    merged_path.rename(decrypted_path)
-                else:
-                    # AES segments must be decrypted individually before merging: each segment
-                    # likely carries its own 16-byte padding
-                    key_obj = encryption_data[0]
-                    # AES-128 with no explicit IV: each segment's IV is its media sequence
-                    # number (RFC 8216 §5.2). Without this the engine used a zero IV and the
-                    # output decrypted to garbage.
-                    seq_iv = isinstance(drm, ClearKey) and not (key_obj and key_obj.iv)
-                    for file in files:
-                        if seq_iv and isinstance(drm, ClearKey) and file.stem.isdigit():
-                            download_i = int(file.stem)
-                            seq = getattr(wanted_segments[download_i], "media_sequence", None)
-                            if seq is None:
-                                seq = media_sequence_start + download_i
-                            drm.iv = int(seq).to_bytes(16, "big")
-                        drm.decrypt(file)
-                    merge(to=merged_path, via=files, delete=True, include_map_data=True)
-
-                events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=decrypted_path)
-
-                return decrypted_path
-
-            def merge_discontinuity(include_this_segment: bool, include_map_data: bool = True) -> None:
-                """
-                Merge all segments of the discontinuity.
-
-                The caller must download every segment file of this discontinuity first.
-                The caller must also decrypt them, when they need decryption.
-
-                Parameters:
-                    include_this_segment: Whether to include the current segment in the
-                        list of segments to merge and decrypt. This should be False if
-                        decrypting on EXT-X-KEY changes, or True when decrypting on the
-                        last segment.
-                    include_map_data: Whether to prepend the init map data before the
-                        segment files when merging.
-                """
-                last_segment_i = max(0, i - int(not include_this_segment))
-
-                files = [
-                    file
-                    for file in sorted(segment_save_dir.iterdir())
-                    if int(file.stem.replace("_decrypted", "").split("-")[-1]) <= last_segment_i
-                ]
-                if files:
-                    to_dir = segment_save_dir.parent
-                    to_path = to_dir / f"{str(discon_i).zfill(name_len)}{files[-1].suffix}"
-                    merge(to=to_path, via=files, delete=True, include_map_data=include_map_data)
-
-            if segment not in unwanted_segments:
                 if isinstance(track, Subtitle):
                     segment_file_ext = get_extension(segment.uri) or ""
                     segment_file_path = segment_save_dir / f"{str(i).zfill(name_len)}{segment_file_ext}"
@@ -1132,6 +1086,7 @@ class HLS:
                             .encode("utf8")
                         )
                     if segment_data != original_data:
+                        store.rewriting()
                         segment_file_path.write_bytes(segment_data)
 
                 if segment.discontinuity and i != 0:
@@ -1145,33 +1100,24 @@ class HLS:
                     range_offset = 0  # TODO: Should this be reset or not?
                     map_data = None
 
+                if key_changed and master.segments[real_i - 1] in unwanted_segments:
+                    decrypt(include_this_segment=False)
+
                 if segment.init_section and (not map_data or segment.init_section != map_data[0]):
                     init_content, range_offset = HLS.fetch_init_section(session, segment.init_section, range_offset)
                     map_data = (segment.init_section, init_content)
 
-            segment_keys = getattr(segment, "keys", None)
-            if segment_keys and segment not in unwanted_segments:
-                key = HLS.resolve_segment_key(segment_keys, cdm, track.drm_preference)
-                if encryption_data and encryption_data[0] != key and i != 0 and segment not in unwanted_segments:
+            if new_span:
+                if key_changed:
                     decrypt(include_this_segment=False)
 
                 if key is None:
                     encryption_data = None
                 elif not encryption_data or encryption_data[0] != key:
-                    try:
+                    with licensing(ctx):
                         init_kid = track.get_key_id(map_data[1]) if map_data and key.method != "AES-128" else None
                         drm = HLS.get_drm(key, session, **({"kid": init_kid} if init_kid else {}))
-                        if isinstance(drm, (Widevine, PlayReady)):
-                            if not license_widevine:
-                                raise ValueError("license_widevine func must be supplied to use DRM")
-                            track_kid = init_kid or drm.kid
-                            progress(downloaded="LICENSING")
-                            license_widevine(drm, track_kid=track_kid)
-                            progress(downloaded="[yellow]LICENSED")
-                    except Exception:  # noqa
-                        DOWNLOAD_CANCELLED.set()  # skip pending track downloads
-                        progress(downloaded="[red]FAILED")
-                        raise
+                    license_drm(track, drm, ctx, init_kid)
                     if (
                         encryption_data
                         and isinstance(drm, (Widevine, PlayReady))
@@ -1208,6 +1154,8 @@ class HLS:
             return sorted(segments)
 
         segments_to_merge = find_segments_recursively(save_dir)
+        if isinstance(session_drm, MonaLisa) and session_drm.track_decrypted:
+            segments_to_merge = [file for file in segments_to_merge if file.stem.isdigit()]
 
         log_event(
             "manifest_hls_download_complete",
@@ -1258,20 +1206,11 @@ class HLS:
                         with suppress(OSError):
                             discontinuity_file.unlink()
 
-        if save_dir.exists() and save_dir.name.endswith("_segments"):
-            try:
-                save_dir.rmdir()
-            except OSError:
-                shutil.rmtree(save_dir, ignore_errors=True)
-
-        progress(downloaded="Downloaded", completed=100, total=100)
-
-        track.path = save_path
+        store.complete()
 
         if session_drm:
             track.drm = None
-
-        events.emit(events.Types.TRACK_DOWNLOADED, track=track)
+        complete_track(track, ctx, None)
 
     @staticmethod
     def discontinuity_starts(wanted_segments: list[Any]) -> list[float]:
@@ -1299,7 +1238,7 @@ class HLS:
         return plain
 
     @staticmethod
-    def merge_segments(segments: list[Path], save_path: Path, progress: Optional[Any] = None) -> int:
+    def merge_segments(segments: list[Path], save_path: Path, progress: Any | None = None) -> int:
         """
         Concatenate Segments using FFmpeg concat with binary fallback.
 
@@ -1405,9 +1344,7 @@ class HLS:
         return save_path.stat().st_size
 
     @staticmethod
-    def parse_session_data_keys(
-        manifest: M3U8, session: Optional[Union[Session, RnetSession]] = None
-    ) -> list[m3u8.model.Key]:
+    def parse_session_data_keys(manifest: M3U8, session: Session | RnetSession | None = None) -> list[m3u8.model.Key]:
         """Parse the `com.apple.hls.keys` `EXT-X-SESSION-DATA` entry into `Key` objects."""
         keys: list[m3u8.model.Key] = []
 
@@ -1444,25 +1381,17 @@ class HLS:
                     keyformat=item.get("keyformat"),
                     keyformatversions=",".join(item.get("keyformatversion") or item.get("keyformatversions") or []),
                 )
-                if key.method in {"AES-128", "ISO-23001-7"} or (
-                    key.keyformat
-                    and key.keyformat.lower()
-                    in {
-                        WidevineCdm.urn,
-                        f"urn:uuid:{PR_PSSH.SYSTEM_ID}",
-                        "com.microsoft.playready",
-                    }
-                ):
+                if key.method == "AES-128" or cenc_key(key):
                     keys.append(key)
 
         return keys
 
     @staticmethod
     def filter_keys_for_cdm(
-        keys: list[Union[m3u8.model.SessionKey, m3u8.model.Key]],
+        keys: list[m3u8.model.SessionKey | m3u8.model.Key],
         cdm: object,
-        drm_preference: Optional[str] = None,
-    ) -> list[Union[m3u8.model.SessionKey, m3u8.model.Key]]:
+        drm_preference: str | None = None,
+    ) -> list[m3u8.model.SessionKey | m3u8.model.Key]:
         """
         Filter EXT-X-KEY entries to only include those matching the CDM type.
 
@@ -1472,13 +1401,11 @@ class HLS:
         A track's drm_preference wins over the CDM. If the playlist has no EXT-X-KEY entry
         for it, the CDM decides as usual.
         """
-        playready_urn = f"urn:uuid:{PR_PSSH.SYSTEM_ID}"
-        playready_keyformats = {playready_urn, "com.microsoft.playready"}
         if drm_preference:
             if DRM_PREFERENCE_TYPES[drm_preference] is PlayReady:
-                preferred = [k for k in keys if k.keyformat and k.keyformat.lower() in playready_keyformats]
+                preferred = [k for k in keys if key_system(k) == PLAYREADY_ID]
             else:
-                preferred = [k for k in keys if k.keyformat and k.keyformat.lower() == WidevineCdm.urn]
+                preferred = [k for k in keys if key_system(k) == WIDEVINE_ID]
             if preferred:
                 return preferred
             logging.getLogger("HLS").warning(
@@ -1486,17 +1413,17 @@ class HLS:
                 "using the CDM's DRM instead"
             )
         if is_widevine_cdm(cdm):
-            return [k for k in keys if k.keyformat and k.keyformat.lower() == WidevineCdm.urn]
+            return [k for k in keys if key_system(k) == WIDEVINE_ID]
         elif is_playready_cdm(cdm):
-            return [k for k in keys if k.keyformat and k.keyformat.lower() in playready_keyformats]
+            return [k for k in keys if key_system(k) == PLAYREADY_ID]
         return keys
 
     @staticmethod
     def alternate_drm(
-        keys: list[Union[m3u8.model.SessionKey, m3u8.model.Key]],
+        keys: list[m3u8.model.SessionKey | m3u8.model.Key],
         chosen: DRM_T,
-        session: Optional[Union[Session, RnetSession]] = None,
-        kid: Optional[UUID] = None,
+        session: Session | RnetSession | None = None,
+        kid: UUID | None = None,
     ) -> list[DRM_T]:
         """Build the Widevine or PlayReady DRM that the EXT-X-KEY entries offer next to ``chosen``.
 
@@ -1515,13 +1442,15 @@ class HLS:
     @staticmethod
     def get_track_kid_from_init(
         master: M3U8,
-        track: AnyTrack,
-        session: Union[Session, RnetSession],
-        init_section: Optional[m3u8.model.InitializationSection] = None,
-    ) -> Optional[UUID]:
+        track: Track,
+        session: Session | RnetSession,
+        init_section: m3u8.model.InitializationSection | None = None,
+        pssh: bool = False,
+    ) -> UUID | None:
         """
         Extract the track's Key ID from an init segment (EXT-X-MAP), by default the first in the playlist.
 
+        With `pssh`, an init segment with an all-zero tenc Key ID gives the one Key ID that its pssh boxes name.
         Returns None if no init segment exists or KID extraction fails.
         The caller should fall back to drm.kid from the PSSH if this returns None.
         """
@@ -1529,27 +1458,44 @@ class HLS:
         if not map_section:
             return None
 
-        map_uri = urljoin(map_section.base_uri or master.base_uri or "", map_section.uri)
+        init_data = HLS.probe_init_section(master, session, map_section)
+        if init_data is None:
+            return None
         try:
-            if map_section.byterange:
-                byte_range = HLS.calculate_byte_range(map_section.byterange, 0)
+            kid = track.get_key_id(init_data)
+            if pssh and (kid is None or kid.int == 0):
+                return init_pssh_kid(init_data)
+            return kid
+        except Exception as e:
+            logging.getLogger("HLS").debug(f"Init map key-id probe failed for {map_section.uri}: {e!r}")
+        return None
+
+    @staticmethod
+    def probe_init_section(
+        master: M3U8, session: Session | RnetSession, init_section: m3u8.model.InitializationSection
+    ) -> bytes | None:
+        """The bytes of an init segment (EXT-X-MAP), or None when the request for it fails."""
+        try:
+            map_uri = urljoin(init_section.base_uri or master.base_uri or "", init_section.uri)
+            if init_section.byterange:
+                byte_range = HLS.calculate_byte_range(init_section.byterange, 0)
                 headers = {"Range": f"bytes={byte_range}"}
             else:
                 headers = {}
-            map_res = session.get(url=map_uri, headers=headers)
+            map_res = unrecorded(session, "get", map_uri, headers=headers)
             if map_res.ok:
-                return track.get_key_id(map_res.content)
+                return bytes(map_res.content)
             logging.getLogger("HLS").warning(
                 f"Could not read the Key ID from the init segment {safe_display_url(map_uri)}: "
                 f"HTTP {map_res.status_code}"
             )
-        # best-effort key-id probe over network + init parse; caller falls back without it
+        # best-effort request; caller falls back without it
         except Exception as e:
-            logging.getLogger("HLS").debug(f"Init map key-id probe failed for {map_uri}: {e!r}")
+            logging.getLogger("HLS").debug(f"Init segment request failed for {init_section.uri}: {e!r}")
         return None
 
     @staticmethod
-    def get_supported_key(keys: list[Union[m3u8.model.SessionKey, m3u8.model.Key]]) -> Optional[m3u8.Key]:
+    def get_supported_key(keys: list[m3u8.model.SessionKey | m3u8.model.Key]) -> m3u8.Key | None:
         """
         Get the first DRM system unshackle can use from the given `EXT-X-KEY` entries.
 
@@ -1572,14 +1518,7 @@ class HLS:
             # TODO: Add support for 'SAMPLE-AES', 'AES-CTR', 'AES-CBC', 'ClearKey'
             elif key.method == "AES-128":
                 return key
-            elif key.method == "ISO-23001-7":
-                return key
-            elif key.keyformat and key.keyformat.lower() == WidevineCdm.urn:
-                return key
-            elif key.keyformat and key.keyformat.lower() in {
-                f"urn:uuid:{PR_PSSH.SYSTEM_ID}",
-                "com.microsoft.playready",
-            }:
+            elif cenc_key(key):
                 return key
             else:
                 unsupported_systems.append(key.method + (f" ({key.keyformat})" if key.keyformat else ""))
@@ -1587,10 +1526,136 @@ class HLS:
             raise NotImplementedError(f"None of the key systems are supported: {', '.join(unsupported_systems)}")
 
     @staticmethod
+    def get_bridge_kids(
+        manifest: M3U8, segments: list[Any], track: Track, session: Session | RnetSession
+    ) -> list[UUID]:
+        """The real Key IDs of the init segments of the `segments` entries with an EXT-X-KEY unshackle cannot license.
+
+        A real first Key ID adds each other real tenc Key ID once, in playlist order. Empty when `only_unsupported_keys`
+        is false of `manifest`, or when the init segment changes with no EXT-X-DISCONTINUITY: the merge splits there
+        only on a changed EXT-X-KEY. The pssh boxes count only in a one-key playlist, as `get_stitched_kids` reads them:
+        an all-zero tenc takes any content key.
+        """
+        keyed = [span for span in key_spans(manifest, segments) if span.init_section and HLS.encrypts(span.keys)]
+        if not keyed or not HLS.only_unsupported_keys(manifest):
+            return []
+        one_key = len({key.uri for key in manifest.keys if key and key.method != "NONE"}) == 1
+        if any(b.init_section != a.init_section and not b.discontinuity for a, b in pairwise(segments)):
+            return []
+        init_sections: list[m3u8.model.InitializationSection] = []
+        for span in keyed:
+            if span.init_section not in init_sections:
+                init_sections.append(span.init_section)
+        if one_key and len(init_sections) > 1:
+            kids = HLS.get_stitched_kids(manifest, init_sections, track, session)
+        else:
+            kid = HLS.get_track_kid_from_init(manifest, track, session, init_sections[0], pssh=one_key)
+            if kid is None or kid in PLACEHOLDER_KIDS:
+                return []
+            kids = [kid, *HLS.get_later_kids(manifest, init_sections[1:], track, session)]
+        return [] if not kids or kids[0] in PLACEHOLDER_KIDS else list(dict.fromkeys(kids))
+
+    @staticmethod
+    def get_stitched_kids(
+        manifest: M3U8,
+        init_sections: list[m3u8.model.InitializationSection],
+        track: Track,
+        session: Session | RnetSession,
+    ) -> list[UUID]:
+        """The real tenc Key ID of the first encrypted init segment and `get_later_kids` of the rest, else one Key ID of all.
+
+        For the one Key ID, each gives its tenc Key ID, or else that of its pssh boxes. One that is clear does not
+        count, and one that unshackle cannot read makes it empty.
+        """
+        found: UUID | None = None
+        for i, init_section in enumerate(init_sections):
+            init_data = HLS.probe_init_section(manifest, session, init_section)
+            if not init_data:
+                return []
+            try:
+                if is_clear_init(init_data):
+                    continue
+                kid = track.get_key_id(init_data)
+                if not (kid and kid.int):
+                    kid = init_pssh_kid(init_data)
+                elif found is None:
+                    return [kid, *HLS.get_later_kids(manifest, init_sections[i + 1 :], track, session)]
+            except Exception as e:
+                logging.getLogger("HLS").debug(f"Init map key-id probe failed for {init_section.uri}: {e!r}")
+                return []
+            if kid is None or found not in (None, kid):
+                logging.getLogger("HLS").debug(f"{track.id}: init segment {init_section.uri} gives key ID {kid}")
+                return []
+            found = kid
+        return [found] if found else []
+
+    @staticmethod
+    def get_later_kids(
+        manifest: M3U8,
+        init_sections: list[m3u8.model.InitializationSection],
+        track: Track,
+        session: Session | RnetSession,
+    ) -> list[UUID]:
+        """The real tenc Key IDs of the init segments of a playlist that changes its key, without one that gives none."""
+        kids = (HLS.get_track_kid_from_init(manifest, track, session, init_section) for init_section in init_sections)
+        return [kid for kid in kids if kid and kid not in PLACEHOLDER_KIDS]
+
+    @staticmethod
+    def bridge_stub(system: str, kids: list[UUID]) -> Widevine | PlayReady:
+        """The `drm_stub` of `system` for `kids`: one Widevine header that names each, or a PlayReady header for each.
+
+        A PlayReady stub header holds one KID, so one that named several would license only the first content key.
+        """
+        if system != "playready":
+            return drm_stub(system, [kid.hex for kid in kids])
+        drm, *others = (cast(PlayReady, drm_stub(system, [kid.hex])) for kid in kids)
+        drm.absorb(*others)
+        return drm
+
+    @staticmethod
+    def only_unsupported_keys(manifest: M3U8) -> bool:
+        """Whether each EXT-X-KEY of `manifest`, at least one, is sample encryption of a DRM system unshackle cannot license.
+
+        A METHOD=NONE tag also counts, unless a segment under it shares its init segment with an encrypted segment: a
+        decrypter that reads the encrypted init segment treats the clear samples as encrypted. Any other METHOD, such as
+        AES-128 or AES-256-GCM, makes it false. An identity KEYFORMAT, or none, names no DRM system, so each encrypted
+        segment also needs a tag with another KEYFORMAT.
+        """
+        keys = [key for key in (manifest.keys or []) if key is not None and key.method != "NONE"]
+        if not keys or not all(key.method in ("SAMPLE-AES", "SAMPLE-AES-CTR") and not cenc_key(key) for key in keys):
+            return False
+        spans = key_spans(manifest, manifest.segments)
+        clear_inits = [span.init_section for span in spans if any(key.method == "NONE" for key in span.keys if key)]
+        return all(
+            span.init_section not in clear_inits and any(keyformat(key) != "identity" for key in span.keys if key)
+            for span in spans
+            if HLS.encrypts(span.keys)
+        )
+
+    @staticmethod
+    def encrypts(keys: list[m3u8.model.Key]) -> bool:
+        """Whether `keys` hold an EXT-X-KEY with a METHOD other than NONE."""
+        return any(key.method != "NONE" for key in keys if key)
+
+    @staticmethod
+    def drop_unsupported_keys(manifest: M3U8) -> bool:
+        """Remove every EXT-X-KEY of `manifest` when `only_unsupported_keys` is true of it.
+
+        Returns whether it did. The download then reads the playlist as one without an EXT-X-KEY and decrypts with the
+        one Widevine or PlayReady DRM of the track.
+        """
+        if not HLS.only_unsupported_keys(manifest):
+            return False
+        manifest.keys = []
+        for segment in manifest.segments:
+            segment.keys = []
+        return True
+
+    @staticmethod
     def get_drm(
-        key: Union[m3u8.model.SessionKey, m3u8.model.Key],
-        session: Optional[Union[Session, RnetSession]] = None,
-        kid: Optional[UUID] = None,
+        key: m3u8.model.SessionKey | m3u8.model.Key,
+        session: Session | RnetSession | None = None,
+        kid: UUID | None = None,
     ) -> DRM_T:
         """
         Convert HLS EXT-X-KEY data to an initialized DRM object.
@@ -1614,23 +1679,9 @@ class HLS:
         if key.method == "AES-128":
             drm = ClearKey.from_m3u_key(key, session)
         elif key.method == "ISO-23001-7":
-            drm = Widevine(pssh=WV_PSSH.new(key_ids=[key.uri.split(",")[-1]], system_id=WV_PSSH.SystemId.Widevine))
-        elif key.keyformat and key.keyformat.lower() == WidevineCdm.urn:
-            extra_params = dict(key._extra_params)  # noqa
-            pssh = WV_PSSH(key.uri.split(",")[-1])
-            if kid in Widevine.PLACEHOLDER_KIDS or any(k not in Widevine.PLACEHOLDER_KIDS for k in pssh.key_ids):
-                kid = None
-            # a v0 PSSH can carry no KID: the tag's own KEYID is the first source, the init segment the last
-            tag_kid = extra_params.pop("keyid", None) or extra_params.pop("kid", None)
-            if isinstance(tag_kid, str):
-                tag_kid = tag_kid.removeprefix("0x").removeprefix("0X")
-            drm = Widevine(
-                pssh=pssh,
-                kid=tag_kid or kid,
-                **extra_params,
-            )
-        elif key.keyformat and key.keyformat.lower() in {f"urn:uuid:{PR_PSSH.SYSTEM_ID}", "com.microsoft.playready"}:
-            drm = PlayReady.from_pssh_b64(key.uri.split(",")[-1])
+            drm = Widevine(pssh=WV_PSSH.new(key_ids=[key_data(key)], system_id=WV_PSSH.SystemId.Widevine))
+        elif cenc_drm := hls_key_drm(key, kid):
+            drm = cenc_drm
         else:
             raise NotImplementedError(f"The key system is not supported: {key}")
 
@@ -1638,11 +1689,11 @@ class HLS:
 
     @staticmethod
     def get_drm_or_probe(
-        key: Union[m3u8.model.SessionKey, m3u8.model.Key],
+        key: m3u8.model.SessionKey | m3u8.model.Key,
         master: M3U8,
-        track: AnyTrack,
-        session: Optional[Union[Session, RnetSession]] = None,
-        init_section: Optional[m3u8.model.InitializationSection] = None,
+        track: Track,
+        session: Session | RnetSession | None = None,
+        init_section: m3u8.model.InitializationSection | None = None,
         probe_session: Any = None,
     ) -> DRM_T:
         """
@@ -1661,9 +1712,7 @@ class HLS:
             return HLS.get_drm(key, session, kid=kid)
 
     @staticmethod
-    def get_all_drm(
-        keys: list[Union[m3u8.model.SessionKey, m3u8.model.Key]], proxy: Optional[str] = None
-    ) -> list[DRM_T]:
+    def get_all_drm(keys: list[m3u8.model.SessionKey | m3u8.model.Key], proxy: str | None = None) -> list[DRM_T]:
         """
         Convert HLS EXT-X-KEY data to initialized DRM objects.
 

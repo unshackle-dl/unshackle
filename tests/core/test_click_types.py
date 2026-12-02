@@ -85,6 +85,12 @@ def test_language_range_passes_exclusion_tokens_through(value, expected):
     assert LANGUAGE_RANGE.convert(value) == expected
 
 
+@pytest.mark.parametrize("value", [[None], ["en", 1], [{"x": "en"}]])
+def test_language_range_refuses_a_list_item_that_is_not_a_string(value):
+    with pytest.raises(click.BadParameter):
+        LANGUAGE_RANGE.convert(value)
+
+
 def parse(*tokens: str) -> list[str]:
     return SeasonRange().parse_tokens(*tokens)
 

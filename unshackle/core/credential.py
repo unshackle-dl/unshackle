@@ -4,13 +4,13 @@ import base64
 import hashlib
 import re
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any
 
 
 class Credential:
     """Username (or Email) and Password Credential."""
 
-    def __init__(self, username: str, password: str, extra: Optional[str] = None) -> None:
+    def __init__(self, username: str, password: str, extra: str | None = None) -> None:
         self.username = username
         self.password = password
         self.extra = extra
@@ -31,7 +31,7 @@ class Credential:
         """Return credential data as a string."""
         return f"{self.username}:{self.password}" + (f":{self.extra}" if self.extra else "")
 
-    def dump(self, path: Union[Path, str]) -> int:
+    def dump(self, path: Path | str) -> int:
         """Write credential data to a file."""
         if isinstance(path, str):
             path = Path(path)
@@ -53,6 +53,11 @@ class Credential:
             else:
                 value += f":{self.extra}"
         return base64.b64encode(value.encode()).decode()
+
+    @classmethod
+    def from_config(cls, value: Any) -> Credential:
+        """Load a credential from its config form: a ``username:password`` text or a list."""
+        return cls(*value) if isinstance(value, list) else cls.loads(value)
 
     @classmethod
     def loads(cls, text: str) -> Credential:

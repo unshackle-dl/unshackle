@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
 
-from unshackle.core.api import handlers
+from tests.remote.sessions import launch_session
+from unshackle.core.api import handlers, key_policy
 from unshackle.core.api.errors import APIError
 
 
@@ -71,12 +74,13 @@ def test_single_account_always_same(accounts):
 
 
 def test_client_managed_gets_nothing(monkeypatch, accounts):
-    monkeypatch.setattr(handlers, "load_service_yaml", lambda s: {})
+    monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: object()))
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: "svc")
-    svc, cookies, cred = handlers.create_service_instance("OTHER", "t", {}, None, [], None)
-    assert (svc, cookies, cred) == ("svc", None, None)
+    built = SimpleNamespace()
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: built)
+    svc, cookies, cred, _ = launch_session("OTHER", "t", {})
+    assert (svc, cookies, cred) == (built, None, None)
 
 
 def test_per_key_gate(accounts, monkeypatch):
@@ -86,13 +90,9 @@ def test_per_key_gate(accounts, monkeypatch):
 
     monkeypatch.setattr(handlers, "request_secret_key", lambda r: r.headers["X-Secret-Key"])
     handlers.config.serve["users"] = {"k1": {}, "k2": {"server_accounts": True}, "k3": {"server_accounts": ["EX"]}}
-    assert handlers.server_accounts_allowed(Req("k1"), "EX") is False
-    assert handlers.server_accounts_allowed(Req("k2"), "EX") is True
-    assert handlers.server_accounts_allowed(Req("k3"), "EX") is True
-    assert handlers.server_accounts_allowed(Req("k3"), "SINGLE") is False
-    assert handlers.server_accounts_allowed(Req("admin"), "EX") is True
-    assert handlers.server_account_for(Req("k1"), "EX") is False
-    assert handlers.server_account_for(Req("k2"), "OTHER") is False
+    assert handlers.server_account_for(handlers.request_policy(Req("k1")), "EX") is False
+    assert handlers.server_account_for(handlers.request_policy(Req("k2")), "EX") is True
+    assert handlers.server_account_for(handlers.request_policy(Req("k2")), "OTHER") is False
 
 
 def test_rotation_per_region_pool(accounts):
@@ -101,13 +101,13 @@ def test_rotation_per_region_pool(accounts):
 
 
 def test_server_account_ignores_client_credentials(monkeypatch, accounts):
-    monkeypatch.setattr(handlers, "load_service_yaml", lambda s: {})
+    monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: object()))
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: "svc")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: SimpleNamespace())
     monkeypatch.setattr(handlers, "server_account_cookies", lambda s, p: "server-jar")
     data = {"credentials": {"username": "old", "password": "client"}, "cookies": "AAAA", "cache": {"x": "y"}}
-    svc, cookies, cred = handlers.create_service_instance("EX", "t", data, None, [], "ca_main", server_account=True)
+    _, cookies, cred, _ = launch_session("EX", "t", data, "ca_main", server_account=True)
     assert cookies == "server-jar"
     assert cred.username == "a" and cred.password == "b"
 
@@ -125,13 +125,13 @@ def test_server_cdm_ignores_client_cdm_type(monkeypatch):
     """A server_cdm tier licenses with the server's own device, so the client's CDM type must
     not swap it for a stub of the other DRM system."""
     seen = []
-    monkeypatch.setattr(handlers, "load_service_yaml", lambda s: {})
+    monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda s, p, t=None, app_config=None: seen.append(t))
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: object()))
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: "svc")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a: SimpleNamespace())
     data = {"cdm_type": "playready"}
-    handlers.create_service_instance("OTHER", "t", data, None, [], None, server_cdm=True)
-    handlers.create_service_instance("OTHER", "t", data, None, [], None)
+    launch_session("OTHER", "t", data, licensor=handlers.Licensor.SERVER_CDM)
+    launch_session("OTHER", "t", data)
     assert seen == [None, "playready"]
 
 
@@ -155,11 +155,10 @@ def _lang_option_module():
 
 
 def _create_with_real_ctx(monkeypatch, data):
-    monkeypatch.setattr(handlers, "load_service_yaml", lambda s: {})
+    monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: _lang_option_module()))
-    svc, _, _ = handlers.create_service_instance("OTHER", "t", data, None, [], None)
-    return svc
+    return launch_session("OTHER", "t", data).service
 
 
 DL_DEFAULTS = {
@@ -182,7 +181,7 @@ def test_nested_dl_params_reach_the_parent_ctx(monkeypatch):
             "v_lang": ["ja"],
             "a_lang": ["es-419"],
             "s_lang": ["ko"],
-            "acodec": ["EC3", "NOPE", "AAC"],
+            "acodec": ["EC3", "AAC"],
             "forced_subs": True,
             "exact_lang": True,
         }
@@ -215,23 +214,24 @@ def test_a_service_lang_option_never_gets_the_dl_lang(monkeypatch):
     assert "dl_params" in handlers.SESSION_TRANSPORT_KEYS
 
 
-@pytest.mark.parametrize(
-    "dl_params",
-    [
-        "en",
-        {"lang": "en", "v_lang": "ja", "a_lang": {"x": 1}, "acodec": "EC3", "forced_subs": "yes", "exact_lang": "yes"},
-        {"lang": [1], "v_lang": [None], "a_lang": ["en", None], "acodec": [3], "forced_subs": 1, "exact_lang": 1},
-    ],
-)
-def test_malformed_dl_params_are_ignored(monkeypatch, dl_params):
-    svc = _create_with_real_ctx(monkeypatch, {"dl_params": dl_params})
+def test_dl_params_that_are_not_an_object_are_ignored(monkeypatch):
+    svc = _create_with_real_ctx(monkeypatch, {"dl_params": "en"})
     selection = {k: svc.parent_params[k] for k in (*DL_DEFAULTS,)}
     assert selection == DL_DEFAULTS
 
 
+@pytest.mark.parametrize(
+    "dl_params", [{"a_lang": {"x": 1}}, {"acodec": ["EC3", "NOPE"]}, {"acodec": [3]}, {"forced_subs": "maybe"}]
+)
+def test_a_malformed_dl_param_is_refused(monkeypatch, dl_params):
+    with pytest.raises(handlers.APIError) as exc:
+        _create_with_real_ctx(monkeypatch, {"dl_params": dl_params})
+    assert exc.value.error_code is handlers.APIErrorCode.INVALID_PARAMETERS
+
+
 def test_profile_reaches_the_parent_ctx_params(monkeypatch):
-    monkeypatch.setattr(handlers, "load_service_yaml", lambda s: {})
+    monkeypatch.setattr(key_policy, "load_service_config", lambda s: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
     monkeypatch.setattr(handlers.Services, "load", staticmethod(lambda s: _lang_option_module()))
-    svc, _, _ = handlers.create_service_instance("OTHER", "t", {}, None, [], "work")
+    svc = launch_session("OTHER", "t", {}, "work").service
     assert svc.parent_params["profile"] == "work"

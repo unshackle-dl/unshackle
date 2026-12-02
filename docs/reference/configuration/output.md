@@ -77,6 +77,7 @@ folder-kind keys.
 | `tag_imdb_tmdb` | bool | `true` | Write IMDb/TMDB/TVDB external-ID tags into the MKV (needs metadata providers). |
 | `chapter_fallback_name` | str | `""` | Fallback template for chapter names, e.g. `"Chapter {i:02}"`. |
 | `unicode_filenames` | bool | `false` | Allow Unicode in filenames; when `false`, names are ASCII-sanitised. |
+| [`filename_replacements`](#filename_replacements) | dict | `{}` | Replace text in file and folder names, e.g. `&` with `and`. |
 
 ## `codec_names`
 
@@ -106,6 +107,34 @@ The `dl --export` file name does not use `codec_names`.
 !!! note "`tag_rules` see the new names"
     unshackle evaluates [`tag_rules`](#tag_rules) after the rename. With the example above, a
     rule must match `audio: EAC3`, not `audio: DDP`.
+
+## `filename_replacements`
+
+- **Type:** `dict` &nbsp;·&nbsp; **Default:** `{}`
+
+Replaces text in file and folder names. Each entry of the map names the text to find, and its
+value is the text to write instead. An empty value removes the text. unshackle applies the map
+in order, before it sanitises the name, so a later entry also sees the result of an earlier
+entry. You can also set `filename_replacements` for one service under `services`.
+
+```yaml title="unshackle.yaml"
+filename_replacements:
+  "&": and   # Tom & Jerry -> Tom.and.Jerry, Tom&Jerry -> Tom.and.Jerry
+```
+
+Put quotes around text such as `"&"`: YAML reads a bare `&` as an anchor. When the text to
+find has no letters or digits and the replacement is a word, unshackle puts a separator on each
+side of the replacement, so `Tom&Jerry` gives `Tom.and.Jerry`. The map also changes text
+inside a word: `AT&T` gives `AT.and.T`. An entry that does not map text to text stops
+unshackle at startup with an error.
+
+The map applies to the whole name that a template makes, and also to the title part of the
+`dl --export` file name. Find only text that titles contain: an entry for `-` also changes
+`WEB-DL` and the `-{tag}` separator. The ` & ` that unshackle writes for `/` and `;` in a
+multi-episode name stays as it is, unless the map has an entry for `/` or `;`.
+
+unshackle finds the text before it transliterates the name to ASCII. For a title that uses a
+variant of a character, such as the fullwidth `＆`, add an entry for that variant too.
 
 ## `tag_rules`
 
@@ -141,11 +170,11 @@ Put the more specific rules first, because unshackle stops at the first match.
 
 !!! warning "Match `hdr` on the exact value"
     Matching is exact, and `hdr` is a composite label for Dolby Vision titles: a DV title with
-    an HDR10 base layer gives `DV.HDR`, and with an HDR10+ base layer `DV.HDR10P`. Plain `DV`
-    does **not** match those. Name every variant you want, as the example above does. Note
+    an HDR10 base layer gives `DV.HDR`, with an HDR10+ base layer `DV.HDR10P`, and with an HDR Vivid base
+    layer `DV.HDRVivid`. Plain `DV` does **not** match those. Name every variant you want, as the example above does. Note
     also that HDR10 gives `HDR`, not `HDR10`, and so does a PQ video track with no HDR10
     metadata. The full set of values is `HDR`, `HDR10P`, `DV`, `DV.HDR`, `DV.HDR10P`,
-    `HDRVivid`, and `HLG`, as listed in the
+    `DV.HDRVivid`, `HDRVivid`, and `HLG`, as listed in the
     [variable table](../../guide/output-and-naming.md#template-variables).
 
 ### Operators

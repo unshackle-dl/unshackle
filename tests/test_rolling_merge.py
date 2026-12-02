@@ -3,7 +3,7 @@ import random
 from concurrent.futures import Future
 from pathlib import Path
 
-from unshackle.core.manifests.dash import RollingMerge, append_segment
+from unshackle.core.manifests.segment_pipeline import RollingMerge, append_segment
 
 
 def write_segments(save_dir: Path, payloads: list[bytes]) -> int:
@@ -39,9 +39,10 @@ def test_out_of_order_segments_match_whole_merge(tmp_path: Path) -> None:
     order = list(range(len(payloads)))
     rng.shuffle(order)
     for index in order:
+        segment = save_dir / f"{index:0{width}d}.mp4"
         future: Future = Future()
-        future.set_result(None)
-        merger.add(index, save_dir / f"{index:0{width}d}.mp4", future if index % 2 else None)
+        future.set_result(segment)
+        merger.add(index, segment, future if index % 2 else None)
         # the cursor never rests on a segment that is ready: every contiguous run is drained
         assert merger.merged not in merger.ready
 

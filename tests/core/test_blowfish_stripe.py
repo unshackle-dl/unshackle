@@ -12,13 +12,12 @@ import pytest
 import requests
 from Cryptodome.Cipher import Blowfish
 
-from unshackle.core.api.handlers import serialize_audio_track, serialize_drm
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import BlowfishStripe
-from unshackle.core.remote_service import build_tracks, reconstruct_drm
 from unshackle.core.tracks import Audio, Track
 from unshackle.core.tracks import track as track_module
+from unshackle.core.wire import build_tracks, reconstruct_drm, serialize_audio_track, serialize_drm
 
 KEY = bytes.fromhex("00112233445566778899aabbccddeeff")
 CHUNK = BlowfishStripe.CHUNK
@@ -43,6 +42,39 @@ def test_decrypt_round_trip(tmp_path: Path) -> None:
     BlowfishStripe(KEY).decrypt(path)
 
     assert path.read_bytes() == plain
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def refuse_replace(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(self: Path, target: Path) -> None:
+        raise PermissionError(target)
+
+    monkeypatch.setattr(Path, "replace", refuse)
+
+
+def fail_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(self: BlowfishStripe, chunk: bytes) -> bytes:
+        raise ValueError("bad chunk")
+
+    monkeypatch.setattr(BlowfishStripe, "decrypt_chunk", fail)
+
+
+@pytest.mark.parametrize(
+    ("break_step", "raises"),
+    [pytest.param(fail_chunk, ValueError, id="decrypt"), pytest.param(refuse_replace, PermissionError, id="replace")],
+)
+def test_a_failed_decrypt_keeps_the_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, break_step: Any, raises: type[BaseException]
+) -> None:
+    path = tmp_path / "track.flac"
+    path.write_bytes(stripe_encrypt(os.urandom(CHUNK * 4)))
+    original = path.read_bytes()
+    break_step(monkeypatch)
+
+    with pytest.raises(raises):
+        BlowfishStripe(KEY).decrypt(path)
+
+    assert path.read_bytes() == original
     assert list(tmp_path.iterdir()) == [path]
 
 

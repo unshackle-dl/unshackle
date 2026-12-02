@@ -6,7 +6,8 @@ import pytest
 
 from unshackle.core import providers
 from unshackle.core.config import config
-from unshackle.core.providers.tvdb import TVDBProvider, ids_from_remote, pick_match
+from unshackle.core.providers import result_matches
+from unshackle.core.providers.tvdb import TVDBProvider, ids_from_remote, pick_match, result_names
 from unshackle.core.utils.tags import build_tags_from_ids
 
 REMOTE_IDS = [
@@ -107,6 +108,34 @@ def test_pick_match_without_a_year_scores_on_title_alone() -> None:
 
 def test_pick_match_returns_nothing_when_no_year_fits() -> None:
     assert pick_match(BSG, "Battlestar Galactica", 1995)[0] is None
+
+
+EXAMPLE_HIT = {
+    "name": "エグザンプル",
+    "aliases": ["Eguzanpuru", "Eguzanpuru"],
+    "translations": {"eng": "EXAMPLE Show", "jpn": "エグザンプル"},
+    "year": "2020",
+    "tvdb_id": "101",
+}
+
+
+def test_result_names_lists_each_name_once() -> None:
+    assert result_names(EXAMPLE_HIT) == ("エグザンプル", "Eguzanpuru", "EXAMPLE Show")
+    assert result_names({"name": "EXAMPLE", "aliases": [{"language": "eng", "name": "x"}, ""]}) == ("EXAMPLE",)
+
+
+def test_search_matches_on_a_translated_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    p = TVDBProvider()
+    monkeypatch.setattr(p, "api_get", lambda path, params=None: [EXAMPLE_HIT])
+    result = p.search("EXAMPLE Show", 2020, "tv")
+    assert result is not None and result.external_ids.tvdb_id == 101
+    assert result_matches(result, "EXAMPLE Show")
+    assert not result_matches(result, "OTHER Show")
+
+
+def test_cached_tvdb_result_matches_on_a_translated_name() -> None:
+    result = providers.cached_to_result(EXAMPLE_HIT, "tvdb", "tv")
+    assert result is not None and result_matches(result, "EXAMPLE Show")
 
 
 def test_tvdb2_tag_follows_the_matroska_spec() -> None:
@@ -212,18 +241,14 @@ class _FakeProvider:
 def renumber(monkeypatch: pytest.MonkeyPatch, episodes: list, mapping: dict):
     from types import SimpleNamespace
 
-    from unshackle.commands.dl import dl
+    from unshackle.core.title_metadata import TitleMetadata
     from unshackle.core.titles.episode import Series
 
     monkeypatch.setattr(providers, "get_provider", lambda _name: _FakeProvider(mapping))
     errors: list = []
-    stub = SimpleNamespace(
-        tvdb_id=73871,
-        tvdb_order="dvd",
-        service="STUB",
-        log=SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None, error=lambda *a: errors.append(a)),
-    )
-    return dl.apply_tvdb_order(stub, Series(episodes)), errors
+    log = SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None, error=lambda *a: errors.append(a))
+    metadata = TitleMetadata(tvdb_id=73871, service="EXAMPLE", log=log)
+    return metadata.apply_tvdb_order(Series(episodes), "dvd"), errors
 
 
 def ep(season: int, number: int, part=None):

@@ -87,7 +87,9 @@ unshackle dl -q 2160,1080,720 EXAMPLE 81234567
 !!! note "16:9 canvas matching"
     Resolution matching is by track **height** first. If no track height matches exactly,
     unshackle falls back to a 16:9-canvas match, so `-q 1080` also selects an
-    anamorphic `1920×804` track (computed as `int(width × 9 / 16)`). unshackle applies the
+    anamorphic `1920×804` track (computed as `int(width × 9 / 16)`). A padded or cropped encode
+    also matches its standard resolution, the nearest standard height within 10%, so `-q 1080`
+    selects a `2048×1088` track. unshackle applies the
     fallback to each range and codec on its own. A service that crops only its HDR10 tracks
     therefore keeps its `3840×1920` HDR10 track, even when another range has an exact
     `2160` height match.
@@ -103,7 +105,7 @@ By default a missing requested resolution is an error. Two flags change that:
 
 A `quality` in the config counts as a requested resolution. When `--best-available` finds none of the
 requested resolutions, `--worst` also picks from the lowest resolution. In hybrid mode, that is the
-lowest resolution that has an HDR10 or HDR10+ base.
+lowest resolution that has an HDR10, HDR10+ or HDR Vivid base.
 
 ```shell title="Never fail on a missing resolution"
 unshackle dl -q 2160 --best-available EXAMPLE 0ABC123
@@ -150,7 +152,7 @@ unshackle dl -v hevc,avc EXAMPLE 81234567
 | `HDR10P` | HDR10+ (`-r HDR10+` also works) |
 | `VIVID` | HDR Vivid (`-r "HDR Vivid"` also works) |
 | `DV` | Dolby Vision |
-| `HYBRID` | Fetch both an HDR10/HDR10+ base and a DV track, then merge them |
+| `HYBRID` | Fetch both an HDR10/HDR10+/HDR Vivid base and a DV track, then merge them |
 
 ```shell title="Grab HDR10 and Dolby Vision in one run"
 unshackle dl -q 2160 -r HDR10,DV EXAMPLE '...'
@@ -177,18 +179,20 @@ MP4, see [3D output](output-and-naming.md#3d-output).
 
 !!! warning "HYBRID requires dovi_tool"
     `-r HYBRID` makes a single hybrid track by injecting the Dolby Vision RPU
-    metadata onto an HDR10/HDR10+ base layer with **dovi_tool**.
+    metadata onto an HDR10/HDR10+/HDR Vivid base layer with **dovi_tool**.
     It requires the `dovi_tool` binary, resolved from unshackle's `binaries/` folder,
-    the `binaries` folder of your user data directory, or your `PATH`. A hybrid needs a DV track plus an HDR10 or
-    HDR10+ base. With no DV track, the title fails, unless you add `--generate-dv` (see below).
-    When HDR10+ is present, unshackle prefers it over HDR10 as the base layer. The base must be
-    HEVC; a title whose HDR10/HDR10+ tracks are all in another codec fails before it downloads.
+    the `binaries` folder of your user data directory, or your `PATH`. A hybrid needs a DV track plus an HDR10,
+    HDR10+ or HDR Vivid base. With no DV track, the title fails, unless you add `--generate-dv` (see below).
+    unshackle prefers HDR10+ as the base layer, then HDR10. It uses an HDR Vivid track only when the title has
+    no HEVC HDR10 or HDR10+ track, and only a track with a PQ base. The base and the DV track must have the
+    same frame rate, and the DV track must not be profile 8.4 (HLG). The base must be
+    HEVC; a title whose HDR10/HDR10+/HDR Vivid tracks are all in another codec fails before it downloads.
     If the hybrid step fails for one resolution, unshackle logs an error, skips that resolution
     and goes on with the other resolutions of the title. When no hybrid file at all was made,
     the title fails.
 
-    A track that is `DV+HDR10P`, `HDR10+DV` or `HDR10P+DV` in `--list` already carries Dolby Vision and an HDR10
-    or HDR10+ base, so it is already a hybrid. At a resolution that has one, `-r HYBRID` selects it
+    A track that is `DV+HDR10P`, `HDR10+DV`, `HDR10P+DV` or `VIVID+DV` in `--list` already carries Dolby Vision and
+    an HDR10, HDR10+ or PQ HDR Vivid base, so it is already a hybrid. At a resolution that has one, `-r HYBRID` selects it
     and muxes it as it is, with no base track and no dovi_tool step. A track that carries HDR10+
     comes first, then the highest bitrate (the lowest with `--worst`). The other resolutions get a
     hybrid that unshackle makes.
@@ -199,13 +203,13 @@ MP4, see [3D output](output-and-naming.md#3d-output).
 #### Dolby Vision without a DV track
 
 When a title has no DV track, `-r HYBRID --generate-dv` makes a Dolby Vision Profile 8.1 track
-for its HDR10 or HDR10+ base. When a title has a DV track, unshackle uses that track and ignores
+for its HDR10, HDR10+ or HDR Vivid base. When a title has a DV track, unshackle uses that track and ignores
 the flag. When it has none, the flag also makes unshackle ask the service for its HDR10+ tracks.
 
 | Base | Source of the Dolby Vision brightness values |
 | --- | --- |
 | HDR10+, with `hdr10plus_tool` installed | The HDR10+ metadata |
-| HDR10, or HDR10+ without `hdr10plus_tool`, or an HDR10+ label with no metadata in the track | The decoded video |
+| HDR10, HDR Vivid, or HDR10+ without `hdr10plus_tool`, or an HDR10+ label with no metadata in the track | The decoded video |
 
 A track that the service labels HDR10 but that carries HDR10+ metadata counts as HDR10+
 (see [`hdr10plus_probe`](../reference/configuration/download.md#hdr10plus_probe)).
@@ -652,7 +656,9 @@ with `-` to exclude it. For a music release, the same option takes track numbers
 
 `-w` selects the tracks of an album, EP, single, or playlist. Give a track by its number.
 A release with more than one disc uses the `{disc}x{track}` form. A number on its own is a
-track on disc 1, which is the number the track list shows for a single-disc release.
+track on disc 1, which is the number the track list shows for a single-disc release. The
+songs of a playlist can have a position in the playlist. The track list then shows that position,
+and `-w` takes it. The tags and the file name keep the album track number.
 
 === "Tracks"
 
@@ -688,8 +694,9 @@ track on disc 1, which is the number the track list shows for a single-disc rele
     ```
 
 !!! tip "Read the track list first"
-    `--list-titles` prints the release with its disc and track numbers, so you can see
-    which numbers to give `-w`.
+    `--list-titles` prints the release with the numbers that `-w` takes. The lines above the track
+    list describe the release. For songs of different releases, such as a playlist or an artist
+    listing, they show only what the service gives for the collection.
 
 ### Daily and date-based content
 
@@ -962,7 +969,7 @@ unshackle dl -w S01 --slow 30-60 EXAMPLE 81234567
 By default, unshackle checks your **key vaults** first and only asks a **CDM** to license
 a content key when the vault misses. You can force one side or the other:
 
-- `--cdm-only`: only use the CDM (skip vaults). Over a `server_cdm` remote session the flag does not reach the server, whose vault shortcut still runs; it only skips the client's decode check on a server key.
+- `--cdm-only`: only use the CDM (skip vaults). Over `--remote`, your own CDM licenses each track, and the run uses neither the server CDM nor the server vault. It needs a local CDM, and a remote session on the server's device fails.
 - `--cdm <name>`: use the named CDM device for this run, ignoring the `cdm` config mapping (including its quality and Widevine/PlayReady sub-entries). Over `--remote`, that device licenses the remote session, not the server CDM.
 - `--vaults-only`: only use key vaults and never license through the CDM. A missing
   content key fails.
@@ -1099,7 +1106,7 @@ operates when you set its config key:
 | OMDb | `omdb_api_key` | yes | yes, as an English name such as `Korean` | IMDb |
 | IMDb | *(no config key needed)* | yes | yes, alpha-2 such as `ko` | IMDb |
 | SIMKL | `simkl_client_id` | yes | no, it publishes a country and no language | IMDb, TMDB, TVDB |
-| AniList | *(no config key needed)* | yes | yes, worked out from the country of origin, such as `ja` | AniList |
+| AniList | *(no config key needed)* | yes | yes, worked out from the country of origin, such as `ja` | AniList, and TMDB, IMDb and TVDB from an ID map |
 
 Whatever the tag looks like, unshackle normalises it before use, so `ko`, `kor` and `Korean`
 all end up as the same language.
@@ -1114,6 +1121,10 @@ all end up as the same language.
     A service can also mark its titles as anime. For those titles unshackle tries AniList
     first. When AniList has no match, it falls through to the normal order.
 
+    A service can also name the metadata provider its catalogue resolves through. unshackle
+    tries that provider first, also before AniList for an anime title, but never adds one that
+    `metadata_providers` leaves out.
+
 Each ID goes to the providers that read that kind of ID, in
 [`metadata_providers`](../reference/configuration/misc.md#external-api-keys) order:
 
@@ -1122,14 +1133,34 @@ Each ID goes to the providers that read that kind of ID, in
   out of the box, and an OMDb API key only matters when IMDb has no answer.
 - `--tvdb` reads TVDB. It needs `tvdb_api_key`.
 - `--anilist` reads AniList, which needs no API key. It supplies the title, the year and the
-  original language, and writes an AniList tag. It knows no TMDB, IMDB or TVDB ID, so pair it
-  with `--tmdb`, `--imdb` or `--tvdb` when you want those tags as well.
+  original language, and writes an AniList tag. AniList knows no TMDB, IMDB or TVDB ID, so
+  unshackle takes them from the [anime-lists](https://github.com/Fribb/anime-lists) ID map.
+  Pair it with `--tmdb`, `--imdb` or `--tvdb` when the map has no entry for the title, or
+  a wrong one. An ID that you give always wins over the map.
 
 Give **one** of `--tmdb`, `--imdb` and `--tvdb`. You cannot combine them, because one ID
 does the job on its own: unshackle finds the other two from it and writes all three to the
 tags.
 Passing two is an error rather than a silent choice between them. `--anilist` is the exception
-and still pairs with one of the three, which is how you tag an anime title with a western ID.
+and still pairs with one of the three, which is how you set the western ID of an anime title
+yourself.
+
+!!! note "The AniList ID map"
+    An AniList match, from a search or from `--anilist`, has no TMDB, IMDb or TVDB ID. unshackle
+    then looks the AniList ID up in the anime-lists ID map. It downloads the map (about 7 MB) the
+    first time that it needs it, and keeps it in the cache for a week. When the match already has a
+    western ID that differs from the map, unshackle does not use the map. A movie takes only a TMDB movie ID, and a series takes the
+    IDs of the whole series, also for a later season. When the map cannot download, the match
+    keeps only its AniList ID.
+
+    The map also works in the other direction. A TMDB or TVDB match of an anime title has no
+    AniList ID, so unshackle looks its TMDB or TVDB ID up in the map. It does this only for an
+    anime service, or for a match whose original language is Japanese, Korean or Chinese, so
+    other downloads never download the map. One series often has an AniList entry for each season.
+    unshackle then uses the season number of each episode, and writes no AniList tag when no
+    single entry has that season. It reads the season number in the TMDB numbering and in the TVDB
+    numbering, and when the two give different entries, it writes no AniList tag. A TMDB movie ID takes only the AniList entry of that movie.
+    An AniList ID that you give with `--anilist` always wins over the map.
 
 The ID you give must have a metadata provider that can find it, so unshackle makes sure of
 that before it downloads anything. `--tmdb` without `tmdb_api_key`, or an ID whose metadata
@@ -1228,7 +1259,7 @@ authoritative list.
 | `--forced-s-lang` | `-fsl` | Forced subtitle language(s); implies `-fs`. `-` excludes. |
 | `--sub-format` | | Output subtitle format. |
 | `--sub-font` | | Font for subtitles converted to ASS; implies `--sub-format ASS`. |
-| `--wanted` | `-w` | Episode/season range, an air date, or a track number for a music release (`1-5`, `2x3`). |
+| `--wanted` | `-w` | Episode/season range, an air date, or a number of the track list for a music release (`1-5`, `2x3`). |
 | `--daily` | | Fill missing air dates from TVDB during `--enrich`. |
 | `--select-titles` | | Interactively pick episodes or films. |
 | `--latest-episode` | | Only the newest episode. |

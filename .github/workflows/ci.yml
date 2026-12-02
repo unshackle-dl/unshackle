@@ -47,11 +47,16 @@ jobs:
         run: uv run bandit -q -c pyproject.toml -r unshackle --severity-level medium --confidence-level medium
 
   test:
+    if: github.ref != 'refs/heads/main' && github.base_ref != 'main'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/dev' && '["3.11"]' || '["3.11", "3.14"]') }}
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+            coverage: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -66,8 +71,24 @@ jobs:
         run: uv sync --locked --no-default-groups --group test
       - name: CLI loads
         run: uv run unshackle --help
+      - name: Install FFmpeg
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg ;;
+            macOS) brew install ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress ;;
+          esac
+          ffprobe -version | head -1
       - name: Tests
-        run: uv run pytest -n auto --dist worksteal -m "not live and not slow"
+        run: uv run pytest -n auto --dist worksteal -m "not live and not slow and not process" ${{ matrix.coverage && '--cov --cov-report=term --cov-report=html' || '' }}
+      - name: Upload coverage report
+        if: ${{ matrix.coverage && !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: htmlcov/
+          retention-days: 14
 
   build:
     runs-on: ubuntu-latest

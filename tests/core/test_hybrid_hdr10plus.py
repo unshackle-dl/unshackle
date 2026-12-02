@@ -10,27 +10,21 @@ import json
 import logging
 import re
 import weakref
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterator, Optional
+from typing import Any
 
 import pytest
 
 import unshackle.commands.dl as dl_module
+from tests.admission import refusal
+from tests.remote.sessions import launch_session
 from tests.remote.unit.test_remote_service_helpers import _sent_create_data
-from unshackle.commands.dl import (
-    generated_dv_ranges,
-    hybrid_gate_failure,
-    hybrid_plan,
-    hybrid_source_tracks,
-    hybrid_step_error,
-    keep_generated_dv_bases,
-    missing_hybrid_error,
-    select_hybrid_bases,
-)
-from unshackle.core.api import download_manager, handlers
-from unshackle.core.api.handlers import validate_download_parameters
+from unshackle.core import mux_step, temp
+from unshackle.core.api import download_manager, handlers, key_policy
 from unshackle.core.config import config
+from unshackle.core.mux_step import hybrid_plan, hybrid_source_tracks, hybrid_step_error, missing_hybrid_error
 from unshackle.core.service import Service, TrackRequest
 from unshackle.core.services import Services
 from unshackle.core.tracks import Audio, Chapter, Subtitle, Tracks, Video
@@ -43,6 +37,12 @@ from unshackle.core.tracks.hybrid import (
     measured_shots,
     nits_to_pq,
     pq_to_nits,
+)
+from unshackle.core.tracks.selection import (
+    generated_dv_ranges,
+    hybrid_gate_failure,
+    keep_generated_dv_bases,
+    select_hybrid_bases,
 )
 
 pytestmark = pytest.mark.unit
@@ -221,7 +221,15 @@ def make_hybrid() -> Hybrid:
     return obj
 
 
-def stub_hybrid_steps(monkeypatch: pytest.MonkeyPatch, *steps: str, tool: Optional[str] = "hdr10plus_tool") -> None:
+def hybrid_track(path: Path, range_: Video.Range, transfer: str | None = None, **probe: Any) -> Any:
+    """A downloaded track as the hybrid step reads it, with the FFprobe result given."""
+    colour = {"color_transfer": transfer, **probe} if transfer else probe
+    return SimpleNamespace(
+        id="b", path=path, width=None, height=2160, range=range_, sample_start=0.0, _probe_colour=lambda: colour
+    )
+
+
+def stub_hybrid_steps(monkeypatch: pytest.MonkeyPatch, *steps: str, tool: str | None = "hdr10plus_tool") -> None:
     """Make the stream, Level 5 and inject steps (and those named) do nothing, with a fixed active area."""
     for name in ("extract_stream", "level_5", "injecting", *steps):
         monkeypatch.setattr(Hybrid, name, lambda self, *a, **k: None)
@@ -242,7 +250,7 @@ def capture_generate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("top, expected", [(277, (2160 - 554) / 2160), (1000, None)])
-def test_active_area_share(top: int, expected: Optional[float], quiet: None, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_active_area_share(top: int, expected: float | None, quiet: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """A letterboxed picture gives its crop and share of the frame; an implausibly small one gives None.
 
     cropdetect settles over its frames, so the last crop line counts.
@@ -445,7 +453,7 @@ def test_a_conversion_run_removes_its_rpus_so_the_next_base_makes_its_own(
     monkeypatch.setattr(Hybrid, "convert_hdr10plus_to_dv", convert)
     monkeypatch.setattr(Hybrid, "level_6", level_6)
 
-    Hybrid([SimpleNamespace(id="b", path=base, width=None, height=2160, range=Video.Range.HDR10P)], "TEST")
+    Hybrid([hybrid_track(base, Video.Range.HDR10P)], "TEST")
 
     assert seen == {"stale_l6": False, "active_fraction": 0.9}
     assert not (tmp_path / "RPU.bin").exists() and not (tmp_path / "RPU_L6.bin").exists()
@@ -453,7 +461,7 @@ def test_a_conversion_run_removes_its_rpus_so_the_next_base_makes_its_own(
 
 @pytest.mark.parametrize("range_, tool", [(Video.Range.HDR10, "hdr10plus_tool"), (Video.Range.HDR10P, None)])
 def test_a_base_without_usable_hdr10plus_is_measured_inside_its_crop(
-    range_: Video.Range, tool: Optional[str], quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    range_: Video.Range, tool: str | None, quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     base = tmp_path / "base.mkv"
     base.write_bytes(b"")
@@ -467,10 +475,79 @@ def test_a_base_without_usable_hdr10plus_is_measured_inside_its_crop(
     stub_hybrid_steps(monkeypatch, "level_6", tool=tool)
     monkeypatch.setattr(Hybrid, "measure_dv", measure)
 
-    Hybrid([SimpleNamespace(id="b", path=base, width=None, height=2160, range=range_)], "TEST")
+    Hybrid([hybrid_track(base, range_)], "TEST")
 
     assert seen == {"crop": (0, 100, 0, 100), "stale_l6": False}
     assert not (tmp_path / "RPU.bin").exists()
+
+
+@pytest.mark.parametrize("transfer", ["smpte2084", None, "arib-std-b67", "bt2020-10"])
+def test_a_vivid_base_makes_a_hybrid_only_on_pq(
+    transfer: str | None, quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """HDR Vivid sits on PQ or HLG, and the injected profile 8.1 RPU needs PQ."""
+    path = tmp_path / "base.mkv"
+    path.write_bytes(b"")
+    extracted: list[str] = []
+    stub_hybrid_steps(monkeypatch, "level_6", "measure_dv")
+    monkeypatch.setattr(Hybrid, "extract_stream", lambda self, path, type_: extracted.append(type_))
+    base = hybrid_track(path, Video.Range.VIVID, transfer)
+    if transfer == "smpte2084":
+        hybrid = Hybrid([base], "TEST")
+        assert (hybrid.hdr_type, extracted) == ("VIVID", ["HDR10"])
+    else:
+        with pytest.raises(ValueError, match="needs a PQ base"):
+            Hybrid([base], "TEST")
+        assert not extracted
+
+
+@pytest.mark.parametrize(
+    ("base", "dv", "refused"),
+    [
+        ("60/1", "24/1", True),
+        ("50/1", "25/1", True),
+        ("24000/1001", "24/1", False),
+        ("0/0", "24/1", False),
+        (None, "24/1", False),
+        ("junk", "24/1", False),
+    ],
+)
+@pytest.mark.parametrize("range_", [Video.Range.VIVID, Video.Range.HDR10])
+def test_two_frame_rates_make_no_hybrid(base: str | None, dv: str, refused: bool, range_: Video.Range) -> None:
+    tracks = [
+        hybrid_track(Path("b.mp4"), range_, "smpte2084", avg_frame_rate=base),
+        hybrid_track(Path("d.mp4"), Video.Range.DV, avg_frame_rate=dv),
+    ]
+    if refused:
+        with pytest.raises(ValueError, match="fps and the Dolby Vision track"):
+            Hybrid.check_base(*tracks)
+    else:
+        Hybrid.check_base(*tracks)
+
+
+def test_a_raw_stream_has_no_frame_rate_to_compare() -> None:
+    base = hybrid_track(Path("b.hevc"), Video.Range.HDR10, avg_frame_rate="25/1")
+    Hybrid.check_base(base, hybrid_track(Path("d.mp4"), Video.Range.DV, avg_frame_rate="24/1"))
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [{"transfer": "arib-std-b67"}, {"side_data_list": [{"dv_profile": 8, "dv_bl_signal_compatibility_id": 4}]}],
+)
+def test_an_hlg_dv_track_makes_no_hybrid(probe: dict[str, Any]) -> None:
+    base = hybrid_track(Path("b.mp4"), Video.Range.HDR10, "smpte2084")
+    with pytest.raises(ValueError, match="profile 8.4"):
+        Hybrid.check_base(base, hybrid_track(Path("d.mp4"), Video.Range.DV, **probe))
+
+
+def test_vivid_is_the_last_choice_of_hybrid_base_and_takes_no_generate_dv_range() -> None:
+    videos = [
+        video("v2160", Video.Range.VIVID),
+        video("h2160", Video.Range.HDR10),
+        video("v1080", Video.Range.VIVID, 1080),
+    ]
+    assert [v.id for v in select_hybrid_bases(videos)] == ["h2160", "v1080"]
+    assert generated_dv_ranges([Video.Range.VIVID], True) == ([Video.Range.VIVID], [])
 
 
 def test_an_hdr10plus_label_without_metadata_is_measured(
@@ -487,7 +564,7 @@ def test_an_hdr10plus_label_without_metadata_is_measured(
     monkeypatch.setattr(Hybrid, "measure_dv", lambda self, crop=None: measured.append(crop))
     monkeypatch.setattr(hybrid_mod, "run_step", no_metadata)
 
-    hybrid = Hybrid([SimpleNamespace(id="b", path=base, width=None, height=2160, range=Video.Range.HDR10P)], "TEST")
+    hybrid = Hybrid([hybrid_track(base, Video.Range.HDR10P)], "TEST")
 
     assert measured == [(0, 100, 0, 100)] and hybrid.hdr10plus_to_dv is False
 
@@ -596,7 +673,7 @@ def test_an_hdr10plus_conversion_fills_light_levels_the_stream_does_not_state(
     ],
 )
 def test_a_sample_rpu_is_shifted_to_the_first_frame_of_the_base(
-    dv_start: float, expected: Optional[dict[str, Any]], quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    dv_start: float, expected: dict[str, Any] | None, quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """--sample cuts each track on its own segment grid, so the RPU can start before or after the base."""
     seen: dict[str, Any] = {}
@@ -658,12 +735,8 @@ def test_a_failed_resolution_removes_its_crop_edits_and_keeps_the_dv_files(
     monkeypatch.setattr(Hybrid, "injecting", failed_inject)
     monkeypatch.setattr(hybrid_mod.console, "print", lambda *a, **k: None)
     videos = [
-        SimpleNamespace(
-            id="b", path=tmp_path / "base.mkv", width=None, height=2160, range=Video.Range.HDR10, sample_start=0.0
-        ),
-        SimpleNamespace(
-            id="d", path=tmp_path / "dv.mkv", width=None, height=1080, range=Video.Range.DV, sample_start=0.0
-        ),
+        hybrid_track(tmp_path / "base.mkv", Video.Range.HDR10),
+        hybrid_track(tmp_path / "dv.mkv", Video.Range.DV),
     ]
 
     with pytest.raises(ValueError):
@@ -704,20 +777,48 @@ def test_a_hybrid_failure_is_reported_so_the_title_goes_on(monkeypatch: pytest.M
     def failed_hybrid(*args: Any, **kwargs: Any) -> None:
         raise error
 
-    monkeypatch.setattr(dl_module, "Hybrid", failed_hybrid)
+    monkeypatch.setattr(mux_step, "Hybrid", failed_hybrid)
+    monkeypatch.setattr(temp, "LOW_FREE_SPACE", 0)
 
     assert hybrid_step_error([], "TEST", "HDR10-DV-2160p.hevc") == str(error)
 
 
+def test_a_hybrid_that_fills_the_temp_volume_names_the_free_space_before_its_files_go(
+    quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    base = tmp_path / "base.mkv"
+    base.write_bytes(b"")
+    stream = tmp_path / "HDR10.hevc"
+    present: list[bool] = []
+
+    def full(self: Hybrid) -> None:
+        stream.write_bytes(b"hevc")
+        raise OSError(28, "No space left on device")
+
+    def usage(path: Any) -> Any:
+        present.append(stream.exists())
+        return SimpleNamespace(free=38_000_000)
+
+    stub_hybrid_steps(monkeypatch, "measure_dv", "level_6")
+    monkeypatch.setattr(Hybrid, "injecting", full)
+    monkeypatch.setattr(temp.shutil, "disk_usage", usage)
+    video = hybrid_track(base, Video.Range.HDR10)
+
+    error = hybrid_step_error([video], "TEST", "HDR10-DV-2160p.hevc")  # type: ignore[list-item]
+
+    assert error == f"[Errno 28] No space left on device, 38.0 MB free on {tmp_path}"
+    assert present == [True] and not stream.exists()
+
+
 def test_a_working_hybrid_reports_no_error_and_an_exit_passes_through(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
-    monkeypatch.setattr(dl_module, "Hybrid", lambda tracks, source, output_name: seen.update(name=output_name))
+    monkeypatch.setattr(mux_step, "Hybrid", lambda tracks, source, output_name: seen.update(name=output_name))
     assert hybrid_step_error([], "TEST", "HDR10-DV-2160p.hevc") is None and seen == {"name": "HDR10-DV-2160p.hevc"}
 
     def exiting(*args: Any, **kwargs: Any) -> None:
         raise SystemExit(1)
 
-    monkeypatch.setattr(dl_module, "Hybrid", exiting)
+    monkeypatch.setattr(mux_step, "Hybrid", exiting)
     with pytest.raises(SystemExit):
         hybrid_step_error([], "TEST", "HDR10-DV-2160p.hevc")
 
@@ -725,7 +826,7 @@ def test_a_working_hybrid_reports_no_error_and_an_exit_passes_through(monkeypatc
 def test_a_title_without_a_hybrid_file_fails() -> None:
     bases = [video("h2160", Video.Range.HDR10), video("h1080", Video.Range.HDR10, 1080)]
     assert missing_hybrid_error(bases, 1) is None
-    assert missing_hybrid_error([], 0) == "No HEVC HDR10 or HDR10+ track to make a hybrid from"
+    assert missing_hybrid_error([], 0) == "No HEVC HDR10, HDR10+ or VIVID track to make a hybrid from"
     assert missing_hybrid_error(bases, 0) == ("Every hybrid failed (2160p, 1080p), so the title has no hybrid file")
 
 
@@ -782,10 +883,11 @@ def test_the_hybrid_step_gets_the_base_alone_when_there_is_no_dv(tmp_path: Path)
     assert len(tracks) == 1 and tracks[0].range == Video.Range.HDR10P
 
 
-def test_the_api_takes_generate_dv_with_any_range_as_dl_does() -> None:
+def test_the_api_takes_generate_dv_with_any_range_as_dl_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("unshackle.core.binaries.DoviTool", Path("dovi_tool"))
     for data in ({}, {"range": ["SDR"]}, {"range": ["DV"]}, {"range": ["HYBRID"]}, {"range": ["HDR10"]}):
-        assert validate_download_parameters({"generate_dv": True, **data}) is None
-    assert "boolean" in (validate_download_parameters({"generate_dv": "yes", "range": ["HYBRID"]}) or "")
+        assert refusal({"generate_dv": True, **data}) is None
+    assert "boolean" in (refusal({"generate_dv": "yes", "range": ["HYBRID"]}) or "")
 
 
 class _Captured(Exception):
@@ -809,8 +911,7 @@ def test_a_rest_job_gives_the_flag_to_the_service_ctx_and_to_dl(
             raise _Captured(self.ctx.params["generate_dv"], kwargs["generate_dv"])
 
     class FakeService:
-        def __init__(self, ctx: click.Context) -> None:
-            pass
+        cli = click.Command("svc", callback=lambda title: object())
 
     monkeypatch.setattr(dl_module, "dl", FakeDl)
     monkeypatch.setattr(Services, "get_path", staticmethod(lambda s: tmp_path))
@@ -836,15 +937,15 @@ def test_a_remote_session_puts_the_flag_in_the_service_ctx(monkeypatch: pytest.M
 
     def fake_instantiate(parent_ctx: Any, *args: Any) -> object:
         seen["ctx"] = parent_ctx
-        return object()
+        return SimpleNamespace()
 
-    monkeypatch.setattr(handlers, "load_service_yaml", lambda service: {})
+    monkeypatch.setattr(key_policy, "load_service_config", lambda service: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *args: None)
     monkeypatch.setattr(handlers.Services, "load", lambda service: None)
     monkeypatch.setattr(handlers, "instantiate_service", fake_instantiate)
     data = {"generate_dv": True} if to_dv else {}
 
-    handlers.create_service_instance("EXAMPLE", "title", data, None, [], None)
+    launch_session("EXAMPLE", "title", data)
 
     assert seen["ctx"].params["generate_dv"] is to_dv
 
@@ -853,7 +954,7 @@ def video(
     id_: str,
     range_: Video.Range,
     height: int = 2160,
-    codec: Optional[Video.Codec] = Video.Codec.HEVC,
+    codec: Video.Codec | None = Video.Codec.HEVC,
     native_hybrid: bool = False,
 ) -> Any:
     return SimpleNamespace(id=id_, height=height, range=range_, codec=codec, native_hybrid=native_hybrid, stereo=False)
@@ -861,14 +962,14 @@ def video(
 
 def test_hybrid_fails_with_neither_a_base_nor_dv() -> None:
     assert hybrid_gate_failure([video("sdr", Video.Range.SDR)], True) == (
-        "HYBRID needs HDR10/HDR10+ and DV tracks, available ranges: SDR"
+        "HYBRID needs HDR10/HDR10+/VIVID and DV tracks, available ranges: SDR"
     )
-    assert hybrid_gate_failure([], True) == "HYBRID needs HDR10/HDR10+ and DV tracks, available ranges: none"
+    assert hybrid_gate_failure([], True) == "HYBRID needs HDR10/HDR10+/VIVID and DV tracks, available ranges: none"
 
 
 def test_hybrid_fails_with_dv_only() -> None:
     assert hybrid_gate_failure([video("dv", Video.Range.DV)], True) == (
-        "HYBRID needs HDR10/HDR10+ and DV tracks, available ranges: DV"
+        "HYBRID needs HDR10/HDR10+/VIVID and DV tracks, available ranges: DV"
     )
 
 
@@ -885,14 +986,14 @@ def test_hybrid_goes_on_with_a_base_and_dv_whatever_the_flag() -> None:
 def test_hybrid_fails_up_front_when_no_base_is_hevc() -> None:
     """dovi_tool injects into HEVC, so an all-AV1 title fails before it downloads anything."""
     videos = [video("av1", Video.Range.HDR10P, codec=Video.Codec.AV1), video("dv", Video.Range.DV)]
-    assert hybrid_gate_failure(videos, False) == "HYBRID needs an HEVC HDR10/HDR10+ base, available codecs: AV1"
+    assert hybrid_gate_failure(videos, False) == "HYBRID needs an HEVC HDR10/HDR10+/VIVID base, available codecs: AV1"
     assert hybrid_gate_failure(videos + [video("h", Video.Range.HDR10, codec=None)], False) is None
 
 
 @pytest.mark.parametrize("range_", [Video.Range.HDR10P, Video.Range.HDR10])
 def test_hybrid_fails_without_dv_and_hints_at_the_flag(range_: Video.Range) -> None:
     assert hybrid_gate_failure([video("v", range_)], False) == (
-        f"HYBRID needs HDR10/HDR10+ and DV tracks, available ranges: {range_.name}; add --generate-dv to make DV"
+        f"HYBRID needs HDR10/HDR10+/VIVID and DV tracks, available ranges: {range_.name}; add --generate-dv to make DV"
     )
 
 

@@ -72,7 +72,7 @@ unshackle dl [OPTIONS] SERVICE [SERVICE ARGS...]
 | Flag | Default | Description |
 |---|---|---|
 | `-p`, `--profile` | - | Profile for credentials and cookies. |
-| `-q`, `--quality` | best | Resolution(s), comma-separated, e.g. `1080,720`. `-q 1080` also matches anamorphic tracks by 16:9 canvas. |
+| `-q`, `--quality` | best | Resolution(s), comma-separated, e.g. `1080,720`. `-q 1080` also matches anamorphic tracks by 16:9 canvas, and padded encodes by standard resolution. |
 | `-v`, `--vcodec` | any | Video codec(s). Accepts names or values: `AVC`/`H.264`/`H264`, `HEVC`/`H.265`/`H265`, `VVC`/`H.266`/`H266`, `VC1`/`VC-1`, `VP8`, `VP9`, `AV1`. |
 | `-a`, `--acodec` | any | Audio codec(s), comma-separated. Accepts `AAC`, `AC3`/`DD`, `EC3`/`DD+`/`eac3`/`ddp`, `AC4`/`AC-4`, `OPUS`, `OGG`/`VORB`/`vorbis`, `DTS`, `DTSX`/`DTS-X`, `ALAC`, `FLAC`, `MP3`. |
 | `-vb`, `--vbitrate` | highest | Exact video bitrate in kbps. |
@@ -89,7 +89,7 @@ unshackle dl [OPTIONS] SERVICE [SERVICE ARGS...]
 | `-rab`, `--real-audio-bitrate` | off | Same for audio (slower). |
 
 !!! note "`HYBRID` range"
-    `-r HYBRID` fetches both HDR10/HDR10+ and Dolby Vision and merges them with `dovi_tool`. It requires the `dovi_tool` binary on your `PATH`.
+    `-r HYBRID` fetches both an HDR10/HDR10+/HDR Vivid base and Dolby Vision and merges them with `dovi_tool`. It requires the `dovi_tool` binary on your `PATH`.
 
 ### Language & subtitles
 
@@ -124,7 +124,7 @@ unshackle honours the special language tokens `orig`, `all`, and `best` everywhe
 
 | Flag | Description |
 |---|---|
-| `-w`, `--wanted` | Wanted episodes, e.g. `S01-S05,S07`, `S01E01-S02E03`. Supports exclusions with a leading `-` (e.g. `-S03`). For a [split episode](downloading.md#split-episodes), `.N` picks one part (`S01E01.2`), a range must stay inside the episode (`S01E01.1-S01E01.3`), and `S01E01` on its own takes every part. For a [dated episode](downloading.md#daily-and-date-based-content), a token can also be an ISO air date (`2026-08-11`) or a date range with a colon (`2026-08-01:2026-08-31`). For a [music release](downloading.md#music-tracks), a token is a track number (`1-5`, `1,3,7`), or `{disc}x{track}` (`2x3`) when the release has more than one disc. |
+| `-w`, `--wanted` | Wanted episodes, e.g. `S01-S05,S07`, `S01E01-S02E03`. Supports exclusions with a leading `-` (e.g. `-S03`). For a [split episode](downloading.md#split-episodes), `.N` picks one part (`S01E01.2`), a range must stay inside the episode (`S01E01.1-S01E01.3`), and `S01E01` on its own takes every part. For a [dated episode](downloading.md#daily-and-date-based-content), a token can also be an ISO air date (`2026-08-11`) or a date range with a colon (`2026-08-01:2026-08-31`). For a [music release](downloading.md#music-tracks), a token is a number of the track list (`1-5`, `1,3,7`), or `{disc}x{track}` (`2x3`) when the release has more than one disc. |
 | `--select-titles` | Interactively select what to download: episodes of a series, or films when a title has more than one. **Cannot combine with `-w`.** |
 | `--latest-episode` | Download only the single most recent episode. |
 | `--latest-episodes N` | Download only the N most recent episodes. |
@@ -181,7 +181,7 @@ Keep only certain track types, or skip certain track types.
 !!! note "One ID at a time"
     You cannot combine `--tmdb`, `--imdb` and `--tvdb`. Give one and unshackle finds the
     others from it, and writes all three to the tags. `--anilist` is outside that rule and pairs
-    with one of them, which is how you attach a western ID to an anime title.
+    with one of them, which is how you set the western ID of an anime title yourself.
     An ID with no metadata provider that can find it, such as `--tmdb` with no `tmdb_api_key`,
     fails before the download starts. `--anilist` needs no API key, so it never fails this check.
 
@@ -496,7 +496,7 @@ unshackle wvd COMMAND [ARGS]...
 | `wvd add PATHS...` | Validate and move one or more `.wvd` files into the WVDs directory. |
 | `wvd delete NAMES...` | Delete `.wvd` files by name (without extension). Prompts for confirmation. |
 | `wvd parse PATH` | Parse a `.wvd` and print its System ID, security level, type, flags, and client info. Relative paths resolve against the WVDs directory. |
-| `wvd dump WVD_PATHS... OUT_DIR` | Extract a device's contents (metadata, private key, client ID, VMP) into `OUT_DIR/<name>/`. With no paths, dumps every WVD in the WVDs directory. |
+| `wvd dump WVD_PATHS... OUT_DIR` | Extract a device's contents (metadata, private key, client ID, VMP) into `OUT_DIR/<name>/`. With no paths, dumps every WVD in the WVDs directory. `dump` skips a device whose `OUT_DIR/<name>/` folder is not empty. |
 | `wvd new NAME PRIVATE_KEY CLIENT_ID [FILE_HASHES]` | Create a new `.wvd` from a PEM private key and a `ClientIdentification` blob, optionally with a VMP (`FileHashes`) blob. |
 
 `wvd new` options:
@@ -519,7 +519,7 @@ unshackle wvd COMMAND [ARGS]...
 
 ## `prd`
 
-Manage PlayReady Device (`.prd`) files. Devices live in the configured PRDs directory. Built on `pyplayready`.
+Manage PlayReady Device (`.prd`) files. Devices live in the configured PRDs directory. Each command runs the matching `pyplayready` command.
 
 ```
 unshackle prd COMMAND [ARGS]...
@@ -527,19 +527,19 @@ unshackle prd COMMAND [ARGS]...
 
 ### `prd new PATHS...`
 
-Make a new `.prd`. Give either a single folder that contains `zgpriv.dat` (group key) and `bgroupcert.dat` (group certificate), or two file paths (group key, then group certificate).
+Make a new `.prd`. Give either a single folder that contains `zgpriv.dat` (group key) and `bgroupcert.dat` (group certificate), or two file paths (group key, then group certificate). `prd new` refuses a certificate chain that has a device certificate already or that has expired.
 
 | Option | Description |
 |---|---|
 | `-e`, `--encryption_key` | Optional device ECC private encryption key (generated if omitted). |
 | `-s`, `--signing_key` | Optional device ECC private signing key (generated if omitted). |
-| `-o`, `--output` | Output directory or `.prd` file path. |
+| `-o`, `--output` | Output directory or `.prd` file path. The default is the folder that you give, else the PRDs directory. |
 
-`prd new` will not overwrite an existing file.
+`prd new` does not overwrite an existing file.
 
 ### `prd reprovision PRD_PATH`
 
-Reprovision an existing device by replacing its leaf certificate and keys. Only a device of version 3 or higher can do reprovisioning. Accepts the same `-e` / `-s` / `-o` options. By default it overwrites the device in place.
+Reprovision an existing device by replacing its leaf certificate and keys. Only a provisioned device of version 3 or higher can do reprovisioning. Accepts the same `-e` / `-s` / `-o` options. By default it overwrites the device in place.
 
 ### `prd test DEVICE`
 
@@ -550,12 +550,24 @@ Do a test of a device against the Microsoft PlayReady demo server and print the 
 | `-c`, `--ckt` | `aesctr` | Content key encryption type: `aesctr` or `aescbc`. |
 | `-sl`, `--security-level` | `2000` | Minimum security level: `150`, `2000`, or `3000`. |
 
+If the server refuses the licence, `prd test` logs the server reply and exits with code 0.
+
+### `prd export PRD_PATH`
+
+Write the group key (`zgpriv.dat`) and the group certificate (`bgroupcert.dat`) of a device into `OUT_DIR/<name>/`. `-o` sets `OUT_DIR`; the default is the current directory. A version 2 device has no group key, so `export` writes only the certificate. If the folder is not empty, `export` writes nothing.
+
+### `prd inspect`
+
+Show each certificate of a certificate chain: type, security level, expiry date, name, features and keys. Give `-d` with a `.prd` file, or `-c` with a chain file such as `bgroupcert.dat`.
+
 !!! example
     ```shell
     unshackle prd new ./device_folder/
     unshackle prd new zgpriv.dat bgroupcert.dat -o /out/dir
     unshackle prd reprovision mydevice.prd
     unshackle prd test mydevice.prd -sl 3000 -c aescbc
+    unshackle prd export mydevice.prd -o ./out_dir
+    unshackle prd inspect -d mydevice.prd
     ```
 
 ---

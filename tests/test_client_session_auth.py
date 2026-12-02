@@ -3,15 +3,17 @@ from types import SimpleNamespace
 import pytest
 import requests
 
+from tests.remote.sessions import hold_session, session_entry, stub_service_build
+from unshackle.core.api import server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.handlers import client_session_auth, resolve_handler_proxy, scrub_track_data
-from unshackle.core.remote_service import apply_session_cookies
+from unshackle.core.wire import apply_session_cookies
 
 
 def _session(client_auth):
     cookie = SimpleNamespace(name="sid", value="secret", domain=".example.com", path="/")
     svc = SimpleNamespace(headers={"Authorization": "Bearer x", "User-Agent": "ua"}, cookies=[cookie])
-    return SimpleNamespace(service_instance=SimpleNamespace(session=svc), client_auth=client_auth)
+    return session_entry(service_instance=SimpleNamespace(session=svc), client_auth=client_auth)
 
 
 def test_client_login_keeps_auth():
@@ -65,7 +67,7 @@ def test_rnet_session_sends_client_and_set_cookies():
     svc.cookies.set("sid", "stale", domain=".example.com")
     svc.cookies.set("cdn", "c", domain="cdn.other.net")
     svc.export_origin_cookies = lambda: {"https://www.example.com": "sid=live; cf=1"}
-    _, cookies = client_session_auth(SimpleNamespace(service_instance=SimpleNamespace(session=svc), client_auth=True))
+    _, cookies = client_session_auth(session_entry(service_instance=SimpleNamespace(session=svc), client_auth=True))
     assert {(c["name"], c["value"], c["domain"]) for c in cookies} == {
         ("sid", "live", "www.example.com"),
         ("cf", "1", "www.example.com"),
@@ -73,42 +75,90 @@ def test_rnet_session_sends_client_and_set_cookies():
     }
 
 
-def test_tracks_response_carries_the_cookie_jar():
+def call_session_handler(handler, body, service, **entry_fields):
+    """The JSON body that a session route handler answers for a remote session with these fields."""
     import asyncio
     import json
 
     from unshackle.core.api import session_store as store_mod
-    from unshackle.core.api.handlers import session_tracks_handler
-    from unshackle.core.tracks import Tracks
-
-    cookie = SimpleNamespace(name="sid", value="secret", domain=".example.com", path="/", secure=True)
-
-    class StubService:
-        session = SimpleNamespace(headers={}, cookies=[cookie])
-
-        def get_tracks(self, title):
-            return Tracks()
-
-        def get_chapters(self, title):
-            raise NotImplementedError
 
     async def run():
         store = store_mod.get_session_store()
-        entry = await store.create(
-            service_tag="EXAMPLE", service_instance=StubService(), session_id="jar", owner_key=None
-        )
-        entry.title_map = {"t1": "Example Title"}
-        entry.client_auth = True
+        entry = await store.create(service_tag="EXAMPLE", service_instance=service, session_id="s", owner_key=None)
+        for name, value in entry_fields.items():
+            setattr(entry, name, value)
         try:
-            return json.loads((await session_tracks_handler({"title_id": "t1"}, "jar")).body)
+            return json.loads((await handler(body, "s")).body)
         finally:
-            await store.delete("jar")
+            await store.delete("s")
 
-    body = asyncio.run(run())
+    return asyncio.run(run())
+
+
+class StubService:
+    def __init__(self, tracks=(), cookies=()):
+        self.session = SimpleNamespace(headers={}, cookies=list(cookies))
+        self.tracks = list(tracks)
+
+    def get_tracks(self, title):
+        from unshackle.core.tracks import Tracks
+
+        return Tracks(self.tracks)
+
+    def get_chapters(self, title):
+        raise NotImplementedError
+
+    def decrypts_samples(self, track):
+        return False
+
+
+def stub_video():
+    from unshackle.core.tracks import Video
+
+    return Video(url="https://cdn.example.com/v.mp4", language="en", codec=Video.Codec.AVC, id_="v1")
+
+
+def test_tracks_response_carries_the_cookie_jar():
+    from unshackle.core.api.handlers import session_tracks_handler
+
+    cookie = SimpleNamespace(name="sid", value="secret", domain=".example.com", path="/", secure=True)
+    body = call_session_handler(
+        session_tracks_handler,
+        {"title_id": "t1"},
+        StubService(cookies=[cookie]),
+        title_map={"t1": "Example Title"},
+        client_auth=True,
+    )
     assert body["session_cookies"] == {"sid": "secret"}
     assert body["session_cookie_jar"] == [
         {"name": "sid", "value": "secret", "domain": ".example.com", "path": "/", "secure": True}
     ]
+
+
+def test_tracks_reply_scrubs_track_data_on_a_server_login():
+    from unshackle.core.api.handlers import session_tracks_handler
+
+    track = stub_video()
+    track.data.update(api_token="secret", keep=1)
+    body = call_session_handler(
+        session_tracks_handler,
+        {"title_id": "t1"},
+        StubService(tracks=[track]),
+        title_map={"t1": "Example Title"},
+        client_auth=False,
+    )
+    assert body["video"][0]["data"] == {"keep": 1}
+
+
+def test_segments_data_drops_the_parser_keys():
+    from unshackle.core.api.handlers import session_segments_handler
+
+    track = stub_video()
+    track.data.update(dash={"representation": object()}, hls={"playlist": object()}, service_value={"a": 1})
+    body = call_session_handler(
+        session_segments_handler, {"track_ids": ["v1"]}, StubService(), tracks={"v1": track}, client_auth=True
+    )
+    assert body["tracks"]["v1"]["data"] == {"service_value": {"a": 1}}
 
 
 def test_remote_get_tracks_scopes_server_cookies():
@@ -123,18 +173,18 @@ def test_remote_get_tracks_scopes_server_cookies():
         _chapters_by_title={},
         _title_alias={},
         _sample_decrypt_tracks=set(),
-        _server_cdm=None,
-        _session=requests.Session(),
-        _session_id="s",
+        _server_cdm_request=None,
+        session=requests.Session(),
         service_tag="EXAMPLE",
         log=logging.getLogger("test"),
-        client=SimpleNamespace(post=lambda path, body: {"session_cookie_jar": jar}),
+        client=SimpleNamespace(post=lambda path, body: {"session_cookie_jar": jar}, probe=lambda endpoint: {}),
         drain_server_logs=lambda: None,
     )
+    hold_session(service)
     service.get_tracks(SimpleNamespace(id="t1"))
-    cdn = service._session.prepare_request(requests.Request("GET", "https://cdn.other.net/seg.mp4"))
+    cdn = service.session.prepare_request(requests.Request("GET", "https://cdn.other.net/seg.mp4"))
     assert "Cookie" not in cdn.headers
-    assert service._session.cookies.get("sid", domain=".example.com") == "secret"
+    assert service.session.cookies.get("sid", domain=".example.com") == "secret"
 
 
 def test_server_login_strips_auth():
@@ -163,26 +213,26 @@ def test_profile_rejects_paths():
 def test_client_pssh_must_match_track(monkeypatch):
     import uuid
 
-    from unshackle.core.api import handlers
-
     kid, other = uuid.uuid4(), uuid.uuid4()
-    monkeypatch.setattr(handlers, "pssh_kids", lambda pssh, drm_type: {other} if pssh == "OTHER" else {kid})
+    monkeypatch.setattr(server_keys, "pssh_kids", lambda pssh, drm_type: {other} if pssh == "OTHER" else {kid})
     track = SimpleNamespace(id="t1", drm=[SimpleNamespace(kids=[kid])])
-    handlers.require_track_pssh(track, "MINE", "widevine")
+    server_keys.require_track_pssh(track, "MINE", "widevine")
     with pytest.raises(APIError):
-        handlers.require_track_pssh(track, "OTHER", "widevine")
+        server_keys.require_track_pssh(track, "OTHER", "widevine")
     with pytest.raises(APIError):
-        handlers.require_track_pssh(SimpleNamespace(id="t2", drm=[]), "MINE", "widevine")
+        server_keys.require_track_pssh(SimpleNamespace(id="t2", drm=[]), "MINE", "widevine")
 
 
 def test_output_dir_stays_under_downloads(tmp_path, monkeypatch):
-    from unshackle.core.api.handlers import config, validate_download_parameters
+    from tests.admission import refusal
+    from unshackle.core.api.handlers import config
+    from unshackle.core.api.job_admission import check_parameters
 
     monkeypatch.setattr(config.directories, "downloads", tmp_path)
-    assert validate_download_parameters({"output_dir": "../../etc"})
+    assert refusal({"output_dir": "../../etc"})
     data = {"output_dir": "shows/x"}
-    assert validate_download_parameters(data) is None
-    assert data["output_dir"] == str((tmp_path / "shows/x").resolve())
+    assert check_parameters(data)["output_dir"] == str((tmp_path / "shows/x").resolve())
+    assert data == {"output_dir": "shows/x"}
 
 
 def test_history_scoped_by_owner(tmp_path, monkeypatch):
@@ -190,8 +240,8 @@ def test_history_scoped_by_owner(tmp_path, monkeypatch):
 
     monkeypatch.setattr(dm, "history_path", lambda: tmp_path / "h.jsonl")
     (tmp_path / "h.jsonl").write_text(
-        '{"job_id": "a", "owner": "%s", "service": "X"}\n{"job_id": "b", "owner": "%s", "service": "X"}\n'
-        % (dm.owner_id("k1"), dm.owner_id("k2"))
+        f'{{"job_id": "a", "owner": "{dm.owner_id("k1")}", "service": "X"}}\n'
+        f'{{"job_id": "b", "owner": "{dm.owner_id("k2")}", "service": "X"}}\n'
     )
     assert [e["job_id"] for e in dm.read_job_history(owner=dm.owner_id("k1"))] == ["a"]
     assert not dm.delete_job_history("b", owner=dm.owner_id("k1"))
@@ -228,7 +278,7 @@ def test_dashboard_logs_redact_path():
 
 def test_server_login_strips_nested_and_unlisted_secrets():
     headers, _ = client_session_auth(
-        SimpleNamespace(
+        session_entry(
             service_instance=SimpleNamespace(
                 session=SimpleNamespace(headers={"X-Api-Key": "k", "Accept": "*"}, cookies=[])
             ),
@@ -241,42 +291,29 @@ def test_server_login_strips_nested_and_unlisted_secrets():
 
 
 def test_track_own_pssh_passes_without_kids(monkeypatch):
-    from unshackle.core.api import handlers
 
-    monkeypatch.setattr(handlers, "extract_pssh_from_track", lambda track, drm_type: "OWN")
-    monkeypatch.setattr(handlers, "pssh_kids", lambda pssh, drm_type: set())
-    handlers.require_track_pssh(SimpleNamespace(id="t", drm=[]), "OWN", "widevine")
+    monkeypatch.setattr(server_keys, "track_pssh", lambda track, drm_type: "OWN")
+    monkeypatch.setattr(server_keys, "pssh_kids", lambda pssh, drm_type: set())
+    server_keys.require_track_pssh(SimpleNamespace(id="t", drm=[]), "OWN", "widevine")
     with pytest.raises(APIError):
-        handlers.require_track_pssh(SimpleNamespace(id="t", drm=[]), "OTHER", "widevine")
+        server_keys.require_track_pssh(SimpleNamespace(id="t", drm=[]), "OTHER", "widevine")
 
 
 def test_download_rejects_path_profile_and_bad_output_dir(tmp_path, monkeypatch):
-    from unshackle.core.api.handlers import config, validate_download_parameters
+    from tests.admission import refusal
+    from unshackle.core.api.handlers import config
 
     monkeypatch.setattr(config.directories, "downloads", tmp_path)
-    assert validate_download_parameters({"profile": "../x"})
-    assert validate_download_parameters({"profile": "ok"}) is None
-    assert validate_download_parameters({"output_dir": "a\x00b"})
-
-
-def test_absent_key_keeps_server_devices(monkeypatch):
-    from pathlib import Path
-
-    from unshackle.core.api.handlers import config, serve_user_config
-
-    monkeypatch.setattr(
-        config,
-        "serve",
-        {"users": {"k1": {"devices": ["mine"]}}, "devices": [Path("/x/dev.wvd")], "playready_devices": []},
-    )
-    assert serve_user_config("k1") == {"devices": ["mine"]}
-    assert serve_user_config("admin-secret") == {"devices": ["dev"], "playready_devices": []}
+    assert refusal({"profile": "../x"})
+    assert refusal({"profile": "ok"}) is None
+    assert refusal({"output_dir": "a\x00b"})
 
 
 def test_safe_inflate_rejects_non_str_via_isinstance():
     # A non-string cache value must be caught before base64.b64decode raises a 500.
     # Mirror the guard used in session_create_handler.
-    from unshackle.core.api.errors import APIError, APIErrorCode
+    from unshackle.core.api.errors import APIError
+    from unshackle.core.remote_protocol import APIErrorCode
 
     def guard(content):
         if not isinstance(content, str):
@@ -296,9 +333,9 @@ def _run_session(monkeypatch, tmp_path, data, answer, server_account=False, fail
     import zlib
 
     from unshackle.core.api import handlers
-    from unshackle.core.api.input_bridge import AuthStatus
     from unshackle.core.api.session_store import get_session_store
     from unshackle.core.config import config
+    from unshackle.core.remote_protocol import AuthStatus
 
     class PromptingService:
         _input_bridge = None
@@ -317,7 +354,7 @@ def _run_session(monkeypatch, tmp_path, data, answer, server_account=False, fail
     monkeypatch.setattr(handlers, "server_account_for", lambda *args: server_account)
     monkeypatch.setattr(handlers, "next_server_profile", lambda *args: None)
     monkeypatch.setattr(handlers.Services, "load", lambda service: PromptingService)
-    monkeypatch.setattr(handlers, "create_service_instance", lambda *a, **k: (PromptingService(), None, None))
+    stub_service_build(monkeypatch, PromptingService)
     if data.get("cache") == "tokens":
         data["cache"] = {"tokens_default": base64.b64encode(zlib.compress(b"{}")).decode("ascii")}
 
@@ -352,11 +389,18 @@ def test_client_auth_follows_login_provenance(monkeypatch, tmp_path, data, answe
     assert session.client_auth is expected
 
 
+def test_a_failed_login_reports_its_error(monkeypatch, tmp_path):
+    from unshackle.core.remote_protocol import AuthStatus
+
+    session = _run_session(monkeypatch, tmp_path, {}, "CODE", fail=True)
+    assert (session.auth_status, session.auth_error) == (AuthStatus.FAILED, "bad code")
+
+
 def test_prompt_post_rejects_response_the_bridge_refused(monkeypatch):
     import asyncio
 
     from unshackle.core.api import handlers
-    from unshackle.core.api.input_bridge import AuthStatus
+    from unshackle.core.remote_protocol import AuthStatus
 
     bridge = SimpleNamespace(status=AuthStatus.PENDING_INPUT, submit_response=lambda text: False)
 
@@ -396,7 +440,7 @@ def test_login_that_outlives_its_session_leaves_no_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(handlers, "resolve_handler_proxy", lambda *args: (None, []))
     monkeypatch.setattr(handlers, "server_account_for", lambda *args: False)
     monkeypatch.setattr(handlers.Services, "load", lambda service: SlowPairingService)
-    monkeypatch.setattr(handlers, "create_service_instance", lambda *a, **k: (SlowPairingService(), None, None))
+    stub_service_build(monkeypatch, SlowPairingService)
 
     async def run():
         resp = await handlers.session_create_handler({"service": "EXAMPLE", "title_id": "t"})

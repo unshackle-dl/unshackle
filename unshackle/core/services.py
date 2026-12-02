@@ -7,9 +7,10 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Iterable
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import click
 from click.core import ParameterSource
@@ -408,7 +409,7 @@ class Services(click.Group):
                 return [s["tag"] for s in remote_services]
             tags = Services.get_tags()
             for svc_cfg in config.remote_services.values():
-                for remote_tag in svc_cfg.get("services", {}).keys():
+                for remote_tag in (svc_cfg.get("services") or {}).keys():
                     if remote_tag not in tags:
                         tags.append(remote_tag)
             return tags
@@ -437,8 +438,8 @@ class Services(click.Group):
             if not available_services:
                 raise click.ClickException(
                     f"There are no Services added yet, therefore the '{name}' Service could not be found."
-                )
-            raise click.ClickException(f"{e}, available: {', '.join(available_services)}")
+                ) from None
+            raise click.ClickException(f"{e}, available: {', '.join(available_services)}") from e
 
         if hasattr(service, "cli"):
             cli = service.cli
@@ -572,7 +573,7 @@ class Services(click.Group):
                             kwargs["multiple"] = True
                     if param.get("help"):
                         kwargs["help"] = param["help"]
-                    remote_cli = click.option(*opts, **kwargs)(remote_cli)
+                    remote_cli = click.option(param["name"], *opts, **kwargs)(remote_cli)
 
         return remote_cli
 

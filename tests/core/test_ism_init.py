@@ -470,7 +470,7 @@ def test_avcc_requires_sps_and_pps():
 
 def test_read_track_id_from_fragment():
     # Minimal moof/traf/tfhd carrying track_ID = 7.
-    tfhd = full_box("tfhd".encode(), 0, 0, struct.pack(">I", 7) + b"\x00" * 4)
+    tfhd = full_box(b"tfhd", 0, 0, struct.pack(">I", 7) + b"\x00" * 4)
     traf = box(b"traf", tfhd)
     moof = box(b"moof", traf)
     mdat = box(b"mdat", b"\x00\x00")
@@ -589,13 +589,13 @@ def test_hvcc_profile_tier_level_is_nonzero():
     assert level_idc != 0
 
 
-def piff_fragment(flags: int = 0x0, override: bool = False) -> bytes:
+def piff_fragment(flags: int = 0x0, override: bool = False, iv_size: int = 8) -> bytes:
     """Minimal moof+mdat fragment carrying sample encryption in the PIFF uuid box."""
-    ivs = b"".join(bytes([i]) * 8 for i in range(1, 3))
+    ivs = b"".join(bytes([i]) * iv_size for i in range(1, 3))
     senc_payload = struct.pack(">I", 2) + ivs
     if override:
         flags |= 0x1
-        senc_payload = b"\x00\x00\x01" + bytes([8]) + KID + senc_payload  # AlgorithmID + IV_size + KID
+        senc_payload = b"\x00\x00\x01" + bytes([iv_size]) + KID + senc_payload  # AlgorithmID + IV_size + KID
     uuid_box = box(b"uuid", PIFF_SENC_UUID + bytes([0]) + flags.to_bytes(3, "big") + senc_payload)
     tfhd = full_box(b"tfhd", 0, 0x20000, struct.pack(">I", 1))
     trun = full_box(b"trun", 0, 0x1, struct.pack(">II", 2, 0))  # data_offset placeholder

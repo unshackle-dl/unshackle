@@ -20,6 +20,9 @@ serve:
 ```
 
 Without `dashboard.key` the server does not register the routes, and they answer `404`.
+A config reload that removes the dashboard key closes the dashboard: the routes answer `404` and
+an open `/api/dashboard/events` connection ends. To add a dashboard key to a server that started
+without one, restart it.
 `serve --no-key` turns off user authentication only; the dashboard key stays required.
 Once the dashboard key is set, every `/api/dashboard/` request must carry it in
 `X-Secret-Key`.
@@ -69,8 +72,8 @@ characters of the API key.
 ## Event stream
 
 `/api/dashboard/events` sends a `stats` event (the same body as `/status`) on connect and
-then every 5 seconds, so the connection stays alive and the counters stay current. Between
-those it sends:
+then every 5 seconds, so the connection stays alive and the counters stay current. The server
+closes the connection when it stops. Between those it sends:
 
 | Event | Data |
 |-------|------|

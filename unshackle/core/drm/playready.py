@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import base64
 import re
-from pathlib import Path
+from collections.abc import Callable
 from threading import Lock
-from typing import Any, Callable, Optional, Union
+from typing import Any
 from uuid import UUID
 
-import m3u8
+import click
 from construct import Container
 from pymp4.parser import Box
 from pyplayready.cdm import Cdm as PlayReadyCdm
@@ -15,26 +15,26 @@ from pyplayready.misc.exceptions import InvalidPssh
 from pyplayready.system.pssh import PSSH
 from pyplayready.system.wrmheader import WRMHeader
 
-from unshackle.core.config import config
-from unshackle.core.constants import AnyTrack
-from unshackle.core.drm import key_args as drm_key_args
-from unshackle.core.drm.decrypters import decrypt_cenc, mp4decrypt, shaka_decrypt
-from unshackle.core.session import AnySession, utf8_text
-from unshackle.core.utilities import call_licence, get_boxes, log_event
-from unshackle.core.utils import run_proxy
-from unshackle.core.utils.subprocess import ffprobe
+from unshackle.core.cdm.http_cdm import HttpCdm
+from unshackle.core.constants import DownloadCancelled
+from unshackle.core.drm.cenc import PLAYREADY_ID, CencDrm, as_kid
+from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.utilities import call_licence, log_event
 
 
-class PlayReady:
+class PlayReady(CencDrm):
     """PlayReady DRM System."""
+
+    SYSTEM_ID = PLAYREADY_ID
+    NAME = "PlayReady"
 
     _ABSORB_LOCK = Lock()
 
     def __init__(
         self,
         pssh: PSSH,
-        kid: Union[UUID, str, bytes, None] = None,
-        pssh_b64: Optional[str] = None,
+        kid: UUID | str | bytes | None = None,
+        pssh_b64: str | None = None,
         **kwargs: Any,
     ) -> None:
         if not pssh:
@@ -42,30 +42,14 @@ class PlayReady:
         if not isinstance(pssh, PSSH):
             raise TypeError(f"Expected pssh to be a {PSSH}, not {pssh!r}")
 
-        kids: list[UUID] = []
-        for header in pssh.wrm_headers:
-            for header_kid in self.header_kids(header):
-                if header_kid not in kids:
-                    kids.append(header_kid)
-        if pssh_b64:
-            for extra_kid in self.extract_kids_from_pssh_b64(pssh_b64):
-                if extra_kid not in kids:
-                    kids.append(extra_kid)
-
-        self._kid: Optional[UUID] = None
-        if kid:
-            if isinstance(kid, str):
-                kid = UUID(hex=kid)
-            elif isinstance(kid, bytes):
-                kid = UUID(bytes=kid)
-            if not isinstance(kid, UUID):
-                raise ValueError(f"Expected kid to be a {UUID}, str, or bytes, not {kid!r}")
-            self._kid = kid
-            if kid not in kids:
-                kids.append(kid)
+        self._kid = as_kid(kid)
+        kids = [k for header in pssh.wrm_headers for k in self.header_kids(header)]
+        kids += [k for header in pssh.wrm_headers for k in self.custom_attribute_kids(header)]
+        if self._kid:
+            kids.append(self._kid)
 
         self._pssh = pssh
-        self._kids = kids
+        self._kids = list(dict.fromkeys(kids))
         self._extra_headers: list[WRMHeader] = []
         self._refused_headers: set[str] = set()
 
@@ -77,95 +61,8 @@ class PlayReady:
         if pssh_b64:
             self.data.setdefault("pssh_b64", pssh_b64)
 
-    def extract_kids_from_pssh_b64(self, pssh_b64: str) -> list[UUID]:
-        """Extract all KIDs from base64-encoded PSSH data."""
-        try:
-            # PSSH XML comes from third-party manifests; defusedxml guards against entity expansion
-            import defusedxml.ElementTree as ET
-
-            # Decode the PSSH
-            pssh_bytes = base64.b64decode(pssh_b64)
-
-            # Try to find XML in the PSSH data
-            pssh_str = pssh_bytes.decode("utf-16le", errors="ignore")
-
-            # Find WRMHEADER
-            xml_start = pssh_str.find("<WRMHEADER")
-            if xml_start == -1:
-                # Try UTF-8
-                pssh_str = pssh_bytes.decode("utf-8", errors="ignore")
-                xml_start = pssh_str.find("<WRMHEADER")
-
-            if xml_start != -1:
-                clean_xml = pssh_str[xml_start:]
-                xml_end = clean_xml.find("</WRMHEADER>") + len("</WRMHEADER>")
-                clean_xml = clean_xml[:xml_end]
-
-                root = ET.fromstring(clean_xml)
-                ns = {"pr": "http://schemas.microsoft.com/DRM/2007/03/PlayReadyHeader"}
-
-                kids = []
-
-                kid_elements = root.findall(".//pr:CUSTOMATTRIBUTES/pr:KIDS/pr:KID", ns)
-                for kid_elem in kid_elements:
-                    value = kid_elem.get("VALUE")
-                    if value:
-                        try:
-                            kid_bytes = base64.b64decode(value + "==")
-                            kid_uuid = UUID(bytes_le=kid_bytes)
-                            kids.append(kid_uuid)
-                        except ValueError:
-                            pass
-
-                # v4.2/v4.3: DATA/PROTECTINFO/KIDS/KID
-                protectinfo_kids = root.findall(".//pr:DATA/pr:PROTECTINFO/pr:KIDS/pr:KID", ns)
-                for kid_elem in protectinfo_kids:
-                    value = kid_elem.get("VALUE")
-                    if value:
-                        try:
-                            kid_bytes = base64.b64decode(value + "==")
-                            kid_uuid = UUID(bytes_le=kid_bytes)
-                            if kid_uuid not in kids:
-                                kids.append(kid_uuid)
-                        except ValueError:
-                            pass
-
-                # v4.1: DATA/PROTECTINFO/KID
-                protectinfo_kid = root.findall(".//pr:DATA/pr:PROTECTINFO/pr:KID", ns)
-                for kid_elem in protectinfo_kid:
-                    value = kid_elem.get("VALUE")
-                    if value:
-                        try:
-                            kid_bytes = base64.b64decode(value + "==")
-                            kid_uuid = UUID(bytes_le=kid_bytes)
-                            if kid_uuid not in kids:
-                                kids.append(kid_uuid)
-                        except ValueError:
-                            pass
-
-                # v4.0: DATA/KID
-                individual_kids = root.findall(".//pr:DATA/pr:KID", ns)
-                for kid_elem in individual_kids:
-                    if kid_elem.text:
-                        try:
-                            kid_bytes = base64.b64decode(kid_elem.text.strip() + "==")
-                            kid_uuid = UUID(bytes_le=kid_bytes)
-                            if kid_uuid not in kids:
-                                kids.append(kid_uuid)
-                        except ValueError:
-                            pass
-
-                return kids
-
-        # covers bad base64 (binascii.Error), defusedxml rejections (both ValueError) and XML
-        # ParseError (SyntaxError) from arbitrary third-party PSSH data
-        except (ValueError, SyntaxError):
-            pass
-
-        return []
-
     @classmethod
-    def from_pssh_b64(cls, pssh_b64: str, kid: Optional[UUID] = None) -> PlayReady:
+    def from_pssh_b64(cls, pssh_b64: str, kid: UUID | None = None) -> PlayReady:
         """Load a base64 PSSH box or PlayReady Object, or a bare UTF-16LE WRMHEADER that some packagers emit.
 
         It wraps a bare WRMHEADER in a PlayReady Object and keeps that as `pssh_b64`, so remote CDMs and
@@ -185,76 +82,9 @@ class PlayReady:
         return cls(pssh=pssh, kid=kid, pssh_b64=pssh_b64)
 
     @classmethod
-    def from_track(cls, track: AnyTrack, session: Optional[AnySession] = None) -> PlayReady:
-        if not session:
-            session = run_proxy.fallback_session()
-            session.headers.update(config.headers)
-
-        kid: Optional[UUID] = None
-        pssh_boxes: list[Container] = []
-        tenc_boxes: list[Container] = []
-
-        if track.descriptor == track.Descriptor.HLS:
-            m3u_url = track.url
-            assert isinstance(m3u_url, str)
-            master = m3u8.loads(utf8_text(session.get(m3u_url)), uri=m3u_url)
-            pssh_boxes.extend(
-                Box.parse(base64.b64decode(x.uri.split(",")[-1]))
-                for x in (master.session_keys or master.keys)
-                if x
-                and x.keyformat
-                and x.keyformat.lower() in {f"urn:uuid:{PSSH.SYSTEM_ID}", "com.microsoft.playready"}
-            )
-
-        init_data = track.get_init_segment(session=session)
-        if init_data:
-            probe = ffprobe(init_data)
-            if probe:
-                for stream in probe.get("streams") or []:
-                    enc_key_id = stream.get("tags", {}).get("enc_key_id")
-                    if enc_key_id:
-                        kid = UUID(bytes=base64.b64decode(enc_key_id))
-            pssh_boxes.extend(list(get_boxes(init_data, b"pssh")))
-            tenc_boxes.extend(list(get_boxes(init_data, b"tenc")))
-
-        pssh = next((b for b in pssh_boxes if b.system_ID == PSSH.SYSTEM_ID), None)
-        if not pssh:
-            raise PlayReady.Exceptions.PSSHNotFound("PSSH was not found in track data.")
-
-        tenc = next(iter(tenc_boxes), None)
-        if not kid and tenc and tenc.key_ID.int != 0:
-            kid = tenc.key_ID
-
-        pssh_bytes = Box.build(pssh)
-        return cls(pssh=PSSH(pssh_bytes), kid=kid, pssh_b64=base64.b64encode(pssh_bytes).decode())
-
-    @classmethod
-    def from_init_data(cls, init_data: bytes) -> PlayReady:
-        if not init_data:
-            raise ValueError("Init data should be provided.")
-        if not isinstance(init_data, bytes):
-            raise TypeError(f"Expected init data to be bytes, not {init_data!r}")
-
-        kid: Optional[UUID] = None
-        pssh_boxes: list[Container] = list(get_boxes(init_data, b"pssh"))
-        tenc_boxes: list[Container] = list(get_boxes(init_data, b"tenc"))
-
-        probe = ffprobe(init_data)
-        if probe:
-            for stream in probe.get("streams") or []:
-                enc_key_id = stream.get("tags", {}).get("enc_key_id")
-                if enc_key_id:
-                    kid = UUID(bytes=base64.b64decode(enc_key_id))
-
-        pssh = next((b for b in pssh_boxes if b.system_ID == PSSH.SYSTEM_ID), None)
-        if not pssh:
-            raise PlayReady.Exceptions.PSSHNotFound("PSSH was not found in track data.")
-
-        tenc = next(iter(tenc_boxes), None)
-        if not kid and tenc and tenc.key_ID.int != 0:
-            kid = tenc.key_ID
-
-        pssh_bytes = Box.build(pssh)
+    def from_pssh_box(cls, box: Container, kid: UUID | None) -> PlayReady:
+        """Make the DRM from a parsed PlayReady pssh box and the track's own KID."""
+        pssh_bytes = Box.build(box)
         return cls(pssh=PSSH(pssh_bytes), kid=kid, pssh_b64=base64.b64encode(pssh_bytes).decode())
 
     @property
@@ -262,24 +92,8 @@ class PlayReady:
         return self._pssh
 
     @property
-    def pssh_b64(self) -> Optional[str]:
+    def pssh_b64(self) -> str | None:
         return self.data.get("pssh_b64")
-
-    @property
-    def kid(self) -> Optional[UUID]:
-        return next(iter(self.kids), None)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Serialise this DRM instance for export/import (PSSH + KIDs).
-
-        unshackle stores the content keys once at the export's track level, and does not
-        duplicate them here.
-        """
-        return {
-            "system": "PlayReady",
-            "pssh_b64": self.pssh_b64,
-            "kids": [kid.hex for kid in self.kids],
-        }
 
     @property
     def kids(self) -> list[UUID]:
@@ -288,14 +102,18 @@ class PlayReady:
     @staticmethod
     def header_kids(header: WRMHeader) -> list[UUID]:
         """Return the KIDs one WRM header names, in header order."""
+        return [signed_key_id.value for signed_key_id in header.key_ids]
+
+    @staticmethod
+    def custom_attribute_kids(header: WRMHeader) -> list[UUID]:
+        """Return the KIDs a WRM header lists under CUSTOMATTRIBUTES/KIDS, skipping a value that is not a KID."""
+        if header.custom_attributes is None:
+            return []
         kids: list[UUID] = []
-        for signed_key_id in getattr(header, "key_ids", []):
+        for element in header.custom_attributes.findall("KIDS/KID"):
             try:
-                if isinstance(signed_key_id.value, UUID):
-                    kids.append(signed_key_id.value)
-                else:
-                    kids.append(UUID(bytes_le=base64.b64decode(signed_key_id.value)))
-            except (ValueError, TypeError):
+                kids.append(UUID(bytes_le=base64.b64decode(element.get("VALUE", "") + "==")))
+            except ValueError:
                 continue
         return kids
 
@@ -351,36 +169,9 @@ class PlayReady:
         )
         return base64.b64encode(pro).decode()
 
-    def extract_keys_from_cdm(self, cdm: PlayReadyCdm, session_id: bytes) -> dict:
-        """Extract keys from CDM session with cross-library compatibility.
-
-        Args:
-            cdm: CDM instance
-            session_id: Session identifier
-
-        Returns:
-            Dictionary mapping KID UUIDs to hex keys
-        """
-        keys = {}
-        for key in cdm.get_keys(session_id):
-            if hasattr(key, "key_id"):
-                kid = key.key_id
-            elif hasattr(key, "kid"):
-                kid = key.kid
-            else:
-                continue
-
-            if hasattr(key, "key") and hasattr(key.key, "hex"):
-                key_hex = key.key.hex()
-            elif hasattr(key, "key") and isinstance(key.key, bytes):
-                key_hex = key.key.hex()
-            elif hasattr(key, "key") and isinstance(key.key, str):
-                key_hex = key.key
-            else:
-                continue
-
-            keys[kid] = key_hex
-        return keys
+    def extract_keys_from_cdm(self, cdm: PlayReadyCdm, session_id: bytes) -> dict[UUID, str]:
+        """Map each licence key to its hex content key: pyplayready names the KID key_id, pywidevine (HttpCdm) kid."""
+        return {(key.key_id if hasattr(key, "key_id") else key.kid): key.key.hex() for key in cdm.get_keys(session_id)}
 
     def get_content_keys(self, cdm: PlayReadyCdm, certificate: Callable, licence: Callable) -> None:
         """License every distinct WRM header whose KIDs still lack a content key.
@@ -409,7 +200,7 @@ class PlayReady:
                 pssh_b64, required = self.pro_b64_for(header), header_kids or self.kids
             try:
                 keys = self._license_header(cdm, header, pssh_b64, required, licence)
-            except PlayReady.Exceptions.DeviceRevoked:
+            except (PlayReady.Exceptions.DeviceRevoked, DownloadCancelled):
                 raise
             except Exception as e:
                 self._refused_headers.add(header.dumps())
@@ -453,24 +244,17 @@ class PlayReady:
         self,
         cdm: PlayReadyCdm,
         header: WRMHeader,
-        pssh_b64: Optional[str],
+        pssh_b64: str | None,
         required_kids: list[UUID],
         licence: Callable,
     ) -> dict[UUID, str]:
         """Run one challenge/response round for a single header and return the keys it yielded."""
         session_id = cdm.open()
         try:
-            if hasattr(cdm, "set_pssh_b64") and pssh_b64:
-                try:
+            if isinstance(cdm, HttpCdm):
+                if pssh_b64:
                     cdm.set_pssh_b64(pssh_b64, session_id=session_id)
-                except TypeError:  # CDM predating the per-session signature
-                    cdm.set_pssh_b64(pssh_b64)
-
-            if hasattr(cdm, "set_required_kids"):
-                try:
-                    cdm.set_required_kids(required_kids, session_id=session_id)
-                except TypeError:  # CDM predating the per-session signature
-                    cdm.set_required_kids(required_kids)
+                cdm.set_required_kids(required_kids, session_id=session_id)
 
             challenge = cdm.get_license_challenge(session_id, header)
 
@@ -497,7 +281,15 @@ class PlayReady:
                         except ValueError:
                             pass
 
-                    cdm.parse_license(session_id, license_str)
+                    try:
+                        cdm.parse_license(session_id, license_str)
+                    except Exception as e:
+                        if self.detect_revocation(license_str) or self.detect_revocation(str(e)):
+                            raise
+                        kids = ", ".join(kid.hex for kid in required_kids)
+                        raise PlayReady.Exceptions.EmptyLicense(
+                            f"No usable PlayReady licence for KID {kids}: {e}"
+                        ) from e
                     log_event(
                         "drm_license_response",
                         level="DEBUG",
@@ -518,7 +310,7 @@ class PlayReady:
             cdm.close(session_id)
 
     @staticmethod
-    def detect_revocation(text: str) -> Optional[str]:
+    def detect_revocation(text: str) -> str | None:
         """Return the decoded error string if a revocation HRESULT is present, else None.
 
         Reads the code from the raw SOAP body (<StatusCode>0x8004C065</StatusCode>)
@@ -531,50 +323,24 @@ class PlayReady:
         for token in re.findall(r"0x[0-9A-Fa-f]{8}|-?\d{7,}", text):
             code = int(token, 16) if token.lower().startswith("0x") else int(token)
             if is_revocation(code):
-                return describe(code) or f"0x{code & 0xFFFFFFFF:08X}"
+                return describe(code)
         return None
-
-    def decrypt(self, path: Path) -> None:
-        """Decrypt the file at ``path`` in place with this track's PlayReady content keys."""
-        decrypt_cenc(self, path, "PlayReady")
-
-    def own_kids(self) -> list[UUID]:
-        """Return the KIDs that identify this track's own content key.
-
-        The KID given to the constructor (from the manifest or the init segment) names the
-        track exactly. A PSSH can name the KIDs of other renditions too.
-        """
-        if self._kid and self._kid in self.content_keys:
-            return [self._kid]
-        return self.kids
-
-    def mp4decrypt_key_args(self, track_kids: Optional[dict[int, UUID]] = None) -> list[str]:
-        """Build the mp4decrypt --key arguments for every content key, the zero-KID and the track ID fallbacks."""
-        return drm_key_args.mp4decrypt_key_args(self.content_keys, self.own_kids(), track_kids)
-
-    def decrypt_with_mp4decrypt(self, path: Path) -> None:
-        """Decrypt with mp4decrypt."""
-        mp4decrypt(path, self.mp4decrypt_key_args)
-
-    def decrypt_with_shaka_packager(self, path: Path) -> None:
-        """Decrypt with shaka-packager."""
-        shaka_decrypt(path, drm_key_args.shaka_keys(self.content_keys, self.own_kids()), "PlayReady")
 
     class Exceptions:
         class PSSHNotFound(Exception):
-            pass
+            error_code = APIErrorCode.DRM_ERROR
 
         class KIDNotFound(Exception):
-            pass
+            error_code = APIErrorCode.DRM_ERROR
 
-        class CEKNotFound(Exception):
-            pass
+        class CEKNotFound(click.ClickException):
+            error_code = APIErrorCode.DRM_ERROR
 
-        class EmptyLicense(Exception):
-            pass
+        class EmptyLicense(click.ClickException):
+            error_code = APIErrorCode.DRM_ERROR
 
         class DeviceRevoked(Exception):
-            pass
+            error_code = APIErrorCode.DRM_ERROR
 
 
 __all__ = ("PlayReady",)

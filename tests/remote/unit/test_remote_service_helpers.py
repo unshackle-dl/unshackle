@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import base64
+import zlib
 from enum import Enum
 
 import pytest
 
-from unshackle.core.api.handlers import serialize_audio_track, serialize_subtitle_track, serialize_video_track
+from tests.remote.sessions import hold_session, session_entry, stub_service_build
 from unshackle.core.manifests.snapshot import match_track
-from unshackle.core.remote_service import (
-    RemoteService,
+from unshackle.core.remote_service import RemoteService
+from unshackle.core.titles.episode import Episode
+from unshackle.core.titles.movie import Movie
+from unshackle.core.tracks import Audio, Subtitle, Video
+from unshackle.core.wire import (
     build_title,
     build_tracks,
     deserialize_audio,
@@ -17,12 +22,18 @@ from unshackle.core.remote_service import (
     deserialize_video,
     enum_get,
     reconstruct_drm,
+    serialize_audio_track,
+    serialize_subtitle_track,
+    serialize_video_track,
+    track_from_dict,
+    track_to_dict,
 )
-from unshackle.core.titles.episode import Episode
-from unshackle.core.titles.movie import Movie
-from unshackle.core.tracks import Audio, Subtitle, Video
 
 pytestmark = pytest.mark.unit
+
+
+def blob(text: str) -> str:
+    return base64.b64encode(zlib.compress(text.encode())).decode("ascii")
 
 
 class _Color(Enum):
@@ -64,14 +75,12 @@ def test_a_stereo_track_stays_3d_over_remote() -> None:
 
 
 def test_a_track_note_shows_over_remote_and_export_and_is_not_an_edition() -> None:
-    from unshackle.core.tracks.track import Track
-
     v = Video(url="https://x/v.mp4", language="ja", codec=Video.Codec.AVC, note="h264mpl40-dash")
     a = Audio(url="https://x/a.mp4", language="ja", codec=Audio.Codec.AAC, note="heaac-2-dash")
     s = Subtitle(url="https://x/s.vtt", language="en", codec=Subtitle.Codec.WebVTT, note="webvtt-lssdh")
     copies = [deserialize_video(serialize_video_track(v)), deserialize_audio(serialize_audio_track(a))]
     copies += [deserialize_subtitle(serialize_subtitle_track(s))]
-    copies += [Track.from_dict(t.to_dict()) for t in (v, a, s)]
+    copies += [track_from_dict(track_to_dict(t)) for t in (v, a, s)]
     for copy in copies:
         assert copy.note and str(copy).endswith(f"| {copy.note}")
         assert copy.edition == []
@@ -356,6 +365,51 @@ def test_load_cache_files_wiring(tmp_path, monkeypatch) -> None:
     assert set(sent) == {"tokens_default", "session_guid"}
 
 
+@pytest.mark.parametrize("extra, warned", [(0, False), (1, True)])
+def test_load_cache_files_warns_above_the_server_limit(tmp_path, monkeypatch, caplog, extra, warned) -> None:
+    import logging
+    from types import SimpleNamespace
+
+    from unshackle.core.api.sanitize import MAX_SESSION_CACHE_KEYS
+    from unshackle.core.config import config
+    from unshackle.core.remote_service import RemoteService
+
+    cache_dir = tmp_path / "TESTSVC"
+    cache_dir.mkdir()
+    count = MAX_SESSION_CACHE_KEYS + extra
+    for i in range(count):
+        (cache_dir / f"state{i}.json").write_text("{}")
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    monkeypatch.setattr(config, "credentials", {})
+    stub = SimpleNamespace(service_tag="TESTSVC", log=logging.getLogger("test"))
+
+    with caplog.at_level(logging.WARNING, logger="test"):
+        sent = RemoteService.load_cache_files(stub, None)
+
+    assert len(sent) == count
+    assert (f"has {count} files to send" in caplog.text) is warned
+
+
+@pytest.mark.parametrize("size, warned", [(10, False), (11, True)])
+def test_load_cache_files_warns_above_the_server_byte_limit(tmp_path, monkeypatch, caplog, size, warned) -> None:
+    import logging
+    from types import SimpleNamespace
+
+    from unshackle.core.config import config
+
+    (tmp_path / "TESTSVC").mkdir()
+    (tmp_path / "TESTSVC" / "state.json").write_text("a" * size)
+    monkeypatch.setattr("unshackle.core.api.sanitize.MAX_SESSION_CACHE_BYTES", 10)
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    monkeypatch.setattr(config, "credentials", {})
+    stub = SimpleNamespace(service_tag="TESTSVC", log=logging.getLogger("test"))
+
+    with caplog.at_level(logging.WARNING, logger="test"):
+        RemoteService.load_cache_files(stub, None)
+
+    assert (f"has {size} bytes to send" in caplog.text) is warned
+
+
 def test_load_cache_files_forwards_nested_keys(tmp_path, monkeypatch) -> None:
     """A service that keeps its cache in subfolders (session_web/<sha1>.json) must have
     those files forwarded under the Cacher key, and the credential filter must still apply
@@ -406,9 +460,7 @@ def test_load_cache_files_forwards_nested_keys(tmp_path, monkeypatch) -> None:
 
 
 def test_save_returned_cache_writes_nested_keys_and_rejects_escapes(tmp_path, monkeypatch) -> None:
-    import base64
     import logging
-    import zlib
     from types import SimpleNamespace
 
     from unshackle.core.config import config
@@ -417,9 +469,6 @@ def test_save_returned_cache_writes_nested_keys_and_rejects_escapes(tmp_path, mo
     tag = "TESTSVC"
     monkeypatch.setattr(config.directories, "cache", tmp_path)
     stub = SimpleNamespace(service_tag=tag, log=logging.getLogger("test"))
-
-    def blob(text: str) -> str:
-        return base64.b64encode(zlib.compress(text.encode())).decode("ascii")
 
     RemoteService.save_returned_cache(
         stub,
@@ -469,6 +518,20 @@ def test_save_returned_cache_drops_other_profiles_files(tmp_path, monkeypatch) -
     assert sorted(p.name for p in (tmp_path / tag).iterdir()) == ["tokens.json", "tokens_work.json"]
 
 
+def test_save_returned_cache_stops_at_the_total_byte_limit(tmp_path, monkeypatch) -> None:
+    import logging
+    from types import SimpleNamespace
+
+    from unshackle.core.config import config
+
+    monkeypatch.setattr("unshackle.core.api.sanitize.MAX_SESSION_CACHE_BYTES", 10)
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    monkeypatch.setattr(config, "credentials", {})
+    stub = SimpleNamespace(service_tag="TESTSVC", log=logging.getLogger("test"))
+    RemoteService.save_returned_cache(stub, {"first": blob('"1234"'), "second": blob('"5678"')})
+    assert sorted(p.name for p in tmp_path.rglob("*.json")) == ["first.json"]
+
+
 def test_save_returned_cache_ignores_oversized_payload(tmp_path, monkeypatch) -> None:
     import logging
     from types import SimpleNamespace
@@ -490,7 +553,6 @@ async def test_session_delete_returns_nested_cache_keys(tmp_path, monkeypatch) -
     import base64
     import json
     import zlib
-    from types import SimpleNamespace
 
     from unshackle.core.api import handlers, session_store
 
@@ -502,22 +564,19 @@ async def test_session_delete_returns_nested_cache_keys(tmp_path, monkeypatch) -
         path.write_text(rel)
     monkeypatch.setattr(handlers.config.directories, "cache", tmp_path)
 
-    session = SimpleNamespace(cache_tag=cache_tag, client_auth=True, input_bridge=None)
+    session = session_entry(service_tag="TESTSVC", cache_tag=cache_tag, client_auth=True)
 
     async def fake_validated(session_id, request):
         return session
 
-    class FakeStore:
-        async def delete(self, session_id):
-            return True
-
     monkeypatch.setattr(handlers, "get_validated_session", fake_validated)
-    monkeypatch.setattr(session_store, "get_session_store", lambda: FakeStore())
+    monkeypatch.setattr(session_store, "get_session_store", session_store.SessionStore)
 
     response = await handlers.session_delete_handler("sid", None)
     body = json.loads(response.body)
     assert set(body["cache"]) == {"tokens", "session_web/abc", "MSL/web/keys", "MSL/keys.v2"}
     assert zlib.decompress(base64.b64decode(body["cache"]["session_web/abc"])) == b"session_web/abc"
+    assert session.channel.ended
 
 
 def test_resolve_manifest_data_matches_across_per_range_manifests() -> None:
@@ -559,43 +618,84 @@ def test_resolve_manifest_data_matches_across_per_range_manifests() -> None:
     assert remote_hdr.data["ism"]["quality_level"].get("CodecPrivateData") == VIDEO_HEVC_PQ_CPD
 
 
-def test_session_create_writes_nested_cache_and_skips_colliding_keys(tmp_path, monkeypatch) -> None:
-    """The server writes a nested key under the session cache dir with the ``.json``
-    suffix appended, not substituted, and a key that collides with an existing file
-    (``x`` then ``x.json/y``) is skipped instead of failing the whole create."""
-    import asyncio
+def test_write_client_cache_writes_nested_keys_and_skips_colliding_keys(tmp_path, monkeypatch) -> None:
+    """A nested key gets the ``.json`` suffix appended, not substituted, and a key that collides with
+    an existing file (``x`` then ``x.json/y``) is skipped instead of failing the whole write."""
+    from unshackle.core.api import handlers
+
+    monkeypatch.setattr(handlers.config.directories, "cache", tmp_path)
+    handlers.write_client_cache(
+        {"x": blob('"flat"'), "x.json/y": blob('"collides"'), "MSL/keys.v2": blob('"dotted"')}, "t"
+    )
+
+    written = {p.name: p.read_text() for p in tmp_path.rglob("*.json") if p.is_file()}
+    assert written == {"x.json": '"flat"', "keys.v2.json": '"dotted"'}
+
+
+@pytest.mark.parametrize("last", ["over_total", "not_compressed"])
+def test_write_client_cache_refuses_a_bad_map_before_it_writes_a_file(tmp_path, monkeypatch, last) -> None:
     import base64
+
+    from unshackle.core.api import handlers
+    from unshackle.core.api.errors import APIError, APIErrorCode
+    from unshackle.core.api.sanitize import MAX_SESSION_CACHE_BYTES
+
+    monkeypatch.setattr(handlers.config.directories, "cache", tmp_path)
+    half = '"' + "a" * (MAX_SESSION_CACHE_BYTES // 2) + '"'
+    cache = {"first": blob('"ok"'), "big1": blob(half)}
+    cache["last"] = blob(half) if last == "over_total" else base64.b64encode(b"plain").decode()
+
+    with pytest.raises(APIError) as e:
+        handlers.write_client_cache(cache, "t")
+    assert e.value.error_code == APIErrorCode.INVALID_INPUT
+    assert ("inflate to more than" in e.value.message) is (last == "over_total")
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("stop_at", ["write", "store", "after_insert"])
+def test_a_session_create_that_fails_after_the_cache_write_leaves_no_cache_dir(tmp_path, monkeypatch, stop_at) -> None:
+    import asyncio
     import logging
-    import zlib
     from types import SimpleNamespace
 
     from unshackle.core.api import handlers
+    from unshackle.core.api.session_store import SessionStore
 
     class Stop(Exception):
         pass
 
-    def blob(text: str) -> str:
-        return base64.b64encode(zlib.compress(text.encode())).decode("ascii")
+    real_write = handlers.write_client_cache
+    written: list[str] = []
+
+    def write_then_maybe_fail(cache_data, cache_tag):
+        real_write(cache_data, cache_tag)
+        written.extend(p.name for p in tmp_path.rglob("*.json"))
+        if stop_at == "write":
+            raise Stop()
 
     monkeypatch.setattr(handlers.config.directories, "cache", tmp_path)
+    monkeypatch.setattr(handlers, "write_client_cache", write_then_maybe_fail)
     monkeypatch.setattr(handlers, "validate_service", lambda service, request=None: service)
     monkeypatch.setattr(handlers, "resolve_handler_proxy", lambda *args: (None, []))
     monkeypatch.setattr(handlers, "server_account_for", lambda *args: False)
     monkeypatch.setattr(handlers.Services, "load", lambda service: type("Svc", (), {}))
-    monkeypatch.setattr(
-        handlers,
-        "create_service_instance",
-        lambda *args, **kwargs: (SimpleNamespace(log=logging.getLogger("Svc")), None, None),
-    )
+    stub_service_build(monkeypatch, lambda: SimpleNamespace(log=logging.getLogger("Svc")))
     monkeypatch.setattr("unshackle.core.api.session_store.refuse_while_draining", lambda: None)
-    monkeypatch.setattr("unshackle.core.api.session_store.get_session_store", lambda: (_ for _ in ()).throw(Stop()))
 
-    cache = {"x": blob('"flat"'), "x.json/y": blob('"collides"'), "MSL/keys.v2": blob('"dotted"')}
-    response = asyncio.run(handlers.session_create_handler({"service": "TESTSVC", "title_id": "t", "cache": cache}))
-    assert response.status == 422  # the Stop stand-in fired after the cache write
+    class RefusingStore(SessionStore):
+        async def create(self, *args, **kwargs):
+            if stop_at == "after_insert":
+                await super().create(*args, **kwargs)
+            raise Stop()
 
-    written = {p.name: p.read_text() for p in tmp_path.rglob("*.json") if p.is_file()}
-    assert written == {"x.json": '"flat"', "keys.v2.json": '"dotted"'}
+    store = RefusingStore()
+    monkeypatch.setattr("unshackle.core.api.session_store.get_session_store", lambda: store)
+
+    data = {"service": "TESTSVC", "title_id": "t", "cache": {"token": blob('"t"')}}
+    response = asyncio.run(handlers.session_create_handler(data))
+    assert response.status == 422
+    assert written == ["token.json"]
+    assert bool(list(tmp_path.rglob("*.json"))) is (stop_at == "after_insert")
 
 
 class _SentCreate(Exception):
@@ -617,11 +717,12 @@ def _remote_service(parent_params: dict, service_params: dict) -> RemoteService:
     svc.service_tag = "EXAMPLE"
     svc.title_id = "t1"
     svc._server_accounts = {"global": True}
-    svc._server_cdm = True
+    svc._server_cdm_request = True
     svc._service_params = service_params
-    svc._session = requests.Session()
+    svc.session = requests.Session()
     svc.log = logging.getLogger("test")
     svc.client = SimpleNamespace(post=post, server_url="https://server.example")
+    hold_session(svc, None)
     return svc
 
 
@@ -643,8 +744,8 @@ def test_the_client_session_downloads_through_the_proxy_it_sends(
     svc = _remote_service({"no_proxy": no_proxy, "proxy": "http://proxy.example:8080"}, {})
     with pytest.raises(_SentCreate) as exc:
         svc.authenticate()
-    assert dict(svc._session.proxies) == expected
-    assert svc._session.trust_env is no_proxy  # a proxied session ignores HTTP(S)_PROXY
+    assert dict(svc.session.proxies) == expected
+    assert svc.session.trust_env is no_proxy  # a proxied session ignores HTTP(S)_PROXY
     assert exc.value.args[0].get("proxy") == (None if no_proxy else "http://proxy.example:8080")
 
 

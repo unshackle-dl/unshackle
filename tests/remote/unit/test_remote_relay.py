@@ -5,10 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.remote.sessions import hold_session
 from unshackle.core import remote_service
 from unshackle.core.api import handlers
-from unshackle.core.api.errors import APIError, APIErrorCode
+from unshackle.core.api.errors import APIError
+from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.config import config
+from unshackle.core.remote_protocol import APIErrorCode
 
 SERVICES = [
     {
@@ -105,7 +108,7 @@ async def test_client_region_splits_the_pool(pool):
 def remote_config(monkeypatch):
     monkeypatch.setattr(config, "remote_services", {"srv": {"url": "https://srv", "api_key": "k"}})
     monkeypatch.setattr(remote_service, "remote_service_list", lambda name: SERVICES)
-    monkeypatch.setattr(handlers, "get_allowed_services", lambda request=None: None)
+    monkeypatch.setattr(handlers, "request_policy", lambda request=None: KeyPolicy())
 
 
 def test_remote_server_resolves_case_and_aliases(remote_config):
@@ -129,7 +132,7 @@ def test_remote_server_rejects(remote_config, data, code):
 
 
 def test_remote_server_applies_the_allowlist_and_reports_an_unreachable_server(remote_config, monkeypatch):
-    monkeypatch.setattr(handlers, "get_allowed_services", lambda request=None: ["OTHER"])
+    monkeypatch.setattr(handlers, "request_policy", lambda request=None: KeyPolicy({"services": ["OTHER"]}))
     with pytest.raises(APIError) as e:
         handlers.remote_server({"remote": "srv", "service": "EXAMPLE"})
     assert e.value.error_code == APIErrorCode.INVALID_SERVICE
@@ -171,7 +174,7 @@ def test_remote_error_carries_its_reason_and_exits_a_cli_run():
 
 def test_quiet_mutes_a_remote_error_the_caller_reports(caplog):
     with caplog.at_level("DEBUG", logger="remote_service"), remote_service.quiet():
-        with remote_service.quiet():
+        with remote_service.quiet(lambda: False):
             remote_service.RemoteError("Server error [SERVICE_ERROR]: refused", "SERVICE_ERROR")
         remote_service.RemoteError("Remote auth failed: bad key", "AUTH")
     remote_service.RemoteError("Server error [NOT_FOUND]: outside", "NOT_FOUND")
@@ -196,7 +199,7 @@ def test_an_unreachable_server_list_logs_one_warning(monkeypatch, caplog):
 
 
 def test_a_geofenced_remote_service_gets_its_first_allowed_region_as_proxy(monkeypatch):
-    monkeypatch.setattr(handlers, "server_proxy_allowed", lambda request=None: True)
+    monkeypatch.setattr(handlers, "request_policy", lambda request=None: KeyPolicy({"server_proxy": True}))
     fenced = {"tag": "EXAMPLE", "geofence": ["US", "ca"], "geoblock": ["us"]}
     assert handlers.geofence_proxy({}, {"tag": "EXAMPLE", "geofence": ["US", "ca"]}) == {"proxy": "us"}
     assert handlers.geofence_proxy({}, fenced) == {"proxy": "ca"}
@@ -204,17 +207,18 @@ def test_a_geofenced_remote_service_gets_its_first_allowed_region_as_proxy(monke
     assert handlers.geofence_proxy({"no_proxy": True}, fenced) == {}
     assert handlers.geofence_proxy({}, INFO) == {}
 
-    monkeypatch.setattr(handlers, "server_proxy_allowed", lambda request=None: False)
+    monkeypatch.setattr(handlers, "request_policy", lambda request=None: KeyPolicy({}))
     assert handlers.geofence_proxy({}, fenced) == {}
 
 
 def test_a_quiet_remote_login_shows_its_last_server_lines_as_a_notice(monkeypatch):
     import logging
-    from threading import Lock
+
+    from unshackle.core import remote_channel
 
     shown = []
-    monkeypatch.setattr(remote_service, "show_notice", shown.append)
-    monkeypatch.setattr(remote_service.time, "sleep", lambda s: None)
+    monkeypatch.setattr(remote_channel, "show_notice", lambda message, qr=None: shown.append(message))
+    monkeypatch.setattr(remote_channel, "AUTH_POLL_INTERVAL", 0)
     logs = iter([["+ IP Region: CA"], ["+ Open URL: https://example.test/start\n+ Enter pair code: 9835-2503"], []])
     statuses = iter(["authenticating", "authenticating", "authenticating", "authenticated"])
 
@@ -224,20 +228,41 @@ def test_a_quiet_remote_login_shows_its_last_server_lines_as_a_notice(monkeypatc
 
         def get_optional(self, endpoint):
             batch = next(logs, [])
+            first = remote.seq + 1
             remote.seq += len(batch)
-            return {"logs": [{"level": "INFO", "message": m} for m in batch], "last_seq": remote.seq}
+            records = [{"seq": first + i, "level": "INFO", "message": m} for i, m in enumerate(batch)]
+            return {"logs": records, "last_seq": remote.seq}
 
     remote = object.__new__(remote_service.RemoteService)
     remote.seq = 0
-    remote.client, remote._session_id, remote._log_seq = Client(), "sid", 0
-    remote._recent_logs, remote.auth_notice, remote._log_drain_lock = [], None, Lock()
-    remote.log, remote._cdm_sessions = logging.getLogger("test"), {}
+    remote.client, remote.auth_notice, remote.auth_qr = Client(), None, None
+    hold_session(remote)
+    remote.log = logging.getLogger("test")
     monkeypatch.setattr(remote_service.RemoteService, "local_cdm", None)
 
-    remote.poll_auth_completion(poll_interval=0)
+    remote_channel.PollingChannel(remote_channel.ServerMessages(remote)).wait_auth()
     # silent while the remote was still logging; the pair code once it went quiet; cleared when done
     assert shown == ["+ IP Region: CA\n+ Open URL: https://example.test/start\n+ Enter pair code: 9835-2503", None]
     assert remote.auth_notice is None
+
+
+def test_a_relayed_login_keeps_its_qr_code_until_the_login_ends(monkeypatch):
+    import logging
+
+    from unshackle.core import remote_channel
+
+    shown = []
+    monkeypatch.setattr(remote_channel, "show_notice", lambda message, qr=None: shown.append(message))
+    monkeypatch.setattr(remote_channel, "show_qr", lambda data: pytest.fail("a relaying serve has no terminal"))
+    monkeypatch.setattr(remote_service.RemoteService, "local_cdm", None)
+    remote = object.__new__(remote_service.RemoteService)
+    remote.auth_notice, remote.auth_qr, remote._input_bridge = None, None, object()
+    remote.log = logging.getLogger("test")
+    messages = remote_channel.ServerMessages(remote)
+    messages.show_logs([{"seq": 1, "level": "INFO", "message": "Scan the code", "qr": "https://login.example/scan"}])
+    assert remote.auth_qr == "https://login.example/scan"
+    messages.login_done()
+    assert remote.auth_qr is None and shown == [None]
 
 
 async def test_a_remote_login_prompt_waits_for_its_owners_answer(monkeypatch):
@@ -245,20 +270,26 @@ async def test_a_remote_login_prompt_waits_for_its_owners_answer(monkeypatch):
 
     class Remote:
         auth_notice = None
+        auth_qr = None
 
     login = handlers.RemoteLogin("owner", "srv", "OTHER", "show", Remote())
     monkeypatch.setattr(handlers, "_remote_logins", {login.id: login})
-    monkeypatch.setattr(handlers, "is_admin", lambda request: False)
+    monkeypatch.setattr(handlers, "request_policy", lambda request: KeyPolicy({}))
     caller = {"key": "owner"}
     monkeypatch.setattr(handlers, "caller_key", lambda request: caller["key"])
     got = []
-    asker = th.Thread(target=lambda: got.append(login.bridge.request_input("Enter the code sent to your email")))
+    asker = th.Thread(
+        target=lambda: got.append(
+            login.bridge.request_input("Enter the code sent to your email", qr="https://login.example/scan")
+        )
+    )
     asker.start()
     while login.bridge.get_pending_prompt() is None:
         await asyncio.sleep(0.01)
 
     listed = json.loads((await handlers.remote_logins_handler(None)).text)["logins"]
     assert listed[0]["prompt"] == "Enter the code sent to your email"
+    assert listed[0]["qr"] == "https://login.example/scan"
 
     caller["key"] = "someone-else"
     assert json.loads((await handlers.remote_logins_handler(None)).text)["logins"] == []

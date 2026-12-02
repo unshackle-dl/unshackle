@@ -1,11 +1,9 @@
 import logging
 import shutil
 from pathlib import Path
-from typing import Optional
 
 import click
-import yaml
-from google.protobuf.json_format import MessageToDict
+from pywidevine import main as upstream
 from pywidevine.device import Device, DeviceTypes
 from pywidevine.license_protocol_pb2 import FileHashes
 from rich.prompt import Prompt
@@ -113,7 +111,8 @@ def parse(path: Path) -> None:
 @wvd.command()
 @click.argument("wvd_paths", type=Path, nargs=-1)
 @click.argument("out_dir", type=Path, nargs=1)
-def dump(wvd_paths: list[Path], out_dir: Path) -> None:
+@click.pass_context
+def dump(ctx: click.Context, wvd_paths: tuple[Path, ...], out_dir: Path) -> None:
     """
     Extract data from a .WVD device file to a folder structure.
 
@@ -122,14 +121,15 @@ def dump(wvd_paths: list[Path], out_dir: Path) -> None:
     """
     log = logging.getLogger("wvd")
 
-    if wvd_paths == ():
+    if not wvd_paths:
         if not config.directories.wvds.exists():
             console.log(f"[bright_blue]{config.directories.wvds.absolute()}[/] does not exist...")
-        wvd_paths = list(x for x in config.directories.wvds.iterdir() if x.is_file() and x.suffix.lower() == ".wvd")
+            return
+        wvd_paths = tuple(x for x in config.directories.wvds.iterdir() if x.is_file() and x.suffix.lower() == ".wvd")
         if not wvd_paths:
             console.log(f"[bright_blue]{config.directories.wvds.absolute()}[/] is empty...")
 
-    for i, (wvd_path, out_path) in enumerate(zip(wvd_paths, (out_dir / x.stem for x in wvd_paths))):
+    for i, wvd_path in enumerate(wvd_paths):
         if i > 0:
             log.info("")
 
@@ -139,47 +139,10 @@ def dump(wvd_paths: list[Path], out_dir: Path) -> None:
             named = False
         if named:
             wvd_path = config.directories.wvds / f"{wvd_path.stem}.wvd"
-        out_path.mkdir(parents=True, exist_ok=True)
+        if not wvd_path.is_file():
+            raise click.UsageError(f"No WVD file at {wvd_path}", ctx)
 
-        log.info(f"Dumping: {wvd_path}")
-        device = Device.load(wvd_path)
-
-        log.info(f"L{device.security_level} {device.system_id} {device.type.name}")
-        log.info(f"Saving to: {out_path}")
-
-        device_meta = {
-            "wvd": {"device_type": device.type.name, "security_level": device.security_level, **device.flags},
-            "client_info": {},
-            "capabilities": MessageToDict(device.client_id, preserving_proto_field_name=True)["client_capabilities"],
-        }
-        for client_info in device.client_id.client_info:
-            device_meta["client_info"][client_info.name] = client_info.value
-
-        device_meta_path = out_path / "metadata.yml"
-        device_meta_path.write_text(yaml.dump(device_meta), encoding="utf8")
-        log.info(" + Device Metadata")
-
-        if device.private_key:
-            private_key_path = out_path / "private_key.pem"
-            private_key_path.write_text(data=device.private_key.export_key().decode(), encoding="utf8")
-            private_key_path.with_suffix(".der").write_bytes(device.private_key.export_key(format="DER"))
-            log.info(" + Private Key")
-        else:
-            log.warning(" - No Private Key available")
-
-        if device.client_id:
-            client_id_path = out_path / "client_id.bin"
-            client_id_path.write_bytes(device.client_id.SerializeToString())
-            log.info(" + Client ID")
-        else:
-            log.warning(" - No Client ID available")
-
-        if device.client_id.vmp_data:
-            vmp_path = out_path / "vmp.bin"
-            vmp_path.write_bytes(device.client_id.vmp_data)
-            log.info(" + VMP (File Hashes)")
-        else:
-            log.info(" - No VMP (File Hashes) available")
+        ctx.invoke(upstream.export_device, wvd_path=wvd_path, out_dir=out_dir)
 
 
 @wvd.command()
@@ -203,10 +166,10 @@ def new(
     name: str,
     private_key: Path,
     client_id: Path,
-    file_hashes: Optional[Path],
+    file_hashes: Path | None,
     type_: str,
     level: int,
-    output: Optional[Path],
+    output: Path | None,
 ) -> None:
     """
     Make a new .WVD Widevine provision file.
@@ -223,7 +186,7 @@ def new(
         # TODO: Remove need for name, create name based on Client IDs ClientInfo values
         name = unidecode(name.strip().lower().replace(" ", "_"))
     except UnidecodeError as e:
-        raise click.UsageError(f"name: Failed to sanitise name, {e}", ctx)
+        raise click.UsageError(f"name: Failed to sanitise name, {e}", ctx) from e
     if not name:
         raise click.UsageError("name: Empty after sanitising", ctx)
     if not private_key.is_file():

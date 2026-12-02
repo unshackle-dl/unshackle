@@ -30,7 +30,6 @@ dependencies = [
     "Brotli>=1.1.0,<2",
     "click>=8.2,<9",
     "construct>=2.8.8,<3",
-    "crccheck>=1.3.0,<2",
     "filelock>=3.20.3,<4",
     "fonttools>=4.60.2,<5",
     "jsonpickle>=3.0.4,<5",
@@ -53,23 +52,20 @@ dependencies = [
     "subtitle-filter>=1.4.9,<2",
     "Unidecode>=1.3.8,<2",
     "urllib3>=2.6.3,<3",
-    "chardet>=5.2.0,<6",
     "pyplayready>=0.8.3,<0.9",
     "cryptography>=45.0.0,<47",
     "subby @ git+https://github.com/vevv/subby.git@a057280f31acd3a0ba5c6dc69eaefbb88aea974e",
     "aiohttp>=3.14.0,<4",
     "aiohttp-swagger3>=0.9.0,<1",
     "pysubs2>=1.7.0,<2",
-    "PyExecJS>=1.5.1,<2",
     "pycountry>=24.6.1",
-    "language-data>=1.4.0",
+    "language-data>=1.4.0,<2",
     "wasmtime>=41.0.0",
-    "rnet>=2.4.2",
-    "jsonpath-ng>=1.8.0",
+    "rnet>=2.4.2,<3",
     "mutagen>=1.47.0,<2",
-    "defusedxml>=0.7.1",
-    "rich-click>=1.9.8",
+    "rich-click>=1.9.8,<2",
     "mediaexport @ git+https://github.com/unshackle-dl/mediaexport@main",
+    "segno>=1.6.6,<2",
 ]
 
 [project.urls]
@@ -101,6 +97,7 @@ test = [
     "pytest-asyncio>=0.24.0,<1",
     "pytest-aiohttp>=1.0.5,<2",
     "pytest-xdist>=3.6.0,<4",
+    "pytest-cov>=7.0.0,<8",
     "responses>=0.25.0,<1",
     "PyYAML>=6.0.1,<7",
 ]
@@ -112,6 +109,7 @@ markers = [
     "unit: fast, mocked tests (default)",
     "live: end-to-end tests against a running serve (opt-in via --live)",
     "slow: tests that hit real services and may take >10s",
+    "process: tests that start processes and time their signals or terminals (CI leaves them out)",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning:click.*",
@@ -120,11 +118,19 @@ filterwarnings = [
     "ignore::aiohttp.web_exceptions.NotAppKeyWarning",
     "ignore::DeprecationWarning:pycaption.*",
     "ignore::DeprecationWarning:pytest_asyncio.*",
-    "ignore::bs4.XMLParsedAsHTMLWarning",
 ]
 addopts = "-ra --strict-markers"
 # dumps every thread's stack for a test that hangs; the CI job timeout alone leaves no trace
 faulthandler_timeout = 120
+
+[tool.coverage.run]
+source = ["unshackle"]
+branch = true
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
 
 [tool.hatch.metadata]
 allow-direct-references = true
@@ -146,12 +152,17 @@ force-exclude = true
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "W"]
+select = ["E4", "E7", "E9", "F", "W", "UP", "B"]
+# StrEnum makes str() and format() of a member give its value, not "Codec.AVC"; callers and services read that text.
+ignore = ["UP042"]
 
 [tool.ruff.lint.per-file-ignores]
 # binaries are resolved lazily via module-level __getattr__ (PEP 562), so the
 # names in __all__ are intentionally not defined statically.
 "unshackle/core/binaries.py" = ["F822"]
+# Optional hooks with a no-op default: a service or vault overrides only the ones it needs.
+"unshackle/core/title_source.py" = ["B027"]
+"unshackle/core/vault.py" = ["B027"]
 
 [tool.isort]
 profile = "black"

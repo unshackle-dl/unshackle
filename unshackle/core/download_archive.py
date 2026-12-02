@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any
 
 from filelock import FileLock
 
@@ -46,7 +47,7 @@ class ArchiveEntry:
     codec: str
 
     @classmethod
-    def from_video(cls, service: str, title_id: Any, video: Video) -> Optional[ArchiveEntry]:
+    def from_video(cls, service: str, title_id: Any, video: Video) -> ArchiveEntry | None:
         """Use the resolved video, never the requested quality or a filename."""
         quality = standard_resolution(video.width, video.height)
         if (
@@ -64,7 +65,6 @@ class ArchiveEntry:
         return cls(service, title_id, quality, video.range.value, video.codec.value)
 
     def token(self) -> str:
-        # JSON preserves integer versus string IDs, unlike str(title.id).
         return json.dumps(asdict(self), sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 
 
@@ -82,12 +82,11 @@ def archive_entries(service: str, title: Any, options: dict[str, Any]) -> list[A
 
 class DownloadArchive:
     def __init__(self, cache: Path, scope: str = "cli") -> None:
-        # Scope is selected by the CLI or worker envelope, never by request parameters.
         if scope != "cli" and not re.fullmatch(r"api-[0-9a-f]{64}", scope):
             raise ValueError("Invalid download archive scope")
         self.path = cache / "download-archive" / f"{scope}.jsonl"
         self.lock = FileLock(str(self.path) + ".lock", timeout=30)
-        self._snapshot: Optional[tuple[int, int, int]] = None
+        self._snapshot: tuple[int, int, int] | None = None
         self._records: set[str] = set()
 
     def _read(self) -> set[str]:
@@ -117,7 +116,6 @@ class DownloadArchive:
                         continue
                     records.add(entry.token())
                 except (ValueError, TypeError):
-                    # Interrupted appends and unknown schemas are never completion receipts.
                     continue
         self._snapshot = snapshot
         self._records = records
@@ -135,14 +133,12 @@ class DownloadArchive:
         if not entries:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # Serialize local file I/O only, never a download.
         with self.lock:
             recorded = self._read()
             pending = [entry for entry in entries if entry.token() not in recorded]
             if not pending:
                 return
             with self.path.open("a", encoding="utf-8") as handle:
-                # Separate a new receipt from a truncated previous append.
                 handle.write("\n")
                 for entry in pending:
                     handle.write(json.dumps({"version": 1, **asdict(entry)}, ensure_ascii=True) + "\n")

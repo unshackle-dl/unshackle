@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import click
 import pytest
 
 import unshackle.commands.dl as dl_module
-from unshackle.core.api import download_manager, handlers
-from unshackle.core.api.handlers import validate_download_parameters
+from tests.admission import refusal
+from tests.remote.sessions import launch_session
+from unshackle.core.api import download_manager, handlers, key_policy
 from unshackle.core.services import Services
 
 pytestmark = pytest.mark.unit
@@ -22,7 +24,7 @@ class _Captured(Exception):
 
 @pytest.mark.parametrize("quality", ["1080p", ["1080"], [1080, 720], "1080,720"])
 def test_the_api_accepts_the_quality_forms_the_cli_accepts(quality: Any) -> None:
-    assert validate_download_parameters({"quality": quality}) is None
+    assert refusal({"quality": quality}) is None
 
 
 def test_a_rest_job_converts_quality_and_passes_cdm_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -36,8 +38,7 @@ def test_a_rest_job_converts_quality_and_passes_cdm_only(tmp_path: Path, monkeyp
             raise _Captured(self.ctx.params["quality"], kwargs["quality"], self.ctx.params["cdm_only"])
 
     class FakeService:
-        def __init__(self, ctx: click.Context) -> None:
-            pass
+        cli = click.Command("svc", callback=lambda title: object())
 
     monkeypatch.setattr(dl_module, "dl", FakeDl)
     monkeypatch.setattr(Services, "get_path", staticmethod(lambda s: tmp_path))
@@ -56,13 +57,13 @@ def session_params(monkeypatch: pytest.MonkeyPatch, data: dict) -> dict:
 
     def fake_instantiate(parent_ctx: click.Context, *args: object) -> object:
         seen["params"] = parent_ctx.params
-        return object()
+        return SimpleNamespace()
 
-    monkeypatch.setattr(handlers, "load_service_yaml", lambda service: {})
+    monkeypatch.setattr(key_policy, "load_service_config", lambda service: {})
     monkeypatch.setattr(handlers, "load_full_cdm", lambda *args: None)
     monkeypatch.setattr(handlers.Services, "load", lambda service: None)
     monkeypatch.setattr(handlers, "instantiate_service", fake_instantiate)
-    handlers.create_service_instance("EXAMPLE", "title", data, None, [], None)
+    launch_session("EXAMPLE", "title", data)
     return seen["params"]
 
 
@@ -75,4 +76,4 @@ def test_a_remote_session_gets_quality_as_heights(monkeypatch: pytest.MonkeyPatc
 def test_a_remote_session_refuses_a_malformed_quality(monkeypatch: pytest.MonkeyPatch, quality: str) -> None:
     with pytest.raises(handlers.APIError) as exc:
         session_params(monkeypatch, {"quality": quality})
-    assert exc.value.error_code == handlers.APIErrorCode.INVALID_INPUT
+    assert exc.value.error_code == handlers.APIErrorCode.INVALID_PARAMETERS

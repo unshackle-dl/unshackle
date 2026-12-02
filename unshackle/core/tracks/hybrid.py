@@ -5,9 +5,13 @@ import re
 import subprocess
 import tempfile
 from collections import Counter
+from collections.abc import Iterable
 from concurrent import futures
+from contextlib import suppress
+from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any
 
 from rich.padding import Padding
 from rich.rule import Rule
@@ -15,6 +19,7 @@ from rich.rule import Rule
 from unshackle.core.binaries import FFMPEG, FFProbe, HDR10PlusTool
 from unshackle.core.config import config
 from unshackle.core.console import console
+from unshackle.core.temp import low_free_space
 from unshackle.core.utilities import log_event, standard_resolution
 from unshackle.core.utils import dovi
 from unshackle.core.utils.subprocess import run_step
@@ -113,7 +118,7 @@ def measured_shots(frames: list[tuple[int, float, int, bool]]) -> list[dict]:
     cuts.append(len(frames))
     to_12_bit = 4095 / 65535
     shots = []
-    for start, end in zip(cuts, cuts[1:]):
+    for start, end in pairwise(cuts):
         shot = frames[start:end]
         level1 = {
             "min_pq": round(min(f[0] for f in shot) * to_12_bit),
@@ -124,7 +129,7 @@ def measured_shots(frames: list[tuple[int, float, int, bool]]) -> list[dict]:
     return shots
 
 
-def hdr10plus_mean_pq(values: dict[int, float], active_fraction: float = 1.0) -> Optional[float]:
+def hdr10plus_mean_pq(values: dict[int, float], active_fraction: float = 1.0) -> float | None:
     """Mean PQ code of the maxRGB distribution in one HDR10+ histogram, or None if a slot is missing.
 
     Dolby Vision L1 avg is a mean of PQ-coded maxRGB over the active area. HDR10+ AverageMaxRGB is a
@@ -142,7 +147,7 @@ def hdr10plus_mean_pq(values: dict[int, float], active_fraction: float = 1.0) ->
 
     low = 1.0 - active_fraction
     area = 0.0
-    for (x1, y1), (x2, y2) in zip(knots, knots[1:]):
+    for (x1, y1), (x2, y2) in pairwise(knots):
         if x2 <= low:
             continue
         if x1 < low:
@@ -169,13 +174,13 @@ def hdr10plus_shots(metadata: dict, active_fraction: float = 1.0) -> list[dict]:
 
     shots = []
     fallbacks = 0
-    for first_frame, length in zip(first_frames, summary["SceneFrameNumbers"]):
+    for first_frame, length in zip(first_frames, summary["SceneFrameNumbers"], strict=False):
         start = first_frame - offset
         luminance = scenes[start]["LuminanceParameters"]
         distribution = luminance["LuminanceDistributions"]
         values = {
             index: value / 10
-            for index, value in zip(distribution["DistributionIndex"], distribution["DistributionValues"])
+            for index, value in zip(distribution["DistributionIndex"], distribution["DistributionValues"], strict=False)
         }
         peaks = [value for index, value in values.items() if index != 10]
         max_pq = nits_to_pq(max(peaks or [v / 10 for v in luminance["MaxScl"]]))
@@ -200,22 +205,32 @@ def hdr10plus_shots(metadata: dict, active_fraction: float = 1.0) -> list[dict]:
     return shots
 
 
+def frame_rates(video: "Video", stream: dict[str, Any]) -> list[float]:
+    """The average and base frame rates FFprobe read; [0.0] when it has none, or for a raw stream, which has no clock."""
+    rates = []
+    if not video.path or video.path.suffix.lower() not in (".hevc", ".h265", ".265"):
+        for name in ("avg_frame_rate", "r_frame_rate"):
+            with suppress(ValueError, ZeroDivisionError):
+                rates.append(float(Fraction(stream.get(name) or "0")))
+    return [rate for rate in rates if rate] or [0.0]
+
+
 class NoHDR10PlusMetadata(ValueError):
     """A track labelled HDR10+ carries no HDR10+ metadata."""
 
 
 class Hybrid:
-    def __init__(self, videos: list["Video"], source: str, output_name: Optional[str] = None) -> None:
+    def __init__(self, videos: list["Video"], source: str, output_name: str | None = None) -> None:
         self.log = logging.getLogger("hybrid")
 
         """
-            Takes the Dolby Vision and HDR10(+) streams out of the VideoTracks.
-            It will then attempt to inject the Dolby Vision metadata layer to the HDR10(+) stream.
+            Takes the Dolby Vision and HDR10(+) or PQ HDR Vivid streams out of the VideoTracks.
+            It will then attempt to inject the Dolby Vision metadata layer to the base stream.
             If no DV track is available, it makes the DV from the HDR10+ metadata, or from the
             decoded video when there is no HDR10+ or no hdr10plus_tool.
             """
         global directories
-        from unshackle.core.tracks import Video
+        from unshackle.core.tracks.video import HYBRID_BASE_RANGES, Video
 
         self.videos = videos
         self.source = source
@@ -225,16 +240,15 @@ class Hybrid:
         self.hdr10plus_to_dv = False
         self.hdr10plus_file = "HDR10Plus.json"
 
-        hdr10_track = next((v for v in videos if v.range == Video.Range.HDR10), None)
-        hdr10p_track = next((v for v in videos if v.range == Video.Range.HDR10P), None)
-        track_for_res = hdr10_track or hdr10p_track
+        base_video = next((v for v in videos if v.range in HYBRID_BASE_RANGES), None)
         self.resolution = (
-            f"{standard_resolution(track_for_res.width, track_for_res.height)}p"
-            if track_for_res and track_for_res.height
+            f"{standard_resolution(base_video.width, base_video.height)}p"
+            if base_video and base_video.height
             else "Unknown"
         )
+        base_label = base_video.range.name if base_video else "HDR10"
 
-        console.print(Padding(Rule(f"[rule.text]HDR10+DV Hybrid ({self.resolution})"), (1, 2)))
+        console.print(Padding(Rule(f"[rule.text]{base_label}+DV Hybrid ({self.resolution})"), (1, 2)))
 
         log_event(
             "hybrid_init",
@@ -252,12 +266,13 @@ class Hybrid:
             if not video.path or not os.path.exists(video.path):
                 raise ValueError(f"Video track {video.id} was not downloaded before injection.")
 
-        has_dv = any(video.range == Video.Range.DV for video in self.videos)
-        has_hdr10 = any(video.range == Video.Range.HDR10 for video in self.videos)
+        dv_video = next((v for v in videos if v.range == Video.Range.DV), None)
+        has_dv = dv_video is not None
         has_hdr10p = any(video.range == Video.Range.HDR10P for video in self.videos)
 
-        if not has_hdr10 and not has_hdr10p:
-            raise ValueError("No HDR10 or HDR10+ track available for hybrid processing.")
+        if not base_video:
+            raise ValueError("No HDR10, HDR10+ or VIVID track available for hybrid processing.")
+        self.check_base(base_video, dv_video)
 
         if not has_dv:
             self.hdr10plus_to_dv = has_hdr10p and bool(HDR10PlusTool)
@@ -274,17 +289,14 @@ class Hybrid:
                 if not save_path or not os.path.exists(save_path):
                     raise ValueError(f"Video track {video.id} was not downloaded or path not found: {save_path}")
 
-                if video.range == Video.Range.HDR10:
+                if video.range in HYBRID_BASE_RANGES:
                     self.extract_stream(save_path, "HDR10")
-                elif video.range == Video.Range.HDR10P:
-                    self.extract_stream(save_path, "HDR10")
-                    self.hdr_type = "HDR10+"
+                    self.hdr_type = "HDR10+" if video.range == Video.Range.HDR10P else video.range.name
                 elif video.range == Video.Range.DV:
                     if not os.path.isfile(config.directories.temp / "DV.hevc"):
                         self.extract_stream(save_path, "DV")
 
-            base_video = next((v for v in videos if v.range in (Video.Range.HDR10, Video.Range.HDR10P)), None)
-            area = self.detect_active_area(base_video.path) if base_video and base_video.path else None
+            area = self.detect_active_area(base_video.path) if base_video.path else None
 
             if not has_dv:
                 # a base that failed earlier in this title can leave its edited RPUs, which level_5/level_6 reuse
@@ -299,8 +311,7 @@ class Hybrid:
                     self.hdr10plus_to_dv = False
                 else:
                     self.convert_hdr10plus_to_dv(area[1] if area else 1.0)
-            if has_dv:
-                dv_video = next(v for v in videos if v.range == Video.Range.DV)
+            if dv_video:
                 self.extract_rpu(dv_video)
                 if os.path.isfile(config.directories.temp / "RPU_UNT.bin"):
                     self.rpu_file = "RPU_UNT.bin"
@@ -312,12 +323,15 @@ class Hybrid:
                 self.measure_dv(area[0] if area else None)
 
             self.level_6()
-            if base_video and has_dv:
+            if dv_video:
                 self.align_rpu(base_video, dv_video)
             if area:
                 self.level_5(area[0])
 
             self.injecting()
+        except BaseException as e:
+            low_free_space(e)
+            raise
         finally:
             # The title goes on after a failed resolution, and level_5 reuses an RPU_L5.bin it finds,
             # so the files of this resolution's crop must not outlive it.
@@ -343,6 +357,32 @@ class Hybrid:
         )
         self.log.info("✓ Injection Completed")
 
+    @staticmethod
+    def check_base(base: "Video", dv: "Video | None") -> None:
+        """Raise ValueError for a VIVID base that is not PQ, a DV track made for HLG, or two frame rates.
+
+        The injected RPU is profile 8.1, which needs a PQ base, and dovi_tool exits 0 when the RPU count does
+        not fit the base. The rates come from the files, because a manifest can give one rate for every track.
+        """
+        from unshackle.core.tracks.video import HDR_TRANSFER, Video, same_frame_rate
+
+        vivid = base.range == Video.Range.VIVID
+        if not vivid and not dv:
+            return
+        stream = base._probe_colour()
+        transfer = stream.get("color_transfer")
+        if vivid and transfer != HDR_TRANSFER[Video.Range.HDR10]:
+            raise ValueError(f"A VIVID hybrid needs a PQ base, not {transfer or 'an untagged one'}")
+        if not dv:
+            return
+        dv_stream = dv._probe_colour()
+        compatibility = [data.get("dv_bl_signal_compatibility_id") for data in dv_stream.get("side_data_list", [])]
+        if 4 in compatibility or dv_stream.get("color_transfer") == HDR_TRANSFER[Video.Range.HLG]:
+            raise ValueError("The Dolby Vision track is profile 8.4 (HLG), and a hybrid needs a PQ one")
+        base_rates, dv_rates = frame_rates(base, stream), frame_rates(dv, dv_stream)
+        if not any(same_frame_rate(a, b) for a in base_rates for b in dv_rates):
+            raise ValueError(f"The base has {base_rates[0]:g} fps and the Dolby Vision track {dv_rates[0]:g} fps")
+
     def extract_stream(self, save_path: Path, type_: str) -> None:
         output = Path(config.directories.temp / f"{type_}.hevc")
         try:
@@ -359,7 +399,7 @@ class Hybrid:
                 message=f"Failed extracting {type_} stream",
                 context={"type": type_, "input": str(save_path), "output": str(output), "error": str(e)},
             )
-            raise ValueError(f"Failed extracting {type_} stream")
+            raise ValueError(f"Failed extracting {type_} stream") from None
 
         log_event(
             "hybrid_extract_stream",
@@ -394,8 +434,10 @@ class Hybrid:
                 self.extract_rpu(video, untouched=True)
                 return
             if "Invalid PPS index" in stderr_text:
-                raise ValueError("Dolby Vision VideoTrack seems to be corrupt")
-            raise ValueError(f"Failed extracting{' untouched ' if untouched else ' '}RPU from Dolby Vision stream")
+                raise ValueError("Dolby Vision VideoTrack seems to be corrupt") from None
+            raise ValueError(
+                f"Failed extracting{' untouched ' if untouched else ' '}RPU from Dolby Vision stream"
+            ) from None
 
         log_event(
             "hybrid_extract_rpu",
@@ -438,7 +480,7 @@ class Hybrid:
             )
         except RuntimeError as e:
             log_event("hybrid_align", level="ERROR", message="Failed aligning the RPU", context={"error": str(e)})
-            raise ValueError("Failed aligning the Dolby Vision RPU with the sample")
+            raise ValueError("Failed aligning the Dolby Vision RPU with the sample") from None
         log_event("hybrid_align", level="DEBUG", message="Aligned the RPU", context={"frames": frames}, success=True)
         self.rpu_file = "RPU_ALIGN.bin"
 
@@ -481,7 +523,7 @@ class Hybrid:
                 message="Failed editing RPU Level 5 values",
                 context={"error": str(e)},
             )
-            raise ValueError("Failed editing RPU Level 5 values")
+            raise ValueError("Failed editing RPU Level 5 values") from None
 
         log_event(
             "hybrid_level5",
@@ -492,7 +534,7 @@ class Hybrid:
         )
         self.rpu_file = "RPU_L5.bin"
 
-    def detect_active_area(self, input_video: Path) -> Optional[tuple[tuple[int, int, int, int], float]]:
+    def detect_active_area(self, input_video: Path) -> tuple[tuple[int, int, int, int], float] | None:
         """The picture's crop as (left, top, right, bottom) and its share of the frame, or None.
 
         None also when the picture is under 40% of the frame: cropdetect on dark samples can report a tiny
@@ -504,8 +546,7 @@ class Hybrid:
         with console.status("Detecting active area (crop detection)...", spinner="dots"):
             result_duration = subprocess.run(
                 [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(input_video)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -546,8 +587,7 @@ class Hybrid:
                     "json",
                     str(input_video),
                 ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -569,7 +609,7 @@ class Hybrid:
 
             sample_times = [duration * (i + 0.5) / 10 for i in range(10)]
 
-            def sample_crop(t: float) -> Optional[tuple[int, int, int, int]]:
+            def sample_crop(t: float) -> tuple[int, int, int, int] | None:
                 result_cropdetect = subprocess.run(
                     [
                         ffmpeg_bin,
@@ -591,8 +631,7 @@ class Hybrid:
                         "null",
                         "-",
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    capture_output=True,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
@@ -641,8 +680,8 @@ class Hybrid:
 
     @staticmethod
     def sanitize_l6(
-        max_mdl: Optional[int], min_mdl: Optional[int], max_cll: Optional[int], max_fall: Optional[int]
-    ) -> tuple[Optional[int], Optional[int], Optional[int], Optional[int]]:
+        max_mdl: int | None, min_mdl: int | None, max_cll: int | None, max_fall: int | None
+    ) -> tuple[int | None, int | None, int | None, int | None]:
         """Clamp static L6 values to a valid relationship.
 
         MaxCLL must not exceed the mastering-display peak (some HDR10+ sources ship
@@ -671,7 +710,7 @@ class Hybrid:
                 message="Failed reading RPU metadata for Level 6 values",
                 context={"error": str(e)},
             )
-            raise ValueError("Failed reading RPU metadata for Level 6 values")
+            raise ValueError("Failed reading RPU metadata for Level 6 values") from None
 
         blocks = rpu_info.get("vdr_dm_data", {}).get("cmv29_metadata", {}).get("ext_metadata_blocks", [])
         level6: dict[str, Any] = next((b["Level6"] for b in blocks if isinstance(b, dict) and "Level6" in b), {})
@@ -750,7 +789,7 @@ class Hybrid:
                 message="Failed editing RPU Level 6 values",
                 context={"error": str(e)},
             )
-            raise ValueError("Failed editing RPU Level 6 values")
+            raise ValueError("Failed editing RPU Level 6 values") from None
 
         log_event(
             "hybrid_level6",
@@ -785,7 +824,7 @@ class Hybrid:
                 message="Failed injecting Dolby Vision metadata into HDR10 stream",
                 context={"error": str(e)},
             )
-            raise ValueError("Failed injecting Dolby Vision metadata into HDR10 stream")
+            raise ValueError("Failed injecting Dolby Vision metadata into HDR10 stream") from None
 
         log_event(
             "hybrid_inject_rpu",
@@ -828,8 +867,8 @@ class Hybrid:
                 context={"error": str(e)},
             )
             if "dynamic metadata" in str(e):
-                raise NoHDR10PlusMetadata("No HDR10+ metadata found in the stream")
-            raise ValueError("Failed extracting HDR10+ metadata")
+                raise NoHDR10PlusMetadata("No HDR10+ metadata found in the stream") from None
+            raise ValueError("Failed extracting HDR10+ metadata") from None
 
         file_size = os.path.getsize(config.directories.temp / self.hdr10plus_file)
         if file_size == 0:
@@ -876,8 +915,7 @@ class Hybrid:
                 "json",
                 str(config.directories.temp / "HDR10.hevc"),
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -965,7 +1003,7 @@ class Hybrid:
                     message="Failed converting HDR10+ to Dolby Vision",
                     context={"error": str(e)},
                 )
-                raise ValueError("Failed converting HDR10+ to Dolby Vision")
+                raise ValueError("Failed converting HDR10+ to Dolby Vision") from None
         finally:
             config_path.unlink(missing_ok=True)
             hdr10plus_path.unlink(missing_ok=True)
@@ -985,7 +1023,7 @@ class Hybrid:
         self.log.info(f"Dolby Vision generated from HDR10+ metadata ({len(shots)} scenes, {mode})")
 
     def measure_frames(
-        self, input_video: Path, crop: Optional[tuple[int, int, int, int]]
+        self, input_video: Path, crop: tuple[int, int, int, int] | None
     ) -> tuple[list[tuple[int, float, int, bool]], float]:
         """Decode the whole video through MEASURE_GRAPH.
 
@@ -1085,8 +1123,7 @@ class Hybrid:
                 "default=nw=1",
                 str(stream),
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -1119,7 +1156,7 @@ class Hybrid:
             generator_config["l1_avg_pq_cm_version"] = "V40"
         return generator_config
 
-    def measure_dv(self, crop: Optional[tuple[int, int, int, int]] = None) -> None:
+    def measure_dv(self, crop: tuple[int, int, int, int] | None = None) -> None:
         """Generate a Dolby Vision RPU with L1 measured from the decoded video, one shot per scene cut.
 
         It measures HDR10.hevc, the file that gets the RPU, so the shots count the same frames. The first
@@ -1148,7 +1185,7 @@ class Hybrid:
                 message="Failed generating Dolby Vision from the decoded video",
                 context={"error": str(e)},
             )
-            raise ValueError("Failed generating Dolby Vision from the decoded video")
+            raise ValueError("Failed generating Dolby Vision from the decoded video") from None
         finally:
             config_path.unlink(missing_ok=True)
 

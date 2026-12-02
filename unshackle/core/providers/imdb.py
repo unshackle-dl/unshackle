@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-from difflib import SequenceMatcher
-from typing import Optional, Union
 
 import requests
 
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, clean, fuzzy_match
+from unshackle.core.providers._base import (
+    ExternalIds,
+    MetadataProvider,
+    MetadataResult,
+    best_ratio,
+    result_matches,
+    strip_year,
+)
 
 GRAPHQL_URL = "https://caching.graphql.imdb.com/"
 
@@ -34,25 +39,32 @@ def escape_graphql(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def primary_language(data: dict) -> Optional[str]:
+def primary_language(data: dict) -> str | None:
     """IMDb orders spokenLanguages most prominent first. Either level can come back null."""
     spoken = data.get("spokenLanguages") or {}
     langs = spoken.get("spokenLanguages") or []
     return langs[0].get("id") if langs else None
 
 
-def title_to_result(node: dict, kind: str) -> Optional[MetadataResult]:
-    title = (node.get("titleText") or {}).get("text") or (node.get("originalTitleText") or {}).get("text")
-    if not title:
+def node_names(node: dict) -> tuple[str, ...]:
+    """The display title, then the original title, of an IMDb title node."""
+    names = ((node.get("titleText") or {}).get("text"), (node.get("originalTitleText") or {}).get("text"))
+    return tuple(n for n in names if n)
+
+
+def title_to_result(node: dict, kind: str) -> MetadataResult | None:
+    names = node_names(node)
+    if not names:
         return None
     return MetadataResult(
-        title=title,
+        title=names[0],
         year=(node.get("releaseYear") or {}).get("year"),
         kind=kind,
         external_ids=ExternalIds(imdb_id=node.get("id")),
         original_language=primary_language(node),
         source="imdb",
         raw=node,
+        names=names,
     )
 
 
@@ -66,7 +78,7 @@ class IMDBProvider(MetadataProvider):
     def is_available(self) -> bool:
         return True
 
-    def graphql(self, operation: str, query: str) -> Optional[dict]:
+    def graphql(self, operation: str, query: str) -> dict | None:
         """Send a persisted query, and add it to the gateway with one POST if the gateway does not know its hash."""
         extensions = {"persistedQuery": {"version": 1, "sha256Hash": hashlib.sha256(query.encode()).hexdigest()}}
         # IMDb's GraphQL gateway decodes "+" literally, so these JSON params must carry no spaces
@@ -93,59 +105,70 @@ class IMDBProvider(MetadataProvider):
             return None
         return body.get("data")
 
-    def search(self, title: str, year: Optional[int], kind: str) -> Optional[MetadataResult]:
-        self.log.debug("Searching IMDb for %r (%s, %s)", title, kind, year)
+    def search(self, title: str, year: int | None, kind: str) -> MetadataResult | None:
+        """Find a title released in `year`, then on a miss the one title of that name released in or before it.
 
-        constraints = [f'titleTextConstraint: {{searchTerm: "{escape_graphql(title)}"}}']
+        A service can give the year of a later season, which is after the year that IMDb lists for the series.
+        """
+        search_title = strip_year(title, year) if year else title
+        self.log.debug("Searching IMDb for %r (%s, %s)", search_title, kind, year)
+        result = self.search_range(title, search_title, kind, year)
+        if not result and year:
+            result = self.search_range(title, search_title, kind, year, wide=True)
+        return result
+
+    def search_range(
+        self, title: str, search_title: str, kind: str, year: int | None, wide: bool = False
+    ) -> MetadataResult | None:
+        constraints = [f'titleTextConstraint: {{searchTerm: "{escape_graphql(search_title)}"}}']
         if year:
-            constraints.append(
-                f'releaseDateConstraint: {{releaseDateRange: {{start: "{year}-01-01", end: "{year}-12-31"}}}}'
-            )
+            start = "" if wide else f'start: "{year}-01-01", '
+            constraints.append(f'releaseDateConstraint: {{releaseDateRange: {{{start}end: "{year}-12-31"}}}}')
         types = KIND_TO_TYPES.get(kind)
         if types:
             constraints.append(f"titleTypeConstraint: {{anyTitleTypeIds: {json.dumps(types)}}}")
 
+        first = 10 if wide else 5
         query = (
-            "query UnshackleTitleSearch { advancedTitleSearch(first: 5, constraints: {%s}) "
-            "{ edges { node { title { %s } } } } }" % (", ".join(constraints), TITLE_FIELDS)
+            f"query UnshackleTitleSearch {{ advancedTitleSearch(first: {first}, constraints: {{{', '.join(constraints)}}}) "
+            f"{{ edges {{ node {{ title {{ {TITLE_FIELDS} }} }} }} }} }}"
         )
 
         data = self.graphql("UnshackleTitleSearch", query)
         edges = ((data or {}).get("advancedTitleSearch") or {}).get("edges") or []
         nodes = [edge["node"]["title"] for edge in edges if (edge.get("node") or {}).get("title")]
         if not nodes:
-            self.log.debug("IMDb returned no results for %r", title)
+            self.log.debug("IMDb returned no results for %r (%s, wide %s)", search_title, year, wide)
             return None
 
-        best = max(nodes, key=lambda n: match_ratio(n, title))
-        result = title_to_result(best, kind)
-        if not result or not result.title or not fuzzy_match(result.title, title):
+        scores = [best_ratio(search_title, node_names(n)) for n in nodes]
+        top = max(scores)
+        if wide and scores.count(top) > 1:
+            self.log.debug("IMDb has %d titles named like %r up to %s", scores.count(top), search_title, year)
+            return None
+        result = title_to_result(nodes[scores.index(top)], kind)
+        if not result or not result_matches(result, title):
             self.log.debug("IMDb title mismatch: searched %r, got %r", title, result.title if result else None)
             return None
 
         self.log.debug("IMDb -> %s (ID %s)", result.title, result.external_ids.imdb_id)
         return result
 
-    def get_by_id(self, provider_id: Union[int, str], kind: str) -> Optional[MetadataResult]:
+    def get_by_id(self, provider_id: int | str, kind: str) -> MetadataResult | None:
         """Fetch metadata by IMDB ID (e.g. 'tt1375666')."""
         imdb_id = str(provider_id)
         self.log.debug("Fetching IMDb title %s", imdb_id)
 
-        query = 'query UnshackleTitle { title(id: "%s") { %s } }' % (escape_graphql(imdb_id), TITLE_FIELDS)
+        query = f'query UnshackleTitle {{ title(id: "{escape_graphql(imdb_id)}") {{ {TITLE_FIELDS} }} }}'
         data = self.graphql("UnshackleTitle", query)
         node = (data or {}).get("title")
         if not node:
             return None
         return title_to_result(node, kind)
 
-    def get_external_ids(self, provider_id: Union[int, str], kind: str) -> ExternalIds:
+    def get_external_ids(self, provider_id: int | str, kind: str) -> ExternalIds:
         """Return external IDs. For IMDB, the provider_id IS the IMDB ID."""
         return ExternalIds(imdb_id=str(provider_id))
-
-
-def match_ratio(node: dict, title: str) -> float:
-    names = [(node.get("titleText") or {}).get("text"), (node.get("originalTitleText") or {}).get("text")]
-    return max((SequenceMatcher(None, clean(title), clean(n)).ratio() for n in names if n), default=0.0)
 
 
 def persisted_query_missing(body: dict) -> bool:

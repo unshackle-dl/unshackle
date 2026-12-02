@@ -1,9 +1,10 @@
 import warnings
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 import pytest
 
+from unshackle.core.manifests import DASH
 from unshackle.core.tracks import Tracks, Video
 from unshackle.core.utilities import FPS
 
@@ -32,6 +33,20 @@ def test_parse_rejects_non_division_operation() -> None:
         FPS.parse("24+1")
 
 
+def test_dash_frame_rate_with_zero_denominator_gives_no_fps() -> None:
+    mpd = """<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S">
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4" lang="en">
+      <SegmentTemplate media="$RepresentationID$/$Number$.m4s" initialization="$RepresentationID$/init.mp4" duration="2" />
+      <Representation id="v1" codecs="avc1.640028" bandwidth="5000000" width="1920" height="1080" frameRate="24000/0" />
+    </AdaptationSet>
+  </Period>
+</MPD>"""
+    tracks = DASH.from_text(mpd, url="https://cdn.example/manifest.mpd").to_tracks(language="en")
+    assert [v.fps for v in tracks.videos] == [None]
+
+
 @pytest.mark.parametrize(
     ("fps", "expected"),
     [
@@ -49,10 +64,13 @@ def test_exact_keeps_ntsc_rates(fps: float, expected: str) -> None:
     assert str(FPS.exact(fps)) == expected
 
 
-def test_mux_passes_the_exact_rate_as_default_duration(tmp_path: Path, mux_args: Callable[..., list[str]]) -> None:
-    video = Video(id_="v1", url="https://example.test/v", codec=Video.Codec.HEVC, language="en", fps="24000/1001")
+@pytest.mark.parametrize(("fps", "expected"), [("24000/1001", "0:24000/1001p"), ("24000/0", None)])
+def test_mux_default_duration_follows_the_rate(
+    fps: str, expected: str | None, tmp_path: Path, mux_args: Callable[..., list[str]]
+) -> None:
+    video = Video(id_="v1", url="https://example.test/v", codec=Video.Codec.HEVC, language="en", fps=fps)
     video.needs_duration_fix = True
     video.path = tmp_path / "v.hevc"
     video.path.write_bytes(b"\x00" * 16)
     args = mux_args(Tracks(video))
-    assert args[args.index("--default-duration") + 1] == "0:24000/1001p"
+    assert dict(zip(args, args[1:], strict=False)).get("--default-duration") == expected

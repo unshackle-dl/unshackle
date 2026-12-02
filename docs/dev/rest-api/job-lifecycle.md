@@ -160,11 +160,12 @@ full detail:
 | `track_progress` | list | Per-active-track `{label, progress, speed}` entries. |
 | `segments_done` | number | Segments downloaded for the track in progress. |
 | `segments_total` | number | Total segments for the track in progress. |
-| `speed` | string | Transfer speed of the track in progress, e.g. `4.20 MB/s`. |
+| `speed` | string or `null` | Transfer speed of the track in progress, e.g. `4.20 MB/s`. `null` when no track downloads. |
 | `skipped_subtitles` | list | Subtitles that were skipped as non-fatal failures (when `skip_subtitle_errors` is set). |
 | `skipped_titles` | list | Titles that the run skipped because a requested track or language is missing, each `{title, reason}`. |
 | `input_prompt` | string or `null` | The prompt the service waits on. Answer it with `POST /api/download/jobs/{job_id}/input`. |
 | `notice` | string or `null` | A message the service shows while it waits for an approval on another device, such as a pair code. It needs no answer. |
+| `qr` | string or `null` | The text of a QR code that goes with `input_prompt` or `notice`, such as a login URL to scan with a phone. Draw it as a QR code. |
 
 The full detail adds `started_time`, `completed_time`, `output_files`, the redacted
 `parameters`, and, for failed jobs, `error_message`, `error_details`, and `error_code`.
@@ -265,9 +266,13 @@ ID with `202`.
 - You can retry only terminal jobs. A retry of a `queued` or `downloading` job returns
   `409` with error code `CONFLICT`.
 - A missing job returns `404` (`JOB_NOT_FOUND`).
-- The server examines the service allowlist and any download gates again for the new
-  job, exactly as for the original submission. Thus the server can reject a retry with
-  `INVALID_SERVICE` or `FORBIDDEN` if permissions changed.
+- The server sends the original request through the same checks as a new submission:
+  the service allowlist, the parameter checks and the download gates. A retry that no
+  longer passes gets the same error as a new submission, for example
+  `INVALID_SERVICE`, `INVALID_PARAMETERS` or `FORBIDDEN` after a config change.
+- Each parameter that the original request did not send takes the server default of
+  the time of the retry, from `serve:` and `services.<TAG>.dl`. A job for a
+  `remote` server takes no local service defaults.
 
 ```json title="202 Accepted, a fresh job"
 {
@@ -360,7 +365,8 @@ server process. For each job it spawns a separate Python subprocess:
 python -m unshackle.core.api.download_worker <payload.json> <result.json> <progress.json>
 ```
 
-Three temporary files bridge the parent and the job worker:
+Three temporary files bridge the parent and the job worker. `unshackle/core/api/job_channel.py` defines each file
+and the stdin answer line:
 
 - **`payload.json`**: the manager writes it before launch. It contains the job ID,
   service, title ID, and merged parameters.
@@ -371,15 +377,16 @@ The job worker has no terminal. When a service asks the user for input, the job 
 the prompt to `progress.json` as `input_prompt` and waits. The answer from
 `POST /api/download/jobs/{job_id}/input` goes to the job worker on its stdin.
 When a service waits for an approval on another device, the job worker writes the message as
-`notice` and sets it back to `null` when the wait ends.
+`notice` and sets it back to `null` when the wait ends. A QR code to scan goes out as `qr`, and
+the end of its prompt or notice sets it back to `null`.
 
 Running each download out-of-process isolates the server from crashes, memory growth,
 and blocking work inside the download engine, and makes hard cancellation (killing the
 process) reliable.
 
 The job worker's exit codes are `0` for success, `1` for a download error, and `2` for bad
-arguments. Its `result.json` is either `{"status": "success", "output_files": [...]}`
-or `{"status": "error", "message", "error_details", "error_code", "traceback"}`. If the
+arguments. Its `result.json` holds `status`, `output_files`, `message`, `error_details`, `error_code` and
+`traceback`. The `status` is `success` or `error`, and a success leaves the error fields `null`. If the
 process exits non-zero, or the result is missing or not a success, the parent marks the
 job `failed` and adopts the job worker's `error_code` (or derives one by categorising the
 exception).
@@ -387,7 +394,9 @@ exception).
 ### How progress reaches the API
 
 While the job worker operates, the manager polls `progress.json` every **0.5 s** and copies the
-fields it finds onto the live `DownloadJob`. That is what the `GET` endpoints return.
+fields it finds onto the live `DownloadJob`. That is what the `GET` endpoints return. The file
+holds the whole progress record each time, so each field in it replaces the job's value, `0` and
+`null` too.
 
 The job worker aggregates progress across all selected tracks. It weights each track's
 completion fraction by its bitrate, so video and audio dominate the bar and subtitles
@@ -408,7 +417,9 @@ Each job carries a cancellation event. When you `DELETE` a live job:
   to `cancelled`. The polling loop notices the event, `terminate()`s the job worker
   subprocess (escalating to `kill()` if it does not exit within 5 seconds), and raises
   a cancellation so the task unwinds. The subprocess model is what makes this a clean,
-  immediate stop rather than a cooperative one.
+  immediate stop rather than a cooperative one. A job with the `remote` parameter first ends its
+  [remote session](remote-sessions.md#when-the-client-ends-a-remote-session), in at most 4
+  seconds, and runs no post-script after the cancel.
 
 ### Secret handling in serialized jobs
 

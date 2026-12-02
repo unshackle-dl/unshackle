@@ -11,8 +11,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator, Optional, Union
 from uuid import UUID
 
 import pytest
@@ -40,16 +40,16 @@ def tables(path: Path) -> list[str]:
 class UnlistableVault(Vault):
     """Stands in for the API vault, which supports neither listing nor bulk dumps."""
 
-    def get_key(self, kid: Union[UUID, str], service: str) -> Optional[str]:
+    def get_key(self, kid: UUID | str, service: str) -> str | None:
         return None
 
     def get_keys(self, service: str) -> Iterator[tuple[str, str]]:
         raise ValueError("Bulk dump is not supported.")
 
-    def add_key(self, service: str, kid: Union[UUID, str], key: str) -> bool:
+    def add_key(self, service: str, kid: UUID | str, key: str) -> bool:
         return False
 
-    def add_keys(self, service: str, kid_keys: dict[Union[UUID, str], str]) -> int:
+    def add_keys(self, service: str, kid_keys: dict[UUID | str, str]) -> int:
         return 0
 
     def get_services(self) -> Iterator[str]:
@@ -131,7 +131,7 @@ def test_synced_lowercase_table_survives_the_service_being_added_later(tmp_path:
         ("00112233445566778899AABBCCDDEEFF", False),
     ],
 )
-def test_is_null_key(key: Optional[str], expected: bool) -> None:
+def test_is_null_key(key: str | None, expected: bool) -> None:
     assert is_null_key(key) is expected
 
 
@@ -201,8 +201,30 @@ def test_copy_skips_a_vault_that_cannot_list_services() -> None:
 
 def test_lookups_work_from_another_thread(vault: SQLite) -> None:
     """`kv search` probes services in a ThreadPoolExecutor; connections are thread-local."""
-    found: list[Optional[str]] = []
+    found: list[str | None] = []
     thread = threading.Thread(target=lambda: found.append(vault.get_key(KID, "SVCA")))
     thread.start()
     thread.join()
     assert found == [KEY]
+
+
+@pytest.mark.parametrize("service", ["9EXAMPLE", "EXAMPLE-OTHER"])
+def test_a_tag_that_is_not_a_bare_identifier_gets_a_table(tmp_path: Path, service: str) -> None:
+    v = SQLite("test", tmp_path / "kv.db")
+    assert v.add_keys(service, {KID: KEY}) == 1
+    assert v.add_key(service, "0" * 31 + "2", "b" * 32)
+    assert v.get_key(KID, service) == KEY
+    assert tables(v.path) == sorted([service, "sqlite_sequence"])
+
+
+def test_add_keys_skips_a_kid_stored_in_another_case(tmp_path: Path) -> None:
+    v = SQLite("test", tmp_path / "kv.db")
+    v.add_key("SVCA", "AB" * 16, KEY)
+    batch = {"ab" * 16: KEY, "cd" * 16: "b" * 32, "CD" * 16: "B" * 32, "EF" * 16: "c" * 32, "ef" * 16: "d" * 32}
+    assert v.add_keys("SVCA", batch) == 3
+    assert sorted(v.get_keys("SVCA")) == [
+        ("AB" * 16, KEY),
+        ("CD" * 16, "B" * 32),
+        ("EF" * 16, "c" * 32),
+        ("ef" * 16, "d" * 32),
+    ]

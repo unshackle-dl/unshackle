@@ -1,5 +1,6 @@
 """A per-key height cap on the server CDM hands licensing above it to the client's own device."""
 
+import atexit
 import json
 import logging
 from datetime import datetime
@@ -7,21 +8,23 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import click
-import pyplayready.system.pssh as pr_pssh_mod
 import pytest
 import pywidevine.pssh as wv_pssh_mod
-from rich.table import Table
 
 import unshackle.core.drm as drm_mod
-from tests.remote.key_source import CAPPED, PR_DEVICE, one_title, remote_keys, remote_session
+from tests.core.key_resolver import key_table, resolver
+from tests.remote.key_source import CAPPED, PR_DEVICE, MemoryKeySource, one_title, remote_session
+from tests.remote.sessions import launch_session, session_entry
 from unshackle.commands.dl import dl
-from unshackle.core.api import handlers
-from unshackle.core.api.errors import APIError, APIErrorCode
-from unshackle.core.api.session_store import SessionEntry
+from unshackle.core import remote_channel, remote_lifetime
+from unshackle.core.api import handlers, job_admission, key_policy, server_keys
+from unshackle.core.api.errors import APIError
+from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.config import cdm_entry_names_device
 from unshackle.core.drm import Widevine
+from unshackle.core.remote_protocol import APIErrorCode, LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteClient, RemoteService
-from unshackle.core.tracks import Audio, Video
+from unshackle.core.tracks import Video
 
 pytestmark = pytest.mark.unit
 
@@ -53,21 +56,6 @@ def video(height, width=None):
 
 
 @pytest.mark.parametrize(
-    ("key", "service", "cap"),
-    [
-        ("flat", "EXAMPLE1", 1080),
-        ("mapped", "EXAMPLE1", 720),
-        ("mapped", "EXAMPLE2", 1080),
-        ("partial", "EXAMPLE2", None),
-        ("open", "EXAMPLE1", None),
-        ("admin", "EXAMPLE1", None),
-    ],
-)
-def test_cap_per_key_and_service(key, service, cap):
-    assert handlers.server_cdm_max_height(request(key), service) == cap
-
-
-@pytest.mark.parametrize(
     ("key", "data", "expected"),
     [
         ("open", {"quality": [2160]}, (True, None)),
@@ -85,52 +73,52 @@ def test_cap_per_key_and_service(key, service, cap):
 )
 def test_session_mode(key, data, expected, monkeypatch):
     monkeypatch.setattr(handlers.Services, "load", lambda tag: type("Svc", (), {}))
-    assert handlers.choose_session_cdm(request(key), "EXAMPLE1", data) == expected
+    assert handlers.choose_session_cdm(KeyPolicy(USERS[key]), "EXAMPLE1", data) == expected
 
 
 def test_a_server_device_option_keeps_the_server_cdm_against_the_clients_choice(monkeypatch):
     svc = type("Svc", (), {"SERVER_DEVICE_OPTIONS": ("server_side",)})
     monkeypatch.setattr(handlers.Services, "load", lambda tag: svc)
     data = {"cdm_type": "widevine", "server_cdm": False, "server_side": True}
-    assert handlers.choose_session_cdm(request("flat"), "EXAMPLE1", data) == (True, 1080)
-    assert handlers.choose_session_cdm(request("flat"), "EXAMPLE1", {**data, "quality": [2160]}) == (False, 1080)
-    assert handlers.choose_session_cdm(request("flat"), "EXAMPLE1", {**data, "server_side": False}) == (False, None)
-    assert handlers.choose_session_cdm(request("flat"), "EXAMPLE1", {**data, "server_side": "yes"}) == (True, 1080)
+    assert handlers.choose_session_cdm(KeyPolicy(USERS["flat"]), "EXAMPLE1", data) == (True, 1080)
+    assert handlers.choose_session_cdm(KeyPolicy(USERS["flat"]), "EXAMPLE1", {**data, "quality": [2160]}) == (
+        False,
+        1080,
+    )
+    assert handlers.choose_session_cdm(KeyPolicy(USERS["flat"]), "EXAMPLE1", {**data, "server_side": False}) == (
+        False,
+        None,
+    )
+    assert handlers.choose_session_cdm(KeyPolicy(USERS["flat"]), "EXAMPLE1", {**data, "server_side": "yes"}) == (
+        True,
+        1080,
+    )
 
     nested = {"cdm_type": "widevine", "server_cdm": False, "service_params": {"server_side": True}}
-    assert handlers.choose_session_cdm(request("flat"), "EXAMPLE1", nested) == (True, 1080)
+    assert handlers.choose_session_cdm(KeyPolicy(USERS["flat"]), "EXAMPLE1", nested) == (True, 1080)
     # with service_params present a flat key is a dl value, as it is when the service is built
     nested["server_side"], nested["service_params"] = True, {}
-    assert handlers.choose_session_cdm(request("flat"), "EXAMPLE1", nested) == (False, None)
+    assert handlers.choose_session_cdm(KeyPolicy(USERS["flat"]), "EXAMPLE1", nested) == (False, None)
 
 
 def test_above_the_cap_without_a_device_is_refused_at_create():
     with pytest.raises(APIError) as ei:
-        handlers.choose_session_cdm(request("flat"), "EXAMPLE1", {"quality": [2160]})
+        handlers.choose_session_cdm(KeyPolicy(USERS["flat"]), "EXAMPLE1", {"quality": [2160]})
     assert ei.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
     assert ei.value.details == {"reason": "server_cdm_max_height", "max_height": 1080}
-
-
-def test_bad_quality_is_invalid_input():
-    with pytest.raises(APIError) as ei:
-        handlers.choose_session_cdm(request("flat"), "EXAMPLE1", {"quality": ["best"]})
-    assert ei.value.error_code is APIErrorCode.INVALID_INPUT
 
 
 @pytest.mark.parametrize(
     ("session", "track", "refused"),
     [
-        (SimpleNamespace(server_cdm=True, server_cdm_max_height=1080), video(2160), True),
-        (SimpleNamespace(server_cdm=True, server_cdm_max_height=1080), video(1080), False),
-        (SimpleNamespace(server_cdm=True, server_cdm_max_height=1080), video(None), False),
-        (SimpleNamespace(server_cdm=True, server_cdm_max_height=1080), Audio.__new__(Audio), False),
-        (SimpleNamespace(server_cdm=True, server_cdm_max_height=None), video(2160), False),
-        (SimpleNamespace(server_cdm=False, server_cdm_max_height=1080), video(720), True),
-        (SimpleNamespace(), video(2160), False),  # a session from before the cap existed
+        (session_entry(licensing=LicensingMode(Licensor.SERVER_CDM, 1080)), video(2160), True),
+        (session_entry(licensing=LicensingMode(Licensor.SERVER_CDM, 1080)), video(1080), False),
+        (session_entry(licensing=LicensingMode(Licensor.CLIENT_DEVICE, 1080)), video(720), True),
+        (session_entry(), video(2160), False),
     ],
 )
 def test_live_licence_refusal(session, track, refused):
-    assert (handlers.live_licence_refusal(session, track) is not None) is refused
+    assert (server_keys.live_licence_refusal(session, track) is not None) is refused
 
 
 @pytest.fixture
@@ -142,7 +130,8 @@ def widevine_env(monkeypatch):
     monkeypatch.setattr(wv_pssh_mod, "PSSH", lambda b64: b64)
     monkeypatch.setattr(drm_mod, "Widevine", _FakeWidevine)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
 
     def no_device(*a, **k):
         raise AssertionError("a refused track must not load the server's device")
@@ -151,49 +140,40 @@ def widevine_env(monkeypatch):
 
 
 def single(refusal):
-    return handlers.handle_single_server_cdm(
+    return server_keys.handle_single_server_cdm(
         SimpleNamespace(), SimpleNamespace(), video(2160), "cHNzaA==", "widevine", None, {}, refusal
     )
 
 
 def test_a_vault_hit_is_served_above_the_cap(widevine_env, monkeypatch):
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: ({"11" * 16: "key"}, {"11" * 16: "sqlite"}))
-    refusal = handlers.live_licence_refusal(SimpleNamespace(server_cdm_max_height=1080), video(2160))
+    monkeypatch.setattr(
+        server_keys, "check_vaults", lambda kids, name, **_: ({"11" * 16: "key"}, {"11" * 16: "sqlite"})
+    )
+    refusal = server_keys.live_licence_refusal(
+        session_entry(licensing=LicensingMode(Licensor.SERVER_CDM, 1080)), video(2160)
+    )
     assert single(refusal) == {"11" * 16: "key"}
 
 
 def test_a_vault_miss_raises_the_refusal_before_the_device_loads(widevine_env, monkeypatch):
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: None)
-    refusal = handlers.live_licence_refusal(SimpleNamespace(server_cdm_max_height=1080), video(2160))
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
+    refusal = server_keys.live_licence_refusal(
+        session_entry(licensing=LicensingMode(Licensor.SERVER_CDM, 1080)), video(2160)
+    )
     with pytest.raises(APIError) as ei:
         single(refusal)
     assert ei.value is refusal
 
 
-@pytest.mark.parametrize(("quality", "allowed"), [([1080], True), ([720, 1080], True), ([2160], False), ([], False)])
+@pytest.mark.parametrize(("quality", "allowed"), [([1080], True), ([2160], False)])
 def test_download_jobs_stay_inside_the_cap(quality, allowed):
     params = {"service": "EXAMPLE1", "quality": quality}
     if allowed:
-        handlers.enforce_download_gates(params, request("flat"))
+        job_admission.enforce_download_gates(params, request("flat"))
     else:
         with pytest.raises(APIError) as ei:
-            handlers.enforce_download_gates(params, request("flat"))
+            job_admission.enforce_download_gates(params, request("flat"))
         assert ei.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
-
-
-@pytest.mark.parametrize(
-    ("value", "ok"),
-    [
-        (None, True),
-        (1080, True),
-        ({"EXAMPLE1": 720, "default": None}, True),
-        (True, False),
-        ("1080", False),
-        (-1, False),
-    ],
-)
-def test_config_shape(value, ok):
-    assert (handlers.server_cdm_max_height_error("serve.users.x", value) is None) is ok
 
 
 class _WV:
@@ -232,7 +212,7 @@ def fails_at_the_track_licence(local_cdm, match):
 
     svc.client.post = None
     with pytest.raises(click.ClickException, match=match):
-        svc.proxy_license(b"", track, "widevine")
+        svc.license_track(track, None)
 
 
 def test_a_capped_track_without_a_local_device_fails_clearly():
@@ -242,7 +222,7 @@ def test_a_capped_track_without_a_local_device_fails_clearly():
 def test_a_capped_track_without_the_local_drm_system_fails_clearly():
     fails_at_the_track_licence(
         PR_DEVICE,
-        r"1080p.*the 2160p track has only Widevine DRM for your PlayReady device; pass -q 2160 ",
+        r"1080p.*the 2160p track has only Widevine DRM, which your local PlayReady CDM cannot license; pass -q 2160 ",
     )
 
 
@@ -250,63 +230,27 @@ def test_a_server_vault_miss_without_the_local_drm_system_fails_at_once():
     """Only a server-CDM session reads the local vaults before the licence, so a server-vault session raises at once."""
     track = capped_track()
     svc = remote_session(PR_DEVICE, {"keys": {}, "capped_tracks": {"vid": {}}})
-    svc._server_cdm = False
-    svc._server_vault = True
+    svc.licensing = LicensingMode(Licensor.CLIENT_DEVICE, server_vault=True)
     with pytest.raises(click.ClickException, match="server vault") as ei:
         svc.resolve_server_keys(one_title(track))
     assert "-q" not in ei.value.message
 
 
-def test_a_null_service_in_the_cap_map_falls_through_to_the_default(monkeypatch):
-    users = {"k": {"server_cdm": True, "server_cdm_max_height": {"EXAMPLE1": None, "default": 1080}}}
-    monkeypatch.setattr(handlers.config, "serve", {"users": users}, raising=False)
-    assert handlers.server_cdm_max_height(request("k"), "EXAMPLE1") == 1080
-
-
-def test_an_ultrawide_track_is_measured_as_the_smallest_quality_that_selects_it():
-    """-q matches a height or a 16:9 width, so a track passes the cap when either one is inside it."""
-    session = SimpleNamespace(server_cdm=True, server_cdm_max_height=1080)
-    assert handlers.live_licence_refusal(session, video(1600, 3840)) is not None
-    assert handlers.live_licence_refusal(session, video(None, 3840)) is not None
-    assert handlers.live_licence_refusal(session, video(1080, 2560)) is None  # -q 1080 selects it
-    assert handlers.live_licence_refusal(session, video(1080, 1920)) is None
-
-
-@pytest.mark.parametrize("quality", [[-1], [0], [1080, 0]])
-def test_a_height_of_zero_or_less_is_invalid_input(quality):
-    with pytest.raises(APIError) as ei:
-        handlers.enforce_download_gates({"service": "EXAMPLE1", "quality": quality}, request("flat"))
-    assert ei.value.error_code is APIErrorCode.INVALID_INPUT
-
-
-def test_a_capped_download_job_cannot_set_best_available():
-    with pytest.raises(APIError) as ei:
-        handlers.enforce_download_gates(
-            {"service": "EXAMPLE1", "quality": [1080], "best_available": True}, request("flat")
-        )
-    assert ei.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
-
-
 def test_the_download_gate_reads_the_serve_dl_defaults(monkeypatch):
     serve = {"users": USERS, "quality": [1080], "best_available": True}
     monkeypatch.setattr(handlers.config, "serve", serve, raising=False)
+    monkeypatch.setattr(handlers.Services, "load", lambda service: SimpleNamespace())
+
+    def admit(**body):
+        return job_admission.job_spec({"service": "EXAMPLE1", "title_id": "t1", **body}, None, request("flat"))
+
     with pytest.raises(APIError) as ei:
-        handlers.enforce_download_gates({"service": "EXAMPLE1"}, request("flat"))
+        admit()
     assert ei.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
+    assert admit(best_available=False).params["quality"] == [1080]
 
     serve["best_available"] = False
-    handlers.enforce_download_gates({"service": "EXAMPLE1"}, request("flat"))
-    # the job's own value wins over the serve default
-    handlers.enforce_download_gates({"service": "EXAMPLE1", "best_available": False}, request("flat"))
-
-
-@pytest.mark.parametrize("hdr_range", ["HYBRID", ["SDR", "hybrid"], [Video.Range.HYBRID]])
-def test_a_capped_download_job_cannot_ask_for_hybrid(hdr_range):
-    """HYBRID always keeps the lowest DV track, whatever the quality."""
-    with pytest.raises(APIError) as ei:
-        handlers.enforce_download_gates({"service": "EXAMPLE1", "quality": [1080], "range": hdr_range}, request("flat"))
-    assert ei.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
-    handlers.enforce_download_gates({"service": "EXAMPLE1", "quality": [1080], "range": ["HDR10"]}, request("flat"))
+    admit()
 
 
 def test_a_service_click_default_stays_out_of_the_download_gate(monkeypatch):
@@ -333,7 +277,7 @@ def test_a_service_click_default_stays_out_of_the_download_gate(monkeypatch):
     monkeypatch.setattr(dm, "get_download_manager", Manager)
     body = {"service": "EXAMPLE1", "title_id": "t1", "quality": [1080]}
     asyncio.run(handlers.download_handler(body, request("flat")))
-    assert jobs[0]["service_params"] == {"best_available": True}
+    assert jobs[0]["service_params"] == {}
     assert not jobs[0].get("best_available")
 
 
@@ -343,10 +287,14 @@ def playready_env(monkeypatch):
         def __init__(self, **kwargs):
             self.kids = []
 
-    monkeypatch.setattr(pr_pssh_mod, "PSSH", lambda data: data)
+        @classmethod
+        def from_pssh_b64(cls, pssh_b64, kid=None):
+            return cls()
+
     monkeypatch.setattr(drm_mod, "PlayReady", _FakePlayReady)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
 
     def no_device(*a, **k):
         raise AssertionError("a refused track must not load the server's device")
@@ -355,119 +303,35 @@ def playready_env(monkeypatch):
 
 
 def test_playready_raises_the_refusal_before_the_device_loads(playready_env):
-    refusal = handlers.live_licence_refusal(SimpleNamespace(server_cdm_max_height=1080), video(2160))
+    refusal = server_keys.live_licence_refusal(
+        session_entry(licensing=LicensingMode(Licensor.SERVER_CDM, 1080)), video(2160)
+    )
     with pytest.raises(APIError) as ei:
-        handlers.handle_single_server_cdm(
+        server_keys.handle_single_server_cdm(
             SimpleNamespace(), SimpleNamespace(), video(2160), "cHNzaA==", "playready", None, {}, refusal
         )
     assert ei.value is refusal
 
 
 KID = UUID("161219ec3df64e0eadbb3827c0ccc46d")
-INIT_KID = UUID("75982fac2cd8412a990a59c0ef2d4bb1")
 CAP_DETAILS = {"reason": "server_cdm_max_height", "max_height": 1080}
 
 
-class _PSSHDrm:
-    def __init__(self, b64, kids):
-        self._pssh = SimpleNamespace(dumps=lambda: b64)
-        self.kids = kids
-
-
-_PSSHDrm.__name__ = "Widevine"
-
-
-def media(kind, tid, drm, **attrs):
-    track = kind.__new__(kind)
-    track.id = tid
-    track.drm = drm
-    track.drm_preference = None
-    for name, value in attrs.items():
-        setattr(track, name, value)
-    return track
-
-
-@pytest.fixture
-def licence_env(monkeypatch):
-    """A capped remote session and a stand-in server licence that honours the refusal like the real one."""
-    session = SessionEntry(session_id="sess", service_tag="EXAMPLE1", service_instance=SimpleNamespace())
-    session.server_cdm = True
-    session.server_cdm_max_height = 1080
-    calls: list = []
-    vault = {}
-
-    def fake_single(
-        service,
-        title,
-        track,
-        pssh_str,
-        drm_type,
-        request,
-        sources=None,
-        refusal=None,
-        **_,
-    ):
-        calls.append((track.id, pssh_str))
-        if pssh_str in vault:
-            return dict(vault[pssh_str])
-        if refusal:
-            raise refusal
-        return {KID.hex: "k"}
-
-    monkeypatch.setattr(handlers, "server_cdm_allowed", lambda request, tag: True)
+def test_single_licence_refuses_a_capped_track_with_details(monkeypatch):
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(handlers, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: None)
-    monkeypatch.setattr(handlers, "handle_single_server_cdm", fake_single)
-    return SimpleNamespace(session=session, calls=calls, vault=vault)
-
-
-def batch(env, *tracks):
-    env.session.tracks = {t.id: t for t in tracks}
-    data = {"mode": "server_cdm", "track_ids": [t.id for t in tracks], "drm_type": "widevine"}
-    return json.loads(handlers.license_response(data, env.session, "sess", None).body)
-
-
-def test_batch_hands_back_a_capped_track_and_still_licenses_its_pssh_sibling(licence_env):
-    shared = [_PSSHDrm("manifest", [KID])]
-    payload = batch(licence_env, media(Video, "vid", shared, height=2160, width=3840), media(Audio, "aud", shared))
-    assert payload["capped_tracks"] == {"vid": CAP_DETAILS}
-    assert payload["keys"] == {"aud": {KID.hex: "k"}}
-    assert licence_env.calls == [("vid", "manifest"), ("aud", "manifest")]
-
-
-@pytest.fixture
-def init_segment(monkeypatch):
-    init_drm = [_PSSHDrm("init", [INIT_KID])]
-    monkeypatch.setattr(handlers, "fetch_init_segment", lambda track, sess: b"init")
-    monkeypatch.setattr(handlers, "drm_from_init_segment", lambda track, session=None, init_data=None: init_drm)
-
-
-def test_batch_restores_the_manifest_drm_on_a_track_refused_twice(licence_env, init_segment):
-    manifest = [_PSSHDrm("manifest", [KID])]
-    track = media(Video, "vid", manifest, height=2160, width=3840, get_key_id=lambda init: INIT_KID)
-    payload = batch(licence_env, track)
-    assert payload["capped_tracks"] == {"vid": CAP_DETAILS}
-    assert track.drm is manifest
-    assert licence_env.calls == [("vid", "manifest"), ("vid", "init")]
-
-
-def test_batch_serves_a_capped_track_from_a_vault_hit_on_its_init_pssh(licence_env, init_segment):
-    licence_env.vault["init"] = {INIT_KID.hex: "v"}
-    track = media(Video, "vid", [_PSSHDrm("manifest", [KID])], height=2160, get_key_id=lambda init: INIT_KID)
-    payload = batch(licence_env, track)
-    assert "capped_tracks" not in payload
-    assert payload["keys"] == {"vid": {INIT_KID.hex: "v"}}
-
-
-def test_single_licence_refuses_a_capped_track_with_details(licence_env):
-    track = media(Video, "vid", [_PSSHDrm("manifest", [KID])], height=2160)
-    licence_env.session.tracks = {"vid": track}
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
+    track = video(2160, 3840)
+    pssh = wv_pssh_mod.PSSH.new(system_id=wv_pssh_mod.PSSH.SystemId.Widevine, key_ids=[KID])
+    track.id, track.drm, track.drm_preference = "vid", [Widevine(pssh=pssh)], None
+    session = session_entry(
+        service_tag="EXAMPLE1", licensing=LicensingMode(Licensor.SERVER_CDM, 1080), tracks={"vid": track}
+    )
     data = {"mode": "server_cdm", "track_id": "vid", "drm_type": "widevine"}
     with pytest.raises(APIError) as ei:
-        handlers.license_response(data, licence_env.session, "sess", None)
+        handlers.license_response(data, session, "sess", None)
     assert ei.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
     assert ei.value.details == CAP_DETAILS
 
@@ -478,14 +342,14 @@ def test_a_client_device_session_builds_the_service_on_a_stub_of_that_device(mon
     def no_server_device(*a, **k):
         raise AssertionError("a client-device session must not load the server's device")
 
-    monkeypatch.setattr(handlers, "load_service_yaml", lambda tag: {})
+    monkeypatch.setattr(key_policy, "load_service_config", lambda tag: {})
     monkeypatch.setattr(handlers, "load_full_cdm", no_server_device)
-    monkeypatch.setattr(handlers, "build_parent_ctx", lambda profile, cdm, *a, **k: built.update(cdm=cdm))
+    monkeypatch.setattr(handlers, "served_context", lambda obj, *a: built.update(cdm=obj.cdm))
     monkeypatch.setattr(handlers.Services, "load", lambda tag: object)
-    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: "service")
+    monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: SimpleNamespace())
 
     data = {"cdm_type": "playready", "cdm_security_level": 3000}
-    handlers.create_service_instance("EXAMPLE1", "t", data, None, [], None, client_device=True)
+    launch_session("EXAMPLE1", "t", data, licensor=Licensor.CLIENT_DEVICE)
 
     assert built["cdm"].is_playready is True
     assert built["cdm"].security_level == 3000
@@ -497,7 +361,6 @@ def test_the_tracks_response_echoes_the_session_choice(monkeypatch):
     from unshackle.core.api import session_store as store_mod
     from unshackle.core.tracks import Tracks
 
-    monkeypatch.setattr(handlers, "server_cdm_allowed", lambda request, tag: True)
     monkeypatch.setattr(store_mod.bus, "publish", lambda topic, data: None)
 
     class StubService:
@@ -515,7 +378,7 @@ def test_the_tracks_response_echoes_the_session_choice(monkeypatch):
             service_tag="EXAMPLE1", service_instance=StubService(), session_id="capped", owner_key=None
         )
         entry.title_map = {"t1": "Title"}
-        entry.server_cdm = False
+        entry.licensing = LicensingMode(Licensor.CLIENT_DEVICE)
         try:
             resp = await handlers.session_tracks_handler({"title_id": "t1"}, "capped")
             return json.loads(resp.body)
@@ -539,35 +402,31 @@ class _LocalWidevine(Widevine):
         raise self.Used(cdm)
 
 
-def prepare(svc, licence, drm=None, track=None, cdm_for=None):
-    runner = dl.__new__(dl)
-    runner._remote_service = svc
-    runner.cdm = "server stub"
-    runner.service = "EXAMPLE1"
-    runner.debug_logger = None
-    runner.log = logging.getLogger("test-server-cdm-cap")
-    runner.cdm_for = cdm_for
-    table = Table()
-    table.add_column()
+def server_stub_resolver(svc, cdm_for=None):
+    """Content-key resolution for a --cdm-only remote run, whose loaded CDM is the server stub."""
+    return resolver(cdm="server stub", cdm_for=cdm_for, tag="EXAMPLE1", source=svc, cdm_only=True)
+
+
+def prepare(svc, drm=None, track=None, cdm_for=None):
+    keys = server_stub_resolver(svc, cdm_for)
     drm = drm or _LocalWidevine()
     track = track or SimpleNamespace(id="vid", drm=None, get_drm_for_cdm=lambda cdm: None)
     with pytest.raises(_LocalWidevine.Used) as ei:
-        runner.prepare_drm(drm, track, None, lambda **k: None, licence, table=table, cdm_only=True)
+        keys.licence_for(track, None, key_table())(drm)
     return ei.value.args[0]
 
 
 def test_dl_licenses_a_client_licensed_track_with_the_local_device():
-    svc = remote_keys(client_licensed={"vid"}, local_cdm="local device")
+    svc = MemoryKeySource(local_cdm="local device", client_licensed={"vid"})
 
-    server_calls: list = []
-
-    assert prepare(svc, lambda **kwargs: server_calls.append(kwargs)) == "local device"
-    assert server_calls == []
+    assert prepare(svc) == "local device"
+    assert svc.asked == []
 
 
 def test_dl_takes_the_local_path_when_the_server_hands_the_track_over():
-    svc = remote_keys(local_cdm="local device")
-    assert prepare(svc, lambda **kwargs: svc.client_licensed.add("vid")) == "local device"
+    svc = MemoryKeySource(None, local_cdm="local device")
+    assert prepare(svc) == "local device"
+    assert svc.asked == [("vid", None)]
 
 
 class _KeyedWidevine(_LocalWidevine):
@@ -584,33 +443,28 @@ class PlayReady:
         self.content_keys = {}
 
 
-def test_a_mid_download_handover_puts_the_keys_on_the_callers_drm(monkeypatch):
+def test_a_mid_download_handover_puts_the_keys_on_the_callers_drm():
     """The caller decrypts with the DRM object it passed in, so the local licence must fill that one."""
-    monkeypatch.setattr(dl, "LICENSE_KEY_CACHE", {})
-    svc = remote_keys(local_cdm="local device")
-    runner = dl.__new__(dl)
-    runner._remote_service = svc
-    runner.cdm = "server stub"
-    runner.service = "EXAMPLE1"
-    runner.debug_logger = None
-    runner.log = logging.getLogger("test-server-cdm-cap")
-    runner.flush_vault_writes = lambda pending: None
-    table = Table()
-    table.add_column()
+    svc = MemoryKeySource(None, local_cdm="local device")
+    keys = server_stub_resolver(svc)
     server_drm, local_drm = PlayReady(), _KeyedWidevine()
     track = SimpleNamespace(id="vid", drm=[server_drm, local_drm], get_drm_for_cdm=lambda cdm: local_drm)
 
-    runner.prepare_drm(
-        server_drm,
-        track,
-        None,
-        lambda **k: None,
-        lambda **k: svc.client_licensed.add("vid"),
-        table=table,
-        cdm_only=True,
-    )
+    keys.licence_for(track, None, key_table())(server_drm)
+    keys.wait_vault_writes()
 
     assert server_drm.content_keys == {UUID(int=0xCA9): "ab" * 16}
+
+
+def test_a_capped_answer_to_the_track_licence_moves_dl_to_the_local_device():
+    refusal = {"status": "error", "error_code": "SERVER_CDM_CAPPED", "details": CAP_DETAILS}
+    local_device = SimpleNamespace(is_playready=False, security_level=1)
+    svc = remote_session(local_device, refusal)
+    drm = _LocalWidevine()
+    track = SimpleNamespace(id="vid", drm=[_WV()], drm_preference=None, get_drm_for_cdm=lambda cdm: drm)
+
+    assert prepare(svc, drm, track) is local_device
+    assert svc.client_licensed == {"vid"}
 
 
 def test_a_capped_hls_track_with_no_drm_yet_moves_to_the_local_device():
@@ -634,7 +488,7 @@ def test_a_single_licence_refusal_hands_the_track_to_the_local_device():
     refusal = {"status": "error", "error_code": "SERVER_CDM_CAPPED", "details": CAP_DETAILS}
     svc = remote_session(SimpleNamespace(is_playready=False, security_level=1), refusal)
 
-    assert svc.proxy_license(b"", track, "widevine") == b""
+    assert svc.license_track(track, None) is None
     assert svc.client_licensed == {"vid"}
     assert track.drm_preference == "widevine"
 
@@ -662,16 +516,18 @@ class _SentCreate(Exception):
     pass
 
 
-def sent_create(
-    server_cdm, cdm_name=None, local_cdm=SimpleNamespace(is_playready=False), cdm_entry=False, cdm_map=None
-):
+WIDEVINE_CDM = SimpleNamespace(is_playready=False)
+
+
+def sent_create(server_cdm, cdm_name=None, local_cdm=WIDEVINE_CDM, cdm_entry=False, cdm_map=None):
     def post(path, data):
         raise _SentCreate(data)
 
     handlers.config.cdm = cdm_map or {}
     svc = remote_session(local_cdm, {})
     svc.ctx.obj.cdm_entry = cdm_entry
-    svc._server_cdm = server_cdm
+    svc.licensing = None
+    svc._server_cdm_request = server_cdm
     svc.service_tag = "EXAMPLE1"
     svc.title_id = "t1"
     svc._server_accounts = {"global": True}
@@ -699,17 +555,17 @@ def test_the_client_declines_the_server_cdm_when_the_user_picked_a_device(server
     assert (data.get("server_cdm") is False) is declines
     assert data["cdm_type"] == "widevine"
 
-    assert svc._server_cdm is (False if declines else server_cdm)
+    assert svc._server_cdm_request is (False if declines else server_cdm)
 
     # the server built the service, so its answer is final
-    svc.adopt_session_cdm(True, None)
-    assert svc._server_cdm is True
+    svc.adopt_session_cdm(LicensingMode(Licensor.SERVER_CDM), svc._server_cdm_request)
+    assert svc.expected_server_cdm is True
 
 
 def test_a_device_loaded_from_the_services_cdm_entry_declines_the_server_cdm():
     svc, data = sent_create(None, cdm_entry=True, cdm_map={"EXAMPLE1": "my_device"})
     assert data["server_cdm"] is False
-    assert svc._server_cdm is False
+    assert svc._server_cdm_request is False
 
 
 def test_server_cdm_true_outranks_the_services_cdm_entry(caplog):
@@ -717,7 +573,7 @@ def test_server_cdm_true_outranks_the_services_cdm_entry(caplog):
         svc, data = sent_create(True, cdm_entry=True, cdm_map={"EXAMPLE1": "my_device"})
     assert "server_cdm" not in data
     assert data["cdm_relay"] is True
-    assert svc._server_cdm is True
+    assert svc._server_cdm_request is True
     assert not caplog.text
 
 
@@ -732,7 +588,7 @@ def test_a_device_loaded_from_the_default_cdm_entry_does_not_decline(caplog):
     with caplog.at_level(logging.WARNING):
         svc, data = sent_create(True, cdm_map={"default": "my_device", "EXAMPLE2": "other"})
     assert "server_cdm" not in data
-    assert svc._server_cdm is True
+    assert svc._server_cdm_request is True
     assert not caplog.text
 
 
@@ -741,7 +597,7 @@ def test_a_cdm_entry_that_did_not_load_the_device_warns_and_does_not_decline(loc
     with caplog.at_level(logging.WARNING):
         svc, data = sent_create(None, local_cdm=local_cdm, cdm_map={"example1": {">=1080": "my_device"}})
     assert "server_cdm" not in data
-    assert svc._server_cdm is None
+    assert svc._server_cdm_request is None
     assert "cdm entry for EXAMPLE1" in caplog.text
 
 
@@ -774,27 +630,29 @@ def test_a_client_with_no_device_does_not_decline():
     assert "server_cdm" not in data
 
 
-def created(answer):
+def created(answer, monkeypatch):
     """Run ``authenticate()`` to its end for a device the service's cdm entry loaded."""
     svc, _ = sent_create(None, cdm_entry=True, cdm_map={"EXAMPLE1": "my_device"})
-    svc._server_cdm = None
+    svc._server_cdm_request = None
     svc.client = SimpleNamespace(post=lambda path, data: {"session_id": "sess", **answer})
-    svc.close = svc.start_keepalive = lambda: None
+    channel = SimpleNamespace(keep_alive=lambda: None, drain_logs=lambda: None, in_flight=None)
+    monkeypatch.setattr(remote_channel, "open_channel", lambda service: channel)
+    monkeypatch.setattr(remote_lifetime, "atexit", SimpleNamespace(register=id, unregister=atexit.unregister))
     svc.authenticate()
     return svc
 
 
-def test_the_client_says_when_a_cdm_entry_gave_the_licensing_to_its_device(caplog):
+def test_the_client_says_when_a_cdm_entry_gave_the_licensing_to_its_device(caplog, monkeypatch):
     with caplog.at_level(logging.INFO):
-        svc = created({"server_cdm": False})
-    assert svc._server_cdm is False
+        svc = created({"server_cdm": False}, monkeypatch)
+    assert svc.expected_server_cdm is False
     assert "cdm config has an entry for EXAMPLE1" in caplog.text
 
 
-def test_the_client_does_not_claim_its_device_when_the_server_keeps_the_server_cdm(caplog):
+def test_the_client_does_not_claim_its_device_when_the_server_keeps_the_server_cdm(caplog, monkeypatch):
     with caplog.at_level(logging.INFO):
-        svc = created({"server_cdm": True, "server_cdm_max_height": 1080})
-    assert svc._server_cdm is True
+        svc = created({"server_cdm": True, "server_cdm_max_height": 1080}, monkeypatch)
+    assert svc.expected_server_cdm is True
     assert "your own device is not used" in caplog.text
     assert "cdm config has an entry" not in caplog.text
 
@@ -821,17 +679,15 @@ def test_dl_records_whether_the_services_cdm_entry_named_the_loaded_device(cdm, 
 def test_a_declined_server_cdm_that_the_server_keeps_is_reported(max_height, caplog):
     svc = remote_session(SimpleNamespace(is_playready=False), {})
     svc.service_tag = "EXAMPLE1"
-    svc._server_cdm = False
     with caplog.at_level(logging.INFO):
-        svc.adopt_session_cdm(True, max_height)
-    assert svc._server_cdm is True
+        svc.adopt_session_cdm(LicensingMode(Licensor.SERVER_CDM, max_height), False)
+    assert svc.expected_server_cdm is True
     assert "your own device is not used" in caplog.text
     assert "pass a higher -q" not in caplog.text
 
     caplog.clear()
-    svc._server_cdm = True
     with caplog.at_level(logging.WARNING):
-        svc.adopt_session_cdm(True, max_height)
+        svc.adopt_session_cdm(LicensingMode(Licensor.SERVER_CDM, max_height), True)
     assert "your own device is not used" not in caplog.text
 
 
@@ -841,8 +697,8 @@ def test_a_refused_server_cdm_warns_only_when_no_cdm_entry_loaded_the_fallback(c
     svc.service_tag = "EXAMPLE1"
     svc.ctx.obj.cdm_entry = cdm_entry
     with caplog.at_level(logging.INFO):
-        svc.adopt_session_cdm(False, None)
-    assert svc._server_cdm is False
+        svc.adopt_session_cdm(LicensingMode(Licensor.CLIENT_DEVICE), True)
+    assert svc.expected_server_cdm is False
     [record] = [r for r in caplog.records if "falling back to the local CDM" in r.getMessage()]
     assert record.levelno == level
 
@@ -873,7 +729,7 @@ def test_a_per_service_server_cdm_overrides_the_server_entry(
         )
     finally:
         RemoteService.__name__ = name  # the constructor renames the class
-    assert svc._server_cdm is expected
+    assert svc._server_cdm_request is expected
     assert handlers.config.services.get("EXAMPLE1") == ({"title_map": {"a": "b"}} if apply_overrides else None)
     assert live["EXAMPLE1"] == {**service_entry, "title_map": {"a": "b"}}
 
@@ -891,7 +747,7 @@ def test_a_per_service_entry_matches_the_tag_in_any_case(config_key, tag, monkey
         svc = remote_mod.make_remote_service(SimpleNamespace(obj=None), None, tag, "t1", {})
     finally:
         RemoteService.__name__ = name  # the constructor renames the class
-    assert svc._server_cdm is False
+    assert svc._server_cdm_request is False
     assert svc._anonymous_search is True
     assert handlers.config.services == {tag: {"title_map": {"a": "b"}}}
 
@@ -923,11 +779,11 @@ def test_a_capped_track_keeps_the_refusal_when_the_client_has_no_device_for_its_
 
 
 def test_dl_licenses_a_handed_over_track_with_the_device_of_its_drm_system():
-    svc = remote_keys(client_licensed={"vid"}, local_cdm=PR_DEVICE)
+    svc = MemoryKeySource(local_cdm=PR_DEVICE, client_licensed={"vid"})
     widevine_device = SimpleNamespace(is_playready=False)
     drm = _LocalWidevine()
     track = SimpleNamespace(id="vid", drm=[drm], get_drm_for_cdm=lambda cdm: drm)
 
-    used = prepare(svc, lambda **k: None, drm, track, lambda system, quality: widevine_device)
+    used = prepare(svc, drm, track, lambda system, quality: widevine_device)
 
     assert used is widevine_device

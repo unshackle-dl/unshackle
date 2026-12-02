@@ -1,8 +1,9 @@
-"""Run the kind-only filters through the real dl.result() selection loop.
+"""Run track selection through the real dl.result() loop, for what the run does with a skip.
 
 A fake service hands in-memory tracks to the loop, and the run stops at the first
-title that reaches ``Tracks.tree``, the step right after selection. A title with no
-track of the kind never gets there, so what the hook records is what the run kept.
+title that reaches ``Tracks.tree``, the step right after selection. What a selection keeps
+is tested through TrackSelection in test_track_selection; these tests cover the run:
+when a skip stops it, what it reports, and how it settles the post-script groups.
 """
 
 from __future__ import annotations
@@ -10,16 +11,16 @@ from __future__ import annotations
 import inspect
 import logging
 from pathlib import Path
-from typing import Any, Optional, cast
+from typing import Any
 
 import pytest
-import requests
 
 from unshackle.commands.dl import dl
 from unshackle.core import binaries
-from unshackle.core.api.handlers import DEFAULT_DOWNLOAD_PARAMS
+from unshackle.core.api.job_channel import JobProgress, apply_progress
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY
-from unshackle.core.service import Service
+from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
+from unshackle.core.title_source import TitleSource
 from unshackle.core.titles import Episode, Series
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 
@@ -41,17 +42,18 @@ class Harness(dl):
         return None
 
 
-class FakeService:
+class FakeService(TitleSource):
     """One episode per entry; ``ad`` adds a descriptive track, ``forced`` a forced subtitle, ``ko`` Korean audio."""
 
     def __init__(self, episodes: dict[int, dict[str, bool]]) -> None:
         self.episodes = episodes
         self.session = None
+        self.ctx = None
 
     def authenticate(self, cookies: Any = None, credential: Any = None) -> None:
         pass
 
-    def get_titles_cached(self) -> Series:
+    def get_titles(self) -> Series:
         return Series(
             Episode(id_=f"show-s01-e{n:03}", service=FakeService, title="Show", season=1, number=n, language="en")
             for n in self.episodes
@@ -96,20 +98,23 @@ def run(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     episodes: dict,
-    service: Optional[FakeService] = None,
+    service: FakeService | None = None,
     to_end: bool = False,
+    download: Any = None,
     **flags: Any,
 ) -> Any:
-    """Return the Selected ids, the exit code, or None for a run that completes; to_end runs past selection."""
+    """Return the Selected ids, the exit code, or None for a run that completes; to_end runs past selection.
+
+    A run to the end downloads nothing unless ``download`` stands in for ``download_tracks_in_passes``.
+    """
     if not to_end:
         monkeypatch.setattr(Tracks, "tree", lambda self, *a, **k: (_ for _ in ()).throw(Selected(self)))
     else:
-        monkeypatch.setattr("unshackle.commands.dl.download_tracks_in_passes", lambda *a, **k: None)
+        monkeypatch.setattr("unshackle.commands.dl.download_tracks_in_passes", download or (lambda *a, **k: None))
     monkeypatch.setattr("unshackle.core.providers.search_metadata", lambda *a, **k: None)
     cmd = Harness.__new__(Harness)
     cmd.log = logging.getLogger("test_kind_only")
     cmd.service = "FAKE"
-    cmd.tmdb_searched = True
     cmd.completed_files = []
     cmd.skipped_titles = []
     cmd.skipped_subtitles = []
@@ -123,10 +128,8 @@ def run(
     kwargs.update(flags)
     caplog.set_level(logging.WARNING, logger="test_kind_only")
     service = service or FakeService(episodes)
-    if to_end:
-        service.session = requests.Session()
     try:
-        cmd.result(cast(Service, service), **kwargs)
+        cmd.result(service, **kwargs)
     except Selected as sel:
         return sel.ids
     except SystemExit as exc:
@@ -134,29 +137,6 @@ def run(
     finally:
         DOWNLOAD_LICENCE_ONLY.clear()
     return None
-
-
-def test_ado_keeps_the_descriptive_track_and_the_other_types(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    ids = run(monkeypatch, caplog, {1: {"ad": True, "forced": True}}, audio_description_only=True)
-    assert ids == {"video": ["v"], "audio": ["ad"], "subs": ["s"]}
-
-
-def test_fso_keeps_the_forced_track_and_the_other_types(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    ids = run(monkeypatch, caplog, {1: {"ad": True, "forced": True}}, forced_subs_only=True)
-    assert ids == {"video": ["v"], "audio": ["a"], "subs": ["sf"]}
-
-
-def test_only_flags_with_their_type_flags_give_a_single_kind(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    ids = run(monkeypatch, caplog, {1: {"ad": True, "forced": True}}, audio_description_only=True, audio_only=True)
-    assert ids == {"video": [], "audio": ["ad"], "subs": []}
-    ids = run(monkeypatch, caplog, {1: {"ad": True, "forced": True}}, forced_subs_only=True, subs_only=True)
-    assert ids == {"video": [], "audio": [], "subs": ["sf"]}
 
 
 @pytest.mark.parametrize("flag", ["audio_description_only", "forced_subs_only"])
@@ -216,20 +196,10 @@ def test_skip_missing_skips_the_title_and_reports_it(
     assert ids == {"video": ["v"], "audio": ["a"], "subs": ["s"]}
     assert "Skipping Show S01E01: Required audio language(s) not found: ko" in caplog.text
     assert {"skipped_titles": [{"title": "Show S01E01", "reason": "Required audio language(s) not found: ko"}]} in sink
-
-
-def test_require_audio_video_and_subs_work_together(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    ids = run(monkeypatch, caplog, {1: {}}, require_audio=["en"], require_video=["en"], require_subs=["en"])
-    assert ids == {"video": ["v"], "audio": ["a"], "subs": ["s"]}
-    assert run(monkeypatch, caplog, {1: {}}, require_audio=["ko"], require_video=["ko"], require_subs=["ko"]) == 1
-    assert (
-        "Required audio language(s) not found: ko; Required video language(s) not found: ko; "
-        "Required subtitle language(s) not found: ko"
-    ) in caplog.text
-    assert run(monkeypatch, caplog, {1: {}}, require_audio=["en"], require_video=["ko"], require_subs=["en"]) == 1
-    assert "Show S01E01: Required video language(s) not found: ko" in caplog.text
+    state = JobProgress()
+    for event in sink:
+        apply_progress(state, event)
+    assert state.title == "Show"
 
 
 def test_skip_missing_skips_a_filter_miss_and_continues(
@@ -336,19 +306,42 @@ def test_a_skipped_title_settles_its_post_script_group(
     assert seen.count("Show S01E01") == settled
 
 
-class LcevcService(FakeService):
-    """A 540p base video and the 1080p LCEVC enhancement layer that decodes on top of it."""
+class CaptionlessService(FakeService):
+    """A service that finds out in get_tracks that the title has no subtitles, and turns them off."""
 
     def get_tracks(self, title: Episode) -> Tracks:
         tracks = super().get_tracks(title)
-        tracks.videos[0].height = 540
-        tracks.add(Video(id_="lcevc", url="https://x/l", language="en", codec=Video.Codec.LCEVC, height=1080))
+        tracks.subtitles = []
+        self.NO_SUBTITLES = True
         return tracks
 
 
-def test_an_lcevc_layer_is_left_out_unless_asked_for(
+def test_no_subtitles_set_in_get_tracks_turns_the_subtitle_requirement_off(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    assert run(monkeypatch, caplog, {1: {}}, service=LcevcService({1: {}}))["video"] == ["v"]
-    asked = run(monkeypatch, caplog, {1: {}}, service=LcevcService({1: {}}), vcodec=[Video.Codec.LCEVC])
-    assert asked["video"] == ["lcevc"]
+    ids = run(monkeypatch, caplog, {1: {}}, service=CaptionlessService({1: {}}), require_subs=["en"])
+    assert ids == {"video": ["v"], "audio": ["a"], "subs": []}
+
+
+class Muxed(BaseException):
+    """Stops the run at the first mux."""
+
+
+def test_a_failed_hybrid_muxes_the_ranges_it_falls_back_to(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The mux step must see the fallback ranges, or it runs the hybrid step on an SDR title."""
+
+    def hybrid_step(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the hybrid step ran for a title that fell back to SDR")
+
+    def mux(*args: Any, **kwargs: Any) -> None:
+        raise Muxed()
+
+    stub_hybrid(monkeypatch)
+    monkeypatch.setattr("unshackle.core.mux_step.hybrid_plan", hybrid_step)
+    monkeypatch.setattr(Tracks, "mux", mux)
+    ranges = [Video.Range.HYBRID, Video.Range.SDR]
+    with pytest.raises(Muxed):
+        run(monkeypatch, caplog, {1: {}}, to_end=True, video_only=True, range_=ranges, best_available=True)
+    assert "continuing with SDR" in caplog.text

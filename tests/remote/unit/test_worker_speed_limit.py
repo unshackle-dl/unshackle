@@ -9,6 +9,7 @@ import pytest
 from unshackle.core.api import download_worker
 from unshackle.core.api.download_manager import DownloadQueueManager
 from unshackle.core.api.download_worker import apply_payload_speed_limit
+from unshackle.core.api.job_channel import JobPayload
 
 requests_downloader = importlib.import_module("unshackle.core.downloaders.requests")
 
@@ -22,14 +23,14 @@ def test_worker_share_of_limit(lock, expected):
 
 
 def test_worker_locks_payload_limit_against_job_reset():
-    apply_payload_speed_limit({"speed_limit": 1_000_000})
+    apply_payload_speed_limit(JobPayload("j1", "SVC", "t", speed_limit=1_000_000))
     requests_downloader.set_speed_limit(None)
     limiter = requests_downloader.speed_limiter
     assert limiter is not None and limiter.rate == 1_000_000
 
 
 def test_worker_without_payload_limit_stays_unlimited():
-    apply_payload_speed_limit({"speed_limit": None})
+    apply_payload_speed_limit(JobPayload("j1", "SVC", "t"))
     assert requests_downloader.speed_limiter is None
 
 

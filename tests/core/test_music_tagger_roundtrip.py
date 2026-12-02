@@ -25,6 +25,15 @@ from unshackle.core.tracks import Attachment
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="requires ffmpeg")
 
+
+def ffmpeg(args: list[str]) -> None:
+    """Run FFmpeg to build a test input, or skip the test when this FFmpeg build has no encoder for it."""
+    run = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if run.returncode and "Encoder not found" in run.stderr:
+        pytest.skip(f"ffmpeg has no encoder for {args[-1].rsplit('.', 1)[-1]}")
+    run.check_returncode()
+
+
 PNG_STUB = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16  # magic only; Pillow dimension probing soft-fails
 
 
@@ -40,7 +49,7 @@ class FakeResponse:
     def raise_for_status(self) -> None:
         pass
 
-    def __enter__(self) -> "FakeResponse":
+    def __enter__(self) -> FakeResponse:
         return self
 
     def __exit__(self, *exc_info: Any) -> None:
@@ -123,7 +132,7 @@ def test_lyrics_land_in_the_container_field_players_read(tmp_path: Path) -> None
 
     for suffix, encoder in ((".flac", "flac"), (".ogg", "libvorbis"), (".mp3", "libmp3lame"), (".m4a", "aac")):
         path = tmp_path / f"track{suffix}"
-        subprocess.run(
+        ffmpeg(
             [
                 "ffmpeg",
                 "-nostdin",
@@ -138,8 +147,7 @@ def test_lyrics_land_in_the_container_field_players_read(tmp_path: Path) -> None
                 "-c:a",
                 encoder,
                 str(path),
-            ],
-            check=True,
+            ]
         )
         assert write_music_metadata(path, song).written
 
@@ -213,10 +221,7 @@ def test_an_image_attachment_is_the_cover_when_the_song_gives_no_artwork_url(fla
 
 def test_a_webp_cover_is_embedded_as_jpeg(tmp_path: Path) -> None:
     webp = tmp_path / "cover.webp"
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=red:s=16x16", "-frames:v", "1", str(webp)],
-        check=True,
-    )
+    ffmpeg(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=red:s=16x16", "-frames:v", "1", str(webp)])
     m4a = tmp_path / "track.m4a"
     subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "0.2", "-c:a", "aac", str(m4a)],

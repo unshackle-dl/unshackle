@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from difflib import SequenceMatcher
-from typing import Optional, Union
-
 import requests
 
 from unshackle.core.config import config
-from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, clean, strip_year
+from unshackle.core.providers._base import ExternalIds, MetadataProvider, MetadataResult, strip_year, title_ratio
 
 
 class TMDBProvider(MetadataProvider):
@@ -24,13 +21,18 @@ class TMDBProvider(MetadataProvider):
     def api_key(self) -> str:
         return config.tmdb_api_key
 
-    def search(self, title: str, year: Optional[int], kind: str) -> Optional[MetadataResult]:
+    def search(self, title: str, year: int | None, kind: str) -> MetadataResult | None:
+        """Find a title by name; a title first out in `year` wins a tie.
+
+        On /search/tv, `year` matches every episode air date and `first_air_date_year` only the first one,
+        so `year` finds a series from a service that gives the year of a later season.
+        """
         search_title = strip_year(title)
         self.log.debug("Searching TMDB for %r (%s, %s)", search_title, kind, year)
 
         params: dict[str, str | int] = {"api_key": self.api_key, "query": search_title}
         if year is not None:
-            params["year" if kind == "movie" else "first_air_date_year"] = year
+            params["year"] = year
 
         try:
             r = self.session.get(f"{self.BASE_URL}/search/{kind}", params=params, timeout=30)
@@ -43,10 +45,12 @@ class TMDBProvider(MetadataProvider):
             self.log.warning("Failed to search TMDB for %s: %s", title, exc)
             return None
 
-        best_ratio = 0.0
-        best_id: Optional[int] = None
-        best_title: Optional[str] = None
+        best_key = (0.0, False)
+        best_id: int | None = None
+        best_title: str | None = None
         for result in results:
+            first_aired = result.get("release_date") or result.get("first_air_date") or ""
+            year_matches = first_aired[:4] == str(year)
             candidates = [
                 result.get("title"),
                 result.get("name"),
@@ -56,13 +60,13 @@ class TMDBProvider(MetadataProvider):
             candidates = [c for c in candidates if c]
 
             for candidate in candidates:
-                ratio = SequenceMatcher(None, clean(search_title), clean(candidate)).ratio()
-                if ratio > best_ratio:
-                    best_ratio = ratio
+                key = (title_ratio(search_title, candidate), year_matches)
+                if key > best_key:
+                    best_key = key
                     best_id = result.get("id")
                     best_title = candidate
 
-        self.log.debug("Best candidate ratio %.2f for %r (ID %s)", best_ratio, best_title, best_id)
+        self.log.debug("Best candidate ratio %.2f for %r (ID %s)", best_key[0], best_title, best_id)
 
         if best_id is None:
             first = results[0]
@@ -95,7 +99,7 @@ class TMDBProvider(MetadataProvider):
             raw={"detail": detail or {}, "external_ids": ext_raw or {}},
         )
 
-    def get_by_id(self, provider_id: Union[int, str], kind: str) -> Optional[MetadataResult]:
+    def get_by_id(self, provider_id: int | str, kind: str) -> MetadataResult | None:
         detail = self.fetch_detail(int(provider_id), kind)
         if not detail:
             return None
@@ -114,7 +118,7 @@ class TMDBProvider(MetadataProvider):
             raw=detail,
         )
 
-    def get_external_ids(self, provider_id: Union[int, str], kind: str) -> ExternalIds:
+    def get_external_ids(self, provider_id: int | str, kind: str) -> ExternalIds:
         raw = self.fetch_external_ids_raw(int(provider_id), kind)
         if not raw:
             return ExternalIds(tmdb_id=int(provider_id), tmdb_kind=kind)
@@ -125,7 +129,7 @@ class TMDBProvider(MetadataProvider):
             tvdb_id=raw.get("tvdb_id"),
         )
 
-    def find_by_imdb_id(self, imdb_id: str, kind: str) -> Optional[ExternalIds]:
+    def find_by_imdb_id(self, imdb_id: str, kind: str) -> ExternalIds | None:
         """Look up TMDB/TVDB IDs from an IMDB ID using TMDB's /find endpoint.
 
         When the requested kind has no results, unshackle tries the other kind, so the
@@ -176,7 +180,7 @@ class TMDBProvider(MetadataProvider):
             tvdb_id=ext_raw.get("tvdb_id") if ext_raw else None,
         )
 
-    def fetch_detail(self, tmdb_id: int, kind: str) -> Optional[dict]:
+    def fetch_detail(self, tmdb_id: int, kind: str) -> dict | None:
         try:
             r = self.session.get(
                 f"{self.BASE_URL}/{kind}/{tmdb_id}",
@@ -189,7 +193,7 @@ class TMDBProvider(MetadataProvider):
             self.log.debug("Failed to fetch TMDB detail: %s", exc)
             return None
 
-    def fetch_external_ids_raw(self, tmdb_id: int, kind: str) -> Optional[dict]:
+    def fetch_external_ids_raw(self, tmdb_id: int, kind: str) -> dict | None:
         try:
             r = self.session.get(
                 f"{self.BASE_URL}/{kind}/{tmdb_id}/external_ids",

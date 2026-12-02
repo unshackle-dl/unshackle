@@ -1,11 +1,10 @@
 import struct
 from pathlib import Path
-from typing import Optional
 from uuid import UUID
 
 import pytest
 
-from unshackle.core.drm.verify import PIFF_TENC, PIFF_TFXD, KidMap, kid_windows, pick_windows
+from unshackle.core.drm.verify import PIFF_TENC, PIFF_TFXD, KidMap, kid_windows, pick_windows, read_top_boxes
 
 A, B, C = UUID(int=0xA), UUID(int=0xB), UUID(int=0xC)
 
@@ -79,7 +78,7 @@ def moof(
     time: int,
     *groups: bytes,
     samples: int = 48,
-    duration: Optional[int] = None,
+    duration: int | None = None,
     tfxd: bool = False,
 ) -> bytes:
     flags = 0x02 | (0x08 if duration is not None else 0)
@@ -191,6 +190,13 @@ def test_oversized_box(tmp_path: Path) -> None:
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A)) + moof(1, 0) + struct.pack(">I4s", 0x7FFFFFFF, b"moof") + bytes(16))
     assert kid_windows(path) is None
+
+
+def test_box_cut_inside_its_largesize(tmp_path: Path) -> None:
+    path = tmp_path / "cut.mp4"
+    path.write_bytes(struct.pack(">I4s", 1, b"moof") + bytes(4))
+    with path.open("rb") as f, pytest.raises(ValueError):
+        list(read_top_boxes(f))
 
 
 def test_not_a_fragmented_mp4(tmp_path: Path) -> None:

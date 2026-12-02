@@ -1,22 +1,22 @@
 from __future__ import annotations
 
 import base64
-from typing import Union
 from uuid import UUID
 
 import pytest
 from pyplayready.system.pssh import PSSH as PlayReadyPSSH
 from pywidevine.pssh import PSSH as WidevinePSSH
 
-from unshackle.core.drm import PlayReady, Widevine, drm_from_dict, key_args
+from unshackle.core.drm import PlayReady, Widevine, key_args
 from unshackle.core.drm.key_args import ZERO_KID
+from unshackle.core.wire import drm_from_dict
 
 VIDEO_KID = UUID("00112233-4455-6677-8899-aabbccddeeff")
 AUDIO_KID = UUID("ffeeddcc-bbaa-9988-7766-554433221100")
 VIDEO_KEY = "0000000000000000000000000000000a"
 AUDIO_KEY = "0000000000000000000000000000000b"
 
-DRM = Union[Widevine, PlayReady]
+DRM = Widevine | PlayReady
 
 
 def _playready_pssh(*kids: UUID) -> tuple[PlayReadyPSSH, str]:

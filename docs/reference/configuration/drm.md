@@ -57,7 +57,8 @@ does not set the order.
 On a server, an entry that holds `widevine` and `playready` gives a remote session the server CDM
 of the DRM system of the client's local CDM. The service then makes its manifest for that system,
 so the client's vault keys and its own device apply to the tracks. A client with no local CDM gets
-the device that the entry lists first.
+the device that the entry lists first. A service option that runs the remote session on the server's
+device, such as a server-identity flag, always gets the device that the entry lists first.
 
 A quality key can also hold a dict of `widevine` / `playready` devices, and so can the
 top-level `default` entry:
@@ -228,11 +229,8 @@ tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`. 
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.
 
-!!! note "No resume"
-
-    A track that decrypts segment by segment always downloads from the start.
-    [`continue_downloads`](download.md#continue_downloads) cannot reuse its segments, because a reused segment
-    is already decrypted.
+With [`continue_downloads`](download.md#continue_downloads) on, a failed track keeps its
+decrypted segments, and the next download reuses them when it has the same content key.
 
 ```yaml
 decrypt_segments: true

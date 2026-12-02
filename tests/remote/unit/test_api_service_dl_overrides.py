@@ -8,8 +8,10 @@ import click
 import pytest
 
 from unshackle.core.api import download_manager as dm
-from unshackle.core.api import handlers
-from unshackle.core.api.errors import APIError, APIErrorCode
+from unshackle.core.api import handlers, job_admission
+from unshackle.core.api.errors import APIError
+from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
+from unshackle.core.remote_protocol import APIErrorCode
 
 pytestmark = pytest.mark.unit
 
@@ -33,7 +35,7 @@ def env(monkeypatch):
     monkeypatch.setattr(handlers, "validate_service", lambda service, request=None: "EXAMPLE1")
     monkeypatch.setattr(handlers.Services, "load", lambda service: SimpleNamespace())
     monkeypatch.setattr(dm, "get_download_manager", lambda: manager)
-    monkeypatch.setattr(handlers, "enforce_download_gates", lambda params, request: gate_input.update(params))
+    monkeypatch.setattr(job_admission, "enforce_download_gates", lambda params, request: gate_input.update(params))
     monkeypatch.setattr(handlers, "caller_key", lambda request: None)
     monkeypatch.setattr(handlers.config, "serve", {}, raising=False)
     monkeypatch.setattr(handlers.config, "services", {}, raising=False)
@@ -91,10 +93,11 @@ def test_relayed_job_skips_service_dl(env, monkeypatch):
         return "remote-server", {"tag": "EXAMPLE1"}, data
 
     monkeypatch.setattr(handlers, "relay_target", relay)
-    baseline_workers = handlers.DEFAULT_DOWNLOAD_PARAMS["workers"]
-    params = env(dl={"workers": 7})
+    baseline_workers = DEFAULT_DOWNLOAD_PARAMS["workers"]
+    params = env(body={"remote": "box"}, dl={"workers": 7})
     assert params["workers"] == baseline_workers
-    assert set(params["client_keys"]) >= set(handlers.DEFAULT_DOWNLOAD_PARAMS)
+    assert params["client_keys"] == ["remote"]
+    assert dm.client_sent_keys(params) is None
 
 
 def test_client_sent_keys_uses_the_stamp():
@@ -107,7 +110,7 @@ def test_client_sent_keys_without_stamp_counts_all_keys():
     assert dm.client_sent_keys({"workers": 1, "quality": None}) == {"workers", "quality"}
 
 
-def test_service_defaults_and_options_travel_nested(env, monkeypatch):
+def test_service_options_travel_nested_without_their_defaults(env, monkeypatch):
     @click.command()
     @click.option("--profile", type=int, default=1)
     @click.option("--device", default="chrome")
@@ -117,8 +120,8 @@ def test_service_defaults_and_options_travel_nested(env, monkeypatch):
     monkeypatch.setattr(handlers.Services, "load", lambda service: SimpleNamespace(cli=cli))
     params = env(body={"profile": "work", "service_params": {"profile": 2}})
     assert params["profile"] == "work"
-    assert params["service_params"] == {"profile": 2, "device": "chrome"}
-    assert env(body={"device": "tv"})["service_params"] == {"profile": 1, "device": "tv"}
+    assert params["service_params"] == {"profile": 2}
+    assert env(body={"device": "tv"})["service_params"] == {"device": "tv"}
 
 
 def use_cli(monkeypatch, *options):
@@ -153,6 +156,14 @@ def test_a_json_shape_click_cannot_convert_is_a_400(env, monkeypatch, name, valu
     assert name in exc_info.value.message
 
 
-def test_a_flat_dl_key_never_fills_a_service_option_of_the_same_name(env, monkeypatch):
+def test_a_flat_dl_key_never_fills_a_service_option_of_the_same_name(env, monkeypatch, caplog):
     use_cli(monkeypatch, click.Option(["--quality"], type=click.Choice(["SD", "HD"]), default="HD"))
-    assert env(body={"quality": [1080]})["service_params"] == {"quality": "HD"}
+    with caplog.at_level("WARNING", logger="api"):
+        assert env(body={"quality": [1080]})["service_params"] == {}
+    assert "Ignoring flat 'quality' as a service option" in caplog.text
+
+
+def test_a_flag_keyed_service_option_is_stored_under_its_dest_name(env, monkeypatch):
+    use_cli(monkeypatch, click.Option(["--zone", "zone_code"]), click.Option(["--2fa", "two_fa"]))
+    stored = env(body={"service_params": {"zone": "eu", "2fa": "123"}})["service_params"]
+    assert stored == {"zone_code": "eu", "two_fa": "123"}

@@ -1,5 +1,5 @@
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import jsonpickle
@@ -53,7 +53,7 @@ def test_unix_timestamp_is_absolute_also_when_it_is_in_the_past(offset: int) -> 
 
 
 def test_iso_string_with_utc_offset_becomes_naive_local_time() -> None:
-    moment = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=1)
+    moment = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
     expected = datetime.fromtimestamp(moment.timestamp())
     assert Cacher.resolve_datetime(moment.isoformat()) == expected
     assert Cacher.resolve_datetime(moment.strftime("%Y-%m-%dT%H:%M:%SZ")) == expected
@@ -76,6 +76,14 @@ def test_expired_jwt_is_stored_as_expired(cache: Cacher) -> None:
     entry = cache.get("key")
     entry.set(jwt.encode({"exp": int(time.time()) - 60}, "k" * 32, algorithm="HS256"))
     assert entry.expired
+
+
+def test_jwt_without_exp_is_stored_with_no_expiration(cache: Cacher) -> None:
+    token = jwt.encode({"sub": "user"}, "k" * 32, algorithm="HS256")
+    cache.get("key").set(token)
+    stored = cache.get("key")
+    assert stored.data == token
+    assert stored.expiration is None
 
 
 def test_expiration_survives_a_change_of_time_zone(cache: Cacher, zone) -> None:  # type: ignore[no-untyped-def]

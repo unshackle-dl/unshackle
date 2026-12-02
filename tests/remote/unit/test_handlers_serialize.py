@@ -8,25 +8,28 @@ import pytest
 import requests
 from langcodes import Language
 
-from unshackle.core.api.errors import APIError, APIErrorCode
+from tests.admission import refusal
+from unshackle.core.api.errors import APIError
 from unshackle.core.api.handlers import (
-    drm_preference_name,
     listed_titles,
     sanitize_log,
     search_handler,
+    validate_service,
+)
+from unshackle.core.api.server_keys import drm_preference_name
+from unshackle.core.config import config
+from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.titles.episode import Episode
+from unshackle.core.titles.movie import Movie
+from unshackle.core.tracks import Audio, Subtitle, Video
+from unshackle.core.tracks.track import Track
+from unshackle.core.wire import (
     serialize_audio_track,
     serialize_drm,
     serialize_subtitle_track,
     serialize_title,
     serialize_video_track,
-    validate_download_parameters,
-    validate_service,
 )
-from unshackle.core.config import config
-from unshackle.core.titles.episode import Episode
-from unshackle.core.titles.movie import Movie
-from unshackle.core.tracks import Audio, Subtitle, Video
-from unshackle.core.tracks.track import Track
 
 pytestmark = pytest.mark.unit
 
@@ -88,6 +91,7 @@ def subtitle(**overrides) -> Subtitle:
     [
         ("hello\nworld", "helloworld"),
         ("a\r\nb\x00c", "abc"),
+        ("\x1b[31mred\x1b[0m", "[31mred[0m"),
         ("clean", "clean"),
         (12345, "12345"),
     ],
@@ -98,7 +102,7 @@ def test_sanitize_log(raw, expected: str) -> None:
 
 def test_serialize_title_movie() -> None:
     movie = Movie(id_="movie-0001", service=_FakeSvc, name="Title X", year=2024, language=Language.get("en"))
-    d = serialize_title(movie)
+    d = serialize_title(movie, None)
     assert d["type"] == "movie"
     assert d["name"] == "Title X"
     assert d["year"] == 2024
@@ -117,7 +121,7 @@ def test_serialize_title_episode_named() -> None:
         year=2024,
         language=Language.get("en"),
     )
-    d = serialize_title(ep)
+    d = serialize_title(ep, None)
     assert d["type"] == "episode"
     assert d["series_title"] == "My Show"
     assert d["season"] == 2
@@ -136,7 +140,7 @@ def test_serialize_title_episode_unnamed_falls_back_to_number() -> None:
         year=None,
         language=Language.get("en"),
     )
-    d = serialize_title(ep)
+    d = serialize_title(ep, None)
     assert d["name"] == "Episode 05"
 
 
@@ -284,7 +288,7 @@ def test_validate_service_unknown_returns_none() -> None:
 
 
 def test_validate_download_params_accepts_defaults() -> None:
-    assert validate_download_parameters({}) is None
+    assert refusal({}) is None
 
 
 @pytest.mark.parametrize(
@@ -297,24 +301,24 @@ def test_validate_download_params_accepts_defaults() -> None:
         ({"vbitrate": -1}, "vbitrate"),
         ({"abitrate": "no"}, "abitrate"),
         ({"vbitrate_range": "no-dash-but-letters"}, "MIN-MAX"),
-        ({"vbitrate": 5000, "vbitrate_range": "1-2"}, "vbitrate and vbitrate_range"),
-        ({"abitrate": 128, "abitrate_range": "96-256"}, "abitrate and abitrate_range"),
+        ({"vbitrate": 5000, "vbitrate_range": "1-2"}, "--vbitrate and --vbitrate-range"),
+        ({"abitrate": 128, "abitrate_range": "96-256"}, "--abitrate and --abitrate-range"),
         ({"abitrate_range": "1-2-3"}, "MIN-MAX"),
-        ({"quality": "4k"}, "Invalid quality"),
+        ({"quality": "4k"}, "quality: "),
         ({"quality": [0]}, "above 0"),
         ({"channels": -3}, "channels"),
         ({"workers": 0}, "workers"),
         ({"downloads": 0}, "downloads"),
-        ({"video_only": True, "audio_only": True}, "exclusive"),
-        ({"no_subs": True, "subs_only": True}, "no_subs and subs_only"),
-        ({"no_audio": True, "audio_only": True}, "no_audio and audio_only"),
+        ({"video_only": True, "audio_only": True}, None),
+        ({"no_subs": True, "subs_only": True}, "--subs-only cannot be used with --no-subs"),
+        ({"no_audio": True, "audio_only": True}, "--audio-only cannot be used with --no-audio"),
         ({"require_subs": "en"}, "require_subs must be an array"),
         ({"range": "UHD"}, "Invalid range"),
         ({"range": ["SDR", "UHD"]}, "Invalid range"),
     ],
 )
 def test_validate_download_params_errors(data: dict, fragment) -> None:
-    result = validate_download_parameters(data)
+    result = refusal(data)
     if fragment is None:
         assert result is None
     else:
@@ -324,7 +328,7 @@ def test_validate_download_params_errors(data: dict, fragment) -> None:
 
 def test_validate_download_params_accepts_valid_values() -> None:
     assert (
-        validate_download_parameters(
+        refusal(
             {
                 "vcodec": "H264,H265",
                 "acodec": ["AAC", "EAC3"],
@@ -343,7 +347,7 @@ def test_validate_download_params_accepts_valid_values() -> None:
 
 @pytest.mark.parametrize("vrange", ["6000-7000", "7000-6000", " 6000 - 7000 "])
 def test_validate_download_params_accepts_valid_bitrate_ranges(vrange: str) -> None:
-    assert validate_download_parameters({"vbitrate_range": vrange, "abitrate_range": "96-192"}) is None
+    assert refusal({"vbitrate_range": vrange, "abitrate_range": "96-192"}) is None
 
 
 async def test_search_missing_service_raises_invalid_input() -> None:
@@ -361,17 +365,3 @@ async def test_search_unknown_service_raises_invalid_service() -> None:
     with pytest.raises(APIError) as exc:
         await search_handler({"service": "NOPE_THIS_IS_NOT_REAL_", "query": "x"}, None)
     assert exc.value.error_code == APIErrorCode.INVALID_SERVICE
-
-
-def test_resolve_vcodec_rejects_junk_as_invalid_input() -> None:
-    """Session routes skip validate_download_parameters, so a bad codec must be a 400, not a 500."""
-    from unshackle.core.api.errors import APIErrorCode
-    from unshackle.core.api.handlers import resolve_vcodec
-    from unshackle.core.tracks import Video
-
-    assert resolve_vcodec(["H265"]) == [Video.Codec.HEVC]
-    assert resolve_vcodec(None) is None
-    for junk in ("XVID", 5, [5]):
-        with pytest.raises(APIError) as exc:
-            resolve_vcodec(junk)
-        assert exc.value.error_code == APIErrorCode.INVALID_INPUT

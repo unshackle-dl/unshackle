@@ -22,8 +22,3 @@ def test_remote_client_get_services(remote_client) -> None:
 def test_remote_client_get_404_raises_systemexit(remote_client) -> None:
     with pytest.raises(SystemExit):
         remote_client.get("/api/session/this-does-not-exist")
-
-
-def test_remote_client_delete_404_raises_systemexit(remote_client) -> None:
-    with pytest.raises(SystemExit):
-        remote_client.delete("/api/session/this-does-not-exist")

@@ -1,6 +1,4 @@
-import base64
 import contextlib
-import html
 import logging
 import re
 import shutil
@@ -8,12 +6,13 @@ import struct
 import subprocess
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from collections.abc import Callable, Iterable, Sequence
 from copy import copy
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence, Union
+from typing import Any
 from uuid import UUID
 from zlib import crc32
 
@@ -23,29 +22,30 @@ from requests import Session
 from requests.adapters import HTTPAdapter, Retry
 
 from unshackle.core import binaries
+from unshackle.core.cdm.choice import SYSTEMS
 from unshackle.core.cdm.detect import is_playready_cdm, is_widevine_cdm
 from unshackle.core.config import config
-from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, DownloadCancelled
+from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, DownloadCancelled
 from unshackle.core.downloaders.requests import requests
-from unshackle.core.drm import DRM_T, BlowfishStripe, ClearKeyCENC, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, PlayReady, Widevine
+from unshackle.core.drm.cbcs import SampleDecrypter
+from unshackle.core.drm.cenc import cenc_key, init_kid
 from unshackle.core.drm.verify import (
     children,
-    decrypt_track,
     find_child_box,
-    has_encrypted_sample_entry,
     read_top_level_box,
     senc_protects_samples,
     walk,
 )
 from unshackle.core.events import events
-from unshackle.core.session import MAX_BACKOFF, AnySession, RnetSession, utf8_text
-from unshackle.core.temp import restore_segments, stash_segments
-from unshackle.core.tracks import resume
-from unshackle.core.utilities import get_boxes, language_name, log_event, try_ensure_utf8
+from unshackle.core.session import MAX_BACKOFF, AnySession, RnetSession, unrecorded, utf8_text
+from unshackle.core.temp import low_free_space
+from unshackle.core.tracks.segment_store import SegmentStore
+from unshackle.core.utilities import language_name, log_event
 from unshackle.core.utils import run_proxy
-from unshackle.core.utils.subprocess import ffprobe
+from unshackle.core.utils.subprocess import run_tool
 
-DRM_PREFERENCE_TYPES: dict[str, Union[type[Widevine], type[PlayReady]]] = {
+DRM_PREFERENCE_TYPES: dict[str, type[Widevine] | type[PlayReady]] = {
     "wv": Widevine,
     "widevine": Widevine,
     "pr": PlayReady,
@@ -53,7 +53,7 @@ DRM_PREFERENCE_TYPES: dict[str, Union[type[Widevine], type[PlayReady]]] = {
 }
 
 
-def direct_session(session: AnySession, proxy: Optional[str] = None) -> Session:
+def direct_session(session: AnySession, proxy: str | None = None) -> Session:
     """requests.Session with copied headers/cookies and no proxy, or only ``proxy`` when given."""
     new = Session()
     if proxy:
@@ -392,13 +392,17 @@ class DownloadContext:
     save_path: Path
     save_dir: Path
     progress: partial
-    session: Optional[AnySession] = None
-    proxy: Optional[str] = None
-    max_workers: Optional[int] = None
+    session: AnySession | None = None
+    proxy: str | None = None
+    max_workers: int | None = None
     adaptive_workers: bool = False
     download_processes: int = 1
-    license_widevine: Optional[Callable] = None
-    cdm: Optional[object] = None
+    license_widevine: Callable | None = None
+    cdm: object | None = None
+    on_segments: Callable[["Track", list[Any]], None] | None = None
+    """Called by the HLS step with a track and its wanted media segments, before they download."""
+    sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None
+    """The service's key or `cbcs.SampleDecrypter` for a 1-based `stsd` entry, for a track it decrypts itself."""
 
     def ensure_session(self) -> AnySession:
         """Return the HTTP session, or a new ``Session`` if none was set."""
@@ -421,22 +425,22 @@ class Track:
 
     def __init__(
         self,
-        url: Union[str, list[str]],
-        language: Union[Language, str],
+        url: str | list[str],
+        language: Language | str,
         is_original_lang: bool = False,
         descriptor: Descriptor = Descriptor.URL,
         needs_repack: bool = False,
-        name: Optional[str] = None,
-        drm: Optional[Iterable[DRM_T]] = None,
-        edition: Optional[str] = None,
-        note: Optional[str] = None,
-        session: Optional[AnySession] = None,
-        downloader: Optional[Callable] = None,
-        downloader_args: Optional[dict] = None,
-        from_file: Optional[Path] = None,
-        data: Optional[Union[dict, defaultdict]] = None,
-        id_: Optional[str] = None,
-        extra: Optional[Any] = None,
+        name: str | None = None,
+        drm: Iterable[DRM_T] | None = None,
+        edition: str | None = None,
+        note: str | None = None,
+        session: AnySession | None = None,
+        downloader: Callable | None = None,
+        downloader_args: dict | None = None,
+        from_file: Path | None = None,
+        data: dict | defaultdict | None = None,
+        id_: str | None = None,
+        extra: Any | None = None,
     ) -> None:
         if not isinstance(url, (str, list)):
             raise TypeError(f"Expected url to be a {str}, or list of {str}, not {type(url)}")
@@ -473,20 +477,21 @@ class Track:
             try:
                 iter(drm)
             except TypeError:
-                raise TypeError(f"Expected drm to be an iterable, not {type(drm)}")
+                raise TypeError(f"Expected drm to be an iterable, not {type(drm)}") from None
 
         if downloader is None:
             downloader = requests
 
-        self.path: Optional[Path] = None
+        self.path: Path | None = None
         self.url = url
+        self.resolve_url: Callable[[], str] | None = None
         self.language = language
         self.is_original_lang = is_original_lang
         self.descriptor = descriptor
         self.needs_repack = needs_repack
         self.name = name
         self.drm = drm
-        self._drm_preference: Optional[str] = None
+        self._drm_preference: str | None = None
         self.edition: list[str] = [edition] if isinstance(edition, str) else (edition or [])
         self.note = note
         self.session = session
@@ -507,12 +512,12 @@ class Track:
         self.id = id_
 
         # TODO: Currently using OnFoo event naming, change to just segment_filter
-        self.OnSegmentFilter: Optional[Callable] = None
+        self.OnSegmentFilter: Callable | None = None
         self.sample_start: float = 0.0
-        self.sample_bytes: Optional[tuple[bytes, str]] = None
+        self.sample_bytes: tuple[bytes, str] | None = None
 
     def sample_slice(
-        self, starts: Sequence[float], timescale: float = 1, window: Optional[tuple[int, int]] = None
+        self, starts: Sequence[float], timescale: float = 1, window: tuple[int, int] | None = None
     ) -> slice:
         """Return the slice of segments that hold ``window``, from the start time of each segment.
 
@@ -530,7 +535,7 @@ class Track:
         self.sample_start = (starts[first] - starts[0]) / timescale
         return slice(first, max(bisect_left(starts, high) + self.sample_tail, first + 1))
 
-    def sample_byte_range(self, session: AnySession) -> Optional[tuple[bytes, str]]:
+    def sample_byte_range(self, session: AnySession) -> tuple[bytes, str] | None:
         """Find the bytes of a one-file track that hold the sample window.
 
         Reads the start of the file for a ``sidx`` box. Returns the bytes before that box, which hold
@@ -544,7 +549,7 @@ class Track:
         def read_to(end: int) -> None:
             nonlocal head
             if end > len(head):
-                res = session.get(url, headers={"Range": f"bytes={len(head)}-{end - 1}"})
+                res = unrecorded(session, "get", url, headers={"Range": f"bytes={len(head)}-{end - 1}"})
                 if res.ok:
                     head += res.content
 
@@ -593,7 +598,7 @@ class Track:
         return self._language
 
     @language.setter
-    def language(self, value: Union[Language, str, None]) -> None:
+    def language(self, value: Language | str | None) -> None:
         self._language = Language.get(value or "und")
 
     @property
@@ -625,7 +630,7 @@ class Track:
         return self._data
 
     @data.setter
-    def data(self, value: Union[dict, defaultdict]) -> None:
+    def data(self, value: dict | defaultdict) -> None:
         if not isinstance(value, (dict, defaultdict)):
             raise TypeError(f"Expected data to be a {dict} or {defaultdict}, not {type(value)}")
         if isinstance(value, dict):
@@ -633,7 +638,7 @@ class Track:
         self._data = value
 
     @property
-    def drm_preference(self) -> Optional[str]:
+    def drm_preference(self) -> str | None:
         """
         DRM system this track must license with, one of the names in DRM_PREFERENCE_TYPES.
 
@@ -643,7 +648,7 @@ class Track:
         return self._drm_preference
 
     @drm_preference.setter
-    def drm_preference(self, value: Optional[str]) -> None:
+    def drm_preference(self, value: str | None) -> None:
         if value is None:
             self._drm_preference = None
             return
@@ -653,7 +658,7 @@ class Track:
             )
         self._drm_preference = value.lower()
 
-    def add_init_drm(self, init_data: Optional[bytes], cdm: Optional[object]) -> None:
+    def add_init_drm(self, init_data: bytes | None, cdm: object | None) -> None:
         """Add the Widevine and PlayReady DRM that the init segment carries and the track does not have.
 
         A track with a different DRM type stays as it is. The DRM system that agrees with the CDM comes first.
@@ -662,7 +667,7 @@ class Track:
         held: list[DRM_T] = list(self.drm or [])
         if not init_data or any(type(d) not in (Widevine, PlayReady) for d in held):
             return
-        for system in (PlayReady, Widevine) if self.prefers_playready(cdm) else (Widevine, PlayReady):
+        for system in self.pssh_order(cdm):
             if any(type(d) is system for d in held):
                 continue
             try:
@@ -678,31 +683,64 @@ class Track:
         else:
             log.debug("No PlayReady or Widevine PSSH was found for this track, is it DRM free?")
 
-    def prefers_playready(self, cdm: Optional[object]) -> bool:
+    def prefers_playready(self, cdm: object | None) -> bool:
         """Whether to try PlayReady before Widevine. The track's preference wins over the loaded CDM."""
         if self._drm_preference:
             return DRM_PREFERENCE_TYPES[self._drm_preference] is PlayReady
         return is_playready_cdm(cdm)
 
+    def pssh_order(self, cdm: object | None) -> tuple[type[Widevine] | type[PlayReady], ...]:
+        """Widevine and PlayReady, in the order to look for their PSSH."""
+        return (PlayReady, Widevine) if self.prefers_playready(cdm) else (Widevine, PlayReady)
+
+    def drm_from_pssh(
+        self,
+        cdm: object | None,
+        read: Callable[[type[Widevine] | type[PlayReady]], DRM_T],
+        log: logging.Logger,
+    ) -> None:
+        """Set drm to the first DRM that `read` finds a PSSH for, in pssh_order."""
+        systems = self.pssh_order(cdm)
+        for system in systems:
+            try:
+                self.drm = [read(system)]
+                return
+            except system.Exceptions.PSSHNotFound:
+                continue
+        log.debug(f"No {systems[0].__name__} or {systems[1].__name__} PSSH was found for this track, is it DRM free?")
+
+    def ensure_url(self) -> None:
+        """Set the URL from ``resolve_url`` when the track has none.
+
+        A service sets ``resolve_url`` when each URL costs a request, so only a track that is downloaded or sent to a
+        remote client asks for its URL.
+        """
+        if not self.url and self.resolve_url:
+            self.url = self.resolve_url()
+
     def download(
         self,
         session: AnySession,
         prepare_drm: partial,
-        max_workers: Optional[int] = None,
-        progress: Optional[partial] = None,
+        max_workers: int | None = None,
+        progress: partial | None = None,
         *,
-        cdm: Optional[object] = None,
+        cdm: object | None = None,
         no_proxy_download: bool = False,
-        proxy_download: Optional[str] = None,
+        proxy_download: str | None = None,
         adaptive_workers: bool = False,
         download_processes: int = 1,
+        on_segments: Callable[["Track", list[Any]], None] | None = None,
+        sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None,
     ) -> None:
-        """Download and optionally Decrypt this Track.
+        """Download and optionally Decrypt this Track, then emit TRACK_DOWNLOADED.
 
         For a URL-descriptor Video or Audio track with no `drm` set, unshackle probes the DRM from the
         track's init data and stores it on the track, so a service need not declare `drm` itself.
+        `sample_decrypter` decrypts a track the service decrypts itself (see DownloadContext).
         """
-        from unshackle.core.manifests import DASH, HLS, ISM
+        from unshackle.core.manifests import DASH, HLS, ISM, url
+        from unshackle.core.manifests.segment_pipeline import licensing
         from unshackle.core.tracks.audio import Audio
         from unshackle.core.tracks.subtitle import Subtitle
         from unshackle.core.tracks.video import Video
@@ -714,8 +752,6 @@ class Track:
         if DOWNLOAD_CANCELLED.is_set():
             progress(downloaded="[yellow]SKIPPED")
             return
-
-        log = logging.getLogger("track")
 
         proxy = next(iter(session.proxies.values()), None)
 
@@ -739,31 +775,16 @@ class Track:
         else:
             save_dir = save_path.parent
 
-        keep_segments = config.continue_downloads and self.descriptor != self.Descriptor.URL
-
-        def cleanup() -> None:
-            save_path.unlink(missing_ok=True)
-            if save_dir.name.endswith("_segments"):
-                if keep_segments:
-                    if save_dir.exists():
-                        for partial in save_dir.rglob("*.!dev"):
-                            partial.with_name(partial.name.removesuffix(".!dev")).unlink(missing_ok=True)
-                            partial.unlink(missing_ok=True)
-                else:
-                    if save_dir.exists():
-                        shutil.rmtree(save_dir)
-                    resume.clear_sidecar(save_dir)
+        store = SegmentStore(self, save_dir)
 
         def abandon() -> None:
-            """Clean up a failed or cancelled download and stash its segments when resume is on.
+            """Stash or remove the output of a failed or cancelled download.
 
-            The downloader does not wait for its workers on failure, so on Windows one can still hold a
-            .!dev file open (WinError 32). A cleanup error must not replace the download's own error.
+            A cleanup error must not replace the error of the download.
             """
+            store.abandon()
             with contextlib.suppress(OSError):
-                cleanup()
-            if keep_segments:
-                stash_segments(save_dir)
+                save_path.unlink(missing_ok=True)
 
         if not DOWNLOAD_LICENCE_ONLY.is_set():
             if config.directories.temp.is_file():
@@ -771,185 +792,60 @@ class Track:
 
             config.directories.temp.mkdir(parents=True, exist_ok=True)
 
-            # completed segments are reusable once the parser proves the segmentation
-            # unchanged (resume sidecar); partial .!dev files never survive a run boundary
-            if keep_segments:
-                restore_segments(save_dir)
-            cleanup()
+            save_path.unlink(missing_ok=True)
+            store.restore()
 
         try:
-            manifest_parsers: dict[Track.Descriptor, Union[type[DASH], type[HLS], type[ISM]]] = {
+            manifest_parsers: dict[Track.Descriptor, type[DASH] | type[HLS] | type[ISM]] = {
                 self.Descriptor.HLS: HLS,
                 self.Descriptor.DASH: DASH,
                 self.Descriptor.ISM: ISM,
             }
+            ctx = DownloadContext(
+                save_path=save_path,
+                save_dir=save_dir,
+                progress=progress,
+                session=dl_session,
+                proxy=proxy,
+                max_workers=max_workers,
+                adaptive_workers=adaptive_workers,
+                download_processes=download_processes,
+                license_widevine=prepare_drm,
+                cdm=cdm,
+                on_segments=on_segments,
+                sample_decrypter=sample_decrypter,
+            )
             if self.descriptor in manifest_parsers:
-                ctx = DownloadContext(
-                    save_path=save_path,
-                    save_dir=save_dir,
-                    progress=progress,
-                    session=dl_session,
-                    proxy=proxy,
-                    max_workers=max_workers,
-                    adaptive_workers=adaptive_workers,
-                    download_processes=download_processes,
-                    license_widevine=prepare_drm,
-                    cdm=cdm,
-                )
                 manifest_parsers[self.descriptor].download_track(track=self, ctx=ctx)
             elif self.descriptor == self.Descriptor.URL:
-                try:
-                    if (
-                        DOWNLOAD_ALL_DRM.is_set()
-                        and track_type in ("Video", "Audio")
-                        and not {Widevine, PlayReady} <= {type(d) for d in self.drm or []}
-                    ):
-                        self.add_init_drm(self.get_init_segment(session=session), cdm)
-                    elif not self.drm and track_type in ("Video", "Audio"):
-                        if self.prefers_playready(cdm):
-                            try:
-                                self.drm = [PlayReady.from_track(self, session)]
-                            except PlayReady.Exceptions.PSSHNotFound:
-                                try:
-                                    self.drm = [Widevine.from_track(self, session)]
-                                except Widevine.Exceptions.PSSHNotFound:
-                                    log.debug("No PlayReady or Widevine PSSH was found for this track, is it DRM free?")
-                        else:
-                            try:
-                                self.drm = [Widevine.from_track(self, session)]
-                            except Widevine.Exceptions.PSSHNotFound:
-                                try:
-                                    self.drm = [PlayReady.from_track(self, session)]
-                                except PlayReady.Exceptions.PSSHNotFound:
-                                    log.debug("No Widevine or PlayReady PSSH was found for this track, is it DRM free?")
+                url.download_track(self, ctx, session)
 
-                    if self.drm:
-                        drm = self.get_drm_for_cdm(cdm)
-                        track_kid = None if isinstance(drm, BlowfishStripe) else self.get_key_id(session=session)
-                        if isinstance(drm, Widevine):
-                            if not prepare_drm:
-                                raise ValueError("prepare_drm func must be supplied to use Widevine DRM")
-                            progress(downloaded="LICENSING")
-                            prepare_drm(drm, track_kid=track_kid)
-                            progress(downloaded="[yellow]LICENSED")
-                        elif isinstance(drm, PlayReady):
-                            if not prepare_drm:
-                                raise ValueError("prepare_drm func must be supplied to use PlayReady DRM")
-                            progress(downloaded="LICENSING")
-                            prepare_drm(drm, track_kid=track_kid)
-                            progress(downloaded="[yellow]LICENSED")
-                        elif isinstance(drm, ClearKeyCENC):
-                            if not prepare_drm:
-                                raise ValueError("prepare_drm func must be supplied to use ClearKey DRM")
-                            progress(downloaded="LICENSING")
-                            prepare_drm(drm, track_kid=track_kid)
-                            progress(downloaded="[yellow]LICENSED")
-                    else:
-                        drm = None
+            if DOWNLOAD_CANCELLED.is_set():
+                return
 
-                    if DOWNLOAD_LICENCE_ONLY.is_set():
-                        progress(downloaded="[yellow]SKIPPED")
-                    else:
-                        sample_range = None
-                        if config.sample and track_type in ("Video", "Audio"):
-                            sample_range = self.sample_byte_range(dl_session)
-                            if not sample_range:
-                                raise click.ClickException(
-                                    "--sample cannot cut this track: it is one file with no segment index."
-                                )
-                        for status_update in self.downloader(
-                            urls=[{"url": self.url, "headers": {"Range": f"bytes={sample_range[1]}"}}]
-                            if sample_range
-                            else self.url,
-                            output_dir=save_path.parent,
-                            filename=save_path.name,
-                            headers=dl_session.headers,
-                            cookies=dl_session.cookies,
-                            proxy=proxy,
-                            max_workers=max_workers,
-                            session=dl_session,
-                            adaptive=adaptive_workers,
-                            processes=download_processes,
-                        ):
-                            file_downloaded = status_update.get("file_downloaded")
-                            if not file_downloaded:
-                                downloaded = status_update.get("downloaded")
-                                if downloaded and downloaded.endswith("/s"):
-                                    status_update["downloaded"] = f"URL {downloaded}"
-                                progress(**status_update)
+            if not DOWNLOAD_LICENCE_ONLY.is_set():
+                assert self.path is not None
+                if self.path.stat().st_size <= 3:  # Empty UTF-8 BOM == 3 bytes
+                    raise OSError("Download failed, the downloaded file is empty.")
 
-                        if sample_range:
-                            media_path = save_path.with_name(f"{save_path.name}.media")
-                            save_path.replace(media_path)
-                            with save_path.open("wb") as joined, media_path.open("rb") as media:
-                                joined.write(sample_range[0])
-                                shutil.copyfileobj(media, joined)
-                            with contextlib.suppress(OSError):
-                                media_path.unlink()
-
-                        self.path = save_path
-                        events.emit(events.Types.TRACK_DOWNLOADED, track=self)
-
-                        if drm:
-                            progress(downloaded="Decrypting", completed=0, total=None)
-                            decrypt_track(drm, save_path, prepare_drm, track_kid)
-                            if not isinstance(drm, BlowfishStripe):
-                                assert_fragments_decrypted(save_path)
-                            self.drm = None
-                            events.emit(events.Types.TRACK_DECRYPTED, track=self, drm=drm, segment=None)
-                            progress(downloaded="Decrypted", completed=100, total=100)
-                            # residual encv/enca => decrypt tool skipped/failed; force a repack so the
-                            # muxer isn't first-FourCC-locked to a generic (encrypted) codec. OR-in only.
-                            if has_encrypted_sample_entry(save_path):
-                                self.needs_repack = True
-
-                        if isinstance(self, Subtitle) and self.codec and self.codec.name not in ("fVTT", "fTTML"):
-                            track_data = self.path.read_bytes()
-                            track_data = try_ensure_utf8(track_data)
-                            track_data = (
-                                track_data.decode("utf8")
-                                .replace("&lrm;", html.unescape("&lrm;"))
-                                .replace("&rlm;", html.unescape("&rlm;"))
-                                .encode("utf8")
-                            )
-                            self.path.write_bytes(track_data)
-
-                        progress(downloaded="Downloaded")
-                except KeyboardInterrupt:
-                    DOWNLOAD_CANCELLED.set()
-                    progress(downloaded="[yellow]CANCELLED")
-                    raise
-                except DownloadCancelled:
-                    raise
-                except Exception:
-                    DOWNLOAD_CANCELLED.set()
-                    progress(downloaded="[red]FAILED")
-                    raise
+            with licensing(ctx):
+                events.emit(events.Types.TRACK_DOWNLOADED, track=self)
         except DownloadCancelled:
             abandon()
             progress(downloaded="[yellow]SKIPPED")
             return
-        except (Exception, KeyboardInterrupt):
+        except (Exception, KeyboardInterrupt) as e:
             if not DOWNLOAD_LICENCE_ONLY.is_set():
+                low_free_space(e)
                 abandon()
             raise
-
-        if DOWNLOAD_CANCELLED.is_set():
-            return
-
-        if not DOWNLOAD_LICENCE_ONLY.is_set():
-            assert self.path is not None
-            if self.path.stat().st_size <= 3:  # Empty UTF-8 BOM == 3 bytes
-                raise IOError("Download failed, the downloaded file is empty.")
-
-        events.emit(events.Types.TRACK_DOWNLOADED, track=self)
 
     def delete(self) -> None:
         if self.path:
             self.path.unlink()
             self.path = None
 
-    def move(self, target: Union[Path, str]) -> Path:
+    def move(self, target: Path | str) -> Path:
         """
         Move the Track's file from current location, to target location.
         This will overwrite anything at the target path.
@@ -981,57 +877,10 @@ class Track:
         return target
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise the track for export/import (identity/URL/descriptor/language).
+        """The track in the export form; see ``wire.track_to_dict``."""
+        from unshackle.core.wire import track_to_dict
 
-        DRM is not serialised here. The export writer attaches the licensed DRM + keys.
-        Subclasses add their own codec/quality fields.
-        """
-        data: dict[str, Any] = {
-            "type": self.__class__.__name__,
-            "id": self.id,
-            "url": self.url,
-            "language": str(self.language),
-            "is_original_lang": self.is_original_lang,
-            "descriptor": self.descriptor.name,
-            "needs_repack": self.needs_repack,
-            "name": self.name,
-            "edition": self.edition,
-            "note": self.note,
-        }
-        return data
-
-    @staticmethod
-    def base_kwargs_from_dict(data: dict[str, Any]) -> dict[str, Any]:
-        """Assemble the shared Track constructor kwargs from a ``to_dict()`` payload.
-
-        DRM is not reconstructed here: ``to_dict`` does not serialise it, and the import
-        flow attaches the licensed DRM + content keys separately.
-        """
-        return {
-            "url": data["url"],
-            "language": data.get("language") or "und",
-            "is_original_lang": data.get("is_original_lang", False),
-            "descriptor": Track.Descriptor[data.get("descriptor", "URL")],
-            "needs_repack": data.get("needs_repack", False),
-            "name": data.get("name"),
-            "edition": data.get("edition") or None,
-            "note": data.get("note"),
-            "id_": data.get("id"),
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Track":
-        """Reconstruct the correct Track subclass from a ``to_dict()`` payload."""
-        from unshackle.core.tracks.audio import Audio
-        from unshackle.core.tracks.subtitle import Subtitle
-        from unshackle.core.tracks.video import Video
-
-        track_type = data.get("type")
-        builders: dict[Optional[str], type[Track]] = {"Video": Video, "Audio": Audio, "Subtitle": Subtitle}
-        builder = builders.get(track_type)
-        if builder is None:
-            raise ValueError(f"Cannot reconstruct unsupported track type: {track_type!r}")
-        return builder.from_dict(data)
+        return track_to_dict(self)
 
     @property
     def mux_language(self) -> Language:
@@ -1046,14 +895,14 @@ class Track:
             name = language_name(Language.get(lang)) or lang
         return self.with_original_label(name) or ""
 
-    def get_track_name(self) -> Optional[str]:
+    def get_track_name(self) -> str | None:
         """Get the Track Name, or the name of its language when the service set none."""
         name = self.name
         if name is None and config.muxing.get("track_names") != "none":
             name = language_name(self.mux_language)
         return self.with_original_label(name)
 
-    def with_original_label(self, name: Optional[str]) -> Optional[str]:
+    def with_original_label(self, name: str | None) -> str | None:
         """Add `muxing.original_label` to the name of a track in the title's original language,
         unless the name already contains the label's words."""
         label = config.muxing.get("original_label")
@@ -1065,7 +914,7 @@ class Track:
             return name
         return f"{name} {label}" if name else label
 
-    def get_drm_for_cdm(self, cdm: Optional[object]) -> Optional[DRM_T]:
+    def get_drm_for_cdm(self, cdm: object | None) -> DRM_T | None:
         """Return the DRM matching the provided CDM, if available."""
         if not self.drm:
             return None
@@ -1088,7 +937,7 @@ class Track:
 
         return next(iter(self.drm))
 
-    def get_key_id(self, init_data: Optional[bytes] = None, *args: Any, **kwargs: Any) -> Optional[UUID]:
+    def get_key_id(self, init_data: bytes | None = None, *args: Any, **kwargs: Any) -> UUID | None:
         """
         Probe the DRM encryption Key ID (KID) for this specific track.
 
@@ -1112,25 +961,9 @@ class Track:
         if not isinstance(init_data, bytes):
             raise TypeError(f"Expected init_data to be bytes, not {init_data!r}")
 
-        probe = ffprobe(init_data)
-        if probe:
-            for stream in probe.get("streams") or []:
-                enc_key_id = stream.get("tags", {}).get("enc_key_id")
-                if enc_key_id:
-                    return UUID(bytes=base64.b64decode(enc_key_id))
+        return init_kid(init_data)
 
-        for tenc in get_boxes(init_data, b"tenc"):
-            if tenc.key_ID.int != 0:
-                return tenc.key_ID
-
-        for uuid_box in get_boxes(init_data, b"uuid"):
-            if uuid_box.extended_type == UUID("8974dbce-7be7-4c51-84f9-7148f9882554"):
-                tenc = uuid_box.data
-                if tenc.key_ID.int != 0:
-                    return tenc.key_ID
-        return None
-
-    def load_drm_if_needed(self, service: Optional[Any] = None) -> bool:
+    def load_drm_if_needed(self, service: Any | None = None) -> bool:
         """
         Load DRM information for this track if the parser deferred it.
 
@@ -1157,62 +990,62 @@ class Track:
                 self.needs_drm_loading = False
                 return True
         except Exception as e:
-            raise ValueError(f"Failed to load DRM from service for track {self.id}: {e}")
+            raise ValueError(f"Failed to load DRM from service for track {self.id}: {e}")  # noqa: B904
 
         return self.load_drm_from_playlist()
 
-    def load_drm_from_playlist(self) -> bool:
-        """
-        Fallback method to load DRM by fetching this track's individual playlist.
+    def load_drm_from_playlist(self, session: Any = None, bridge: bool = False) -> bool:
+        """Load the Widevine and PlayReady DRM of the EXT-X-KEY and EXT-X-SESSION-KEY tags of this track's playlist.
+
+        It skips a tag that gives no DRM, and raises ValueError when the fetch fails or when every such tag fails.
+        With ``bridge`` it builds both stubs for the key IDs that ``HLS.get_bridge_kids`` finds when no tag gives a DRM.
         """
         if self.drm:
             self.needs_drm_loading = False
             return True
 
+        import m3u8
+
+        from unshackle.core.manifests.hls import HLS
+
+        session = self.session or session or run_proxy.fallback_session()
         try:
-            import m3u8
-            from pyplayready.system.pssh import PSSH as PR_PSSH
-            from pywidevine.cdm import Cdm as WidevineCdm
-            from pywidevine.pssh import PSSH as WV_PSSH
-
-            session = getattr(self, "session", None) or run_proxy.fallback_session()
             assert isinstance(self.url, str)
-
-            response = session.get(self.url)
-            playlist = m3u8.loads(utf8_text(response), self.url)
-
-            drm_list = []
-
-            for key in playlist.keys or []:
-                if not key or not key.keyformat:
-                    continue
-
-                fmt = key.keyformat.lower()
-                if fmt == WidevineCdm.urn:
-                    pssh_b64 = key.uri.split(",")[-1]
-                    drm: DRM_T = Widevine(pssh=WV_PSSH(pssh_b64))
-                    drm_list.append(drm)
-                elif fmt in {f"urn:uuid:{PR_PSSH.SYSTEM_ID}", "com.microsoft.playready"}:
-                    pssh_b64 = key.uri.split(",")[-1]
-                    drm = PlayReady.from_pssh_b64(pssh_b64)
-                    drm_list.append(drm)
-
-            if drm_list:
-                self.drm = drm_list
-                self.needs_drm_loading = False
-                return True
-
+            playlist = m3u8.loads(utf8_text(session.get(self.url)), self.url)
         except Exception as e:
-            raise ValueError(f"Failed to load DRM from playlist for track {self.id}: {e}")
+            raise ValueError(f"Failed to load DRM from playlist for track {self.id}: {e}")  # noqa: B904
 
+        drm_list: list[DRM_T] = []
+        error: Exception | None = None
+        keys = playlist.keys or []
+        for key in [*keys, *(k for k in playlist.session_keys or [] if k not in keys)]:
+            if not cenc_key(key):
+                continue
+            try:
+                drm_list.append(HLS.get_drm_or_probe(key, playlist, self, probe_session=session))
+            except Exception as e:
+                logging.getLogger("track").debug(f"Skipping HLS key {key} of track {self.id}: {e!r}")
+                error = e
+        if error and not drm_list:
+            raise ValueError(f"Failed to load DRM from playlist for track {self.id}: {error}")
+        if bridge and not drm_list:
+            segments = [
+                s for s in playlist.segments if not (callable(self.OnSegmentFilter) and self.OnSegmentFilter(s))
+            ]
+            if kids := HLS.get_bridge_kids(playlist, segments, self, session):
+                drm_list = [HLS.bridge_stub(system, kids) for system in SYSTEMS]
+        if drm_list:
+            self.drm = drm_list
+            self.needs_drm_loading = False
+            return True
         return False
 
     def get_init_segment(
         self,
         maximum_size: int = 20000,
-        url: Optional[str] = None,
-        byte_range: Optional[str] = None,
-        session: Optional[AnySession] = None,
+        url: str | None = None,
+        byte_range: str | None = None,
+        session: AnySession | None = None,
     ) -> bytes:
         """
         Get the Track's initial segment data.
@@ -1266,23 +1099,23 @@ class Track:
             if start > end:
                 raise ValueError(f"The start range cannot be greater than the end range: {start}>{end}")
         else:
-            size_test = session.head(url)
+            size_test = unrecorded(session, "head", url)
             if "Content-Length" in size_test.headers:
                 content_length_header = int(size_test.headers["Content-Length"])
                 if content_length_header > 0:
                     content_length = min(content_length_header, maximum_size)
-            range_test = session.head(url, headers={"Range": "bytes=0-1"})
+            range_test = unrecorded(session, "head", url, headers={"Range": "bytes=0-1"})
             if range_test.status_code == 206:
                 byte_range = f"0-{content_length - 1}"
 
-        init_data: Optional[bytes]
+        init_data: bytes | None
         if byte_range:
-            res = session.get(url=url, headers={"Range": f"bytes={byte_range}"})
+            res = unrecorded(session, "get", url, headers={"Range": f"bytes={byte_range}"})
             res.raise_for_status()
             init_data = res.content
         else:
             init_data = None
-            s = session.get(url, stream=True)
+            s = unrecorded(session, "get", url, stream=True)
             if not s.ok:
                 s.close()
                 raise ValueError(f"Track URI returned HTTP {s.status_code}")
@@ -1295,7 +1128,7 @@ class Track:
 
         return init_data
 
-    def repackage(self, bsf_v: Optional[str] = None) -> bool:
+    def repackage(self, bsf_v: str | None = None) -> bool:
         """Remux the track with FFmpeg ``-c copy``.
 
         A given ``bsf_v`` goes into the same pass as ``-bsf:v``, which normalises video VUI
@@ -1310,13 +1143,13 @@ class Track:
 
         ffmpeg_bin = binaries.FFMPEG
         if not ffmpeg_bin:
-            raise EnvironmentError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
+            raise OSError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
 
         original_path = self.path
         output_path = original_path.with_stem(f"{original_path.stem}_repack")
 
-        def ffmpeg(extra_args: Optional[list[str]] = None, bsf: Optional[str] = None) -> None:
-            args: list[Union[str, Path]] = [
+        def ffmpeg(extra_args: list[str] | None = None, bsf: str | None = None) -> None:
+            args: list[str | Path] = [
                 ffmpeg_bin,
                 "-nostdin",
                 "-hide_banner",
@@ -1358,12 +1191,7 @@ class Track:
                 args.extend(["-bsf:v", bsf, "-xerror"])
             args.append(str(output_path))
 
-            subprocess.run(
-                args,
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            run_tool("FFmpeg", args, "ffmpeg repackage")
 
         log_event(
             "repackage",

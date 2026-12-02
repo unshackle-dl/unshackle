@@ -8,7 +8,17 @@ DOWNLOAD_CANCELLED = Event()
 DOWNLOAD_LICENCE_ONLY = Event()
 
 DEFAULT_SAMPLE = (120, 180)
+HTTP_LOGGERS = ("urllib3", "urllib3.connectionpool", "requests", "rnet", "httpx", "httpcore", "hpack", "h2")
 DOWNLOAD_ALL_DRM = Event()
+
+
+class RunCancel:
+    """The user's Ctrl+C in a download pool. A failed track never sets it, and each run starts with it clear.
+
+    Not an Event: a second Ctrl+C in its ``set`` can leave its lock held, and each thread that waits on it then hangs.
+    """
+
+    pressed = False
 
 
 class DownloadCancelled(Exception):

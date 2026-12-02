@@ -45,6 +45,11 @@ each metadata provider can answer with, see
     `anilist` is last in the default order. It only answers for anime and returns nothing for
     anything else, so it is harmless there. Move it earlier if you mostly download anime.
 
+    A service can name the metadata provider its catalogue resolves through. unshackle then tries
+    that provider first, also ahead of an order that you set. This only changes the order: a
+    metadata provider that `metadata_providers` leaves out stays out. For an anime title the
+    service's metadata provider comes first and `anilist` second.
+
     The order applies to a title search and to a direct lookup of an ID you give with
     `--tmdb`, `--imdb`, `--tvdb`, or `--anilist`. A supplied ID always goes to the providers
     that read that kind of ID, and it never falls back to a title search.
@@ -60,6 +65,9 @@ each metadata provider can answer with, see
     A work does not always have all three. When the one you asked for is unset on AniList's
     side, unshackle falls back in the order english → romaji → native. It takes the first one
     that is set, so you always get a title.
+
+    A title search compares your query with all three titles. A romaji query thus finds a work
+    when the title that this option picks is the English one.
 
 !!! note "What `disable_metadata` turns off"
     With `disable_metadata: true`, unshackle never contacts a metadata provider on its own.
@@ -157,7 +165,8 @@ calls.
 | `redact_paths` | bool | `true` | Mask install-root / venv / home prefixes in logged paths (`<unshackle>`, `<venv>`, `~`). Set `false` to show full paths. |
 | `debug` | bool | `false` | Global debug mode. |
 | `debug_keys` | bool | `false` | Log decryption keys. |
-| `debug_requests` | bool | `false` | Log HTTP requests. |
+| `debug_requests` | bool | `false` | The one switch that writes an `http_request` entry for each HTTP attempt to the JSON debug log, with the text response body as received; `-d` and `debug` alone write none. With `-d` it also keeps the HTTP library logs in the console. See [Debugging HTTP traffic](../../guide/troubleshooting.md#debug-requests). |
+| `debug_requests_body_limit` | int | `0` | The maximum number of bytes of a response body in an `http_request` entry. `0` or unset records the full body. unshackle cuts a longer body and records its full size. |
 | `set_terminal_bg` | bool | `false` | Append the theme's background colour to output styling. |
 
 !!! note "Effect of `set_terminal_bg`"
@@ -174,6 +183,12 @@ calls.
     `debug_keys` affects **only** content-encryption keys (the `content_key`/`key` fields).
     Passwords, tokens, cookies, and session tokens are **always** redacted regardless of this
     setting, and KIDs, content key counts, and other metadata are always logged either way.
+    The `http_request` entries of `debug_requests` are the exception.
+
+!!! danger "`debug_requests` writes secrets"
+    With `debug_requests` on, the JSONL file holds tokens, passwords, cookies, content keys and account data
+    as the servers sent them. unshackle masks only the local folder prefixes in these entries. Keep the file on
+    your computer. Never attach it to a report.
 
 ---
 

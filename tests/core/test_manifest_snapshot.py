@@ -7,7 +7,7 @@ import json
 import logging
 import zlib
 from copy import deepcopy
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 
@@ -16,11 +16,12 @@ from unshackle.core.manifests import snapshot as snapshot_module
 from unshackle.core.manifests.snapshot import capture, parse, restore
 from unshackle.core.tracks import Tracks
 from unshackle.core.tracks.track import Track
+from unshackle.core.wire import track_from_dict, track_to_dict
 
 URL = "https://cdn.example/title/manifest.mpd"
 
 
-def period(pid: Optional[str], kind: str) -> str:
+def period(pid: str | None, kind: str) -> str:
     attr = f' id="{pid}"' if pid else ""
     name = pid or "noid"
     return f"""
@@ -66,7 +67,7 @@ def service_tracks(text: str = MPD) -> Tracks:
     return DASH.from_text(text, URL).to_tracks(language="en", period_filter=is_ad)
 
 
-def detach_video(tracks: Tracks, track_id: Optional[str] = None) -> Track:
+def detach_video(tracks: Tracks, track_id: str | None = None) -> Track:
     """Give the video an AdaptationSet outside the tree, the way a service that builds its own does."""
     video = tracks.videos[0]
     data = video.data["dash"]
@@ -78,17 +79,16 @@ def detach_video(tracks: Tracks, track_id: Optional[str] = None) -> Track:
 
 
 def export_and_import(tmp_path: Any, tracks: Tracks) -> Tracks:
-    from tests.core.test_export import StubService, import_ctx, make_dl
+    from tests.core.test_export import StubService, import_ctx, make_writer, written
     from unshackle.core.import_service import ImportService
     from unshackle.core.titles import Movie
 
-    export = tmp_path / "export.json"
+    writer = make_writer(tmp_path)
     title = Movie(id_="movie-1", service=StubService, name="Example Movie", year=2024, language="en")
     title.tracks = tracks
-    runner = make_dl()
     for track in title.tracks:
-        runner.write_export(export, title, track)
-    service = ImportService(import_ctx(), "EXAMPLE", "movie-1", str(export))
+        writer.record(title, track)
+    service = ImportService(import_ctx(), "EXAMPLE", "movie-1", str(written(writer)))
     return service.get_tracks(next(iter(service.get_titles())))
 
 
@@ -116,7 +116,7 @@ def round_trip(tracks: Tracks, level: int = -1) -> Tracks:
     assert {"manifests", "track_manifests"} <= set(snapshot)
     client = Tracks()
     for track in tracks:
-        client.add(Track.from_dict(track.to_dict()))
+        client.add(track_from_dict(track_to_dict(track)))
     restore(client, snapshot)
     return client
 
@@ -174,7 +174,7 @@ def test_a_filtered_period_that_reuses_a_kept_id_keeps_the_content():
 @pytest.mark.parametrize("snapshot", ["garbage", {"manifests": "x"}, {"manifests": [1]}, {"track_manifests": {"a": 1}}])
 def test_a_malformed_snapshot_restores_nothing(snapshot):
     client = Tracks()
-    client.add(Track.from_dict(service_tracks().videos[0].to_dict()))
+    client.add(track_from_dict(track_to_dict(service_tracks().videos[0])))
     restore(client, snapshot)
     assert not client.videos[0].data.get("dash")
     assert parse(snapshot, URL, "en") is None
@@ -193,7 +193,7 @@ def test_the_inflate_budget_covers_every_entry_of_one_restore(monkeypatch, caplo
     assert parse(saved, URL, "en") is not None
 
     client = Tracks()
-    client.add(Track.from_dict(service_tracks().videos[0].to_dict()))
+    client.add(track_from_dict(track_to_dict(service_tracks().videos[0])))
     with caplog.at_level(logging.WARNING, logger="snapshot"):
         restore(client, saved)
     assert client.videos[0].data.get("dash")

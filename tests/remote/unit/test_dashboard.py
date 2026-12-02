@@ -7,7 +7,7 @@ import logging
 import sys
 import threading
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from aiohttp import web
@@ -175,6 +175,30 @@ async def test_events_burst_mode(aiohttp_client, dashboard_cfg) -> None:
     assert [e["data"]["action"] for e in body["events"] if e["event"] == "session"] == ["create", "delete"]
 
 
+def test_bus_close_ends_a_full_subscriber_queue() -> None:
+    local = EventBus()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+    local._subs.append(queue)
+    local.publish("session", {"action": "create"})
+    local.close()
+    assert queue.get_nowait() is None
+
+
+async def test_the_event_stream_ends_at_serve_shutdown(aiohttp_client, dashboard_cfg) -> None:
+    from unshackle.core.api.download_manager import shutdown_download_manager
+    from unshackle.core.api.events import close_event_streams
+
+    app = make_app()
+    assert {close_event_streams, shutdown_download_manager} <= set(app.on_shutdown)
+    client = await aiohttp_client(app)
+    resp = await client.get("/api/dashboard/events", headers={"X-Secret-Key": "dash-secret"})
+    assert resp.status == 200
+    await asyncio.wait_for(resp.content.readuntil(b"\n\n"), timeout=10)
+    await close_event_streams(app)
+    await asyncio.wait_for(resp.content.read(), timeout=10)
+    assert resp.content.at_eof()
+
+
 async def test_session_action_log() -> None:
     store = SessionStore()
     entry = await store.create("EXAMPLE", object(), owner_key="k")
@@ -326,7 +350,7 @@ async def test_dashboard_log_read_does_not_touch_the_session() -> None:
     store = SessionStore()
     entry = await store.create("EXAMPLE", object())
 
-    stale = datetime.now(timezone.utc) - timedelta(seconds=1)
+    stale = datetime.now(UTC) - timedelta(seconds=1)
     entry.last_accessed = stale
     assert store.peek(entry.session_id) is entry
     assert entry.last_accessed == stale
@@ -472,14 +496,20 @@ async def test_health_vault_probe_tolerates_api_vault_rejecting_the_probe(aiohtt
     assert checks["vault:t"]["status"] == "ok", checks["vault:t"]
 
 
-def test_health_warns_without_a_sqlite_vault_to_store_flags(monkeypatch) -> None:
+def test_health_warns_without_a_sqlite_vault_to_store_flags(monkeypatch, tmp_path) -> None:
     from unshackle.core.api.handlers import run_health_checks
 
     monkeypatch.setattr(config, "proxy_providers", {})
     monkeypatch.setattr(
         config, "key_vaults", [{"type": "API", "name": "shared", "uri": "http://127.0.0.1:9", "token": "t"}]
     )
-    assert {c["id"]: c for c in run_health_checks()}["bad_keys"]["status"] == "warn"
+    checks = {c["id"]: c for c in run_health_checks()}
+    assert (checks["bad_keys"]["status"], checks["vault:shared"]["status"]) == ("warn", "fail")
+
+    monkeypatch.setattr(config, "key_vaults", [{"type": "SQLite", "name": "local", "path": str(tmp_path / "k.db")}])
+    checks = {c["id"]: c for c in run_health_checks()}
+    assert checks["bad_keys"]["status"] == "ok" and "local" in checks["bad_keys"]["detail"]
+    assert checks["vault:local"]["status"] == "ok"
 
     monkeypatch.setattr(config, "key_vaults", [])
     assert {c["id"]: c for c in run_health_checks()}["bad_keys"]["status"] == "ok"
@@ -531,8 +561,8 @@ async def test_health_vault_checks_are_told_apart_by_name(aiohttp_server, monkey
 
 
 def test_rate_limit_value_must_be_a_positive_whole_number() -> None:
-    """key_rate_limit reads anything else as unlimited, so it has to be caught at startup."""
-    from unshackle.core.api.stats import key_rate_limit, rate_limit_error
+    """KeyPolicy.rate_limit reads anything else as unlimited, so it has to be caught at startup."""
+    from unshackle.core.api.key_policy import KeyPolicy, rate_limit_error
 
     assert rate_limit_error("serve.tiers.bot", 600) is None
     assert rate_limit_error("serve.tiers.bot", None) is None
@@ -542,7 +572,7 @@ def test_rate_limit_value_must_be_a_positive_whole_number() -> None:
     with pytest.MonkeyPatch().context() as m:
         m.setitem(config.serve, "tiers", {"bot": {"rate_limit": "600"}})
         m.setitem(config.serve, "users", {"k": {"tier": "bot"}})
-        assert key_rate_limit("k") is None
+        assert KeyPolicy.of("k").rate_limit is None
 
 
 async def test_dashboard_key_gets_its_own_row(aiohttp_client, dashboard_cfg) -> None:

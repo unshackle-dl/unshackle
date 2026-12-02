@@ -11,17 +11,17 @@ from __future__ import annotations
 
 import base64
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 from uuid import UUID
 
-import pyplayready.system.pssh as pr_pssh_mod
 import pytest
 import pywidevine.pssh as wv_pssh_mod
 
 import unshackle.core.cdm as cdm_mod
 import unshackle.core.cdm.detect as detect_mod
 import unshackle.core.drm as drm_mod
-from unshackle.core.api import handlers
+from unshackle.core.api import handlers, server_keys
+from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.drm import PlayReady, Widevine
 from unshackle.core.service import Service
 
@@ -59,13 +59,13 @@ class SessionService(_Recorder):
     """DEMO: a session-aware service, the shape that needs the open CDM session id."""
 
     def get_widevine_license(
-        self, *, challenge: bytes, title: Any, track: Any, session_id: Optional[bytes] = None
+        self, *, challenge: bytes, title: Any, track: Any, session_id: bytes | None = None
     ) -> bytes:
         self.calls.append({"challenge": challenge, "title": title, "track": track, "session_id": session_id})
         return b"LIC"
 
     def get_playready_license(
-        self, *, challenge: bytes, title: Any, track: Any, session_id: Optional[bytes] = None
+        self, *, challenge: bytes, title: Any, track: Any, session_id: bytes | None = None
     ) -> str:
         self.calls.append({"challenge": challenge, "title": title, "track": track, "session_id": session_id})
         return "<License>ok</License>"
@@ -104,13 +104,17 @@ class StubPlayReady(PlayReady):
     pssh_b64: Any = None
     kids: Any = None
 
-    def __init__(self, pssh: Any = None, pssh_b64: Optional[str] = None, **kwargs: Any) -> None:
-        self.pssh = SimpleNamespace(wrm_headers=[SimpleNamespace(dumps=lambda: "<WRMHEADER/>")])
+    def __init__(self, pssh: Any = None, pssh_b64: str | None = None, **kwargs: Any) -> None:
+        self.pssh = SimpleNamespace(wrm_headers=[SimpleNamespace(dumps=lambda: "<WRMHEADER/>", key_ids=[])])
         self.pssh_b64 = pssh_b64
         self.kids = [KID]
         self._extra_headers: list[Any] = []
         self._refused_headers: set[str] = set()
         self.content_keys: dict[UUID, str] = {}
+
+    @classmethod
+    def from_pssh_b64(cls, pssh_b64: str, kid: UUID | None = None) -> StubPlayReady:
+        return cls(pssh_b64=pssh_b64)
 
     def extract_keys_from_cdm(self, cdm: Any, session_id: Any) -> dict[UUID, str]:
         return {KID: KEY.hex()}
@@ -156,32 +160,33 @@ def widevine_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda *a, **k: FakeWidevineCdm())
     monkeypatch.setattr(detect_mod, "is_widevine_cdm", lambda cdm: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "check_vaults", lambda kids, name, **_: None)
-    monkeypatch.setattr(handlers, "cache_to_vaults", lambda keys, name, **_: None)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
+    monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
 
 @pytest.fixture
 def playready_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pr_pssh_mod, "PSSH", lambda data: SimpleNamespace(data=data))
     monkeypatch.setattr(drm_mod, "PlayReady", StubPlayReady)
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda *a, **k: FakePlayReadyCdm())
     monkeypatch.setattr(detect_mod, "is_playready_cdm", lambda cdm: True)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(handlers, "resolve_device_name", lambda *a, **k: "dev")
-    monkeypatch.setattr(handlers, "cache_to_vaults", lambda keys, name, **_: None)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
+    monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 
 
 def _server_cdm(service: Any, drm_type: str) -> dict[str, str]:
-    return handlers.handle_single_server_cdm(
+    return server_keys.handle_single_server_cdm(
         service=service,
         title=SimpleNamespace(),
         track=SimpleNamespace(),
         pssh_b64=PSSH_B64,
         drm_type=drm_type,
-        request=None,
+        policy=KeyPolicy(),
     )
 
 
@@ -302,14 +307,47 @@ def test_server_cdm_typeerror_inside_the_service_is_not_retried(drm_type: str, r
     assert len(calls) == 1
 
 
-def _proxy(service: Any, drm_type: str) -> Any:
+def _proxy(service: Any, drm_type: str, **relayed: Any) -> Any:
     return handlers.handle_proxy_license(
         service=service,
         title=SimpleNamespace(),
         track=SimpleNamespace(),
         challenge_b64=base64.b64encode(b"CHAL").decode(),
         drm_type=drm_type,
+        **relayed,
     )
+
+
+WV_PSSH_B64 = wv_pssh_mod.PSSH.new(system_id=wv_pssh_mod.PSSH.SystemId.Widevine, key_ids=[KID]).dumps()
+RELAYED_PSSH = {"widevine": WV_PSSH_B64, "playready": PSSH_B64}
+
+
+@pytest.mark.parametrize("drm_type", ["widevine", "playready"])
+def test_proxy_license_relayed_pssh_skips_a_service_that_does_not_declare_it(drm_type: str) -> None:
+    service = ClassicService()
+    _proxy(service, drm_type, pssh_b64=RELAYED_PSSH[drm_type])
+
+    assert set(service.calls[0]) == {"challenge", "title", "track"}
+
+
+@pytest.mark.parametrize("drm_type", ["widevine", "playready"])
+def test_proxy_license_drops_a_relayed_pssh_that_an_unreadable_signature_rejects(drm_type: str) -> None:
+    service = ClassicService()
+    method = getattr(service, f"get_{drm_type}_license")
+    setattr(service, f"get_{drm_type}_license", lambda *a, **kw: method(*a, **kw))
+
+    assert _proxy(service, drm_type, pssh_b64=RELAYED_PSSH[drm_type]).status == 200
+    assert len(service.calls) == 1
+
+
+def test_proxy_license_relayed_pssh_reaches_a_var_kwargs_service_as_on_the_local_path() -> None:
+    widevine, playready = VarKwService(), VarKwService()
+    _proxy(widevine, "widevine", pssh_b64=WV_PSSH_B64)
+    _proxy(playready, "playready", pssh_b64=PSSH_B64)
+
+    assert widevine.calls[0]["pssh"].dumps() == WV_PSSH_B64
+    assert playready.calls[0]["pssh_b64"] == PSSH_B64
+    assert "pssh_b64" not in widevine.calls[0] and "pssh" not in playready.calls[0]
 
 
 # A PlayReady challenge is SOAP XML, and pyplayready returns it as str on the local path too.

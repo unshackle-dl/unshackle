@@ -98,7 +98,8 @@ flowchart TD
 1. **An explicit URI.** unshackle uses anything shaped like `http://...`,
    `https://...`, or a `socks...` URI exactly as you give it. unshackle logs
    `Using explicit Proxy: ...` and does no lookup. A `host:port` value such as
-   `localhost:8080` is also an explicit proxy.
+   `localhost:8080` is also an explicit proxy. A server (`--remote` or the REST API)
+   refuses a proxy that has no `http`, `https` or `socks` scheme.
 2. **A provider-prefixed query**: `provider:query`, for example `nordvpn:us` or
    `gluetun:windscribe:us`. unshackle finds the proxy provider whose name matches
    the prefix (case-insensitive). It then asks *only* that proxy provider to find a
@@ -230,9 +231,10 @@ proxy. The service stops with `Proxy check failed` in two cases:
 unshackle tries each geolocation API in turn, and a 429 moves on to the next one. If at
 least one API answers through the proxy but none of them gives an IP, the proxy passes
 the check without the IP comparison. unshackle does not compare the exit country with the region you asked for,
-because geolocation data can be out of date.
+because geolocation data can be out of date. When the service lists the regions it supports and
+the proxy exit is in none of them, unshackle logs a warning and continues.
 
-Over the REST API, the server returns this failure to the client as `INVALID_PROXY`.
+Over the REST API, the server returns a `Proxy check failed` error to the client as `INVALID_PROXY`.
 
 ### System proxy and environment variables
 
@@ -579,6 +581,11 @@ in unshackle itself.
     resolves to `localhost` or a loopback address, such as a region query that Gluetun answers.
     Give `--remote` a proxy the server can reach, or run the service locally. A server on this
     machine (a `remote_services` URL on `127.0.0.1`) can reach a local proxy, so it is exempt.
+
+!!! warning "Not available on a server"
+    `unshackle serve` does not load Gluetun. A REST API request, a download job and a
+    remote session cannot use a `gluetun:` proxy, also for an API key with `server_proxy`.
+    Use Gluetun with `dl` or `search` on your own machine.
 
 !!! warning "Docker is required"
     Gluetun needs a working [Docker](https://docs.docker.com/get-docker/) installation on
@@ -1043,23 +1050,17 @@ proxy_providers:
 
 The returned proxy is HTTPS on **port 443**.
 
-!!! warning "Windscribe is not loaded by the REST API resolver"
-    The `dl` command loads the standalone Windscribe proxy provider (and Gluetun), but
-    the proxy resolver that the REST API and the remote-download client use does **not**.
-    If you drive downloads through the API and need Windscribe or Gluetun exits, get the
-    proxy on the CLI side, or use a different proxy provider for API jobs. See the
-    developer note below.
-
 ## Developer notes
 
 !!! note "One resolution path (developers)"
     `dl`, `search`, the REST API handlers and the remote-service client all load proxy
     providers through `load_proxy_providers()` in `unshackle/core/proxies/resolve.py`.
-    The REST API and the remote-service client call it through
+    The REST API, its download jobs and the remote-service client call it through
     `initialize_proxy_providers()`, which leaves out Gluetun because Gluetun starts a
-    local Docker container. All paths accept the same query grammar: a direct URI, a
-    `provider:query`, a bare query tried against providers in order, or a `controld://`
-    resolver.
+    local Docker container. All paths read a value through `resolve_proxy_value()`, which
+    returns the proxy URI with the proxy provider, the query and the log line: a
+    `controld://` resolver, a `provider:query` or a bare query tried against providers in
+    order, or else an explicit proxy URI or `host:port`.
 
     The remote-service client resolves `--proxy` with its own
     `resolve_remote_proxy_arg()`. It changes a `controld:` query to a `controld://`
