@@ -3600,6 +3600,10 @@ and keeps the service's numbering unchanged. Pick an order that covers the whole
 <p class="admonition-title">Some flags cannot be combined</p>
 <p><code>--select-titles</code> and <code>--wanted</code> are mutually exclusive. <code>--vbitrate</code> and <code>--vbitrate-range</code> (and the audio equivalents) are mutually exclusive.</p>
 </div>
+<div class="admonition info">
+<p class="admonition-title">Exit codes</p>
+<p><code>dl</code> exits with code 1 when a track download or a mux fails, or when a missing track or language stops the run. A signal gives code 128 plus the signal number: 143 for SIGTERM. A run that ends without a failure, a <code>--list</code> run included, exits with code 0.</p>
+</div>
 <hr />
 <h2 id="search"><code>search</code><a class="headerlink" href="#search" title="Permanent link">&para;</a></h2>
 <p>Find titles on a service. Like <code>dl</code>, <code>search</code> is a group whose subcommands are the installed services, and it reuses <code>dl</code>'s authentication, cookie, and proxy machinery.</p>
@@ -3658,7 +3662,7 @@ and keeps the service's numbering unchanged. Pick an order that covers the whole
 <p>Reconstruct a download (download → decrypt → mux) from an <code>--export</code> JSON file without re-contacting the service. It uses the DASH or ISM manifest that the export saved, or fetches the manifest again when the export has none. It injects the stored keys and then runs the normal <code>dl</code> pipeline. The service tag is read from the export file, not passed by you.</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>unshackle import EXPORT_FILE [DL_ARGS...]
 </span></code></pre></div>
-<p>unshackle forwards any <code>dl</code> options after the file verbatim, so you can override quality, range, proxy, and so on.</p>
+<p>unshackle forwards any <code>dl</code> options after the file verbatim, so you can override quality, range, proxy, and so on. The import selects tracks with the <code>dl</code> defaults, not with the selection of the export. Give the selection options of the export again, for example <code>-r HYBRID</code> for an export of HDR tracks.</p>
 <div class="admonition example">
 <p class="admonition-title">Example</p>
 <div class="language-shell highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>unshackle<span class="w"> </span>import<span class="w"> </span>export.json

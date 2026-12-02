@@ -2745,6 +2745,11 @@
 <p><strong>Inspect:</strong> the licence server gave no content key for a key ID of the init segments, or gave a PlayReady or Widevine content key that is not the FairPlay one. unshackle flags a content key that does not decode. The next licence of that key ID clears the flag, so each run licenses and checks the key again. Operate unshackle with <code>-d</code> and read the <code>Key check on</code> debug line for the result of each window. See <a href="../drm-and-cdm/">DRM &amp; CDM</a>.</p>
 </div>
 <div class="admonition example">
+<p class="admonition-title">A MonaLisa track stops after its decryption</p>
+<p><strong>Symptom:</strong> the download of a MonaLisa video track stops with <code>The MonaLisa content key of KID &lt;kid&gt; does not decrypt track &lt;id&gt;</code>, and unshackle keeps no output file.</p>
+<p><strong>Inspect:</strong> FFmpeg could not decode the decrypted track, so the content key is wrong, or the platform changed its BBTS format and the decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Run again with the other decrypter: hide <code>bbtsdecrypt</code> to use the built-in one, or install it. If both fail, the content key is wrong. See <a href="../drm-and-cdm/">DRM &amp; CDM</a>.</p>
+</div>
+<div class="admonition example">
 <p class="admonition-title">A network request fails at the connection or TLS layer</p>
 <p><strong>Symptom:</strong> timeouts, connection resets, or handshake errors, and unshackle's own logs do not give the full cause.</p>
 <p><strong>Inspect:</strong> set <code>debug_requests: true</code> and operate unshackle with <code>-d</code> to show the underlying <code>urllib3</code> / <code>rnet</code> / <code>httpx</code> logs. In the JSON debug log, filter for <code>http_request</code> operations to see which request failed, with its status, attempt number and failure. If you use a proxy, also read <a href="../proxies-and-vpn/">Proxies &amp; VPN</a>.</p>

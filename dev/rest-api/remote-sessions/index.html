@@ -2695,7 +2695,9 @@ DASH/ISM manifests as compressed XML so the client can re-parse them locally for
 downloading. A service can build an AdaptationSet of its own that the served
 manifest does not contain. Each such track gets a one-track MPD in
 <code>track_manifests</code>, with the content periods after its own, and the client
-re-parses that instead. The client skips the same DASH periods as the server. Any
+re-parses that instead. An HLS track whose service holds its media playlist as text
+gets that text in <code>hls_playlists</code>. The client drops the track when the text is not a
+media playlist with absolute <code>http</code> or <code>https</code> segment URIs. The client skips the same DASH periods as the server. Any
 <code>session_headers</code> and cookies the server used are merged into the
 client's local HTTP session. Each cookie in <code>session_cookie_jar</code> keeps its
 domain, path and <code>secure</code> flag, so it goes only to its own hosts. <code>session_cookies</code> carries

@@ -3120,7 +3120,9 @@ flagged, banned, or downgraded.</p>
 <p>Override any of these to react to pipeline stages (all no-ops by default):
 <code>on_segment_downloaded</code>, <code>on_track_downloaded</code>, <code>on_track_decrypted</code>,
 <code>on_track_repacked</code>, <code>on_track_multiplex</code>. <code>on_track_downloaded</code> runs once per track, after
-unshackle decrypted the track and after <code>on_track_decrypted</code>. Also override <code>search()</code> to yield
+unshackle decrypted the track and after <code>on_track_decrypted</code>. A <code>--remote</code> client runs none
+of these hooks and no <code>track.downloader</code> of the service, so put what the client needs in
+<code>track.data</code>, or leave it to core. Also override <code>search()</code> to yield
 <code>SearchResult</code> objects for <code>unshackle search</code>.</p>
 <div class="admonition warning">
 <p class="admonition-title">Set <code>ANONYMOUS_SEARCH</code> only for a search that needs no account</p>

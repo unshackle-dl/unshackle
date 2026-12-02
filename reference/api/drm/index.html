@@ -2249,6 +2249,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.drm.MonaLisa.kids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;kids
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.drm.MonaLisa.key" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2282,10 +2293,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#unshackle.core.drm.MonaLisa.content_keys" class="md-nav__link">
+  <a href="#unshackle.core.drm.MonaLisa.tool" class="md-nav__link">
     <span class="md-ellipsis">
       
-        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;content_keys
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;tool
       
     </span>
   </a>
@@ -2369,6 +2380,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;extract_keys
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.drm.MonaLisa.to_dict" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;to_dict
       
     </span>
   </a>
@@ -2678,6 +2700,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;whole_file_cipher
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unshackle.core.drm.monalisa_drm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;monalisa_drm
       
     </span>
   </a>
@@ -3099,6 +3132,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.drm.MonaLisa.kids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;kids
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.drm.MonaLisa.key" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3132,10 +3176,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#unshackle.core.drm.MonaLisa.content_keys" class="md-nav__link">
+  <a href="#unshackle.core.drm.MonaLisa.tool" class="md-nav__link">
     <span class="md-ellipsis">
       
-        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;content_keys
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;tool
       
     </span>
   </a>
@@ -3219,6 +3263,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;extract_keys
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.drm.MonaLisa.to_dict" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;to_dict
       
     </span>
   </a>
@@ -3528,6 +3583,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;whole_file_cipher
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unshackle.core.drm.monalisa_drm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;monalisa_drm
       
     </span>
   </a>
@@ -4411,13 +4477,15 @@ A cipher built with <code>key</code> holds its content key from the start.
 
 <a href="#unshackle.core.drm.MonaLisa" class="headerlink" title="Permanent link">&para;</a></h2>
 <div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">MonaLisa</span><span class="p">(</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    <span class="n">ticket</span><span class="p">,</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">device_path</span><span class="p">,</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    <span class="n">ticket</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">device_path</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="n">tool_path</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="n">command_builder</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">segment_decrypt</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="p">)</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">segment_decrypt</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    <span class="o">*</span><span class="p">,</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    <span class="n">kid</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -4448,7 +4516,7 @@ directly, and a WASM module extracts the content keys locally.</p>
                 <code>ticket</code>
             </td>
             <td>
-                  <code><span title="str">str</span> | <span title="bytes">bytes</span></code>
+                  <code><span title="str">str</span> | <span title="bytes">bytes</span> | None</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -4456,7 +4524,7 @@ directly, and a WASM module extracts the content keys locally.</p>
               </div>
             </td>
             <td>
-                <em>required</em>
+                  <code>None</code>
             </td>
           </tr>
           <tr class="doc-section-item">
@@ -4464,7 +4532,7 @@ directly, and a WASM module extracts the content keys locally.</p>
                 <code>device_path</code>
             </td>
             <td>
-                  <code><span title="pathlib.Path">Path</span></code>
+                  <code><span title="pathlib.Path">Path</span> | None</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -4472,7 +4540,7 @@ directly, and a WASM module extracts the content keys locally.</p>
               </div>
             </td>
             <td>
-                <em>required</em>
+                  <code>None</code>
             </td>
           </tr>
           <tr class="doc-section-item">
@@ -4484,7 +4552,8 @@ directly, and a WASM module extracts the content keys locally.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Optional path to an external decryption binary.</p>
+                <p>Optional path to an external decryption binary; without it, this machine's
+tool (<code>local_tool</code>) decrypts, else the built-in BBTS decrypter.</p>
               </div>
             </td>
             <td>
@@ -4496,12 +4565,12 @@ directly, and a WASM module extracts the content keys locally.</p>
                 <code>command_builder</code>
             </td>
             <td>
-                  <code><span title="collections.abc.Callable">Callable</span>[[<span title="pathlib.Path">Path</span>, <span title="pathlib.Path">Path</span>, <span title="pathlib.Path">Path</span>, <span title="str">str</span>, <span title="str">str</span>], <span title="collections.abc.Sequence">Sequence</span>[<span title="str">str</span> | <span title="pathlib.Path">Path</span>]] | None</code>
+                  <code><span title="unshackle.core.drm.monalisa.CommandBuilder">CommandBuilder</span> | None</code>
             </td>
             <td>
               <div class="doc-md-description">
                 <p>Optional callback <code>(tool_path, src, dst, kid_hex, key_hex) -&gt; args</code>
-that builds the decryption CLI invocation (default: <code>-i src -o dst -k kid:key</code>).</p>
+that builds the decryption CLI invocation (default: <code>bbtsdecrypt_command</code>).</p>
               </div>
             </td>
             <td>
@@ -4513,15 +4582,31 @@ that builds the decryption CLI invocation (default: <code>-i src -o dst -k kid:k
                 <code>segment_decrypt</code>
             </td>
             <td>
-                  <code><span title="bool">bool</span></code>
+                  <code><span title="bool">bool</span> | None</code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Whether the external tool supports per-segment decryption.</p>
+                <p>Whether the decrypter supports per-segment decryption.</p>
               </div>
             </td>
             <td>
-                  <code>True</code>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>kid</code>
+            </td>
+            <td>
+                  <code><span title="uuid.UUID">UUID</span> | <span title="str">str</span> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The KID of a copy with no ticket, whose content key comes from elsewhere (a remote server).</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
             </td>
           </tr>
           <tr class="doc-section-item">
@@ -4559,7 +4644,7 @@ that builds the decryption CLI invocation (default: <code>-i src -o dst -k kid:k
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If ticket/PSSH is empty.</p>
+                <p>If ticket/PSSH is empty and the caller gives no kid.</p>
               </div>
             </td>
           </tr>
@@ -4613,6 +4698,30 @@ that builds the decryption CLI invocation (default: <code>-i src -o dst -k kid:k
     <div class="doc doc-contents ">
 
         <p>Get the Key ID.</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h3 id="unshackle.core.drm.MonaLisa.kids" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">kids</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+<a href="#unshackle.core.drm.MonaLisa.kids" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">kids</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The KID of the track's content key, as a list like the other DRM systems give.</p>
 
     </div>
 
@@ -4742,44 +4851,21 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
 
 
 
-<h3 id="unshackle.core.drm.MonaLisa.content_keys" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">content_keys</span>
+<h3 id="unshackle.core.drm.MonaLisa.tool" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">tool</span>
 
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-property"><code>property</code></small>
   </span>
 
-<a href="#unshackle.core.drm.MonaLisa.content_keys" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">content_keys</span>
+<a href="#unshackle.core.drm.MonaLisa.tool" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">tool</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
 
-        <p>Get content keys in the same format as Widevine/PlayReady.</p>
-
-
-    <p><span class="doc-section-title">Returns:</span></p>
-    <table>
-      <thead>
-        <tr>
-          <th>Type</th>
-          <th>Description</th>
-        </tr>
-      </thead>
-      <tbody>
-          <tr class="doc-section-item">
-            <td>
-                  <code><span title="dict">dict</span>[<span title="uuid.UUID">UUID</span>, <span title="str">str</span>]</code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>Dictionary mapping KID to the content key hex string.</p>
-              </div>
-            </td>
-          </tr>
-      </tbody>
-    </table>
+        <p>The external decrypter: the service's, else this machine's (<code>local_tool</code>), else None.</p>
 
     </div>
 
@@ -4803,7 +4889,7 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
 
     <div class="doc doc-contents ">
 
-        <p>Whether the configured external tool supports per-segment decryption.</p>
+        <p>Whether the decrypter supports per-segment decryption; the built-in one does.</p>
 
     </div>
 
@@ -5015,6 +5101,27 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
     <div class="doc doc-contents ">
 
         <p>Extract keys from the ticket using the MonaLisa CDM.</p>
+<p>One licence at a time per process (<code>CDM_LOCK</code>): concurrent wasmtime sessions corrupt its shared function table.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.drm.MonaLisa.to_dict" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">to_dict</span>
+
+
+<a href="#unshackle.core.drm.MonaLisa.to_dict" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">to_dict</span><span class="p">()</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>This DRM in the export form; see <code>wire.drm_to_dict</code>.</p>
 
 
     </div>
@@ -5038,7 +5145,7 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">device_path</span><span class="p">,</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="n">tool_path</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="n">command_builder</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">segment_decrypt</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">segment_decrypt</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 </span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="p">)</span>
 </span></code></pre></div>
 
@@ -5111,7 +5218,7 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
                 <code>command_builder</code>
             </td>
             <td>
-                  <code><span title="collections.abc.Callable">Callable</span>[[<span title="pathlib.Path">Path</span>, <span title="pathlib.Path">Path</span>, <span title="pathlib.Path">Path</span>, <span title="str">str</span>, <span title="str">str</span>], <span title="collections.abc.Sequence">Sequence</span>[<span title="str">str</span> | <span title="pathlib.Path">Path</span>]] | None</code>
+                  <code><span title="unshackle.core.drm.monalisa.CommandBuilder">CommandBuilder</span> | None</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -5127,7 +5234,7 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
                 <code>segment_decrypt</code>
             </td>
             <td>
-                  <code><span title="bool">bool</span></code>
+                  <code><span title="bool">bool</span> | None</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -5135,7 +5242,7 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
               </div>
             </td>
             <td>
-                  <code>True</code>
+                  <code>None</code>
             </td>
           </tr>
       </tbody>
@@ -5182,7 +5289,7 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
 
     <div class="doc doc-contents ">
 
-        <p>Decrypt an individual segment file using the configured CLI tool via subprocess.</p>
+        <p>Decrypt an individual segment file with the external tool, else the built-in decrypter.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -5249,7 +5356,7 @@ H5DCID-V3-P1-YYYYMMDD-HHMMSS-MEDIAID-TIMESTAMP-SUFFIX</p>
 
     <div class="doc doc-contents ">
 
-        <p>Decrypt a media file (segment or track) using the configured CLI tool via subprocess.</p>
+        <p>Decrypt a media file (segment or track) with the external tool, else the built-in decrypter.</p>
 <p>A whole-track tool runs once on a service's own merged file, which the service gives an <code>output_path</code>.
 The in-place calls of core after it do nothing.</p>
 
@@ -6041,6 +6148,26 @@ the challenge and the session ID.</p>
     <div class="doc doc-contents ">
 
         <p>The whole-file cipher of a track, with or without a content key.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="unshackle.core.drm.monalisa_drm" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <span class="doc doc-object-name doc-function-name">monalisa_drm</span>
+
+
+<a href="#unshackle.core.drm.monalisa_drm" class="headerlink" title="Permanent link">&para;</a></h2>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">monalisa_drm</span><span class="p">(</span><span class="n">track</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The MonaLisa DRM of a track, with or without a content key.</p>
 
 
     </div>
