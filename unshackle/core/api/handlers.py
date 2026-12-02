@@ -97,7 +97,7 @@ from unshackle.core.tunnel import (
     is_public_ip,
     tunnel_proxy,
 )
-from unshackle.core.utilities import declared_kwargs
+from unshackle.core.utilities import call_licence, declared_kwargs
 from unshackle.core.utils.click_types import SEASON_RANGE, ContextData
 from unshackle.core.utils.hdr10plus import probed_tracks
 from unshackle.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_secrets, redact_text
@@ -3561,8 +3561,13 @@ def handle_proxy_license(
     challenge_b64: str | None,
     drm_type: str,
     certificate: bool = False,
+    pssh_b64: str | None = None,
 ) -> web.Response:
-    """Forward a client CDM challenge to the service license endpoint, or to its certificate hook with ``certificate``."""
+    """Forward a client CDM challenge to the service license endpoint, or to its certificate hook with ``certificate``.
+
+    ``pssh_b64`` is the PSSH of the header the challenge is for. It goes to the service as on the local path:
+    ``pssh`` (a Widevine PSSH) or ``pssh_b64`` (PlayReady), and ``call_licence`` drops it for a service that refuses it.
+    """
     import base64
 
     if not challenge_b64:
@@ -3589,18 +3594,21 @@ def handle_proxy_license(
                     {"challenge": challenge_bytes, "title": title, "track": track},
                 )
             )
-        elif drm_type == "widevine":
-            license_blob = service.get_widevine_license(
-                **declared_kwargs(
-                    service.get_widevine_license, {"challenge": challenge_bytes, "title": title, "track": track}
-                )
-            )
         else:
-            challenge_str = challenge_bytes.decode("utf-8", errors="replace")
-            license_blob = service.get_playready_license(
-                **declared_kwargs(
-                    service.get_playready_license, {"challenge": challenge_str, "title": title, "track": track}
-                )
+            challenge: bytes | str
+            relayed: dict[str, Any]
+            if drm_type == "widevine":
+                from pywidevine.pssh import PSSH
+
+                licence, challenge = service.get_widevine_license, challenge_bytes
+                relayed = {"pssh": PSSH(pssh_b64)} if pssh_b64 else {}
+            else:
+                licence, challenge = service.get_playready_license, challenge_bytes.decode("utf-8", errors="replace")
+                relayed = {"pssh_b64": pssh_b64} if pssh_b64 else {}
+            license_blob = call_licence(
+                lambda **kw: licence(**declared_kwargs(licence, {"title": title, "track": track, **kw})),
+                challenge,
+                **relayed,
             )
     except APIError:
         raise
@@ -3846,16 +3854,22 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             return web.json_response(LicenseReply(keys=keys, vault_keys=list(key_sources), drm_type=server_drm_type))
 
         if pssh_b64:
-            server_keys.require_track_pssh(track, pssh_b64, drm_type)
-            if drm_type == "playready":
-                track.pr_pssh = pssh_b64
+            try:
+                server_keys.require_track_pssh(track, pssh_b64, drm_type)
+                if drm_type == "playready":
+                    track.pr_pssh = pssh_b64
+            except APIError as e:
+                log.debug(f"Relaying track {track_log_label(track)} without the client PSSH: {e.message}")
+                pssh_b64 = None
 
         certificate = data.get("is_certificate") is True
         if licensing.server_device and not certificate:
             denied = server_keys.live_licence_refusal(session, track)
             if denied:
                 raise denied
-        return handle_proxy_license(service, title, track, challenge_b64, drm_type, certificate=certificate)
+        return handle_proxy_license(
+            service, title, track, challenge_b64, drm_type, certificate=certificate, pssh_b64=pssh_b64
+        )
 
     except APIError:
         raise

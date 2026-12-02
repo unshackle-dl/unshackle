@@ -307,14 +307,47 @@ def test_server_cdm_typeerror_inside_the_service_is_not_retried(drm_type: str, r
     assert len(calls) == 1
 
 
-def _proxy(service: Any, drm_type: str) -> Any:
+def _proxy(service: Any, drm_type: str, **relayed: Any) -> Any:
     return handlers.handle_proxy_license(
         service=service,
         title=SimpleNamespace(),
         track=SimpleNamespace(),
         challenge_b64=base64.b64encode(b"CHAL").decode(),
         drm_type=drm_type,
+        **relayed,
     )
+
+
+WV_PSSH_B64 = wv_pssh_mod.PSSH.new(system_id=wv_pssh_mod.PSSH.SystemId.Widevine, key_ids=[KID]).dumps()
+RELAYED_PSSH = {"widevine": WV_PSSH_B64, "playready": PSSH_B64}
+
+
+@pytest.mark.parametrize("drm_type", ["widevine", "playready"])
+def test_proxy_license_relayed_pssh_skips_a_service_that_does_not_declare_it(drm_type: str) -> None:
+    service = ClassicService()
+    _proxy(service, drm_type, pssh_b64=RELAYED_PSSH[drm_type])
+
+    assert set(service.calls[0]) == {"challenge", "title", "track"}
+
+
+@pytest.mark.parametrize("drm_type", ["widevine", "playready"])
+def test_proxy_license_drops_a_relayed_pssh_that_an_unreadable_signature_rejects(drm_type: str) -> None:
+    service = ClassicService()
+    method = getattr(service, f"get_{drm_type}_license")
+    setattr(service, f"get_{drm_type}_license", lambda *a, **kw: method(*a, **kw))
+
+    assert _proxy(service, drm_type, pssh_b64=RELAYED_PSSH[drm_type]).status == 200
+    assert len(service.calls) == 1
+
+
+def test_proxy_license_relayed_pssh_reaches_a_var_kwargs_service_as_on_the_local_path() -> None:
+    widevine, playready = VarKwService(), VarKwService()
+    _proxy(widevine, "widevine", pssh_b64=WV_PSSH_B64)
+    _proxy(playready, "playready", pssh_b64=PSSH_B64)
+
+    assert widevine.calls[0]["pssh"].dumps() == WV_PSSH_B64
+    assert playready.calls[0]["pssh_b64"] == PSSH_B64
+    assert "pssh_b64" not in widevine.calls[0] and "pssh" not in playready.calls[0]
 
 
 # A PlayReady challenge is SOAP XML, and pyplayready returns it as str on the local path too.

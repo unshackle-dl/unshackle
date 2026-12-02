@@ -463,4 +463,4 @@ def test_a_lost_tag_is_bridged_with_the_first_init_segment(
         licence=lambda drm, track_kid=None: licensed.append(track_kid),
     )
 
-    assert licensed == [KID_A]
+    assert licensed == [KID_A, KID_B]
