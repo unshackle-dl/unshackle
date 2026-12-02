@@ -354,6 +354,10 @@ unshackle dl -a EC3,AAC EXAMPLE 81234567
   `5.1.4` matches on its total number of channels, so `-c 10` selects it.
 - `-naa` / `--noatmos`: exclude Atmos audio tracks from selection.
 
+A track is Atmos when its manifest says so: a DD+ JOC descriptor, an HLS `CHANNELS` value with
+`JOC` or `ATMOS` (`16/JOC`, `2/IMSA,ATMOS`), or the Smooth Streaming `HasAtmos` attribute. A DASH
+manifest has no Atmos signal for AC-4, so a DASH AC-4 track is Atmos only when the service marks it.
+
 ```shell title="5.1 audio, no Atmos"
 unshackle dl -c 5.1 --noatmos EXAMPLE 0ABC123
 ```

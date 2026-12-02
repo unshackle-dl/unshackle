@@ -207,6 +207,7 @@ class HLS:
         All Track objects' URL will be to another M3U(8) document. However, these documents
         will be Invariant Playlists and contain the list of segments URIs among other metadata.
         A variant or a media entry that the master lists twice with the same attributes gets one track.
+        A CHANNELS coding identifier ATMOS marks Atmos (Dolby AC-4 HLS spec, Online Delivery Kit 1.5: "2/IMSA,ATMOS").
         """
         session_keys = list(self.manifest.session_keys or [])
         if not session_keys:
@@ -332,6 +333,7 @@ class HLS:
             entries.add(entry)
 
             joc = 0
+            atmos = False
             track_type: type[Audio] | type[Subtitle]
             if media.type == "AUDIO":
                 track_type = Audio
@@ -343,7 +345,9 @@ class HLS:
                 if media.channels:
                     # the channel count, then /-separated coding (JOC) and usage identifiers (RFC 8216bis)
                     count, *identifiers = media.channels.split("/")
-                    if identifiers and "JOC" in identifiers[0].split(","):
+                    coding = identifiers[0].split(",") if identifiers else []
+                    atmos = "ATMOS" in coding
+                    if "JOC" in coding:
                         joc = int(count)
                         media.channels = "5.1"
                     else:
@@ -379,6 +383,7 @@ class HLS:
                             bitrate=0,  # TODO: M3U doesn't seem to state bitrate?
                             channels=media.channels,
                             joc=joc,
+                            extra={"atmos": True} if atmos else None,
                             descriptive="public.accessibility.describes-video" in (media.characteristics or ""),
                             **resolution,
                         )

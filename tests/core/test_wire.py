@@ -567,6 +567,7 @@ EXPORT_AUDIO = {
     "bitrate": 640000,
     "channels": 5.1,
     "joc": 16,
+    "atmos": True,
     "descriptive": True,
     "bit_depth": 24,
     "sample_rate": 48000,

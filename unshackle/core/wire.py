@@ -824,14 +824,13 @@ def deserialize_video(data: dict[str, Any]) -> Video:
 
 def deserialize_audio(data: dict[str, Any]) -> Audio:
     """An audio track from its REST form."""
-    joc = data.get("joc")
     return Audio(
         **rest_track_kwargs(data),
         codec=enum_get(Audio.Codec, data.get("codec")),
         bitrate=deserialize_bitrate(data),
         channels=data.get("channels"),
-        joc=joc,
-        extra={"atmos": True} if joc is None and data.get("atmos") else None,
+        joc=data.get("joc"),
+        extra={"atmos": True} if data.get("atmos") else None,
         descriptive=data.get("descriptive", False),
         bit_depth=data.get("bit_depth"),
         sample_rate=data.get("sample_rate"),
@@ -919,6 +918,7 @@ def track_to_dict(track: Track) -> dict[str, Any]:
                 "bitrate": track.bitrate,
                 "channels": track.channels,
                 "joc": track.joc,
+                "atmos": track.atmos,
                 "descriptive": track.descriptive,
                 "bit_depth": track.bit_depth,
                 "sample_rate": track.sample_rate,
@@ -969,6 +969,7 @@ def track_from_dict(data: dict[str, Any]) -> Video | Audio | Subtitle:
             bitrate=data.get("bitrate"),
             channels=data.get("channels"),
             joc=data.get("joc"),
+            extra={"atmos": True} if data.get("atmos") else None,
             descriptive=data.get("descriptive", False),
             bit_depth=data.get("bit_depth"),
             sample_rate=data.get("sample_rate"),

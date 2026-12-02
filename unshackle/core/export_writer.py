@@ -240,7 +240,7 @@ class ExportWriter:
                 if t.stereo:
                     row["stereo"] = True
             elif isinstance(t, Audio):
-                row.update(channels=str(t.channels) if t.channels else "", atmos=bool(t.joc), descriptive=t.descriptive)
+                row.update(channels=str(t.channels) if t.channels else "", atmos=t.atmos, descriptive=t.descriptive)
             elif isinstance(t, Subtitle):
                 row.update(sdh=t.sdh, forced=t.forced, cc=t.cc)
             if t.descriptor == Video.Descriptor.URL:

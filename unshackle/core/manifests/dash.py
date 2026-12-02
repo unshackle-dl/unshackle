@@ -1537,7 +1537,13 @@ class DASH:
 
     @staticmethod
     def get_ddp_complexity_index(adaptation_set: Element, representation: Element | None) -> int | None:
-        """Get the DD+ Complexity Index (if any) from the AdaptationSet or Representation."""
+        """
+        Get the DD+ Complexity Index (if any) from the AdaptationSet or Representation.
+
+        An MPD has no Atmos signal for AC-4: ETSI TS 103 190-2 E.13 and G.3.1 give no Atmos meaning to the codecs
+        string or virtualized_content, and the Dolby AC-4 DASH spec (Online Delivery Kit 1.5) allows immersive
+        stereo for any audio.
+        """
         return next(
             (
                 int(x.get("value"))

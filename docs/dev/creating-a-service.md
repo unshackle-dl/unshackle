@@ -548,7 +548,7 @@ def get_tracks(self, title: Title_T) -> Tracks:
 
     - `signature` holds the attributes that the track list and selection
       read: codec, range, resolution, frame rate, bitrate and name for video;
-      language, codec, channels, JOC, descriptive, bitrate and name for audio;
+      language, codec, channels, JOC, Atmos, descriptive, bitrate and name for audio;
       language, codec, flags and name for subtitles.
     - The helper does not remove copies inside one manifest. To remove them,
       call `tracks.dedupe()`. Two tracks that differ only in a value outside

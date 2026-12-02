@@ -416,6 +416,7 @@ class Tracks:
                 track.codec,
                 track.channels,
                 track.joc,
+                track.atmos,
                 track.descriptive,
                 track.bitrate,
                 track.bit_depth,

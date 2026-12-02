@@ -116,7 +116,7 @@ def audio_token(track: Audio) -> str:
     channels = track.channels
     if isinstance(channels, float):
         channels = f"{channels:.1f}"
-    return f"{codec}{channels or ''}{'atmos' if track.joc else ''}"
+    return f"{codec}{channels or ''}{'atmos' if track.atmos else ''}"
 
 
 def quality_parts(tracks: Iterable[AnyTrack]) -> list[str]:
@@ -137,7 +137,7 @@ def quality_parts(tracks: Iterable[AnyTrack]) -> list[str]:
         key=lambda a: (
             audio_order.index(a.codec) if a.codec else len(audio_order),
             -Audio.channel_total(a.channels) if a.channels else 0,
-            not a.joc,
+            not a.atmos,
         ),
     )
 
