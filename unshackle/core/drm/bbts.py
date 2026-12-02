@@ -1,8 +1,7 @@
 """Decrypt a BBTS file: an MPEG-TS whose video NAL units a sparse AES-128-CTR cipher encrypts.
 
-The cipher follows bbtsdecrypt (https://github.com/ReiDoBrega/bbtsdecrypt, MIT licence). The output matches the
-bbtsdecrypt binary, which differs from that source: the IV field, no refill of the removed emulation-prevention
-bytes, and dropped delimiters and cipher padding.
+The cipher follows bbtsdecrypt (https://github.com/CodeName393/bbtsdecrypt, GPL-3.0 licence), and the output
+matches its 2026.12.01 release.
 """
 
 from __future__ import annotations
