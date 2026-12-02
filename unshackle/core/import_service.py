@@ -654,8 +654,8 @@ class ImportService(TitleSource):
         carries its own is honoured first. The track's row in the export can list its KIDs;
         then the track gets only their keys, and the DRM entry that names them. Without that
         list, a title with more than one DRM entry does not say which entry is this track's,
-        so the track gets a stub that names every exported KID instead of a guess. A rebuilt
-        PSSH holds only the keys for the KIDs it names.
+        so the track gets a stub that names every exported KID instead of a guess, bridged when
+        any entry is. A rebuilt PSSH holds only the keys for the KIDs it names.
 
         A track that declares no content key, DRM or KID of its own is clear if it is a subtitle,
         or if the export lists the KIDs of its other tracks. Only a video or audio track in an
@@ -693,6 +693,7 @@ class ImportService(TitleSource):
         if drm_obj is None and stub_kids:
             drm_type = (drm_dicts[0].get("system", "Widevine").lower()) if drm_dicts else "widevine"
             drm_obj = drm_stub(drm_type, stub_kids)
+            drm_obj.bridged = any(d.get("bridged") for d in drm_dicts)
 
         if drm_obj is None:
             return None

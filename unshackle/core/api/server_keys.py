@@ -379,7 +379,6 @@ def handle_single_server_cdm(
     from unshackle.core.cdm import load_cdm
     from unshackle.core.cdm.detect import is_playready_cdm, is_widevine_cdm
 
-    ensure_track_drm(track, getattr(service, "session", None))
     shared = {} if shared is None else shared
     service_name = service.__class__.__name__
 
