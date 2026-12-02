@@ -283,7 +283,7 @@ Reconstruct a download (download → decrypt → mux) from an `--export` JSON fi
 unshackle import EXPORT_FILE [DL_ARGS...]
 ```
 
-unshackle forwards any `dl` options after the file verbatim, so you can override quality, range, proxy, and so on.
+unshackle forwards any `dl` options after the file verbatim, so you can override quality, range, proxy, and so on. The import selects tracks with the `dl` defaults, not with the selection of the export. Give the selection options of the export again, for example `-r HYBRID` for an export of HDR tracks.
 
 !!! example
     ```shell

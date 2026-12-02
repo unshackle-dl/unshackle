@@ -45,7 +45,7 @@ from unshackle.core.console import SyncLive, console
 from unshackle.core.constants import AnyTrack, DownloadCancelled, RunCancel
 from unshackle.core.credential import Credential
 from unshackle.core.dl_options import remote_dl_params
-from unshackle.core.drm import cbcs, real_kids, whole_file_cipher
+from unshackle.core.drm import MonaLisa, cbcs, monalisa_drm, real_kids, whole_file_cipher
 from unshackle.core.drm.cenc import PLACEHOLDER_KIDS, drm_stub
 from unshackle.core.drm.discovery import track_pssh
 from unshackle.core.launch import launch_keys
@@ -1585,6 +1585,10 @@ class RemoteService(TitleSource):
 
             for track in title.tracks:
                 server_id = self.server_track_id(track.id)
+                if (monalisa := monalisa_drm(track)) is not None:
+                    for kid_hex, key_hex in keys_by_track.get(server_id, {}).items():
+                        monalisa.content_keys[UUID(hex=kid_hex)] = key_hex
+                    continue
                 cipher = whole_file_cipher(track)
                 if cipher is not None:
                     if server_id in file_keys:
@@ -1805,7 +1809,8 @@ class RemoteService(TitleSource):
         """The content keys the server CDM licenses for ``drm`` of ``track``, or None when the server hands it to this machine.
 
         The request sends the header of ``drm`` when it is of a system the server licenses, as a playlist can name a
-        KID that ``track.drm`` does not hold. ``kid`` is the KID the server CDM must answer; a content key for it
+        KID that ``track.drm`` does not hold; a MonaLisa request sends no header, as the server holds the DRM its
+        service built. ``kid`` is the KID the server CDM must answer; a content key for it
         from a server vault stands in for the licence. A failed request logs one warning and returns no keys.
         """
         if self.local_vaults_only:
@@ -1813,14 +1818,17 @@ class RemoteService(TitleSource):
         if deferred := self.deferred_refusals.get(str(track.id)):
             raise click.ClickException(deferred)
         server_type = self.server_cdm_type
-        other_type = "playready" if server_type == "widevine" else "widevine"
-        drm_type, pssh_b64 = server_type, track_pssh(track, server_type, drm)
-        if not pssh_b64:
-            drm_type, pssh_b64 = other_type, track_pssh(track, other_type, drm)
-        if not pssh_b64:
-            self.log.warning(f"Track {track.id} has no PSSH to send to the server CDM")
-            return {}
-        request = LicenseRequest(drm_type=drm_type, mode="server_cdm", pssh=pssh_b64)
+        if isinstance(drm, MonaLisa):
+            request = LicenseRequest(drm_type="monalisa", mode="server_cdm")
+        else:
+            other_type = "playready" if server_type == "widevine" else "widevine"
+            drm_type, pssh_b64 = server_type, track_pssh(track, server_type, drm)
+            if not pssh_b64:
+                drm_type, pssh_b64 = other_type, track_pssh(track, other_type, drm)
+            if not pssh_b64:
+                self.log.warning(f"Track {track.id} has no PSSH to send to the server CDM")
+                return {}
+            request = LicenseRequest(drm_type=drm_type, mode="server_cdm", pssh=pssh_b64)
         if kid:
             request["kid"] = kid.hex
         try:

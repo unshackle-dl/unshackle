@@ -25,6 +25,8 @@ class MonaLisaCDM:
     """
     MonaLisa CDM wrapper for WASM-based content key extraction.
 
+    Not thread-safe: drive it through ``drm.MonaLisa``, which holds its ``CDM_LOCK`` for each licence.
+
     This CDM differs from Widevine/PlayReady in that it does not use a
     challenge/response flow with a license server. Instead, the service API
     gives the license (ticket) directly, and the WASM module extracts the

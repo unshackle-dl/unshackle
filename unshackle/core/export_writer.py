@@ -102,7 +102,10 @@ class ExportWriter:
                         own.append(d)
                     system = str(d.get("system", "")).lower().replace("cenc", "")
                     pssh = str(d.get("pssh_b64") or "")
-                    if system and all(x.pssh != pssh or x.system != system for x in entry.drm):
+                    # the shared format names these systems only; MonaLisa stays under x-unshackle
+                    if system in ("widevine", "playready", "clearkey") and all(
+                        x.pssh != pssh or x.system != system for x in entry.drm
+                    ):
                         entry.drm.append(mediaexport.Drm(system, pssh))
                 content_keys = getattr(drm, "content_keys", None) or {}
                 pool = doc.key_pool()

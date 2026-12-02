@@ -303,6 +303,11 @@ Each command reports how many files it removed and how much space it freed, then
 
     **Inspect:** the licence server gave no content key for a key ID of the init segments, or gave a PlayReady or Widevine content key that is not the FairPlay one. unshackle flags a content key that does not decode. The next licence of that key ID clears the flag, so each run licenses and checks the key again. Operate unshackle with `-d` and read the `Key check on` debug line for the result of each window. See [DRM & CDM](drm-and-cdm.md).
 
+!!! example "A MonaLisa track stops after its decryption"
+    **Symptom:** the download of a MonaLisa video track stops with `The MonaLisa content key of KID <kid> does not decrypt track <id>`, and unshackle keeps no output file.
+
+    **Inspect:** FFmpeg could not decode the decrypted track, so the content key is wrong, or the platform changed its BBTS format and the decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Run again with the other decrypter: hide `bbtsdecrypt` to use the built-in one, or install it. If both fail, the content key is wrong. See [DRM & CDM](drm-and-cdm.md).
+
 !!! example "A network request fails at the connection or TLS layer"
     **Symptom:** timeouts, connection resets, or handshake errors, and unshackle's own logs do not give the full cause.
 

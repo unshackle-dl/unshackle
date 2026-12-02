@@ -33,6 +33,7 @@ from unshackle.core.cdm.detect import cdm_system, cdm_type_stub, is_playready_cd
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.drm import DRM_T, ClearKey, ClearKeyCENC, MonaLisa, PlayReady, Widevine
+from unshackle.core.drm.bbts import renumber_continuity
 from unshackle.core.drm.cenc import (
     PLACEHOLDER_KIDS,
     PLAYREADY_ID,
@@ -1011,7 +1012,7 @@ class HLS:
                 merged_path.rename(decrypted_path)
             elif isinstance(drm, MonaLisa) and not drm.supports_segment_decrypt:
                 merge(to=merged_path, via=files, delete=True, include_map_data=not drm.track_decrypted)
-                decrypt_track(drm, merged_path, license_widevine, track=track)
+                decrypt_track(drm, merged_path, license_widevine, decrypt=not drm.track_decrypted, track=track)
                 merged_path.rename(decrypted_path)
             else:
                 # AES segments must be decrypted individually before merging: each segment
@@ -1114,7 +1115,7 @@ class HLS:
                     decrypt(include_this_segment=False)
 
                 if key is None:
-                    encryption_data = None
+                    encryption_data = (None, session_drm) if isinstance(session_drm, MonaLisa) else None
                 elif not encryption_data or encryption_data[0] != key:
                     with licensing(ctx):
                         init_kid = track.get_key_id(map_data[1]) if map_data and key.method != "AES-128" else None
@@ -1210,6 +1211,9 @@ class HLS:
 
         store.complete()
 
+        if isinstance(session_drm, MonaLisa) and session_drm.supports_segment_decrypt and isinstance(track, Video):
+            renumber_continuity(save_path)
+            decrypt_track(session_drm, save_path, decrypt=False, track=track)
         if session_drm:
             track.drm = None
         complete_track(track, ctx, None)

@@ -2449,7 +2449,7 @@ async def session_license(request: web.Request) -> web.Response:
                 description: Base64-encoded CDM challenge
               drm_type:
                 type: string
-                enum: [widevine, playready]
+                enum: [widevine, playready, monalisa]
                 description: DRM type (default widevine)
               is_certificate:
                 type: boolean

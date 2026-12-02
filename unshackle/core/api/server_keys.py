@@ -17,7 +17,7 @@ from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.cdm.choice import SYSTEMS, choose_cdm
 from unshackle.core.cdm.detect import cdm_system
 from unshackle.core.cdm.loader import device_system
-from unshackle.core.drm import WHOLE_FILE_DRM, is_null_key, whole_file_cipher
+from unshackle.core.drm import WHOLE_FILE_DRM, MonaLisa, is_null_key, monalisa_drm, whole_file_cipher
 from unshackle.core.drm.discovery import drm_from_init_segment, ensure_track_drm, fetch_init_segment, track_pssh
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.title_source import service_licence
@@ -479,6 +479,13 @@ def note_served_keys(session: Any, keys: dict[str, str], sources: dict[str, str]
         session.served_keys[kid] = (key, sources.get(kid, "cdm"))
 
 
+def served_monalisa_keys(session: Any, drm: MonaLisa) -> dict[str, str]:
+    """The content keys of a MonaLisa DRM the service built on the server, recorded as served by its device."""
+    keys = {kid.hex: key for kid, key in drm.content_keys.items()}
+    note_served_keys(session, keys, {})
+    return keys
+
+
 def pssh_set(track: Any) -> tuple:
     """Every PSSH and KID the track carries, as the rest of the cache key.
 
@@ -625,8 +632,9 @@ class BatchKeys:
 def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy: KeyPolicy) -> BatchKeys:
     """The server keys of each track in ``track_ids`` the remote session holds, with the client's ``drm_type``.
 
-    A whole-file cipher track gets its file key, a track without a licensed DRM is listed as clear, and a
-    track the server must not license live is listed as capped with its refusal details.
+    A whole-file cipher track gets its file key; a MonaLisa track gets the key of the DRM its service built, in a
+    server CDM session only. A track without a licensed DRM is listed as clear, and a track the server must not
+    license live is listed as capped with its refusal details.
     ``drm_type`` of the result is the system of the last keyed track.
     """
     resolver = ServerKeys(session, policy)
@@ -635,6 +643,11 @@ def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy:
     for tid in track_ids:
         track = session.tracks.get(tid)
         if not track:
+            continue
+        monalisa = monalisa_drm(track)
+        if monalisa is not None:
+            if session.licensing.server_cdm and monalisa.content_keys:
+                batch.keys[tid] = served_monalisa_keys(session, monalisa)
             continue
 
         svc_session = getattr(service, "session", None)

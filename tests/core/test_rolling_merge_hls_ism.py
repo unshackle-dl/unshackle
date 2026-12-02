@@ -34,7 +34,7 @@ from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.downloaders import requests as requests_downloader
 from unshackle.core.drm import ClearKeyCENC, MonaLisa, Widevine
 from unshackle.core.drm import cenc as cenc_module
-from unshackle.core.drm import verify
+from unshackle.core.drm import key_resolution, verify
 from unshackle.core.events import events
 from unshackle.core.manifests import DASH, HLS, ISM
 from unshackle.core.manifests import dash as dash_module
@@ -370,7 +370,7 @@ def test_hls_licence_failure_cancels_the_other_tracks(server, tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("mode", ["segments", "core-whole", "service-whole", "service-whole-keeps-cipher"])
-@pytest.mark.parametrize("playlist", ["plain", "discontinuity", "init"])
+@pytest.mark.parametrize("playlist", ["plain", "discontinuity", "init", "method-none"])
 @pytest.mark.parametrize("hooked", [False, True])
 def test_hls_monalisa_decrypts_every_segment_once(server, tmp_path, monkeypatch, mode, playlist, hooked):
     """A segment tool runs per segment, a whole-track tool on each merged block or in the service's downloader.
@@ -395,10 +395,13 @@ def test_hls_monalisa_decrypts_every_segment_once(server, tmp_path, monkeypatch,
 
     hook = resolver(vaults_of(MemoryVault())).decrypt_verified if hooked else None
     monkeypatch.setattr(verify, "DECRYPT_HOOK", hook)
+    monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda *args, **kwargs: True)
     parts = [b"CIPHER%d" % i + b"X" * (50 + i) for i in range(len(PARTS))]
     for i, part in enumerate(parts):
         server.routes[f"/part{i}.m4s"] = part
     lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:4"]
+    if playlist == "method-none":
+        lines.append("#EXT-X-KEY:METHOD=NONE")
     server.routes["/init.mp4"] = b"INIT"
     if playlist == "init":
         lines.append('#EXT-X-MAP:URI="init.mp4"')
@@ -409,7 +412,8 @@ def test_hls_monalisa_decrypts_every_segment_once(server, tmp_path, monkeypatch,
     server.routes["/v.m3u8"] = "\n".join([*lines, "#EXT-X-ENDLIST"]).encode()
     track = Video(url=f"{base(server)}v.m3u8", language="en", codec=Video.Codec.HEVC, descriptor=Video.Descriptor.HLS)
     drm = MonaLisa("ticket", Path("unused.mld"), segment_decrypt=mode == "segments")
-    drm._kid, drm._key = KID, "00" * 16
+    drm._kid = KID
+    drm.content_keys[KID] = "00" * 16
     track.drm = [drm]
 
     if mode.startswith("service"):

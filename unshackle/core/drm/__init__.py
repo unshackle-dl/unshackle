@@ -6,7 +6,7 @@ from unshackle.core.drm.cenc import PLACEHOLDER_KIDS
 from unshackle.core.drm.clearkey import ClearKey
 from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
 from unshackle.core.drm.clearkey_ctr import ClearKeyCTR, whole_file_cipher
-from unshackle.core.drm.monalisa import MonaLisa
+from unshackle.core.drm.monalisa import MonaLisa, monalisa_drm
 from unshackle.core.drm.paged_aac import PAGED_AAC
 from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.widevine import Widevine
@@ -46,6 +46,7 @@ __all__ = (
     "Widevine",
     "PlayReady",
     "MonaLisa",
+    "monalisa_drm",
     "PAGED_AAC",
     "DRM_T",
     "WHOLE_FILE_DRM",

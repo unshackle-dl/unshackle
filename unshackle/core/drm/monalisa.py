@@ -7,17 +7,42 @@ A WASM-based DRM system that uses local content key extraction from ticket data.
 from __future__ import annotations
 
 import base64
+import functools
+import gc
 import logging
+import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from unshackle.core import binaries
 from unshackle.core.cdm.monalisa import MonaLisaCDM
+from unshackle.core.drm.bbts import decrypt_bbts
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.utils.subprocess import run_step
 
 log = logging.getLogger(__name__)
+
+CommandBuilder = Callable[[Path, Path, Path, str, str], Sequence[str | Path]]
+
+CDM_LOCK = threading.Lock()
+
+
+def bbtsdecrypt_command(tool_path: Path, src: Path, dst: Path, kid: str, key: str) -> Sequence[str | Path]:
+    """The bbtsdecrypt command that decrypts one file, a segment or a whole track."""
+    return [tool_path, "-i", src, "-o", dst, "-k", f"{kid}:{key}"]
+
+
+@functools.cache
+def local_tool() -> Path | None:
+    """This machine's bbtsdecrypt, which decrypts each segment, or None for the built-in decrypter."""
+    return binaries.find("bbtsdecrypt", "bbtsdecryptor", "bbts-decrypt", "bbts-decryptor")
+
+
+def monalisa_drm(track: Any) -> MonaLisa | None:
+    """The MonaLisa DRM of a track, with or without a content key."""
+    return next((d for d in getattr(track, "drm", None) or [] if isinstance(d, MonaLisa)), None)
 
 
 class MonaLisa:
@@ -42,11 +67,13 @@ class MonaLisa:
 
     def __init__(
         self,
-        ticket: str | bytes,
-        device_path: Path,
+        ticket: str | bytes | None = None,
+        device_path: Path | None = None,
         tool_path: Path | None = None,
-        command_builder: Callable[[Path, Path, Path, str, str], Sequence[str | Path]] | None = None,
-        segment_decrypt: bool = True,
+        command_builder: CommandBuilder | None = None,
+        segment_decrypt: bool | None = None,
+        *,
+        kid: UUID | str | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -55,48 +82,72 @@ class MonaLisa:
         Args:
             ticket: PSSH value from service API (base64 string or raw bytes).
             device_path: Path to the CDM device file (.mld).
-            tool_path: Optional path to an external decryption binary.
+            tool_path: Optional path to an external decryption binary; without it, this machine's
+                tool (`local_tool`) decrypts, else the built-in BBTS decrypter.
             command_builder: Optional callback `(tool_path, src, dst, kid_hex, key_hex) -> args`
-                that builds the decryption CLI invocation (default: `-i src -o dst -k kid:key`).
-            segment_decrypt: Whether the external tool supports per-segment decryption.
+                that builds the decryption CLI invocation (default: `bbtsdecrypt_command`).
+            segment_decrypt: Whether the decrypter supports per-segment decryption.
+            kid: The KID of a copy with no ticket, whose content key comes from elsewhere (a remote server).
             **kwargs: Additional metadata stored in self.data.
 
         Raises:
-            TicketNotFound: If ticket/PSSH is empty.
+            TicketNotFound: If ticket/PSSH is empty and the caller gives no kid.
             KeyExtractionFailed: If content key extraction fails.
         """
-        if not ticket:
+        if not ticket and kid is None:
             raise MonaLisa.Exceptions.TicketNotFound("No PSSH/ticket data provided.")
 
-        self._ticket = ticket
+        self._ticket = ticket or ""
         self._device_path = device_path
         self._tool_path = tool_path
-        self._command_builder = command_builder
+        self._command_builder = command_builder or bbtsdecrypt_command
         self._segment_decrypt = segment_decrypt
         self._decrypted_segments: int = 0
-        self._kid: UUID | None = None
-        self._key: str | None = None
+        self._kid: UUID | None = kid if kid is None or isinstance(kid, UUID) else UUID(hex=kid)
+        self.content_keys: dict[UUID, str] = {}
         self.data: dict = kwargs or {}
 
-        self.extract_keys()
+        if ticket:
+            self.extract_keys()
 
     def extract_keys(self) -> None:
-        """Extract keys from the ticket using the MonaLisa CDM."""
+        """Extract keys from the ticket using the MonaLisa CDM.
 
-        try:
-            cdm = MonaLisaCDM(device_path=self._device_path)
-            session_id = cdm.open()
+        One licence at a time per process (`CDM_LOCK`): concurrent wasmtime sessions corrupt its shared function table.
+        """
+
+        if self._device_path is None:
+            raise MonaLisa.Exceptions.KeyExtractionFailed("Failed to extract keys: no MonaLisa device file")
+        with CDM_LOCK:
             try:
-                keys = cdm.extract_keys(self._ticket)
+                keys = self._cdm_keys(self._device_path)
                 if keys:
                     kid_hex = keys.get("kid")
                     if kid_hex:
                         self._kid = UUID(hex=kid_hex)
-                    self._key = keys.get("key")
-            finally:
-                cdm.close(session_id)
-        except Exception as e:
-            raise MonaLisa.Exceptions.KeyExtractionFailed(f"Failed to extract keys: {e}")  # noqa: B904
+                    if self._kid and keys.get("key"):
+                        self.content_keys[self._kid] = keys["key"]
+                return
+            except Exception as e:
+                error = str(e)
+            # the failed licence's traceback holds a wasmtime Store: free it while the lock is held
+            gc.collect()
+            raise MonaLisa.Exceptions.KeyExtractionFailed(f"Failed to extract keys: {error}")
+
+    def _cdm_keys(self, device_path: Path) -> dict[str, Any]:
+        """The KID and content key that one MonaLisa CDM session reads from the ticket."""
+        cdm = MonaLisaCDM(device_path=device_path)
+        session_id = cdm.open()
+        try:
+            return cdm.extract_keys(self._ticket)
+        finally:
+            cdm.close(session_id)
+
+    def to_dict(self) -> dict[str, Any]:
+        """This DRM in the export form; see ``wire.drm_to_dict``."""
+        from unshackle.core.wire import drm_to_dict
+
+        return drm_to_dict(self)
 
     @classmethod
     def from_ticket(
@@ -104,8 +155,8 @@ class MonaLisa:
         ticket: str | bytes,
         device_path: Path,
         tool_path: Path | None = None,
-        command_builder: Callable[[Path, Path, Path, str, str], Sequence[str | Path]] | None = None,
-        segment_decrypt: bool = True,
+        command_builder: CommandBuilder | None = None,
+        segment_decrypt: bool | None = None,
     ) -> MonaLisa:
         """
         Make a MonaLisa DRM instance from a PSSH/ticket.
@@ -134,9 +185,14 @@ class MonaLisa:
         return self._kid
 
     @property
+    def kids(self) -> list[UUID]:
+        """The KID of the track's content key, as a list like the other DRM systems give."""
+        return [self._kid] if self._kid else []
+
+    @property
     def key(self) -> str | None:
         """Get the content key as hex string."""
-        return self._key
+        return self.content_keys.get(self._kid) if self._kid else None
 
     @property
     def pssh(self) -> str:
@@ -187,21 +243,16 @@ class MonaLisa:
         return None
 
     @property
-    def content_keys(self) -> dict[UUID, str]:
-        """
-        Get content keys in the same format as Widevine/PlayReady.
-
-        Returns:
-            Dictionary mapping KID to the content key hex string.
-        """
-        if self._kid and self._key:
-            return {self._kid: self._key}
-        return {}
+    def tool(self) -> Path | None:
+        """The external decrypter: the service's, else this machine's (`local_tool`), else None."""
+        if self._tool_path is None:
+            self._tool_path = local_tool()
+        return self._tool_path
 
     @property
     def supports_segment_decrypt(self) -> bool:
-        """Whether the configured external tool supports per-segment decryption."""
-        return self._segment_decrypt
+        """Whether the decrypter supports per-segment decryption; the built-in one does."""
+        return self._segment_decrypt is not False
 
     @property
     def track_decrypted(self) -> bool:
@@ -209,18 +260,18 @@ class MonaLisa:
 
         The service can keep its merged ciphertext beside that file, and the merge leaves it out.
         """
-        return not self._segment_decrypt and self._decrypted_segments > 0
+        return self._segment_decrypt is False and self._decrypted_segments > 0
 
     @property
     def key_pair(self) -> str:
         """The formatted ``KID:KEY`` for CLI decryptors (32hex:32hex)."""
-        if self._kid and self._key:
-            return f"{self._kid.hex}:{self._key}"
+        if self._kid and self.key:
+            return f"{self._kid.hex}:{self.key}"
         return ""
 
     def decrypt_segment(self, segment_path: Path, output_path: Path | None = None) -> None:
         """
-        Decrypt an individual segment file using the configured CLI tool via subprocess.
+        Decrypt an individual segment file with the external tool, else the built-in decrypter.
 
         Args:
             segment_path: Path to the segment file to decrypt.
@@ -231,7 +282,7 @@ class MonaLisa:
 
     def decrypt(self, path: Path, output_path: Path | None = None, *, is_segment: bool = False) -> None:
         """
-        Decrypt a media file (segment or track) using the configured CLI tool via subprocess.
+        Decrypt a media file (segment or track) with the external tool, else the built-in decrypter.
 
         A whole-track tool runs once on a service's own merged file, which the service gives an ``output_path``.
         The in-place calls of core after it do nothing.
@@ -252,7 +303,7 @@ class MonaLisa:
             return
 
         self._execute_decrypt(path, output_path)
-        if output_path and not self._segment_decrypt:
+        if output_path and self._segment_decrypt is False:
             self._decrypted_segments += 1
 
     def _execute_decrypt(
@@ -262,25 +313,33 @@ class MonaLisa:
         *,
         timeout: float | None = None,
     ) -> None:
-        """Run the external tool into a temporary file, which replaces the target only on success."""
+        """Decrypt into a temporary file, which replaces the target only on success.
+
+        Without an external tool, the built-in BBTS decrypter does the work.
+        """
         if not path or not path.exists():
             raise ValueError(f"Target file does not exist: {path}")
 
-        if not self._tool_path or not self._tool_path.exists():
-            raise RuntimeError(f"MonaLisa decryption tool missing: {self._tool_path or 'no tool_path given'}")
+        tool = self.tool
+        if tool and not tool.exists():
+            raise RuntimeError(f"MonaLisa decryption tool missing: {tool}")
 
         if not self.key or not self.kid:
             raise MonaLisa.Exceptions.KeyExtractionFailed("Missing content key for decryption.")
 
         target_output = output_path or path
         temp_out = target_output.with_stem(f"{target_output.stem}_decrypted")
-        cmd: Sequence[str | Path] = [self._tool_path, "-i", path, "-o", temp_out, "-k", self.key_pair]
-        if self._command_builder:
-            cmd = self._command_builder(self._tool_path, path, temp_out, self.kid.hex, self.key)
-        run_step(
-            cmd,
-            output=temp_out,
-            label=f"MonaLisa decryption of {path.name}",
-            timeout=timeout,
-        )
+        if tool:
+            run_step(
+                self._command_builder(tool, path, temp_out, self.kid.hex, self.key),
+                output=temp_out,
+                label=f"MonaLisa decryption of {path.name}",
+                timeout=timeout,
+            )
+        else:
+            try:
+                decrypt_bbts(path, temp_out, bytes.fromhex(self.key))
+            except BaseException:
+                temp_out.unlink(missing_ok=True)
+                raise
         temp_out.replace(target_output)

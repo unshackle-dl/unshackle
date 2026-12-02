@@ -2261,7 +2261,8 @@ class dl:
                 if self._remote_service.key_arrival is KeyArrival.EXPORT:
                     self.log.info("Using keys from the export; no CDM required")
                 elif (keyed := [*title.tracks.videos, *title.tracks.audio]) and all(
-                    track.drm and all(isinstance(drm, WHOLE_FILE_DRM) for drm in track.drm) for track in keyed
+                    track.drm and all(isinstance(drm, (*WHOLE_FILE_DRM, MonaLisa)) for drm in track.drm)
+                    for track in keyed
                 ):
                     self.log.info("Using keys from the server; no local CDM required")
                 else:

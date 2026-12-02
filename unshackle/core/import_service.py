@@ -17,7 +17,7 @@ from langcodes import tag_is_valid
 from unshackle.core.config import config
 from unshackle.core.constants import AnyTrack
 from unshackle.core.credential import Credential
-from unshackle.core.drm import ClearKey, MonaLisa, real_kids
+from unshackle.core.drm import ClearKey, real_kids
 from unshackle.core.drm.cenc import drm_stub
 from unshackle.core.drm.discovery import drm_from_init_segment
 from unshackle.core.manifests import DASH, HLS, ISM, MissingLanguageError, snapshot
@@ -755,8 +755,8 @@ class ImportService(TitleSource):
                 keys = {kid: key for kid, key in pool.items() if kid in declared} if declared else pool
             if track.drm:
                 drm_obj: Any = next(iter(track.drm))
-                # HLS AES-128 fetches its own key, and MonaLisa's content_keys is a read-only view.
-                if isinstance(drm_obj, (ClearKey, MonaLisa)):
+                # HLS AES-128 fetches its own key
+                if isinstance(drm_obj, ClearKey):
                     continue
             else:
                 drm_obj = drm_stub(system, [kid.hex for kid in (declared or pool)])

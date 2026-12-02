@@ -55,7 +55,7 @@ from unshackle.core.cdm.detect import cdm_type_stub
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
-from unshackle.core.drm import cbcs, real_kids, whole_file_cipher
+from unshackle.core.drm import cbcs, monalisa_drm, real_kids, whole_file_cipher
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
@@ -3792,6 +3792,14 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
     try:
         title = server_keys.find_title_for_track(track_id, session)
         service = session.service_instance
+
+        monalisa = monalisa_drm(track)
+        if monalisa is not None and mode == "server_cdm":
+            if vault_only:
+                raise APIError(
+                    APIErrorCode.FORBIDDEN, "Server licensing is not enabled for this session on this service"
+                )
+            return web.json_response(LicenseReply(keys=server_keys.served_monalisa_keys(session, monalisa)))
 
         cipher = whole_file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):

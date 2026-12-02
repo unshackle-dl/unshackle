@@ -37,6 +37,7 @@ from unshackle.core.drm import (
     real_kids,
     verify,
 )
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.title_source import TitleSource, service_licence
 from unshackle.core.titles import Title_T
 from unshackle.core.tracks import Video
@@ -148,12 +149,12 @@ class ContentKeyResolver:
         vaults, the ciphertext is restored, and the licence runs again; ``Vaults`` tells the
         vault that served it. Every vault skips a flagged pair, so each pass burns at most one
         vault; when the vaults run out the CDM answers, and a CDM key is not checked, except that of a
-        bridged FairPlay-only track: one that does not decode stops the track. A CDM
+        bridged FairPlay-only track or a MonaLisa track: one that does not decode stops the track. A CDM
         that returns the flagged key clears the flag and stores the content key again, because
         then the decode check was wrong.
 
         With ``decrypt=False`` the downloader already decrypted the segments in place, so a
-        failure can only flag and raise; the next run skips the flagged pair.
+        failure can only flag and raise; the next run skips the flagged pair. A MonaLisa track also loses its output.
 
         After a decrypt that passes, the server key source's vault gets the proven content keys of
         ``track``: each licence key, and each vault key the decode check passed. A bridged track sends only
@@ -227,7 +228,8 @@ class ContentKeyResolver:
             found = {kid: self.vaults.source_of(kid, key) for kid, key in keys.items()}
             return {kid: source for kid, source in found.items() if source is not None}
 
-        bridged = bool(getattr(drm, "bridged", False))
+        monalisa = isinstance(drm, MonaLisa)
+        bridged = bool(getattr(drm, "bridged", False)) or monalisa
         backup = path.with_name(path.name + ".enc")
         backup.unlink(missing_ok=True)  # a killed run leaves one behind; its bytes may not match
         checking = bool((vault_kids() or bridged) and decrypt and binaries.FFMPEG)
@@ -262,12 +264,23 @@ class ContentKeyResolver:
                 return {kid: vault for kid, vault in kids.items() if kid in windows}
             return kids
 
-        def refuse_bad_licence_keys() -> set[UUID]:
-            """Stop a bridged track whose licence content key does not decode, and flag the pair like a bad vault key.
+        def refuse(kid: UUID) -> None:
+            """Delete the output and stop the track for the content key of ``kid``."""
+            path.unlink(missing_ok=True)
+            name = "MonaLisa" if monalisa else "licence"
+            raise coded(
+                click.ClickException(
+                    f"The {name} content key of KID {kid.hex} does not decrypt track {getattr(track, 'id', path.name)}"
+                ),
+                APIErrorCode.DRM_ERROR,
+            )
 
-            A multi-DRM licence server can issue a PlayReady or Widevine content key that is not the FairPlay one.
-            The flag goes through the vault writer, after the licence's own write of the pair. Returns the KIDs that
-            the check decoded.
+        def refuse_bad_licence_keys() -> set[UUID]:
+            """Stop a bridged or MonaLisa track whose licence key does not decode; flag the pair like a bad vault key.
+
+            A multi-DRM licence server can issue a PlayReady or Widevine content key that is not the FairPlay one,
+            and a BBTS decrypter reports no error for a wrong key. The flag goes through the vault writer, after the
+            licence's own write of the pair. Returns the KIDs that the check decoded.
             """
             if not (bridged and binaries.FFMPEG and path.exists()):
                 return set()
@@ -275,11 +288,7 @@ class ContentKeyResolver:
             licensed = judged_kids({kid: None for kid in real_kids(drm) if kid in keys and kid not in sourced})
             if bad := failed_kids(licensed):
                 self._flush_vault_writes([partial(self.vaults.flag_bad_key, kid, drop(kid)) for kid in bad])
-                path.unlink()
-                kid = next(kid for kid in licensed if kid in bad)
-                raise ValueError(
-                    f"The licence content key of KID {kid.hex} does not decrypt track {getattr(track, 'id', path.name)}"
-                )
+                refuse(next(kid for kid in licensed if kid in bad))
             return set(licensed)
 
         def failed_kids(kids: dict[UUID, Any]) -> set[UUID]:
@@ -327,12 +336,18 @@ class ContentKeyResolver:
                             self._flush_vault_writes([partial(server_vault.add_keys, self.tag, sent, track)])
                         return
                 bad = {kid: drop(kid) for kid in {*failed, *stale}}
+                retry = backup.exists() and licence
                 for kid, key in bad.items():
                     if kid not in kids:
                         continue
-                    self.log.warning(f"{key} from {kids[kid].name} was bad, trying other vaults")
+                    if retry:
+                        self.log.warning(f"{key} from {kids[kid].name} was bad, trying other vaults")
+                    else:
+                        self.log.debug(f"{key} from {kids[kid].name} was bad")
                     self.vaults.flag_bad_key(kid, key)
-                if not backup.exists() or not licence:
+                if not retry:
+                    if monalisa:
+                        refuse(min(bad))
                     raise ValueError("The content key from the vault did not decrypt the track; run again")
                 path.unlink()
                 os.link(backup, path)
@@ -903,6 +918,11 @@ class ContentKeyResolver:
 
         if server_cdm and not licensed_locally:
             if not drm.content_keys:
+                if isinstance(drm, MonaLisa):
+                    raise coded(
+                        click.ClickException(f"The server sent no MonaLisa content key for track {track.id}"),
+                        APIErrorCode.DRM_ERROR,
+                    )
                 self.log.warning("Server CDM did not resolve any keys for this track")
                 return
             if track_kid and track_kid not in drm.content_keys:
@@ -912,7 +932,11 @@ class ContentKeyResolver:
                 raise Widevine.Exceptions.CEKNotFound(msg)
             assert remote is not None
             server_drm_type = remote.server_cdm_type
-            drm_name = {"widevine": "Widevine", "playready": "PlayReady"}.get(server_drm_type, drm.__class__.__name__)
+            drm_name = (
+                "MonaLisa"
+                if isinstance(drm, MonaLisa)
+                else {"widevine": "Widevine", "playready": "PlayReady"}.get(server_drm_type, drm.__class__.__name__)
+            )
             log_event(
                 "drm_content_keys",
                 level="INFO",
@@ -939,6 +963,10 @@ class ContentKeyResolver:
                     cek_tree = Tree(Text.assemble((drm_name, "cyan"), (f"({pssh_str})", "text"), overflow="fold"))
                 else:
                     cek_tree = Tree(Text.assemble((drm_name, "cyan"), overflow="fold"))
+                shown = next(
+                    (x for x in table.columns[0].cells if isinstance(x, Tree) and x.label == cek_tree.label), None
+                )
+                cek_tree = shown or cek_tree
                 all_kids = self._with_track_kid(drm, track_kid)
                 for kid in all_kids:
                     if kid in drm.content_keys:
@@ -946,7 +974,7 @@ class ContentKeyResolver:
                 for kid, key in drm.content_keys.items():
                     if kid not in all_kids:
                         self._add_key_label(cek_tree, kid, key)
-                if not any(isinstance(x, Tree) and x.label == cek_tree.label for x in table.columns[0].cells):
+                if shown is None:
                     table.add_row(cek_tree)
             if self.export:
                 self.export(title, track, drm)
@@ -1005,6 +1033,15 @@ class ContentKeyResolver:
                 self.export(title, track, drm)
 
         elif isinstance(drm, MonaLisa):
+            if not drm.content_keys:
+                self._take_known_keys(drm, drm.kids, track, track_kid, None)
+            if not drm.content_keys:
+                raise coded(
+                    click.ClickException(
+                        f"No MonaLisa content key for track {track.id} from a vault or the server CDM"
+                    ),
+                    APIErrorCode.DRM_ERROR,
+                )
             with self.drm_lock(drm):
                 display_id = drm.content_id or drm.pssh
                 pssh_display = truncate_pssh_for_display(display_id, "MonaLisa")

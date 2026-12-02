@@ -30,7 +30,15 @@ from pywidevine.pssh import PSSH as WidevinePSSH
 
 from unshackle.core.config import config
 from unshackle.core.constants import AUDIO_CODEC_MAP, DYNAMIC_RANGE_MAP, VIDEO_CODEC_MAP
-from unshackle.core.drm import WHOLE_FILE_DRM, BlowfishStripe, ClearKeyCENC, ClearKeyCTR, PlayReady, Widevine
+from unshackle.core.drm import (
+    WHOLE_FILE_DRM,
+    BlowfishStripe,
+    ClearKeyCENC,
+    ClearKeyCTR,
+    MonaLisa,
+    PlayReady,
+    Widevine,
+)
 from unshackle.core.manifests import HLS
 from unshackle.core.manifests.snapshot import restore, restore_playlists, shared_url
 from unshackle.core.titles import Album, Episode, Movie, Music, Song, Title_T
@@ -348,7 +356,7 @@ def build_music(songs: list[Title_T], info: Any) -> Album:
 
 
 def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
-    """Serialise DRM objects to JSON-serializable list."""
+    """Serialise DRM objects to JSON-serializable list. A MonaLisa entry holds its KID only, never its content key or ticket."""
     if not drm_list:
         return None
 
@@ -357,6 +365,10 @@ def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
 
     result = []
     for drm in drm_list:
+        if isinstance(drm, MonaLisa):
+            if drm.kid:
+                result.append({"type": "monalisa", "kid": drm.kid.hex})
+            continue
         drm_info = {}
         drm_class = drm.__class__.__name__
         drm_info["type"] = drm_class.lower()
@@ -408,7 +420,7 @@ def reconstruct_drm(drm_list: list | None) -> list:
     for drm_info in drm_list:
         drm_type = drm_info.get("type", "")
         pssh_str = drm_info.get("pssh")
-        if not pssh_str and drm_type not in ("blowfishstripe", "clearkeyctr"):
+        if not pssh_str and drm_type not in ("blowfishstripe", "clearkeyctr", "monalisa"):
             continue
         try:
             if drm_type == "blowfishstripe":
@@ -419,6 +431,8 @@ def reconstruct_drm(drm_list: list | None) -> list:
                         None, drm_info["iv"], drm_info["magic"], drm_info.get("skip", 0), key=drm_info.get("key")
                     )
                 )
+            elif drm_type == "monalisa":
+                result.append(MonaLisa(kid=drm_info["kid"]))
             elif drm_type in ("widevine", "playready"):
                 result.append(pssh_drm(drm_type, pssh_str, drm_info.get("kids")))
         # a dropped entry can leave the track with no DRM, so never skip silently
@@ -439,11 +453,13 @@ def pssh_drm(system: str, pssh_b64: str, kids: list[str] | None) -> Widevine | P
     return Widevine(pssh=wv_pssh, kid=kids[0] if kids and not wv_pssh.key_ids else None)
 
 
-def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC) -> dict[str, Any]:
+def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC | MonaLisa) -> dict[str, Any]:
     """A DRM in the export form: its system, PSSH, KIDs and the FairPlay bridged mark.
 
-    The export keeps the content keys once at title level, not here.
+    The export keeps the content keys once at title level, not here. A MonaLisa entry holds its KID only, as on the wire.
     """
+    if isinstance(drm, MonaLisa):
+        return {"system": "MonaLisa", "kids": [kid.hex for kid in drm.kids]}
     if isinstance(drm, ClearKeyCENC):
         data: dict[str, Any] = {
             "system": "ClearKeyCENC",
@@ -462,10 +478,10 @@ def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC) -> dict[str, Any]:
     return data
 
 
-def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC:
-    """Reconstruct a Widevine/PlayReady/ClearKeyCENC DRM instance from its export form.
+def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC | MonaLisa:
+    """Reconstruct a Widevine/PlayReady/ClearKeyCENC/MonaLisa DRM instance from its export form.
 
-    Rebuilds the PSSH from the stored base64 (KIDs for ClearKey, which has no PSSH, and for
+    Rebuilds the PSSH from the stored base64 (KIDs for ClearKey and MonaLisa, which have no PSSH, and for
     a bridged stub, whose PlayReady PSSH names only its first KID) and re-injects any saved
     content keys so the resulting object can decrypt without contacting a license server.
     """
@@ -475,7 +491,9 @@ def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC:
     content_keys = data.get("content_keys") or {}
 
     if system == "ClearKeyCENC":
-        drm: Widevine | PlayReady | ClearKeyCENC = ClearKeyCENC(kids=kids, laurl=data.get("laurl"))
+        drm: Widevine | PlayReady | ClearKeyCENC | MonaLisa = ClearKeyCENC(kids=kids, laurl=data.get("laurl"))
+    elif system == "MonaLisa":
+        drm = MonaLisa(kid=kids[0] if kids else None)
     elif data.get("bridged") and system in ("PlayReady", "Widevine"):
         drm = HLS.bridge_stub(system.lower(), [UUID(hex=kid) for kid in kids])
     elif not pssh_b64:

@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
+import click
 import pytest
 
 from tests.core.key_resolver import resolver, vaults_of
@@ -71,7 +72,9 @@ def test_a_licence_key_of_a_bridged_track_that_does_not_decode_stops_the_track(
     local.add_key("SVC", KID, BAD)
     vaults = vaults_of(local, service="SVC")
 
-    with pytest.raises(ValueError, match=f"^The licence content key of KID {KID.hex} does not decrypt track vid$"):
+    with pytest.raises(
+        click.ClickException, match=f"^The licence content key of KID {KID.hex} does not decrypt track vid$"
+    ):
         check(tmp_path, BridgedDRM({KID: BAD}), vaults, decrypt)
 
     assert decodes and not (tmp_path / "track.mp4").exists()
