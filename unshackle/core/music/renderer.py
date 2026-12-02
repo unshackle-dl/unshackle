@@ -12,6 +12,7 @@ from rich.tree import Tree
 from unshackle.core.console import listing_panel
 from unshackle.core.music.extract import first_number, first_text, format_duration
 from unshackle.core.titles.music import Music, Song, release_song
+from unshackle.core.tracks.audio import Audio
 
 
 class MusicRenderer:
@@ -54,6 +55,7 @@ class MusicRenderer:
             )
         )
         length = self.format_total_duration(getattr(music, "total_duration", None) or self.sum_duration(music))
+        bit_depth, sample_rate = self.resolution(data, metadata)
         quality = self.quality_summary(
             first_text(
                 getattr(music, "quality", None),
@@ -63,6 +65,8 @@ class MusicRenderer:
             ),
             lossless=self.as_bool(self.first_value(data.get("lossless"), metadata.get("lossless"))),
             hires=self.as_bool(self.first_value(data.get("hires"), metadata.get("hires"))),
+            bit_depth=bit_depth,
+            sample_rate=sample_rate,
         )
 
         grid = Table.grid(padding=(0, 2))
@@ -144,7 +148,10 @@ class MusicRenderer:
         data = song.data if isinstance(song.data, dict) else {}
         metadata = m if isinstance(m := data.get("metadata"), dict) else {}
 
-        quality = first_text(data.get("quality"), metadata.get("quality"), metadata.get("quality_label"))
+        bit_depth, sample_rate = self.resolution(data, metadata)
+        quality = first_text(
+            data.get("quality"), metadata.get("quality"), metadata.get("quality_label")
+        ) or Audio.resolution_label(bit_depth, sample_rate)
         raw_duration = self.first_value(data.get("duration"), metadata.get("duration"))
         # an already-formatted duration ("3:45") does not parse as seconds, so show it as given
         duration = format_duration(raw_duration) or first_text(raw_duration)
@@ -162,7 +169,7 @@ class MusicRenderer:
             badges.append(("E", "bold bright_red"))
         if self.as_bool(self.first_value(data.get("atmos"), metadata.get("atmos"))):
             badges.append(("Atmos", "magenta"))
-        if self.is_hires_quality(quality):
+        if self.is_hires_quality(quality, bit_depth, sample_rate):
             badges.append(("Hi-Res", "gold1"))
 
         details = []
@@ -265,19 +272,28 @@ class MusicRenderer:
         return f"{month_names[month - 1]} {day}, {year}"
 
     @classmethod
-    def quality_summary(cls, value: Any, *, lossless: bool = False, hires: bool = False) -> str:
+    def quality_summary(
+        cls,
+        value: Any,
+        *,
+        lossless: bool = False,
+        hires: bool = False,
+        bit_depth: int | None = None,
+        sample_rate: int | None = None,
+    ) -> str:
         text = str(value or "").strip()
         lowered = text.lower()
+        hires = hires or cls.is_hires_quality("", bit_depth, sample_rate)
         if not text:
             if hires and lossless:
                 return "Hi-Res Lossless"
             if lossless:
                 return "Lossless"
-            return ""
+            return Audio.resolution_label(bit_depth, sample_rate)
         if "atmos" in lowered:
             return "Dolby Atmos"
         if any(codec in lowered for codec in ("flac", "alac", "wav", "aiff")):
-            return "Hi-Res Lossless" if cls.is_hires_quality(text) else "Lossless"
+            return "Hi-Res Lossless" if cls.is_hires_quality(text, bit_depth, sample_rate) else "Lossless"
         if "lossless" in lowered:
             return "Hi-Res Lossless" if "hi-res" in lowered or hires else "Lossless"
         if "aac" in lowered:
@@ -287,21 +303,27 @@ class MusicRenderer:
         return text
 
     @staticmethod
-    def is_hires_quality(value: str) -> bool:
-        """Return True for a label above 16-bit or 48 kHz; a "k" before "b" is a bitrate ("256 kb/s"), not a rate."""
+    def resolution(data: dict[str, Any], metadata: dict[str, Any]) -> tuple[int | None, int | None]:
+        """The `bit_depth` and `sample_rate` (Hz) a song's data gives, each None when absent."""
+        bit_depth = int(first_number(data.get("bit_depth"), metadata.get("bit_depth")) or 0) or None
+        sample_rate = int(first_number(data.get("sample_rate"), metadata.get("sample_rate")) or 0) or None
+        return bit_depth, sample_rate
+
+    @staticmethod
+    def is_hires_quality(value: str, bit_depth: int | None = None, sample_rate: int | None = None) -> bool:
+        """
+        Return True above 16-bit or 48 kHz; a bit depth or sample rate that is given wins over the label.
+
+        In a label a "k" before "b" is a bitrate ("256 kb/s"), not a rate.
+        """
         lowered = value.lower()
-        bit_depth = None
-        sample_rate = None
-
         bit_match = re.search(r"(?P<bits>\d+)\s*[- ]?bit", lowered)
-        if bit_match:
+        if bit_match and not bit_depth:
             bit_depth = int(bit_match.group("bits"))
-
         sample_match = re.search(r"(?P<rate>\d+(?:\.\d+)?)\s*k(?!b)(?:hz)?", lowered)
-        if sample_match:
-            sample_rate = float(sample_match.group("rate"))
-
-        return bool((bit_depth and bit_depth > 16) or (sample_rate and sample_rate > 48))
+        if sample_match and not sample_rate:
+            sample_rate = int(float(sample_match.group("rate")) * 1000)
+        return (bit_depth or 0) > 16 or (sample_rate or 0) > 48000
 
     @staticmethod
     def sum_duration(music: Music) -> int:

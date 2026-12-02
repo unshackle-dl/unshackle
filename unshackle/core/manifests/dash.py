@@ -410,6 +410,7 @@ class DASH:
                             channels=self.get_audio_channels(adaptation_set, rep),
                             joc=self.get_ddp_complexity_index(adaptation_set, rep),
                             descriptive=self.is_descriptive(adaptation_set),
+                            sample_rate=self.get_sample_rate(get("audioSamplingRate")),
                         )
                     elif content_type == "text":
                         track_type = Subtitle
@@ -1506,6 +1507,12 @@ class DASH:
             (x.get("schemeIdUri"), x.get("value")) == ("urn:mpeg:dash:role:2011", "caption")
             for x in adaptation_set.findall("Role")
         )
+
+    @staticmethod
+    def get_sample_rate(value: str | None) -> int | None:
+        """The audioSamplingRate in Hz; of a "min max" pair (ISO/IEC 23009-1) the max."""
+        rate = (value or "").split()
+        return int(rate[-1]) if rate and rate[-1].isdecimal() else None
 
     @staticmethod
     def get_audio_channels(adaptation_set: Element, representation: Element | None) -> float | str | None:

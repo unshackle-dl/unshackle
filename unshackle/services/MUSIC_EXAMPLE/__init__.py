@@ -341,10 +341,12 @@ class MUSIC_EXAMPLE(Service):
             # each track, plus `unavailable_reason` for a "Skipped:" line in place of it.
             # The tagger takes `release_date`, `composer`, `service` and the id/url pairs.
             data={
-                # Audio has no bit_depth or sample_rate field, so the human-readable
-                # quality string lives here. The renderer parses "24-bit"/"96 kHz" out
-                # of it to decide the Hi-Res badge, and it becomes the COMMENT tag.
+                # The human-readable quality string; it becomes the COMMENT tag.
                 "quality": first_text(track.get("qualityLabel")),
+                # Bits per sample and Hz. The renderer decides the Hi-Res badge from
+                # these, and shows "24-bit / 96 kHz" when `quality` is empty.
+                "bit_depth": track.get("bitDepth"),
+                "sample_rate": track.get("sampleRate"),
                 # `duration_seconds` reads seconds or milliseconds, because an API that
                 # calls the field `durationMs` is as common as one that does not.
                 "duration": duration_seconds(track.get("durationMs")),
@@ -383,8 +385,8 @@ class MUSIC_EXAMPLE(Service):
         This is the whole music contract. Do not pick the best format here: hand the
         framework every option the account can fetch and let its normal audio
         selection (-a/--acodec, --abitrate, sort_audio, select_best_audio) choose.
-        Since Audio has no bit_depth or sample_rate, `bitrate` is what separates a
-        24-bit FLAC from a 16-bit FLAC, and it is what sort_audio ranks them by.
+        `bitrate` is what sort_audio ranks two FLAC options by; `bit_depth` and
+        `sample_rate` tell the user which is the 24-bit one.
 
         MIGRATING FROM THE OLD MODEL: a music service used to return exactly one Audio
         track and do its own quality fallback inside an overridden Audio.download().
@@ -427,10 +429,10 @@ class MUSIC_EXAMPLE(Service):
                     # constant-bitrate AAC; use `--abitrate-range` for a FLAC.
                     bitrate=stream["bitrate"],
                     channels=stream.get("channels", 2),
-                    # `name` is the human-readable quality label. Audio has no
-                    # bit_depth or sample_rate, so this is the only place a user reads
-                    # "24-bit / 96 kHz" in the Available Tracks listing.
-                    name=first_text(stream.get("qualityLabel")) or None,
+                    # Bits per sample and Hz, as ints. The Available Tracks listing shows them as
+                    # "24-bit / 96 kHz", so do not write that into `name` as well.
+                    bit_depth=stream.get("bitDepth"),
+                    sample_rate=stream.get("sampleRate"),
                     # A Track must have a language even where the catalogue gives none.
                     # build_song falls back to the BCP-47 "undetermined" tag for that
                     # reason, so mirror it here rather than guessing at English; a

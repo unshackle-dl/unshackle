@@ -228,8 +228,10 @@ Each subclass adds its own required fields on top of `id_` and `service`:
     bitrate it offers for a `Song`**. The framework then selects one with its usual audio
     options, `-a`/`--acodec` and `--abitrate`, and its usual audio sorting. A movie or an
     episode uses the same options. `-q`/`--quality` sets the video height only and does not
-    apply to music. `Audio` has no `bit_depth` or `sample_rate` field. Therefore `bitrate`
-    separates a hi-res FLAC from a CD FLAC, and the audio sort already ranks it.
+    apply to music. The audio sort ranks a hi-res FLAC above a CD FLAC by `bitrate`. Set
+    `bit_depth` and `sample_rate` (Hz) on each `Audio` track, and `--list` shows them as
+    "24-bit / 96 kHz", so do not write that text into `name`. The same two keys in
+    `Song.data` give the Hi-Res badge in the release listing.
 
     A `Song` is an ordinary `Title` on the one generic download path. unshackle has no
     music-specific service API and no separate music download loop. The
@@ -326,7 +328,9 @@ The value also goes to a `--remote` client. A track without it muxes everything 
 ### `Audio`
 
 `Audio` adds `bitrate`, `channels`, `joc` (Joint Object Coding, the Atmos indicator),
-and `descriptive`. `Audio.Codec` covers `AAC`, `AC3` (`DD`), `EC3` (`DD+`), `AC4`,
+`descriptive`, `bit_depth` and `sample_rate` (Hz). DASH sets `sample_rate` from
+`audioSamplingRate`, ISM from `SamplingRate`, and HLS sets both from the `BIT-DEPTH` and
+`SAMPLE-RATE` attributes when the playlist has them. A service sets `bit_depth` itself. `Audio.Codec` covers `AAC`, `AC3` (`DD`), `EC3` (`DD+`), `AC4`,
 `OPUS`, `OGG` (Vorbis), `DTS`, `DTSX`, `DTSHD`, `MPEGH`, `AV3A` (Audio Vivid), `ALAC`, `FLAC`, and `MP3`. The `atmos` property is `True` when
 `joc` is set (or when `extra` flags it).
 

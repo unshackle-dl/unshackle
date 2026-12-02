@@ -56,6 +56,8 @@ MUSIC_DATA_KEYS = (
     "quality_label",
     "lossless",
     "hires",
+    "bit_depth",
+    "sample_rate",
     "atmos",
     "duration",
     "released_at",

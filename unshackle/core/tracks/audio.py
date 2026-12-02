@@ -136,6 +136,8 @@ class Audio(Track):
         channels: str | int | float | None = None,
         joc: int | None = None,
         descriptive: bool | int = False,
+        bit_depth: int | None = None,
+        sample_rate: int | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -151,6 +153,8 @@ class Audio(Track):
                 not supported. All numbers and strings will be cast to float.
             joc: The number of Joint-Object-Coding Channels/Objects in the audio track.
             descriptive: Mark this audio as being descriptive audio for the blind.
+            bit_depth: Bits per sample, e.g. 24. A manifest rarely states it, so a service sets it.
+            sample_rate: Samples per second in Hz, e.g. 96000.
 
         Note: If codec, bitrate, channels, or joc is not specified some checks may be
         skipped or assume a value. Specifying as much information as possible is highly
@@ -166,6 +170,10 @@ class Audio(Track):
             raise TypeError(f"Expected channels to be a {str}, {int}, or {float}, not {channels!r}")
         if not isinstance(joc, (int, type(None))):
             raise TypeError(f"Expected joc to be a {int}, not {joc!r}")
+        if not isinstance(bit_depth, (int, type(None))):
+            raise TypeError(f"Expected bit_depth to be a {int}, not {bit_depth!r}")
+        if not isinstance(sample_rate, (int, type(None))):
+            raise TypeError(f"Expected sample_rate to be a {int}, not {sample_rate!r}")
         if not isinstance(descriptive, (bool, int)) or (isinstance(descriptive, int) and descriptive not in (0, 1)):
             raise TypeError(f"Expected descriptive to be a {bool} or bool-like {int}, not {descriptive!r}")
 
@@ -183,6 +191,8 @@ class Audio(Track):
 
         self.joc = joc
         self.descriptive = bool(descriptive)
+        self.bit_depth = bit_depth or None
+        self.sample_rate = sample_rate or None
 
     @property
     def atmos(self) -> bool:
@@ -212,12 +222,19 @@ class Audio(Track):
                         )
                     ),
                     f"{self.bitrate // 1000} kb/s" if self.bitrate else None,
+                    self.resolution_label(self.bit_depth, self.sample_rate),
                     self.get_track_name(),
                     ", ".join(self.edition) if self.edition else None,
                     self.note,
                 ],
             )
         )
+
+    @staticmethod
+    def resolution_label(bit_depth: int | None, sample_rate: int | None) -> str:
+        """The bit depth and sample rate in the form music services show, e.g. "24-bit / 96 kHz"; "" for neither."""
+        parts = [f"{bit_depth}-bit" if bit_depth else "", f"{sample_rate / 1000:g} kHz" if sample_rate else ""]
+        return " / ".join(filter(None, parts))
 
     @staticmethod
     def parse_channels(channels: str | int | float) -> float | str:

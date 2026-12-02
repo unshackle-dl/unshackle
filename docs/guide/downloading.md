@@ -377,7 +377,8 @@ unshackle dl -a AAC -ab 320 EXAMPLE 81234567
 !!! tip "Two FLAC tracks in one release"
     A service can offer both a CD FLAC and a hi-res FLAC. The two have the same codec, so
     the bitrate is what separates them. Use `--list` to read the bitrates, then give `-ab`
-    the one you want.
+    the one you want. When the service gives them, `--list` also shows the bit depth and
+    sample rate, such as "24-bit / 96 kHz".
 
 ## Languages
 

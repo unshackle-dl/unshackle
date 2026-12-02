@@ -418,6 +418,8 @@ class Tracks:
                 track.joc,
                 track.descriptive,
                 track.bitrate,
+                track.bit_depth,
+                track.sample_rate,
                 track.name,
             )
         return type(track), str(track.language), track.codec, track.forced, track.sdh, track.cc, track.name

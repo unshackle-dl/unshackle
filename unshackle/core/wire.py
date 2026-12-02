@@ -732,6 +732,8 @@ def serialize_audio_track(track: Audio, include_url: bool = False, is_original: 
         "atmos": track.atmos if hasattr(track, "atmos") else False,
         "joc": getattr(track, "joc", 0),
         "descriptive": track.descriptive if hasattr(track, "descriptive") else False,
+        "bit_depth": track.bit_depth,
+        "sample_rate": track.sample_rate,
     }
     result.update(serialize_track_common(track))
     if include_url:
@@ -831,6 +833,8 @@ def deserialize_audio(data: dict[str, Any]) -> Audio:
         joc=joc,
         extra={"atmos": True} if joc is None and data.get("atmos") else None,
         descriptive=data.get("descriptive", False),
+        bit_depth=data.get("bit_depth"),
+        sample_rate=data.get("sample_rate"),
     )
 
 
@@ -916,6 +920,8 @@ def track_to_dict(track: Track) -> dict[str, Any]:
                 "channels": track.channels,
                 "joc": track.joc,
                 "descriptive": track.descriptive,
+                "bit_depth": track.bit_depth,
+                "sample_rate": track.sample_rate,
             }
         )
     elif isinstance(track, Subtitle):
@@ -964,6 +970,8 @@ def track_from_dict(data: dict[str, Any]) -> Video | Audio | Subtitle:
             channels=data.get("channels"),
             joc=data.get("joc"),
             descriptive=data.get("descriptive", False),
+            bit_depth=data.get("bit_depth"),
+            sample_rate=data.get("sample_rate"),
         )
     return Subtitle(
         **export_track_kwargs(data),
