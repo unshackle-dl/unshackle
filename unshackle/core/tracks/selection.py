@@ -118,6 +118,7 @@ class TrackSelection:
 
         subtitles_unsupported is the service's NO_SUBTITLES read after get_tracks, which can set it. The
         required-language gate runs first, on the tracks before any filter, so a miss there is never kind-only.
+        It clears the hybrid flags of the videos first, so a second select of the same tracks starts afresh.
         """
         v_lang, a_lang, s_lang, range_ = self.v_lang, self.a_lang, self.s_lang, self.range_
         vbitrate_min, vbitrate_max, abitrate_min, abitrate_max = (
@@ -163,6 +164,9 @@ class TrackSelection:
 
         if self.no_attachments:
             console.log("Skipped attachments as --no-attachments was used...")
+
+        for video in title.tracks.videos:
+            video.hybrid_ingredient = video.hybrid_base_only = video.native_hybrid = False
 
         missing_required: list[str] = []
         for kind, required, available in (

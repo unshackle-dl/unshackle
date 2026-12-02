@@ -101,6 +101,7 @@ def run(
     service: FakeService | None = None,
     to_end: bool = False,
     download: Any = None,
+    log_level: int = logging.WARNING,
     **flags: Any,
 ) -> Any:
     """Return the Selected ids, the exit code, or None for a run that completes; to_end runs past selection.
@@ -126,7 +127,7 @@ def run(
             kwargs[name] = None if param.default is inspect.Parameter.empty else param.default
     kwargs.update(quality=[], vcodec=[], acodec=[], range_=[], wanted=[], cdm_only=None, downloads=1)
     kwargs.update(flags)
-    caplog.set_level(logging.WARNING, logger="test_kind_only")
+    caplog.set_level(log_level, logger="test_kind_only")
     service = service or FakeService(episodes)
     try:
         cmd.result(service, **kwargs)

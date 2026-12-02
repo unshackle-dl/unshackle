@@ -61,6 +61,7 @@ from unshackle.core.drm import (
     MonaLisa,
     verify,
 )
+from unshackle.core.drm.discovery import fairplay_only
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.drm.verify import has_encrypted_sample_entry
 from unshackle.core.events import events
@@ -88,7 +89,7 @@ from unshackle.core.titles import Movie, Movies, Series, Song, Title_T
 from unshackle.core.titles.episode import Episode
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
-from unshackle.core.tracks.selection import Skip, TrackSelection, generated_dv_ranges
+from unshackle.core.tracks.selection import Kept, Skip, TrackSelection, generated_dv_ranges
 from unshackle.core.tracks.subtitle_convert import PYCAPTION_WRITERS, SUBSTATION, build_ass_style
 from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_data_reference_indexes
 from unshackle.core.utilities import (
@@ -2189,7 +2190,7 @@ class dl:
             elif proxy_download:
                 console.log(f"Using a separate proxy for downloads: {mask_proxy(proxy_download)}")
 
-            outcome = selection.select(title, service.NO_SUBTITLES)
+            outcome = self.select_licensable(selection, title, service)
             if isinstance(outcome, Skip):
                 skip_title(title, outcome.reason, outcome.kind_only)
                 continue
@@ -2242,11 +2243,6 @@ class dl:
                 tracks_progress_callables = build_job_progress_callables(
                     list(title.tracks), tracks_progress_callables, progress_sink
                 )
-
-            drm_pending = [track for track in title.tracks if getattr(track, "needs_drm_loading", False)]
-            if drm_pending:
-                with ThreadPoolExecutor(min(16, len(drm_pending))) as drm_pool:
-                    list(drm_pool.map(lambda track: track.load_drm_if_needed(service), drm_pending))
 
             download_table = Table.grid()
             download_table.add_row(selected_tracks)
@@ -2775,6 +2771,47 @@ class dl:
 
         console.print(Padding(f"Processed all titles in [progress.elapsed]{dl_time}", (0, 5, 1, 5)))
         return self.outcome()
+
+    def select_licensable(self, selection: TrackSelection, title: Title_T, service: TitleSource) -> Kept | Skip:
+        """Select the tracks of ``title`` and load their deferred DRM.
+
+        Without a FairPlay bridge hook, a selected video or audio track with no DRM that is FairPlay-only leaves the
+        candidates and the selection runs again; each pass removes a track, so the loop ends. An import has the keys
+        of such a track in its export. A kind that loses each of its tracks skips the title.
+        """
+        gate = service.fairplay_bridge() is None and service.key_arrival is not KeyArrival.EXPORT
+
+        def prepare(track: AnyTrack) -> bool:
+            track.load_drm_if_needed(service)
+            return (
+                gate and isinstance(track, (Video, Audio)) and not track.drm and fairplay_only(track, service.session)
+            )
+
+        candidates = Tracks(title.tracks)
+        probed: dict[str, bool] = {}
+        while True:
+            outcome = selection.select(title, service.NO_SUBTITLES)
+            if isinstance(outcome, Skip):
+                break
+            if pending := [track for track in title.tracks if track.id not in probed]:
+                with ThreadPoolExecutor(min(16, len(pending))) as pool:
+                    probed.update(zip((track.id for track in pending), pool.map(prepare, pending), strict=True))
+            if not any(probed[track.id] for track in title.tracks):
+                break
+            title.tracks = Tracks(candidates)
+            title.tracks.videos = [video for video in title.tracks.videos if not probed.get(video.id)]
+            title.tracks.audio = [audio for audio in title.tracks.audio if not probed.get(audio.id)]
+        if left_out := [track for track in candidates if probed.get(track.id)]:
+            count = len(left_out)
+            self.log.info(
+                f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {self.service} has no FairPlay bridge hook"
+            )
+        if isinstance(outcome, Skip):
+            return outcome
+        for kind, track_type, tracks in (("video", Video, title.tracks.videos), ("audio", Audio, title.tracks.audio)):
+            if not tracks and any(isinstance(track, track_type) for track in left_out):
+                return Skip(f"Each selected {kind} track is FairPlay-only: {self.service} has no FairPlay bridge hook")
+        return outcome
 
     def write_sample(self, source: Path, title: Title_T, media_info: MediaInfo) -> None:
         """Cut a 60 second sample from a finished file into a ``Sample`` folder next to it.

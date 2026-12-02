@@ -31,7 +31,7 @@ from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.downloaders.requests import parse_content_range, range_answers, request_range
 from unshackle.core.drm import DRM_T, ClearKeyCENC, PlayReady, Widevine
-from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, common_pssh_kids
+from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, common_pssh_kids
 from unshackle.core.drm.segment_decrypt import SEGMENT_DRM_T, SegmentDecrypter, can_use
 from unshackle.core.drm.verify import walk
 from unshackle.core.manifests.segment_pipeline import (
@@ -53,6 +53,8 @@ from unshackle.core.utils.redact import safe_display_url
 from unshackle.core.utils.webvtt import shift_webvtt, webvtt_block_offsets
 from unshackle.core.utils.xml import load_xml
 
+PLAYREADY_URNS = (f"urn:uuid:{PLAYREADY_ID}", "urn:microsoft:playready")
+LICENSABLE_URNS = {WidevineCdm.urn, *PLAYREADY_URNS, ClearKeyCENC.urn, f"urn:uuid:{COMMON_ID}"}
 DOLBY_CHANNEL_SCHEMES = (
     "tag:dolby.com,2014:dash:audio_channel_configuration:2011",
     "urn:dolby:dash:audio_channel_configuration:2011",
@@ -1557,7 +1559,7 @@ class DASH:
 
                 drm.append(Widevine(pssh=pssh, kid=kid))
 
-            elif urn in ("urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95", "urn:microsoft:playready"):
+            elif urn in PLAYREADY_URNS:
                 pr_pssh_b64 = (
                     protection.findtext("pssh")
                     or protection.findtext("{urn:mpeg:cenc:2013}pssh")
@@ -1587,6 +1589,16 @@ class DASH:
                     drm.append(clearkey)
 
         return drm
+
+    @staticmethod
+    def only_unsupported_systems(protections: list[Element]) -> bool:
+        """Whether `protections` name a DRM system, and none that unshackle can license.
+
+        A PSSH in the init segment can still give a Widevine or PlayReady DRM.
+        """
+        systems = {(p.get("schemeIdUri") or "").lower() for p in protections}
+        systems = {urn for urn in systems if urn.startswith("urn:uuid:") or urn in LICENSABLE_URNS}
+        return bool(systems) and not systems & LICENSABLE_URNS
 
     @staticmethod
     def default_kid(protection: Element) -> UUID | None:

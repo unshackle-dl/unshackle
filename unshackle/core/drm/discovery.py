@@ -5,11 +5,15 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import m3u8
+
 from unshackle.core.drm import WHOLE_FILE_DRM
 from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.widevine import Widevine
-from unshackle.core.manifests import DASH, ISM
+from unshackle.core.manifests import DASH, HLS, ISM
+from unshackle.core.session import utf8_text
 from unshackle.core.tracks import Track
+from unshackle.core.utils import run_proxy
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +89,31 @@ def drm_from_init_segment(track: Any, session: Any = None, init_data: bytes | No
         except Exception as e:
             log.debug(f"No usable {drm_cls.__name__} PSSH in the init segment of {track.id}: {e!r}")
     return drms
+
+
+def fairplay_only(track: Any, session: Any = None) -> bool:
+    """Whether a track with no DRM object is encrypted only for DRM systems that unshackle cannot license.
+
+    DASH reads its ContentProtection and then its init segment, HLS its media playlist. A playlist that cannot be
+    read counts as false, so the download reports it.
+    """
+    dash = track.data.get("dash") or {}
+    if dash.get("adaptation_set") is not None:
+        protections = DASH.find_elements("ContentProtection", dash["adaptation_set"], dash.get("representation"), True)
+        return DASH.only_unsupported_systems(protections) and not drm_from_init_segment(track, session)
+    if track.descriptor is not Track.Descriptor.HLS:
+        return False
+    try:
+        if track.from_file:
+            playlist = m3u8.load(str(track.from_file))
+        else:
+            track.ensure_url()
+            response = (track.session or session or run_proxy.fallback_session()).get(track.url)
+            playlist = m3u8.loads(utf8_text(response), track.url)
+    except Exception as e:
+        log.debug(f"Could not read the playlist of {track.id} for its key tags: {e!r}")
+        return False
+    return HLS.only_unsupported_keys(playlist)
 
 
 def ensure_track_drm(track: Any, session: Any = None, init_data: bytes | None = None, bridge: bool = False) -> None:

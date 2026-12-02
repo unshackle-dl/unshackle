@@ -82,8 +82,11 @@ appropriate one for each track.
     For a FairPlay-only track it can send a PlayReady or Widevine challenge for the KIDs of the init
     segments to the licence server of the platform, which works only when that server issues the same
     content key to PlayReady or Widevine.
-    Only a service that defines this route does it. For another service, the download of a FairPlay-only
-    track stops with `None of the key systems are supported`.
+    Only a service that defines this route does it. For another service, unshackle leaves the FairPlay-only
+    tracks out of the selection and takes the next best track that licenses, with one line:
+    `Left out 1 FairPlay-only track: EXAMPLE has no FairPlay bridge hook`. When only FairPlay-only tracks
+    match your quality or range options, unshackle skips the title, unless you use `--best-available`.
+    `--list` still shows every track.
 
     When each `EXT-X-KEY` of an fMP4 playlist is sample encryption
     for a DRM system that unshackle cannot license, such as FairPlay, unshackle reads the key ID from
