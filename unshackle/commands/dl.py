@@ -1736,6 +1736,7 @@ class dl:
                 cookies = login.get_cookie_jar(self.service, self.profile)
                 credential = login.get_credentials(self.service, self.profile)
                 service.authenticate(cookies, credential)
+                service.cookie_file = getattr(cookies, "filename", None)
                 if cookies or credential:
                     self.log.info("Authenticated with Service")
                     log_event(

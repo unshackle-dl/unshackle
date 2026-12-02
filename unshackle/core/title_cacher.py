@@ -241,18 +241,21 @@ class TitleCacher:
         self.log.debug(f"Cached {provider_name} data for {title_id}")
 
 
-def get_account_hash(credential: Credential | None) -> str | None:
+def get_account_hash(credential: Credential | None, cookie_file: str | None = None) -> str | None:
     """
     Make a hash for account identification.
 
+    A cookie-only login hashes the path of its cookie file, not the cookies, as the cookies change on each save.
+
     Args:
         credential: Credential object
+        cookie_file: Path of the cookie file of the login
 
     Returns:
-        SHA1 hash of the credential or None
+        SHA1 hash of the credential, else of the cookie file path, or None
     """
     if not credential:
-        return None
+        return hashlib.sha1(cookie_file.encode()).hexdigest() if cookie_file else None
 
     if hasattr(credential, "sha1"):
         return credential.sha1
