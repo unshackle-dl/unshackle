@@ -568,7 +568,7 @@ for a thorough demonstration.
     HDR10+ is a **bitstream (SEI)** feature, and many manifests label an HDR10+
     variant as plain HDR10. Before unshackle lists or selects tracks, the
     [`hdr10plus_probe`](../reference/configuration/download.md#hdr10plus_probe)
-    reads the first fragment of each HEVC HDR10 track and changes `video.range` to
+    reads the first fragment of each HEVC and VVC HDR10 track and changes `video.range` to
     HDR10+ when the fragment carries HDR10+ metadata. Set `video.range` yourself
     only when the probe cannot read the fragment, for example an ISM track whose
     SEI is encrypted, or when the platform gives a reliable signal of its own.
