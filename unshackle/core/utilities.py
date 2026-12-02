@@ -681,10 +681,10 @@ def get_country_code(name: str) -> str | None:
 
 def time_elapsed_since(start: float) -> str:
     """
-    Get time elapsed since a timestamp as a string.
+    Get time elapsed since a `time.monotonic()` timestamp as a string.
     E.g., `1h56m2s`, `15m12s`, `0m55s`, e.t.c.
     """
-    elapsed = int(time.time() - start)
+    elapsed = int(time.monotonic() - start)
 
     minutes, seconds = divmod(elapsed, 60)
     hours, minutes = divmod(minutes, 60)

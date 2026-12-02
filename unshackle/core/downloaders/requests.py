@@ -703,7 +703,7 @@ def dispatch_parts(
     yield {"total": total_size}
 
     total_bytes = 0
-    last_report = time.time()
+    last_report = time.monotonic()
     speed_window = SpeedWindow(last_report)
     completed = False
     worker_error = False
@@ -723,7 +723,7 @@ def dispatch_parts(
                 total_bytes += advance
                 yield {"advance": advance}
 
-            now = time.time()
+            now = time.monotonic()
             if now - last_report > 0.5 and total_bytes > 0:
                 rate = speed_window.rate(now, total_bytes)
                 if rate:
@@ -862,7 +862,7 @@ def download(
         elif tmp_file.exists():
             resume_offset = tmp_file.stat().st_size
 
-    _time = time.time
+    _time = time.monotonic
     use_raw = is_requests_session(session)
     item_range = has_range_header(kwargs)
 
@@ -1475,7 +1475,7 @@ def download_multiprocess(
         yield dict(advance=skipped)
 
     total_bytes = 0
-    start_time = time.time()
+    start_time = time.monotonic()
     last_speed_report = start_time
     speed_window = SpeedWindow(start_time)
     done_count = 0
@@ -1535,7 +1535,7 @@ def download_multiprocess(
                     yield dict(advance=1)
                 yield event
 
-            now = time.time()
+            now = time.monotonic()
             if now - last_speed_report > 0.5 and total_bytes > 0:
                 rate = speed_window.rate(now, total_bytes)
                 if rate:
@@ -1839,7 +1839,7 @@ def requests(
             raise
     else:
         total_bytes = 0
-        start_time = time.time()
+        start_time = time.monotonic()
         last_speed_report = start_time
         speed_window = SpeedWindow(start_time)
         last_hedge_check = 0.0
@@ -1878,7 +1878,7 @@ def requests(
         # gain by starting low. error-burst backoff and AIMD recovery still apply from there.
         controller = AdaptiveWorkerController(cap=max_workers, start=max_workers) if adaptive else None
         # feed CDN error signals (429/timeout/reset) from each retrying segment into the controller
-        on_retry_cb = (lambda _exc: controller.record_error(time.time())) if controller else None
+        on_retry_cb = (lambda _exc: controller.record_error(time.monotonic())) if controller else None
 
         def download_worker(index: int, url_item: dict[str, Any], hedge: bool = False) -> None:
             item = dict(url_item)
@@ -1898,7 +1898,7 @@ def requests(
                 # under seg_lock: the hedge scan iterates seg_start.items() on the main
                 # thread, and a first-time key insert during that iteration raises
                 with seg_lock:
-                    seg_start[index] = time.time()
+                    seg_start[index] = time.monotonic()
             for event in download(
                 session=session,
                 segmented=segmented_batch,
@@ -1920,7 +1920,7 @@ def requests(
                             return
                         seg_done.add(index)
                         if not hedge:
-                            seg_durations.append(time.time() - seg_start[index])
+                            seg_durations.append(time.monotonic() - seg_start[index])
                     os.replace(target, save_path)
                     event = dict(event, file_downloaded=save_path)
                 event_queue.put(event)
@@ -2006,7 +2006,7 @@ def requests(
                     part_target.unlink(missing_ok=True)
                     return
                 seg_done.add(index)
-                seg_durations.append(time.time() - seg_start[index])
+                seg_durations.append(time.monotonic() - seg_start[index])
             os.replace(part_target, save_path)
             event_queue.put(dict(file_downloaded=save_path, written=size))
             event_queue.put(dict(advance=1))
@@ -2061,7 +2061,7 @@ def requests(
                 part_target = save_path.with_name(f"{save_path.name}.tp.!dev")
                 with open(part_target, "wb") as f:
                     f.truncate(size)
-                seg_start[index] = time.time()
+                seg_start[index] = time.monotonic()
                 tail_boosted.add(index)
                 abort = threading.Event()
                 part_aborts.append(abort)
@@ -2089,7 +2089,7 @@ def requests(
         queue_depth = submission_window(max_workers)
 
         if controller:
-            submit(controller.update(time.time(), len(remaining)))
+            submit(controller.update(time.monotonic(), len(remaining)))
         else:
             submit(queue_depth)
 
@@ -2110,7 +2110,7 @@ def requests(
                     if written:
                         total_bytes += written
                         if controller:
-                            controller.record_bytes(written, time.time())
+                            controller.record_bytes(written, time.monotonic())
                     yield event
 
                 if pending_advance > 0:
@@ -2120,7 +2120,7 @@ def requests(
                 if DOWNLOAD_CANCELLED.is_set():
                     remaining.clear()
 
-                now = time.time()
+                now = time.monotonic()
 
                 target = max_workers
                 if controller:
@@ -2249,7 +2249,7 @@ def requests(
 
         if pending_advance > 0:
             yield dict(advance=pending_advance)
-        elapsed = time.time() - start_time
+        elapsed = time.monotonic() - start_time
         if elapsed > 0 and total_bytes > 0:
             download_speed = math.ceil(total_bytes / elapsed)
             yield dict(downloaded=f"{filesize.decimal(download_speed)}/s")

@@ -362,8 +362,8 @@ class ExpressVPN(Proxy):
         )
 
         interval = int(data.get("interval") or 5)
-        deadline = time.time() + int(data.get("expires_in") or self.DEVICE_POLL_TIMEOUT)
-        while time.time() < deadline:
+        deadline = time.monotonic() + int(data.get("expires_in") or self.DEVICE_POLL_TIMEOUT)
+        while time.monotonic() < deadline:
             time.sleep(interval)
             poll = self.request(
                 "POST",

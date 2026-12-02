@@ -1607,7 +1607,7 @@ class dl:
         if self.cdm_override and service.key_arrival is KeyArrival.EXPORT:
             self.log.warning("--cdm is ignored: an import uses the keys in the export")
         self._remote_service = service.key_source
-        start_time = time.time()
+        start_time = time.monotonic()
 
         lang, lang_excl = partition_exclusions(lang)
         v_lang, v_lang_excl = partition_exclusions(v_lang)
@@ -1817,7 +1817,7 @@ class dl:
         if select_titles and isinstance(titles, Movies) and len(titles) > 1:
             console.print(Padding(Rule("[rule.text]Select Titles"), (1, 2)))
 
-            selection_start = time.time()
+            selection_start = time.monotonic()
             selected_idx = select_multiple(
                 [str(movie) for movie in titles],
                 minimal_count=1,
@@ -1827,7 +1827,7 @@ class dl:
             if not selected_idx:
                 console.print(Padding(":x: Selection Cancelled...", (0, 5, 1, 5)))
                 return self.outcome()
-            start_time += time.time() - selection_start
+            start_time += time.monotonic() - selection_start
 
             keep = set(selected_idx)
             for i in range(len(titles) - 1, -1, -1):
@@ -1874,7 +1874,7 @@ class dl:
                 if current_season_header_idx != -1:
                     dependencies[current_season_header_idx].append(current_ui_idx)
 
-            selection_start = time.time()
+            selection_start = time.monotonic()
 
             selected_ui_idx = select_multiple(
                 selection_titles,
@@ -1889,7 +1889,7 @@ class dl:
                 console.print(Padding(":x: Selection Cancelled...", (0, 5, 1, 5)))
                 return self.outcome()
 
-            selection_end = time.time()
+            selection_end = time.monotonic()
             start_time += selection_end - selection_start
 
             selected_idx = []
@@ -2317,7 +2317,7 @@ class dl:
 
             disk_check = None if skip_dl or sample else DiskCheck(title.tracks, self.log.warning)
 
-            dl_start_time = time.time()
+            dl_start_time = time.monotonic()
 
             try:
                 with SyncLive(Padding(download_table, (1, 5)), console=console, refresh_per_second=20):
