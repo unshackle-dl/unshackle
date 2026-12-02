@@ -201,6 +201,8 @@ def playlist_track(text: str, init_data: bytes = b"") -> Video:
     track.url = "https://example.test/video.m3u8"
     track.descriptor = Video.Descriptor.HLS
     track.drm = None
+    track.data = {}
+    track.from_file = None
     track.needs_drm_loading = True
     track.session = RouteSession({"video.m3u8": text.encode(), "init.mp4": init_data})
     return track

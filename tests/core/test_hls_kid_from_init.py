@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -128,5 +129,8 @@ def test_import_reads_the_kid_of_a_playlist_whose_key_has_none() -> None:
     def get(url: str, headers: Any = None) -> Any:
         return SimpleNamespace(text=playlist(keyed_segment(NO_KID_PSSH)), ok=True, content=b"init")
 
-    track = SimpleNamespace(id="vid", url="https://example.test/media.m3u8", get_key_id=lambda init: INIT_KID)
+    track = SimpleNamespace(
+        id="vid", url="https://example.test/media.m3u8", get_key_id=lambda init: INIT_KID, held_playlist=lambda: None
+    )
+    track.playlist_text = partial(Track.playlist_text, track)
     assert hls_playlist_kids(track, SimpleNamespace(get=get)) == {INIT_KID}

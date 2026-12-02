@@ -52,6 +52,7 @@ def hls_track() -> Video:
     track.url = "https://cdn.example.invalid/media.m3u8"
     track.descriptor = Track.Descriptor.HLS
     track.data = {}
+    track.from_file = None
     track.drm = None
     track.session = None
     return track

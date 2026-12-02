@@ -214,7 +214,9 @@ hood the client walks a remote session through its lifecycle.
     downloading. A service can build an AdaptationSet of its own that the served
     manifest does not contain. Each such track gets a one-track MPD in
     `track_manifests`, with the content periods after its own, and the client
-    re-parses that instead. The client skips the same DASH periods as the server. Any
+    re-parses that instead. An HLS track whose service holds its media playlist as text
+    gets that text in `hls_playlists`. The client drops the track when the text is not a
+    media playlist with absolute `http` or `https` segment URIs. The client skips the same DASH periods as the server. Any
     `session_headers` and cookies the server used are merged into the
     client's local HTTP session. Each cookie in `session_cookie_jar` keeps its
     domain, path and `secure` flag, so it goes only to its own hosts. `session_cookies` carries

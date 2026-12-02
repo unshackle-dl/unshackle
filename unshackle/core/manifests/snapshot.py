@@ -1,8 +1,9 @@
 """The manifest snapshot: the DASH and ISM parser state of a title's tracks, saved for --remote and export/import.
 
 ``capture`` saves each manifest tree as the service left it, with its filtered periods, plus a
-one-track fragment for each track that the full tree cannot identify again. ``restore`` gives
-that state back to tracks rebuilt somewhere else, where the service code does not run.
+one-track fragment for each track that the full tree cannot identify again, plus the media playlist
+text of each HLS track that holds one. ``restore`` and ``restore_playlists`` give that state back to tracks
+rebuilt somewhere else, where the service code does not run.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ import logging
 import zlib
 from copy import deepcopy
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
+import m3u8
 from lxml import etree
 
 from unshackle.core.manifests.dash import DASH, MissingLanguageError
@@ -32,7 +35,11 @@ MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 def capture(tracks: Tracks, level: int = zlib.Z_DEFAULT_COMPRESSION) -> Snapshot:
     """The snapshot of these tracks, JSON-safe, at zlib ``level`` (0 gives an uncompressed zlib stream)."""
     counts: dict[int, int] = {}
-    return {"manifests": whole_manifests(tracks, level, counts), "track_manifests": fragments(tracks, level, counts)}
+    return {
+        "manifests": whole_manifests(tracks, level, counts),
+        "track_manifests": fragments(tracks, level, counts),
+        "hls_playlists": playlists(tracks, level),
+    }
 
 
 def restore(tracks: Tracks, snapshot: Any, language: Any = None) -> None:
@@ -78,18 +85,31 @@ def entries(snapshot: Any, key: str) -> list[dict[str, Any]]:
     return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
 
 
+def shared_url(url: Any) -> str | None:
+    """``url`` as a string, else None for no URL or a file: URL, which names a path on this machine only."""
+    return str(url) if url and not str(url).lower().startswith("file:") else None
+
+
+def deflate(data: bytes, level: int) -> str:
+    return base64.b64encode(zlib.compress(data, level)).decode("ascii")
+
+
+def inflate(data: str, budget: list[int]) -> bytes:
+    """The saved bytes. ``budget[0]`` is the inflated byte count still allowed; this call takes its share."""
+    from unshackle.core.api.compression import safe_inflate
+
+    out = safe_inflate(base64.b64decode(data), budget[0])
+    budget[0] -= len(out)
+    return out
+
+
 def pack(element: Any, level: int) -> str:
-    xml_bytes = etree.tostring(element, xml_declaration=True, encoding="UTF-8")
-    return base64.b64encode(zlib.compress(xml_bytes, level)).decode("ascii")
+    return deflate(etree.tostring(element, xml_declaration=True, encoding="UTF-8"), level)
 
 
 def unpack(data: str, budget: list[int]) -> Any:
-    """The saved tree. ``budget[0]`` is the inflated byte count still allowed; this call takes its share."""
-    from unshackle.core.api.compression import safe_inflate
-
-    xml_bytes = safe_inflate(base64.b64decode(data), budget[0])
-    budget[0] -= len(xml_bytes)
-    return etree.fromstring(xml_bytes)
+    """The saved tree, inflated within ``budget`` as ``inflate`` does."""
+    return etree.fromstring(inflate(data, budget))
 
 
 def counted(manifest: Any, tag: str, counts: dict[int, int]) -> int:
@@ -201,6 +221,63 @@ def fragments(tracks: Tracks, level: int, counts: dict[int, int]) -> list[dict[s
             }
         )
     return out
+
+
+def playlists(tracks: Tracks, level: int) -> list[dict[str, Any]]:
+    """The media playlist text of each track that holds one, with the track URL it resolves against.
+
+    A ``from_file`` playlist is read here, so the other side never needs this machine's path.
+    """
+    out: list[dict[str, Any]] = []
+    for track in tracks:
+        if track.descriptor is not Track.Descriptor.HLS:
+            continue
+        try:
+            text = track.held_playlist()
+        except (OSError, UnicodeDecodeError) as e:
+            log.warning("Not saving the playlist of track %s: %s", track.id, e)
+            continue
+        if text is not None:
+            out.append({"track_id": str(track.id), "url": shared_url(track.url), "data": deflate(text.encode(), level)})
+    return out
+
+
+def check_playlist(text: str, url: str | None) -> None:
+    """Raise ValueError unless ``text`` is a media playlist whose every segment and init URI is http(s)."""
+    playlist = m3u8.loads(text, uri=url)
+    if playlist.is_variant or not playlist.segments:
+        raise ValueError("is not a media playlist")
+    for segment in playlist.segments:
+        for uri in filter(None, (segment.uri, segment.init_section and segment.init_section.uri)):
+            scheme = urlparse(urljoin(url or "", uri)).scheme
+            if scheme not in ("http", "https"):
+                raise ValueError(f"has a {scheme or 'relative'} segment URI")
+
+
+def restore_playlists(tracks: Tracks, snapshot: Any) -> None:
+    """Give each track the playlist text the snapshot holds for it, by track id, and drop a track whose text fails.
+
+    The text must pass ``check_playlist`` against the URL it was saved with, so a peer cannot name a local file.
+    """
+    budget = [MAX_SNAPSHOT_BYTES]
+    by_id = {str(t.id): t for t in tracks}
+    refused: set[str] = set()
+    for entry in entries(snapshot, "hls_playlists"):
+        track = by_id.get(str(entry.get("track_id")))
+        if track is None or not isinstance(entry.get("data"), str):
+            continue
+        url = entry.get("url") if isinstance(entry.get("url"), str) else None
+        try:
+            if url is not None and url != track.url:
+                raise ValueError("was saved for another URL")
+            text = inflate(entry["data"], budget).decode("utf-8")
+            check_playlist(text, url)
+        except Exception as e:
+            log.warning("Refusing track %s: its HLS playlist %s", track.id, e)
+            refused.add(str(track.id))
+            continue
+        track.data["hls"]["playlist_text"] = text
+    tracks.drop(refused)
 
 
 def restore_fragments(tracks: Tracks, saved: list[dict[str, Any]], budget: list[int]) -> None:

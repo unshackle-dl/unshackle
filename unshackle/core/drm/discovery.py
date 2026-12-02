@@ -11,7 +11,6 @@ from unshackle.core.drm import WHOLE_FILE_DRM
 from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.widevine import Widevine
 from unshackle.core.manifests import DASH, HLS, ISM
-from unshackle.core.session import utf8_text
 from unshackle.core.tracks import Track
 from unshackle.core.utils import run_proxy
 
@@ -104,12 +103,8 @@ def fairplay_only(track: Any, session: Any = None) -> bool:
     if track.descriptor is not Track.Descriptor.HLS:
         return False
     try:
-        if track.from_file:
-            playlist = m3u8.load(str(track.from_file))
-        else:
-            track.ensure_url()
-            response = (track.session or session or run_proxy.fallback_session()).get(track.url)
-            playlist = m3u8.loads(utf8_text(response), track.url)
+        track.ensure_url()
+        playlist = m3u8.loads(track.playlist_text(track.session or session or run_proxy.fallback_session()), track.url)
     except Exception as e:
         log.debug(f"Could not read the playlist of {track.id} for its key tags: {e!r}")
         return False

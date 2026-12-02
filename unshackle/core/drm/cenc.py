@@ -21,7 +21,7 @@ from unshackle.core.constants import AnyTrack
 from unshackle.core.drm import key_args as drm_key_args
 from unshackle.core.drm.decrypters import decrypt_cenc, mp4decrypt, shaka_decrypt
 from unshackle.core.drm.verify import PIFF_TENC, TENC, has_encrypted_entry, walk
-from unshackle.core.session import AnySession, utf8_text
+from unshackle.core.session import AnySession
 from unshackle.core.utilities import get_boxes
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.subprocess import ffprobe
@@ -237,7 +237,7 @@ class CencDrm:
         if track.descriptor == track.Descriptor.HLS:
             m3u_url = track.url
             assert isinstance(m3u_url, str)
-            master = m3u8.loads(utf8_text(session.get(m3u_url)), uri=m3u_url)
+            master = m3u8.loads(track.playlist_text(session), uri=m3u_url)
             boxes.extend(
                 Box.parse(base64.b64decode(key_data(key)))
                 for key in (master.session_keys or master.keys)

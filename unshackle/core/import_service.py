@@ -24,7 +24,7 @@ from unshackle.core.manifests import DASH, HLS, ISM, MissingLanguageError, snaps
 from unshackle.core.proxies.resolve import REGION_QUERY
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.remote_service import resolve_proxy_arg, segment_uri_filter
-from unshackle.core.session import failure_response, record_requests, utf8_text
+from unshackle.core.session import failure_response, record_requests
 from unshackle.core.title_source import KeyArrival, TitleSource
 from unshackle.core.titles import Episode, Movies, Series, Title_T, Titles_T, remap_titles
 from unshackle.core.tracks import Audio, Chapter, Chapters, Subtitle, Tracks, Video
@@ -73,7 +73,7 @@ def hls_playlist_kids(track: Any, session: requests.Session | None = None) -> se
     """
     http = session or requests.Session()
     try:
-        playlist = m3u8.loads(utf8_text(http.get(str(track.url))), uri=str(track.url))
+        playlist = m3u8.loads(track.playlist_text(http), uri=str(track.url))
         keys = [k for k in playlist.keys if k is not None and k.method != "NONE"]
     except Exception as e:
         log.warning(f"Cannot read the media playlist of {track.id} for its KIDs: {e!r}")
@@ -136,7 +136,7 @@ def resolve_import_manifest_data(
     saved: dict[str, Any] | None = None,
     content_periods: dict[str, list[str]] | None = None,
 ) -> None:
-    """Fill ``track.data`` for DASH/ISM tracks rebuilt from export dicts.
+    """Fill ``track.data`` for DASH/ISM tracks rebuilt from export dicts, and the saved HLS playlist text of each track.
 
     Exports can be without ``manifest_url`` (for example, when the service never set
     ``title.tracks.manifest_url``) or carry one MPD per adaptation set. A track takes its
@@ -144,6 +144,7 @@ def resolve_import_manifest_data(
     matched to a locally parsed representation before download. A track that matches none is
     dropped with a warning, since without its manifest data it fails only when it downloads.
     """
+    snapshot.restore_playlists(tracks, saved)
     if manifest_type not in MANIFEST_DATA_KEYS:
         return
 
@@ -189,9 +190,7 @@ def resolve_import_manifest_data(
     unmatched = {str(track.id) for track in pending if not track.data.get(data_key)}
     for track_id in unmatched:
         log.warning(f"Skipping exported track {track_id}: its {manifest_type} manifest no longer lists it")
-    tracks.select_video(lambda t: str(t.id) not in unmatched)
-    tracks.select_audio(lambda t: str(t.id) not in unmatched)
-    tracks.select_subtitles(lambda t: str(t.id) not in unmatched)
+    tracks.drop(unmatched)
 
 
 def parse_codec(codec: type[E], parse: Callable[[str], E], value: Any) -> E | None:

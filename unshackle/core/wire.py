@@ -32,7 +32,7 @@ from unshackle.core.config import config
 from unshackle.core.constants import AUDIO_CODEC_MAP, DYNAMIC_RANGE_MAP, VIDEO_CODEC_MAP
 from unshackle.core.drm import WHOLE_FILE_DRM, BlowfishStripe, ClearKeyCENC, ClearKeyCTR, PlayReady, Widevine
 from unshackle.core.manifests import HLS
-from unshackle.core.manifests.snapshot import restore
+from unshackle.core.manifests.snapshot import restore, restore_playlists, shared_url
 from unshackle.core.titles import Album, Episode, Movie, Music, Song, Title_T
 from unshackle.core.titles.availability import availability_metadata
 from unshackle.core.titles.music import MUSIC_DATA_KEYS, MUSIC_FIELDS, SONG_FIELDS, song_metadata
@@ -524,7 +524,7 @@ def apply_service_track_data(tracks: Tracks, data: dict[str, Any]) -> None:
             track = by_id.get(str(entry.get("id")))
             extra = entry.get("data")
             if track is not None and isinstance(extra, dict):
-                track.data.update(extra)
+                track.data.update({k: v for k, v in extra.items() if k not in MANIFEST_DATA_KEYS})
 
 
 def cookie_values(cookies: list[dict[str, Any]]) -> dict[str, str]:
@@ -585,6 +585,7 @@ def apply_tracks_reply(reply: dict[str, Any], title: Title_T, session: requests.
         if k.lower() not in ("host", "content-length", "content-type"):
             session.headers[k] = v
     apply_session_cookies(session, reply)
+    restore_playlists(tracks, reply)
     restore(tracks, reply)
     apply_service_track_data(tracks, reply)
     return tracks
@@ -642,12 +643,12 @@ def original_audio_ids(tracks: list[Audio], title: Title_T) -> set:
 def url_fields(track: Any) -> dict[str, Any]:
     """The URL of a track for the track list, or ``resolve_url`` for a track that resolves its URL on use.
 
-    Such a track keeps its lookup until a client asks the segments route for its URL.
+    Such a track keeps its lookup until a client asks the segments route for its URL. A file: URL is not sent.
     """
     url = getattr(track, "url", None)
     if not url and getattr(track, "resolve_url", None):
         return {"resolve_url": True}
-    return {"url": str(url)} if url else {}
+    return {"url": shared} if (shared := shared_url(url)) else {}
 
 
 def served_url(track: Any) -> str | None:
@@ -658,8 +659,7 @@ def served_url(track: Any) -> str | None:
         except Exception as e:
             server_log.warning(f"Could not resolve the URL of track {track.id}: {e}")
             return None
-    url = getattr(track, "url", None)
-    return str(url) if url else None
+    return shared_url(getattr(track, "url", None))
 
 
 def serialize_video_track(track: Video, include_url: bool = False) -> dict[str, Any]:

@@ -211,9 +211,8 @@ def first_segment(track: Track, session: Session | RnetSession) -> tuple[str, in
         seg_url, byte_range = segments[0]
         return seg_url, int((byte_range or "").partition("-")[0] or 0)
     if track.descriptor == Track.Descriptor.HLS:
-        if track.from_file:
-            text = track.from_file.read_text(encoding="utf-8")
-        else:
+        text = track.held_playlist()
+        if text is None:
             res = session.get(url, timeout=PROBE_TIMEOUT)
             if getattr(res, "status_code", 0) != 200:
                 return None

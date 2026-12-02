@@ -680,7 +680,7 @@ def test_the_server_takes_the_same_key_id_of_a_stitched_playlist(
 
     assert track.drm is not None
     assert [drm.kids for drm in track.drm] == [[KID], [KID]]
-    assert session.requests == ["media.m3u8", *requests]
+    assert session.requests == requests
 
 
 @pytest.mark.parametrize(

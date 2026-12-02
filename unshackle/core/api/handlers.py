@@ -85,7 +85,7 @@ from unshackle.core.remote_protocol import (
 )
 from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
 from unshackle.core.services import Services
-from unshackle.core.session import RnetSession, utf8_text
+from unshackle.core.session import RnetSession
 from unshackle.core.title_source import service_licence
 from unshackle.core.titles import Episode, Song
 from unshackle.core.tunnel import (
@@ -3654,10 +3654,7 @@ async def session_segment_filter_handler(
     def unwanted_segments() -> list[str]:
         import m3u8
 
-        response = session.service_instance.session.get(track.url)
-        if not getattr(response, "ok", True):
-            raise ValueError(f"playlist request failed: {response.status_code}")
-        playlist = m3u8.loads(utf8_text(response), uri=str(track.url))
+        playlist = m3u8.loads(track.playlist_text(session.service_instance.session), uri=str(track.url))
         return [segment.absolute_uri for segment in playlist.segments if segment_filter(segment)]
 
     async with session.work():

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import shutil
+import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import ExitStack, closing, contextmanager
@@ -118,6 +119,29 @@ LICENSABLE: dict[Track.Descriptor, tuple[type, ...]] = {
 """The DRM systems the licence step licenses, by the kind of manifest the track comes from."""
 
 
+def inflate_gzip(path: Path) -> None:
+    """Inflate in place a segment whose body is one whole gzip member, which a CDN can send with no Content-Encoding.
+
+    Any other body stays as it is: AES-128 ciphertext can start with the gzip magic too.
+    """
+    with open(path, "rb") as f:
+        if f.read(3) != b"\x1f\x8b\x08":
+            return
+    from unshackle.core.api.compression import MAX_INFLATE_BYTES
+
+    decompressor = zlib.decompressobj(31)
+    try:
+        data = decompressor.decompress(path.read_bytes(), MAX_INFLATE_BYTES + 1)
+    except zlib.error:
+        return
+    if len(data) > MAX_INFLATE_BYTES:
+        raise ValueError(f"Segment {path.name} inflates beyond {MAX_INFLATE_BYTES} bytes")
+    if decompressor.eof and not decompressor.unused_data:
+        inflated = path.with_name(path.name + ".inflated")
+        inflated.write_bytes(data)
+        inflated.replace(path)
+
+
 def license_drm(
     track: AnyTrack,
     drm: DRM_T | None,
@@ -220,6 +244,7 @@ def fetch_segments(
                         # a service downloader that ignores skip fetched a segment the store holds
                         file_downloaded.unlink(missing_ok=True)
                         continue
+                    inflate_gzip(file_downloaded)
                     events.emit(events.Types.SEGMENT_DOWNLOADED, track=track, segment=file_downloaded)
                     future = decrypter.submit(file_downloaded, decrypted(file_downloaded)) if decrypter else None
                     if merger:

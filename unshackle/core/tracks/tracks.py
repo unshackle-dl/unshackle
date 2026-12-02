@@ -574,6 +574,12 @@ class Tracks:
     def select_subtitles(self, x: Callable[[Subtitle], bool]) -> None:
         self.subtitles = list(filter(x, self.subtitles))
 
+    def drop(self, ids: set[str]) -> None:
+        """Remove the video, audio and subtitle tracks whose id is in ``ids``."""
+        self.select_video(lambda t: str(t.id) not in ids)
+        self.select_audio(lambda t: str(t.id) not in ids)
+        self.select_subtitles(lambda t: str(t.id) not in ids)
+
     def filter(self, predicate: Callable[[AnyTrack], bool]) -> Tracks:
         """Return a new Tracks with tracks filtered by predicate, preserving metadata."""
         new_tracks = Tracks(manifest_url=self.manifest_url)
@@ -834,11 +840,14 @@ class Tracks:
             delay = round((track.sample_start - sample_base) * 1000) if config.sample else 0
             moov = read_top_level_box(source, b"moov")
             flags = "" if moov else ":tkhd=enable,movie,preview:ID=-1"
-            cl.extend(["-add", f"{source}:lang={track.mux_language}{flags}" + (f":delay={delay}" if delay else "")])
+            only = f"#{'video' if isinstance(track, Video) else 'audio'}" if track.data.get("own_stream_only") else ""
+            cl.extend(
+                ["-add", f"{source}{only}:lang={track.mux_language}{flags}" + (f":delay={delay}" if delay else "")]
+            )
             name = "" if isinstance(track, Video) else (track.get_track_name() or "")
             if name:
                 names.extend(["-name", f"{track_id + 1}={name}"])
-            track_id += mp4_track_count(moov)
+            track_id += 1 if only else mp4_track_count(moov)
 
         if not track_id:
             raise ValueError("No tracks provided, at least one track must be provided.")
@@ -1125,7 +1134,9 @@ class Tracks:
                 )
 
             a = ids.get("audio")
-            if vt.data.get("audio_language") and a is not None:
+            if vt.data.get("own_stream_only"):
+                video_args.append("--no-audio")
+            elif vt.data.get("audio_language") and a is not None:
                 video_args.extend(
                     [
                         "--language",
@@ -1147,21 +1158,24 @@ class Tracks:
                 audio_default = i == preferred_audio_idx
             else:
                 audio_default = at.is_original_lang
+            own_only = bool(at.data.get("own_stream_only"))
+            a = file_track_ids(at.path).get("audio", 0) if own_only else 0
             cl.extend(
                 [
                     "--track-name",
-                    f"0:{at.get_track_name() or ''}",
+                    f"{a}:{at.get_track_name() or ''}",
                     "--language",
-                    f"0:{at.mux_language}",
+                    f"{a}:{at.mux_language}",
                     "--default-track",
-                    f"0:{audio_default}",
+                    f"{a}:{audio_default}",
                     "--visual-impaired-flag",
-                    f"0:{at.descriptive}",
+                    f"{a}:{at.descriptive}",
                     "--original-flag",
-                    f"0:{at.is_original_lang}",
+                    f"{a}:{at.is_original_lang}",
                     "--compression",
-                    "0:none",
+                    f"{a}:none",
                     *sample_sync(at.sample_start),
+                    *(["--no-video"] if own_only else []),
                     "(",
                     str(at.path),
                     ")",

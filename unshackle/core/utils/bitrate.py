@@ -15,7 +15,7 @@ from requests import Session
 
 from unshackle.core.binaries import FFProbe
 from unshackle.core.constants import TrackT
-from unshackle.core.session import RnetSession, unrecorded, utf8_text
+from unshackle.core.session import RnetSession, unrecorded
 from unshackle.core.utils.subprocess import log_tool_run
 
 if TYPE_CHECKING:
@@ -357,8 +357,7 @@ def extract_hls(track: Track, session: Session | RnetSession) -> list[Segment]:
     import m3u8
 
     playlist_url = track.url if isinstance(track.url, str) else track.url[0]
-    res = session.get(playlist_url, timeout=PROBE_TIMEOUT)
-    playlist = m3u8.loads(utf8_text(res), uri=playlist_url)
+    playlist = m3u8.loads(track.playlist_text(session, timeout=PROBE_TIMEOUT), uri=playlist_url)
     return hls_segments(playlist.segments)
 
 

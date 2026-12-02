@@ -63,6 +63,8 @@ def make_track(res: requests.Response) -> Video:
     track.url = "https://example.com/video/720.m3u8"
     track.session = FakeSession(res)
     track.drm = None
+    track.data = {}
+    track.from_file = None
     track.needs_drm_loading = True
     return track
 
