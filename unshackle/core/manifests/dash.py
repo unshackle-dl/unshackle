@@ -33,7 +33,7 @@ from unshackle.core.downloaders.requests import parse_content_range, range_answe
 from unshackle.core.drm import DRM_T, ClearKeyCENC, PlayReady, Widevine
 from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, common_pssh_kids
 from unshackle.core.drm.segment_decrypt import SEGMENT_DRM_T, SegmentDecrypter, can_use
-from unshackle.core.drm.verify import walk
+from unshackle.core.drm.verify import has_encrypted_entry, has_encrypted_sample_entry, walk
 from unshackle.core.manifests.segment_pipeline import (
     append_segment,
     check_merged,
@@ -42,6 +42,7 @@ from unshackle.core.manifests.segment_pipeline import (
     license_drm,
 )
 from unshackle.core.manifests.trim import trim_overlaps
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import RnetSession, unrecorded
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
@@ -663,6 +664,9 @@ class DASH:
             track.drm = [clearkey]
 
         drm = track.get_drm_for_cdm(cdm)
+        unlicensable = not drm and not ctx.sample_decrypter
+        if unlicensable and init_data and has_encrypted_entry(init_data):
+            raise DASH.unsupported_systems(protections)
         license_drm(track, drm, ctx, track_kid, probe=lambda: track.get_key_id(url=segments[0][0], session=session))
 
         if DOWNLOAD_LICENCE_ONLY.is_set():
@@ -843,7 +847,20 @@ class DASH:
             except Exception as e:
                 log.warning(f"Could not trim the audio overlaps of {save_path.name}: {e}")
 
+        if unlicensable and not init_data and has_encrypted_sample_entry(save_path):
+            save_path.unlink()
+            raise DASH.unsupported_systems(protections)
+
         complete_track(track, ctx, drm, decrypt=not decrypter)
+
+    @staticmethod
+    def unsupported_systems(protections: list[Element]) -> NotImplementedError:
+        """The error for an encrypted track with no DRM system that unshackle can license."""
+        systems = ", ".join(dict.fromkeys(filter(None, (p.get("schemeIdUri") for p in protections))))
+        return coded(
+            NotImplementedError(f"None of the key systems are supported: {systems or 'no ContentProtection'}"),
+            APIErrorCode.DRM_ERROR,
+        )
 
     @staticmethod
     def find_segment_element(name: str, adaptation_set: Element, representation: Element) -> Element | None:

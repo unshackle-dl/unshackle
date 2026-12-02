@@ -2775,16 +2775,23 @@ class dl:
     def select_licensable(self, selection: TrackSelection, title: Title_T, service: TitleSource) -> Kept | Skip:
         """Select the tracks of ``title`` and load their deferred DRM.
 
-        Without a FairPlay bridge hook, a selected video or audio track with no DRM that is FairPlay-only leaves the
-        candidates and the selection runs again; each pass removes a track, so the loop ends. An import has the keys
-        of such a track in its export. A kind that loses each of its tracks skips the title.
+        A selected video or audio track with no DRM that is FairPlay-only leaves the candidates and the selection runs
+        again; each pass removes a track, so the loop ends. A FairPlay bridge hook keeps the HLS ones, as DASH has no
+        bridge. An import has the keys of such a track in its export. A kind that loses each of its tracks skips the
+        title.
         """
-        gate = service.fairplay_bridge() is None and service.key_arrival is not KeyArrival.EXPORT
+        hook = service.fairplay_bridge() is not None
+        gate = service.key_arrival is not KeyArrival.EXPORT
+        reason = "DASH has no FairPlay bridge" if hook else f"{self.service} has no FairPlay bridge hook"
 
         def prepare(track: AnyTrack) -> bool:
             track.load_drm_if_needed(service)
             return (
-                gate and isinstance(track, (Video, Audio)) and not track.drm and fairplay_only(track, service.session)
+                gate
+                and isinstance(track, (Video, Audio))
+                and (not hook or track.descriptor is Track.Descriptor.DASH)
+                and not track.drm
+                and fairplay_only(track, service.session)
             )
 
         candidates = Tracks(title.tracks)
@@ -2803,14 +2810,12 @@ class dl:
             title.tracks.audio = [audio for audio in title.tracks.audio if not probed.get(audio.id)]
         if left_out := [track for track in candidates if probed.get(track.id)]:
             count = len(left_out)
-            self.log.info(
-                f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {self.service} has no FairPlay bridge hook"
-            )
+            self.log.info(f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {reason}")
         if isinstance(outcome, Skip):
             return outcome
         for kind, track_type, tracks in (("video", Video, title.tracks.videos), ("audio", Audio, title.tracks.audio)):
             if not tracks and any(isinstance(track, track_type) for track in left_out):
-                return Skip(f"Each selected {kind} track is FairPlay-only: {self.service} has no FairPlay bridge hook")
+                return Skip(f"Each selected {kind} track is FairPlay-only: {reason}")
         return outcome
 
     def write_sample(self, source: Path, title: Title_T, media_info: MediaInfo) -> None:

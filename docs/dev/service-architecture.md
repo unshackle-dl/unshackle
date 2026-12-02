@@ -502,6 +502,8 @@ such a track out of the selection:
   or each selected audio track is FairPlay-only, `dl` skips the title.
 - `--list` shows every track and checks none. An import is not checked, because its export holds the
   content keys.
+- With the hook, `dl` still leaves out FairPlay-only DASH tracks, because the bridge works for HLS only.
+  The line then reads `Left out 1 FairPlay-only track: DASH has no FairPlay bridge`.
 
 A licence server that does not issue the content key refuses the challenge, and can flag the device. Test
 the route with a licence-only run (`--cdm-only --skip-dl`) before a service relies on it.
@@ -582,6 +584,10 @@ The download then licenses and decrypts the track with the DRM object of the tra
 one content key per track: the key changes of the playlist go with the tags. This limit also
 applies to a DRM object that the download builds. Any other track stops with
 `None of the key systems are supported` before it downloads a segment.
+
+A DASH track with no DRM object stops with the same error when its init segment has an encrypted
+sample entry. A DASH track with no init segment stops after the download when the file has one, and
+unshackle deletes the file. A service sample decrypter turns off both checks.
 
 ### How unshackle chooses a CDM and finds keys
 
