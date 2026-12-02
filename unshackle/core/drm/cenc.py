@@ -210,6 +210,8 @@ class CencDrm:
     Exceptions: Any
     content_keys: dict[UUID, str]
     _kid: UUID | None
+    bridged = False
+    """A stub ``HLS.bridge_stub`` built for a FairPlay-only track: its challenge goes to the FairPlay bridge hook."""
 
     @classmethod
     def from_pssh_box(cls, box: Container, kid: UUID | None) -> Self:

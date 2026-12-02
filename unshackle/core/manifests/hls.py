@@ -28,6 +28,7 @@ from pywidevine.pssh import PSSH as WV_PSSH
 from requests import Session
 
 from unshackle.core import binaries
+from unshackle.core.cdm.choice import drm_system
 from unshackle.core.cdm.detect import cdm_system, cdm_type_stub, is_playready_cdm, is_widevine_cdm
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
@@ -713,7 +714,11 @@ class HLS:
         session_drm = track.get_drm_for_cdm(cdm) if track.drm else None
         bridge_drm = None
         bridge_kids: list[UUID] = []
-        if session_drm is None and (system := cdm_system(cdm)):
+        if (
+            session_drm is None
+            and ctx.fairplay_bridge
+            and (system := drm_system(track.drm_preference) or cdm_system(cdm))
+        ):
             bridge_kids = HLS.get_bridge_kids(master, wanted_segments, track, session)
             bridge_drm = HLS.bridge_stub(system, bridge_kids) if bridge_kids else None
         if bridge_drm:
@@ -1602,14 +1607,16 @@ class HLS:
 
     @staticmethod
     def bridge_stub(system: str, kids: list[UUID]) -> Widevine | PlayReady:
-        """The `drm_stub` of `system` for `kids`: one Widevine header that names each, or a PlayReady header for each.
+        """The `drm_stub` of `system` for `kids`, marked bridged: one Widevine header for all, or a PlayReady header each.
 
         A PlayReady stub header holds one KID, so one that named several would license only the first content key.
         """
         if system != "playready":
-            return drm_stub(system, [kid.hex for kid in kids])
-        drm, *others = (cast(PlayReady, drm_stub(system, [kid.hex])) for kid in kids)
-        drm.absorb(*others)
+            drm = drm_stub(system, [kid.hex for kid in kids])
+        else:
+            drm, *others = (cast(PlayReady, drm_stub(system, [kid.hex])) for kid in kids)
+            drm.absorb(*others)
+        drm.bridged = True
         return drm
 
     @staticmethod

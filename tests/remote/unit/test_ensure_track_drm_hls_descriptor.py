@@ -106,7 +106,7 @@ def test_a_playlist_unshackle_cannot_license_gets_both_stubs_of_its_key_id():
     """The client sends the stub that it built, and the server must know the key id to accept it."""
     track = skd_track()
 
-    ensure_track_drm(track, skd_session())
+    ensure_track_drm(track, skd_session(), bridge=True)
 
     assert [type(drm).__name__ for drm in track.drm] == ["Widevine", "PlayReady"]
     assert all(drm.kids == [KID] for drm in track.drm)
@@ -120,7 +120,7 @@ def test_the_stubs_take_the_key_id_of_the_init_pssh_when_its_tenc_names_none():
     track = skd_track()
     track.get_key_id = lambda init: None  # type: ignore[method-assign]
 
-    ensure_track_drm(track, skd_session(init(widevine_box(KID), encv(UUID(int=0)))))
+    ensure_track_drm(track, skd_session(init(widevine_box(KID), encv(UUID(int=0)))), bridge=True)
 
     assert [drm.kids for drm in track.drm] == [[KID], [KID]]
 
@@ -129,4 +129,12 @@ def test_only_the_server_builds_the_stubs_before_the_download():
     track = skd_track()
 
     assert track.load_drm_from_playlist(skd_session()) is False
+    assert not track.drm
+
+
+def test_a_service_without_the_bridge_hook_gets_no_stubs():
+    track = skd_track()
+
+    ensure_track_drm(track, skd_session())
+
     assert not track.drm

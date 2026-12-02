@@ -197,6 +197,7 @@ def download(
         license_widevine=licence or (lambda drm, track_kid=None: pytest.fail("a licence was requested")),
         cdm=cdm,
         max_workers=2,
+        fairplay_bridge=True,
     )
     HLS.download_track(track, ctx)
     return ctx.save_path.read_bytes() if ctx.save_path.exists() else b""

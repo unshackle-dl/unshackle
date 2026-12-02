@@ -23,7 +23,7 @@ def session_entry(**fields: Any) -> SessionEntry:
         **{
             "session_id": "sess",
             "service_tag": "EXAMPLE",
-            "service_instance": SimpleNamespace(),
+            "service_instance": SimpleNamespace(fairplay_bridge=lambda: None),
             "licensing": LicensingMode(Licensor.SERVER_CDM),
             **fields,
         }

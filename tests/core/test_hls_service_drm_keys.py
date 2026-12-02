@@ -73,7 +73,14 @@ def hls_video(tmp_path: Path, text: str) -> Video:
     return track
 
 
-def download(track: Video, cdm: Any, licence: Any = None, licence_only: bool = False, session: Any = None) -> None:
+def download(
+    track: Video,
+    cdm: Any,
+    licence: Any = None,
+    licence_only: bool = False,
+    session: Any = None,
+    fairplay_bridge: bool = True,
+) -> None:
     ctx = DownloadContext(
         save_path=Path(track.from_file).with_name("video.mp4"),
         save_dir=Path(track.from_file).with_name("video_segments"),
@@ -81,6 +88,7 @@ def download(track: Video, cdm: Any, licence: Any = None, licence_only: bool = F
         license_widevine=licence or (lambda drm, track_kid=None: pytest.fail("a licence was requested")),
         cdm=cdm,
         session=session,
+        fairplay_bridge=fairplay_bridge,
     )
     if licence_only:
         DOWNLOAD_LICENCE_ONLY.set()

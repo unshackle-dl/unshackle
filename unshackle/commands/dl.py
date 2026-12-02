@@ -2339,6 +2339,7 @@ class dl:
                             progress=progress_callables[i],
                             on_segments=disk_check.add_segments if disk_check else None,
                             sample_decrypter=service.sample_decrypter(track),
+                            fairplay_bridge=service.fairplay_bridge() is not None,
                         )
                         # DRM-free and HLS-ClearKey tracks never reach prepare_drm, so export here.
                         # drm=None on purpose: licensed tracks already recorded their DRM/keys

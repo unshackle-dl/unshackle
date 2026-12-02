@@ -80,6 +80,7 @@ def _session(track):
         get_widevine_service_certificate=lambda **k: None,
         get_widevine_license=lambda **k: b"",
         get_playready_license=lambda **k: b"",
+        fairplay_bridge=lambda: None,
     )
     return session_entry(service_instance=service, tracks={"vid": track})
 
@@ -93,8 +94,8 @@ def env(monkeypatch):
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda name, **k: SimpleNamespace(device=name))
     monkeypatch.setattr(detect_mod, "is_widevine_cdm", lambda cdm: cdm.device.startswith("wv"))
     monkeypatch.setattr(detect_mod, "is_playready_cdm", lambda cdm: cdm.device.startswith("pr"))
-    monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
     monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
     monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)
     monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
@@ -266,6 +267,9 @@ def test_the_tracks_response_names_the_system_of_the_loaded_device(monkeypatch, 
         session = SimpleNamespace(headers={}, cookies=[])
         ctx = SimpleNamespace(obj=SimpleNamespace(cdm=SimpleNamespace(is_playready=system == "playready")))
 
+        def fairplay_bridge(self):
+            return None
+
         def get_tracks(self, title):
             return Tracks()
 
@@ -325,6 +329,7 @@ def _reply_then_licence(monkeypatch, track, drm_type, loaded=None):
             "get_tracks": lambda self, title: Tracks([track]),
             "get_chapters": lambda self, title: [],
             "decrypts_samples": lambda self, track: False,
+            "fairplay_bridge": lambda self: None,
             "get_widevine_service_certificate": lambda self, **k: None,
             "get_widevine_license": lambda self, **k: b"",
             "get_playready_license": lambda self, **k: b"",

@@ -36,6 +36,7 @@ from unshackle.core.remote_protocol import CHANNEL_ROUTE, LOGS_ROUTE, PROMPT_ROU
 from unshackle.core.remote_service import RemoteError, RemoteService
 from unshackle.core.service import Service
 from unshackle.core.session import RnetSession, record_requests
+from unshackle.core.title_source import TitleSource
 from unshackle.core.titles.movie import Movie, Movies
 from unshackle.core.tracks import Audio, Chapters, Tracks
 from unshackle.core.tracks.track import Track
@@ -101,6 +102,8 @@ class StubService:
 
     def decrypts_samples(self, track: Any) -> bool:
         return False
+
+    fairplay_bridge = TitleSource.fairplay_bridge
 
 
 @pytest.fixture

@@ -87,10 +87,11 @@ def drm_from_init_segment(track: Any, session: Any = None, init_data: bytes | No
     return drms
 
 
-def ensure_track_drm(track: Any, session: Any = None, init_data: bytes | None = None) -> None:
+def ensure_track_drm(track: Any, session: Any = None, init_data: bytes | None = None, bridge: bool = False) -> None:
     """Fill ``track.drm`` from the manifest when the track has none; a failure leaves it empty and never raises.
 
     Reads DASH ContentProtection and then the init segment, the HLS playlist keys, or the ISM ProtectionHeader.
+    With ``bridge`` (the service has a FairPlay bridge hook) a FairPlay-only HLS track gets the bridged stubs.
     """
     if track.drm:
         return
@@ -109,7 +110,7 @@ def ensure_track_drm(track: Any, session: Any = None, init_data: bytes | None = 
 
     if (track.data.get("hls") or getattr(track, "descriptor", None) is Track.Descriptor.HLS) and track.url:
         try:
-            if track.load_drm_from_playlist(session, bridge=True):
+            if track.load_drm_from_playlist(session, bridge=bridge):
                 return
         except Exception as e:
             log.debug(f"HLS DRM prefetch failed for {track.id}: {e!r}")

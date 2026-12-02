@@ -24,6 +24,7 @@ from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.drm import PlayReady, Widevine
 from unshackle.core.service import Service
+from unshackle.core.title_source import TitleSource
 
 pytestmark = pytest.mark.unit
 
@@ -38,6 +39,9 @@ class _Recorder:
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+
+    def fairplay_bridge(self) -> None:
+        return None
 
     def get_widevine_service_certificate(self, *, challenge: Any, title: Any, track: Any) -> None:
         return None
@@ -232,6 +236,31 @@ def test_server_cdm_playready_classic_signature_gets_three_arguments(playready_e
 
     assert keys == {KID.hex: KEY.hex()}
     assert set(service.calls[0]) == {"challenge", "title", "track"}
+
+
+class BridgeService(ClassicService):
+    """EXAMPLE with the FairPlay bridge hook."""
+
+    fairplay_bridge = TitleSource.fairplay_bridge
+
+    def get_fairplay_bridge_license(self, *, challenge: Any, title: Any, track: Any, drm_system: str) -> str:
+        self.calls.append({"hook": drm_system})
+        return "<License>ok</License>"
+
+
+def test_server_cdm_sends_the_challenge_of_a_bridged_track_to_the_hook(playready_env: None) -> None:
+    service = BridgeService()
+    keys = server_keys.handle_single_server_cdm(
+        service=service,
+        title=SimpleNamespace(),
+        track=SimpleNamespace(drm=[SimpleNamespace(bridged=True)]),
+        pssh_b64=PSSH_B64,
+        drm_type="playready",
+        policy=KeyPolicy(),
+    )
+
+    assert keys == {KID.hex: KEY.hex()}
+    assert service.calls == [{"hook": "playready"}]
 
 
 def test_server_cdm_playready_offers_pssh_b64_and_session_id_not_pssh(playready_env: None) -> None:

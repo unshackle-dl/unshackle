@@ -835,6 +835,8 @@ class RemoteService(TitleSource):
     """The server's answer to who licenses this remote session; an older server gives it in the tracks reply."""
     _server_cdm_request: bool | None = None
     """This client's own server CDM choice; None leaves it to the server."""
+    _fairplay_bridge = False
+    """The last tracks reply said the service on the server has the FairPlay bridge hook."""
 
     def __init__(
         self,
@@ -1451,6 +1453,7 @@ class RemoteService(TitleSource):
             self.report_local_fallback()
         self.server_cdm_type = session_fields.get("server_cdm_type", "widevine")
         self._sample_decrypt_tracks.update(session_fields.get("sample_decrypt_tracks") or [])
+        self._fairplay_bridge = bool(session_fields.get("fairplay_bridge"))
 
         for track in [*tracks.videos, *tracks.audio, *tracks.subtitles]:
             if track.descriptor == Track.Descriptor.HLS:
@@ -1742,6 +1745,22 @@ class RemoteService(TitleSource):
         self, *, challenge: bytes, title: Title_T, track: AnyTrack, pssh_b64: str | None = None
     ) -> bytes | str | None:
         return self.proxy_license(challenge, track, "playready", pssh_b64)
+
+    def fairplay_bridge(self) -> Callable[..., Any] | None:
+        """The relay of the FairPlay bridge, when the tracks reply says the service on the server has the hook."""
+        return self.relay_fairplay_bridge if self._fairplay_bridge else None
+
+    def relay_fairplay_bridge(
+        self,
+        *,
+        challenge: bytes,
+        track: AnyTrack,
+        drm_system: str,
+        pssh: PSSH | None = None,
+        pssh_b64: str | None = None,
+    ) -> bytes | str | None:
+        """Relay a bridged challenge with the PSSH of its header; the server sends it to the hook of its service."""
+        return self.proxy_license(challenge, track, drm_system, pssh.dumps() if pssh else pssh_b64)
 
     def get_widevine_service_certificate(
         self,

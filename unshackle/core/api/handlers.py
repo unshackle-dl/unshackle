@@ -86,6 +86,7 @@ from unshackle.core.remote_protocol import (
 from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
 from unshackle.core.services import Services
 from unshackle.core.session import RnetSession, utf8_text
+from unshackle.core.title_source import service_licence
 from unshackle.core.titles import Episode, Song
 from unshackle.core.tunnel import (
     HEARTBEAT,
@@ -3187,6 +3188,7 @@ async def session_tracks_handler(
             sample_decrypt_tracks=[
                 str(t.id) for t in [*tracks.videos, *tracks.audio] if service_instance.decrypts_samples(t)
             ],
+            fairplay_bridge=service_instance.fairplay_bridge() is not None,
         )
 
         reply = await asyncio.to_thread(
@@ -3600,16 +3602,13 @@ def handle_proxy_license(
             if drm_type == "widevine":
                 from pywidevine.pssh import PSSH
 
-                licence, challenge = service.get_widevine_license, challenge_bytes
+                challenge = challenge_bytes
                 relayed = {"pssh": PSSH(pssh_b64)} if pssh_b64 else {}
             else:
-                licence, challenge = service.get_playready_license, challenge_bytes.decode("utf-8", errors="replace")
+                challenge = challenge_bytes.decode("utf-8", errors="replace")
                 relayed = {"pssh_b64": pssh_b64} if pssh_b64 else {}
-            license_blob = call_licence(
-                lambda **kw: licence(**declared_kwargs(licence, {"title": title, "track": track, **kw})),
-                challenge,
-                **relayed,
-            )
+            licence = partial(service_licence, service, drm_type, title=title, track=track)
+            license_blob = call_licence(licence, challenge, **relayed)
     except APIError:
         raise
     except (Exception, SystemExit) as exc:
@@ -3811,7 +3810,7 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
 
         pssh_b64 = data.get("pssh")
         if pssh_b64 or mode == "server_cdm":
-            ensure_track_drm(track, getattr(service, "session", None))
+            ensure_track_drm(track, getattr(service, "session", None), bridge=service.fairplay_bridge() is not None)
 
         if mode == "server_cdm":
             # The server's config.cdm mapping decides the DRM system, as in the batch path.
@@ -3853,6 +3852,11 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             server_keys.note_served_keys(session, keys, key_sources)
             return web.json_response(LicenseReply(keys=keys, vault_keys=list(key_sources), drm_type=server_drm_type))
 
+        if pssh_b64 and not track.drm and service.fairplay_bridge():
+            raise APIError(
+                APIErrorCode.DRM_ERROR,
+                f"The server read no key ID of track {track_log_label(track)} for the FairPlay bridge",
+            )
         if pssh_b64:
             try:
                 server_keys.require_track_pssh(track, pssh_b64, drm_type)
@@ -3951,7 +3955,7 @@ async def session_keys_handler(data: TrackKeys, session_id: str, request: web.Re
     def named_kids() -> set[str]:
         track = session.tracks.get(track_id) if isinstance(track_id, str) else None
         if track is not None:
-            ensure_track_drm(track, getattr(service, "session", None))
+            ensure_track_drm(track, getattr(service, "session", None), bridge=service.fairplay_bridge() is not None)
         return {kid.hex for t in list(session.tracks.values()) for drm in t.drm or [] for kid in real_kids(drm)}
 
     def store(named: set[str]) -> tuple[Any, dict[Any, str]]:

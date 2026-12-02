@@ -247,6 +247,7 @@ class Subtitle(Track):
         download_processes: int = 1,
         on_segments: Callable[[Track, list[Any]], None] | None = None,
         sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None,
+        fairplay_bridge: bool = False,
     ) -> None:
         super().download(
             session,
@@ -260,6 +261,7 @@ class Subtitle(Track):
             download_processes=download_processes,
             on_segments=on_segments,
             sample_decrypter=sample_decrypter,
+            fairplay_bridge=fairplay_bridge,
         )
         if not self.path:
             return

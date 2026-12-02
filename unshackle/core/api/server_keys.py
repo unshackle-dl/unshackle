@@ -6,6 +6,7 @@ import logging
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from unshackle.core.api import licence_cap
@@ -19,7 +20,7 @@ from unshackle.core.cdm.loader import device_system
 from unshackle.core.drm import WHOLE_FILE_DRM, is_null_key, whole_file_cipher
 from unshackle.core.drm.discovery import drm_from_init_segment, ensure_track_drm, fetch_init_segment, track_pssh
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.utilities import declared_kwargs
+from unshackle.core.title_source import service_licence
 from unshackle.core.utils.redact import redact_all
 
 if TYPE_CHECKING:
@@ -399,6 +400,7 @@ def handle_single_server_cdm(
             return vault_keys
         raise refusal or APIError(APIErrorCode.NO_CONTENT, "The server vault holds no content key for this track")
 
+    licence = partial(service_licence, service, drm_type, title=title, track=track)
     if drm_type == "playready":
         from unshackle.core.drm import PlayReady
 
@@ -424,9 +426,7 @@ def handle_single_server_cdm(
             track,
             cdm=cdm,
             certificate=lambda challenge, **_: None,
-            licence=lambda **kw: service.get_playready_license(
-                **declared_kwargs(service.get_playready_license, {**kw, "title": title, "track": track})
-            ),
+            licence=licence,
         )
     elif drm_type == "widevine":
         from pywidevine.pssh import PSSH as WvPSSH
@@ -455,9 +455,7 @@ def handle_single_server_cdm(
             certificate=lambda challenge, **_: service.get_widevine_service_certificate(
                 challenge=challenge, title=title, track=track
             ),
-            licence=lambda **kw: service.get_widevine_license(
-                **declared_kwargs(service.get_widevine_license, {**kw, "title": title, "track": track})
-            ),
+            licence=licence,
         )
     else:
         raise APIError(
@@ -641,7 +639,7 @@ def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy:
 
         svc_session = getattr(service, "session", None)
         init_data = fetch_init_segment(track, svc_session)
-        ensure_track_drm(track, svc_session, init_data)
+        ensure_track_drm(track, svc_session, init_data, bridge=service.fairplay_bridge() is not None)
         cipher = whole_file_cipher(track)
         if cipher is not None:
             if not session.licensing.vault_only:

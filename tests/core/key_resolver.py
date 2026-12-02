@@ -97,6 +97,7 @@ def stand_in_service() -> SimpleNamespace:
         get_playready_license=lambda **_: None,
         get_widevine_service_certificate=lambda **_: None,
         get_clearkey_license=lambda **_: None,
+        fairplay_bridge=lambda: None,
         session=None,
     )
 

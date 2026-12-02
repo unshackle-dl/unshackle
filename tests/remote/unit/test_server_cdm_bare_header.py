@@ -84,6 +84,9 @@ class Service:
     def __init__(self):
         self.pssh: list[str] = []
 
+    def fairplay_bridge(self) -> None:
+        return None
+
     def get_playready_license(self, *, challenge, title, track, pssh_b64=None):
         self.pssh.append(pssh_b64)
         return "<License>stand-in</License>"
@@ -94,8 +97,8 @@ def licence(monkeypatch):
     cdm, service = FakeCdm(), Service()
     monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda *a, **k: cdm)
     monkeypatch.setattr(detect_mod, "is_playready_cdm", lambda c: c is cdm)
-    monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None: None)
-    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None: None)
+    monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
+    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
     monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
     monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
     monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)

@@ -111,6 +111,9 @@ class StubService:
     def decrypts_samples(self, track):
         return False
 
+    def fairplay_bridge(self):
+        return None
+
 
 def stub_video():
     from unshackle.core.tracks import Video

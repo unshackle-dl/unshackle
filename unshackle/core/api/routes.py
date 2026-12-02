@@ -438,6 +438,7 @@ def service_details(tag: str) -> dict[str, Any]:
     service_data["has_drm"] = (
         getattr(service_module, "get_widevine_license", None) is not _BaseService.get_widevine_license
         or getattr(service_module, "get_playready_license", None) is not _BaseService.get_playready_license
+        or hasattr(service_module, "get_fairplay_bridge_license")
     )
 
     # Prefer the service's explicit AUTH_METHODS; otherwise infer from authenticate().

@@ -37,10 +37,10 @@ from unshackle.core.drm import (
     real_kids,
     verify,
 )
-from unshackle.core.title_source import TitleSource
+from unshackle.core.title_source import TitleSource, service_licence
 from unshackle.core.titles import Title_T
 from unshackle.core.tracks import Video
-from unshackle.core.utilities import declared_kwargs, log_event
+from unshackle.core.utilities import log_event
 from unshackle.core.utils.redact import redact_secrets
 from unshackle.core.utils.subprocess import ffmpeg_decodes
 from unshackle.core.vaults import KeySource, Vaults
@@ -708,18 +708,14 @@ class ContentKeyResolver:
         tree.add(label)
 
     def _service_licence(self, drm_system: str | None = None, **kwargs: Any) -> Any:
-        """Call the service's licence function for the track's DRM system.
-
-        Arguments go through declared_kwargs, so a service receives only the ones its own
-        licence function declares.
+        """Call the service's licence function, or its FairPlay bridge hook, for the track's DRM system (``service_licence``).
 
         _prepare_drm passes drm_system so the choice follows the track, not the loaded CDM:
         a track downloading at the same time can swap self.cdms.cdm.
         """
         if drm_system is None:
             drm_system = cdm_system(self.cdms.cdm) or "widevine"
-        fn = self.service.get_playready_license if drm_system == "playready" else self.service.get_widevine_license
-        return fn(**declared_kwargs(fn, kwargs))
+        return service_licence(self.service, drm_system, **kwargs)
 
     def _licence_one_drm(self, prepare: Callable, drm: Widevine | PlayReady, track_kid: UUID | None) -> None:
         """Send one challenge for the KIDs of this DRM, also when the DRM or a vault has the content keys.

@@ -37,6 +37,9 @@ class Service:
     def __init__(self):
         self.licensed = []
 
+    def fairplay_bridge(self):
+        return None
+
     def get_widevine_service_certificate(self, **_):
         return None
 
