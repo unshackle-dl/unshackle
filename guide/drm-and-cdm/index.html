@@ -2723,7 +2723,7 @@ The differences that matter to you are:</p>
 need a <code>.prd</code> device. You can hold both, and unshackle automatically selects the
 appropriate one for each track.</p>
 <div class="admonition note">
-<p class="admonition-title">HLS tracks with only a FairPlay key tag</p>
+<p class="admonition-title">Tracks with only FairPlay protection</p>
 <p>unshackle has no FairPlay CDM and never sends a FairPlay challenge.
 For a FairPlay-only track it can send a PlayReady or Widevine challenge for the KIDs of the init
 segments to the licence server of the platform, which works only when that server issues the same
@@ -2732,7 +2732,11 @@ Only a service that defines this route does it. For another service, unshackle l
 tracks out of the selection and takes the next best track that licenses, with one line:
 <code>Left out 1 FairPlay-only track: EXAMPLE has no FairPlay bridge hook</code>. When only FairPlay-only tracks
 match your quality or range options, unshackle skips the title, unless you use <code>--best-available</code>.
-<code>--list</code> still shows every track.
+<code>--list</code> still shows every track.</p>
+<p>The route works for HLS only, so a service that defines it still loses its FairPlay-only DASH tracks:
+<code>Left out 1 FairPlay-only track: DASH has no FairPlay bridge</code>.
+An encrypted DASH track with no DRM system that unshackle can license stops with
+<code>None of the key systems are supported</code>, and unshackle keeps no output file.
 A licence without the content key of a key ID, or with a content key that does not decrypt the
 track, stops the download of that track with an error, and unshackle keeps no output file.</p>
 <p>When each <code>EXT-X-KEY</code> of an fMP4 playlist is sample encryption

@@ -3331,6 +3331,8 @@ such a track out of the selection:</p>
   or each selected audio track is FairPlay-only, <code>dl</code> skips the title.</li>
 <li><code>--list</code> shows every track and checks none. An import is not checked, because its export holds the
   content keys.</li>
+<li>With the hook, <code>dl</code> still leaves out FairPlay-only DASH tracks, because the bridge works for HLS only.
+  The line then reads <code>Left out 1 FairPlay-only track: DASH has no FairPlay bridge</code>.</li>
 </ul>
 <p>A licence server that does not issue the content key refuses the challenge, and can flag the device. Test
 the route with a licence-only run (<code>--cdm-only --skip-dl</code>) before a service relies on it.</p>
@@ -3405,6 +3407,9 @@ The download then licenses and decrypts the track with the DRM object of the tra
 one content key per track: the key changes of the playlist go with the tags. This limit also
 applies to a DRM object that the download builds. Any other track stops with
 <code>None of the key systems are supported</code> before it downloads a segment.</p>
+<p>A DASH track with no DRM object stops with the same error when its init segment has an encrypted
+sample entry. A DASH track with no init segment stops after the download when the file has one, and
+unshackle deletes the file. A service sample decrypter turns off both checks.</p>
 <h3 id="how-unshackle-chooses-a-cdm-and-finds-keys">How unshackle chooses a CDM and finds keys<a class="headerlink" href="#how-unshackle-chooses-a-cdm-and-finds-keys" title="Permanent link">&para;</a></h3>
 <p>CDM selection is config-driven: the <code>cdm</code> map resolves a service tag (and optionally the
 track quality or DRM type) to a device name, which <code>load_cdm</code> instantiates as a local
