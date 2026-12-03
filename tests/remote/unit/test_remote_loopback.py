@@ -239,6 +239,7 @@ def test_a_remote_session_runs_end_to_end_over_http(
 ) -> None:
     """A client that does not open the channel, or whose upgrade is refused or fails, polls with the same replies."""
     caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(session_store.SessionStore, "_expired", lambda self, entry: False)
     if channel == "none":
         monkeypatch.setattr(WebSocketChannel, "open", lambda self, timeout=0: False)
     if channel == "failed":

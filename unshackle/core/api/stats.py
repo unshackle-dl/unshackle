@@ -77,7 +77,7 @@ class KeyStats:
     rejected: int = 0
     bytes_out: int = 0
     last_seen: float = 0.0
-    window_start: float = 0.0
+    window_start: float = -RATE_LIMIT_WINDOW
     window_used: int = 0
 
 
@@ -121,7 +121,7 @@ class ServerStats:
         if limit is None:
             return None
         entry = self.key_stats(key)
-        now = time.time()
+        now = time.monotonic()
         if now - entry.window_start >= RATE_LIMIT_WINDOW:
             entry.window_start = now
             entry.window_used = 0
@@ -139,7 +139,7 @@ class ServerStats:
         return {
             "X-RateLimit-Limit": str(limit),
             "X-RateLimit-Remaining": str(max(0, limit - entry.window_used)),
-            "X-RateLimit-Reset": str(max(0, int(entry.window_start + RATE_LIMIT_WINDOW - time.time()))),
+            "X-RateLimit-Reset": str(max(0, int(entry.window_start + RATE_LIMIT_WINDOW - time.monotonic()))),
         }
 
     def to_dict(self) -> dict[str, Any]:
