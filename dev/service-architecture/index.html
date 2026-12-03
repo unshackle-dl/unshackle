@@ -2957,9 +2957,10 @@ needs no <code>year</code>.</p>
 read: <code>album_artist</code>, <code>release_type</code>, <code>total_tracks</code>, <code>total_discs</code>, <code>genre</code>,
 <code>explicit</code>, <code>isrc</code>, <code>upc</code>, <code>copyright</code>, <code>label</code>, <code>lyrics</code>, <code>synced_lyrics</code>,
 <code>lyrics_suffix</code>, and <code>artwork_url</code>. Read the class for the current list. Give <code>lyrics</code> as
-plain text: the tagger embeds it as is. With <code>synced_lyrics</code> (timed LRC or TTML) and
-<code>lyrics_suffix</code> (<code>".lrc"</code>, <code>".ttml"</code>), unshackle also saves the timed lyrics beside the
-final audio file under that suffix.
+plain text: the tagger embeds it as is. With <code>synced_lyrics</code> (timed LRC, SRT or TTML) and
+<code>lyrics_suffix</code> (<code>".lrc"</code>, <code>".srt"</code>, <code>".ttml"</code>), unshackle also saves the timed lyrics beside the
+final audio file under that suffix. To make LRC or SRT text from millisecond times, use
+<code>lrc_stamp</code>, <code>cues_to_lrc</code>, <code>lrc_to_cues</code> and <code>cues_to_srt</code> from <code>unshackle.core.music</code>.
 You can set these fields in <code>get_tracks()</code> too, and a remote client gets them back.</p>
 <p>For a playlist whose songs keep the tags of their own album, give <code>position</code> (a positive integer,
 from 1) to every song. The track list, the download order and <code>-w</code> then use that number. The
