@@ -11,13 +11,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from .detect import is_playready_cdm, is_remote_cdm, is_widevine_cdm
+from .detect import is_custom_cdm, is_playready_cdm, is_remote_cdm, is_widevine_cdm
 
 __all__ = [
     "DecryptLabsRemoteCDM",
     "CustomRemoteCDM",
-    "MonaLisaCDM",
     "load_cdm",
+    "load_custom_cdm",
+    "resolve_custom_device_path",
+    "is_custom_cdm",
     "is_remote_cdm",
     "is_playready_cdm",
     "is_widevine_cdm",
@@ -33,13 +35,17 @@ def __getattr__(name: str) -> Any:
         from .custom_remote_cdm import CustomRemoteCDM
 
         return CustomRemoteCDM
-    if name == "MonaLisaCDM":
-        from .monalisa import MonaLisaCDM
-
-        return MonaLisaCDM
     if name == "load_cdm":
         from .loader import load_cdm
 
         return load_cdm
+    if name == "load_custom_cdm":
+        from .loader import load_custom_cdm
+
+        return load_custom_cdm
+    if name == "resolve_custom_device_path":
+        from .loader import resolve_custom_device_path
+
+        return resolve_custom_device_path
 
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

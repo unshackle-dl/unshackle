@@ -223,6 +223,16 @@ class TitleSource(metaclass=ABCMeta):
             Services with no license server can instead pre-populate the DRM object's
             `signatures` in get_tracks.
         """
+
+    def get_custom_drm_service_certificate(
+        self, *, challenge: bytes | str | None = None, title: Title_T, track: AnyTrack
+    ) -> bytes | str | None:
+        """Get a service certificate for a CustomDRM system, if required."""
+
+    def get_custom_drm_license(
+        self, *, challenge: bytes | str, title: Title_T, track: AnyTrack
+    ) -> bytes | str | dict | None:
+        """Get a license response for a CustomDRM challenge."""
         return None
 
     def fairplay_bridge(self) -> Callable[..., Any] | None:
@@ -330,7 +340,11 @@ def service_licence(source: TitleSource, drm_system: str, **kwargs: Any) -> Any:
     """
     bridged = any(getattr(drm, "bridged", False) for drm in getattr(kwargs.get("track"), "drm", None) or [])
     hook = source.fairplay_bridge() if bridged else None
-    fn = hook or (source.get_playready_license if drm_system == "playready" else source.get_widevine_license)
+    system_hooks = {
+        "playready": source.get_playready_license,
+        "custom": source.get_custom_drm_license,
+    }
+    fn = hook or system_hooks.get(drm_system, source.get_widevine_license)
     return fn(**declared_kwargs(fn, {**kwargs, "drm_system": drm_system} if hook else kwargs))
 
 

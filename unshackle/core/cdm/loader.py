@@ -151,3 +151,121 @@ def load_local_cdm(name: str, system: str, path: Path) -> Any:
         raise ValueError(f"{name}.wvd is an invalid or corrupt Widevine Device file, {e}") from e
 
     return WidevineCdm.from_device(wvd)
+
+
+def resolve_custom_device_path(
+    service: str,
+    cdm_override: str | None = None,
+    *,
+    default_path: Path | None = None,
+    extension: str | None = None,
+    app_config: Any = None,
+) -> Path | None:
+    """Resolve a user-configured or overridden custom CDM device file, falling back to `default_path`."""
+    if app_config is None:
+        from unshackle.core.config import config
+
+        app_config = config
+
+    from unshackle.core.config import resolve_cdm_name
+
+    entry = resolve_cdm_name(getattr(app_config, "cdm", None) or {}, service, cdm_override)
+    if isinstance(entry, str) and entry:
+        explicit = Path(entry)
+        if explicit.is_file():
+            return explicit
+        if extension and not entry.endswith(extension):
+            explicit_ext = Path(f"{entry}{extension}")
+            if explicit_ext.is_file():
+                return explicit_ext
+
+        directories = getattr(app_config, "directories", None)
+        if directories is not None:
+            filename = f"{entry}{extension}" if (extension and not entry.endswith(extension)) else entry
+            for attr in ("cdms", "wvds", "prds"):
+                base_dir = getattr(directories, attr, None)
+                if isinstance(base_dir, Path):
+                    candidate = base_dir / filename
+                    if candidate.is_file():
+                        return candidate
+
+    return default_path
+
+
+@dataclass
+class CustomCDM:
+    """Loaded service-defined custom CDM or stub."""
+
+    drm_type: str
+    device: str
+    device_path: Path | None = None
+    instance: Any = None
+    security_level: int | None = None
+    is_custom_cdm: bool = True
+    is_remote_cdm: bool = False
+
+    def __getattr__(self, name: str) -> Any:
+        if self.instance is not None:
+            return getattr(self.instance, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+
+def get_service_custom_cdm(service_cls: Any) -> dict[str, Any] | None:
+    """Return the custom CDM specification declared on ``service_cls``, or None."""
+    if service_cls is None:
+        return None
+    getter = getattr(service_cls, "get_custom_cdm", None)
+    if callable(getter):
+        spec = getter()
+        if isinstance(spec, dict):
+            return spec
+    spec = getattr(service_cls, "CUSTOM_CDM", None)
+    return spec if isinstance(spec, dict) else None
+
+
+def load_custom_cdm(
+    service_cls: Any,
+    service_name: str,
+    cdm_override: str | None = None,
+    *,
+    app_config: Any = None,
+) -> CustomCDM | None:
+    """Load a service-declared custom CDM using ``resolve_custom_device_path`` and its loader."""
+    spec = get_service_custom_cdm(service_cls)
+    if not spec:
+        return None
+
+    drm_type = str(spec.get("drm_type") or "Custom")
+    extension = spec.get("extension")
+    default_path = spec.get("default_path")
+    required = bool(spec.get("required", False))
+    loader_fn = spec.get("loader")
+
+    device_path = resolve_custom_device_path(
+        service_name,
+        cdm_override,
+        default_path=default_path,
+        extension=extension,
+        app_config=app_config,
+    )
+    if device_path is None or not Path(device_path).is_file():
+        if required:
+            raise ValueError(f"Custom CDM device for {service_name} not found")
+        return CustomCDM(
+            drm_type=drm_type,
+            device="None",
+            device_path=None,
+            security_level=spec.get("security_level"),
+        )
+
+    resolved_path = Path(device_path)
+    instance = loader_fn(resolved_path) if callable(loader_fn) else None
+    device_name = str(getattr(instance, "device", None) or resolved_path.name)
+    security_level = getattr(instance, "security_level", spec.get("security_level"))
+    return CustomCDM(
+        drm_type=drm_type,
+        device=device_name,
+        device_path=resolved_path,
+        instance=instance,
+        security_level=security_level,
+    )

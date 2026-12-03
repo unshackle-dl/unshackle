@@ -27,7 +27,7 @@ from unshackle.core.cdm.detect import is_playready_cdm, is_widevine_cdm
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, DownloadCancelled
 from unshackle.core.downloaders.requests import requests
-from unshackle.core.drm import DRM_T, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.cbcs import SampleDecrypter
 from unshackle.core.drm.cenc import cenc_key, init_kid
 from unshackle.core.drm.verify import (
@@ -935,6 +935,10 @@ class Track:
             for drm in self.drm:
                 if isinstance(drm, wanted):
                     return drm
+
+        for drm in self.drm:
+            if isinstance(drm, CustomDRM):
+                return drm
 
         if is_widevine_cdm(cdm):
             for drm in self.drm:

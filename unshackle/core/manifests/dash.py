@@ -30,7 +30,7 @@ from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.downloaders.requests import parse_content_range, range_answers, request_range
-from unshackle.core.drm import DRM_T, ClearKeyCENC, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, ClearKeyCENC, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, common_pssh_kids
 from unshackle.core.drm.segment_decrypt import SEGMENT_DRM_T, SegmentDecrypter, can_use
 from unshackle.core.drm.verify import has_encrypted_entry, has_encrypted_sample_entry, walk
@@ -530,7 +530,11 @@ class DASH:
                 and manifest_drm
                 and any(isinstance(existing, type(manifest)) for existing in existing_drm for manifest in manifest_drm)
             )
-            or (existing_drm and manifest_drm and not any(isinstance(drm, Widevine) for drm in existing_drm))
+            or (
+                existing_drm
+                and manifest_drm
+                and not any(isinstance(drm, (Widevine, CustomDRM)) for drm in existing_drm)
+            )
         )
 
         pre_existing_keys: dict[UUID, str] = {}

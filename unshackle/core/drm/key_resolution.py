@@ -29,7 +29,7 @@ from unshackle.core.drm import (
     ClearKey,
     ClearKeyCENC,
     ClearKeyCTR,
-    MonaLisa,
+    CustomDRM,
     PlayReady,
     Widevine,
     drop_null_keys,
@@ -228,8 +228,8 @@ class ContentKeyResolver:
             found = {kid: self.vaults.source_of(kid, key) for kid, key in keys.items()}
             return {kid: source for kid, source in found.items() if source is not None}
 
-        monalisa = isinstance(drm, MonaLisa)
-        bridged = bool(getattr(drm, "bridged", False)) or monalisa
+        custom = isinstance(drm, CustomDRM)
+        bridged = bool(getattr(drm, "bridged", False)) or custom
         backup = path.with_name(path.name + ".enc")
         backup.unlink(missing_ok=True)  # a killed run leaves one behind; its bytes may not match
         checking = bool((vault_kids() or bridged) and decrypt and binaries.FFMPEG)
@@ -267,7 +267,7 @@ class ContentKeyResolver:
         def refuse(kid: UUID) -> None:
             """Delete the output and stop the track for the content key of ``kid``."""
             path.unlink(missing_ok=True)
-            name = "MonaLisa" if monalisa else "licence"
+            name = drm.label if custom else "licence"
             raise coded(
                 click.ClickException(
                     f"The {name} content key of KID {kid.hex} does not decrypt track {getattr(track, 'id', path.name)}"
@@ -346,7 +346,7 @@ class ContentKeyResolver:
                         self.log.debug(f"{key} from {kids[kid].name} was bad")
                     self.vaults.flag_bad_key(kid, key)
                 if not retry:
-                    if monalisa:
+                    if custom:
                         refuse(min(bad))
                     raise ValueError("The content key from the vault did not decrypt the track; run again")
                 path.unlink()
@@ -467,14 +467,14 @@ class ContentKeyResolver:
         different siblings would get different locks.
         """
         kids = getattr(drm, "kids", None) or []
-        key = ",".join(sorted(getattr(k, "hex", str(k)) for k in kids)) or getattr(drm, "content_id", None)
+        key = ",".join(sorted(getattr(k, "hex", str(k)) for k in kids)) or getattr(drm, "display_id", None)
         with cls.DRM_LOCKS_GUARD:
             return cls.DRM_LOCKS.setdefault(key or type(drm).__name__, Lock())
 
     def _take_licence_turn(
         self,
         turn: ExitStack,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kids: list[UUID],
         track: AnyTrack,
         track_kid: UUID | None,
@@ -494,7 +494,7 @@ class ContentKeyResolver:
 
     def _take_cached_key(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kid: UUID,
         track: AnyTrack,
         track_kid: UUID | None,
@@ -517,7 +517,7 @@ class ContentKeyResolver:
 
     def _take_vault_key(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kid: UUID,
         track: AnyTrack,
         track_kid: UUID | None,
@@ -556,7 +556,7 @@ class ContentKeyResolver:
 
     def _take_known_keys(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kids: list[UUID],
         track: AnyTrack,
         track_kid: UUID | None,
@@ -852,7 +852,7 @@ class ContentKeyResolver:
 
     def _prepare_drm(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         track: AnyTrack,
         title: Title_T,
         table: Table,
@@ -918,9 +918,9 @@ class ContentKeyResolver:
 
         if server_cdm and not licensed_locally:
             if not drm.content_keys:
-                if isinstance(drm, MonaLisa):
+                if isinstance(drm, CustomDRM):
                     raise coded(
-                        click.ClickException(f"The server sent no MonaLisa content key for track {track.id}"),
+                        click.ClickException(f"The server sent no {drm.label} content key for track {track.id}"),
                         APIErrorCode.DRM_ERROR,
                     )
                 self.log.warning("Server CDM did not resolve any keys for this track")
@@ -933,8 +933,8 @@ class ContentKeyResolver:
             assert remote is not None
             server_drm_type = remote.server_cdm_type
             drm_name = (
-                "MonaLisa"
-                if isinstance(drm, MonaLisa)
+                drm.label
+                if isinstance(drm, CustomDRM)
                 else {"widevine": "Widevine", "playready": "PlayReady"}.get(server_drm_type, drm.__class__.__name__)
             )
             log_event(
@@ -1032,32 +1032,40 @@ class ContentKeyResolver:
             if self.export:
                 self.export(title, track, drm)
 
-        elif isinstance(drm, MonaLisa):
-            if not drm.content_keys:
-                self._take_known_keys(drm, drm.kids, track, track_kid, None)
-            if not drm.content_keys:
-                raise coded(
-                    click.ClickException(
-                        f"No MonaLisa content key for track {track.id} from a vault or the server CDM"
-                    ),
-                    APIErrorCode.DRM_ERROR,
-                )
-            with self.drm_lock(drm):
-                display_id = drm.content_id or drm.pssh
-                pssh_display = truncate_pssh_for_display(display_id, "MonaLisa")
-                cek_tree = Tree(Text.assemble(("MonaLisa", "cyan"), (f"({pssh_display})", "text"), overflow="fold"))
-                pre_existing_tree = next(
-                    (x for x in table.columns[0].cells if isinstance(x, Tree) and x.label == cek_tree.label), None
-                )
-                if pre_existing_tree:
-                    cek_tree = pre_existing_tree
+        elif isinstance(drm, CustomDRM):
+            if drm.needs_licensing:
+                certificate = partial(self.service.get_custom_drm_service_certificate, title=title, track=track)
+                custom_licence = partial(service_licence, self.service, "custom", title=title, track=track)
+                get_keys = partial(drm.get_content_keys, certificate=certificate, licence=custom_licence)
+                self._license_drm(drm, get_keys, track, title, track_kid, table, cdm_only, force)
+            else:
+                if not drm.content_keys:
+                    self._take_known_keys(drm, drm.kids, track, track_kid, None)
+                if not drm.content_keys:
+                    raise coded(
+                        click.ClickException(
+                            f"No {drm.label} content key for track {track.id} from a vault or the server CDM"
+                        ),
+                        APIErrorCode.DRM_ERROR,
+                    )
+                with self.drm_lock(drm):
+                    display_id = drm.display_id
+                    pssh_display = truncate_pssh_for_display(display_id, drm.label)
+                    cek_tree = Tree(
+                        Text.assemble((drm.label, "cyan"), (f"({pssh_display})", "text"), overflow="fold")
+                    )
+                    pre_existing_tree = next(
+                        (x for x in table.columns[0].cells if isinstance(x, Tree) and x.label == cek_tree.label), None
+                    )
+                    if pre_existing_tree:
+                        cek_tree = pre_existing_tree
 
-                for kid_, key in drm.content_keys.items():
-                    self._add_key_label(cek_tree, kid_, key, track_kid=kid_)  # every MonaLisa key is the track's own
+                    for kid_, key in drm.content_keys.items():
+                        self._add_key_label(cek_tree, kid_, key, track_kid=kid_)
 
-                if cek_tree.children and not pre_existing_tree:
-                    table.add_row()
-                    table.add_row(cek_tree)
+                    if cek_tree.children and not pre_existing_tree:
+                        table.add_row()
+                        table.add_row(cek_tree)
 
-                if self.export:
-                    self.export(title, track, drm)
+            if self.export:
+                self.export(title, track, drm)

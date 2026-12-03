@@ -439,8 +439,19 @@ def service_details(tag: str) -> dict[str, Any]:
     service_data["has_drm"] = (
         getattr(service_module, "get_widevine_license", None) is not _BaseService.get_widevine_license
         or getattr(service_module, "get_playready_license", None) is not _BaseService.get_playready_license
+        or getattr(service_module, "get_custom_drm_license", None) is not _BaseService.get_custom_drm_license
         or hasattr(service_module, "get_fairplay_bridge_license")
     )
+
+    from unshackle.core.cdm.loader import get_service_custom_cdm
+
+    custom_cdm_spec = get_service_custom_cdm(service_module)
+    if custom_cdm_spec:
+        default_path = custom_cdm_spec.get("default_path")
+        service_data["custom_cdm"] = {
+            "drm_type": str(custom_cdm_spec.get("drm_type") or "Custom"),
+            "device": default_path.name if default_path else "None",
+        }
 
     # Prefer the service's explicit AUTH_METHODS; otherwise infer from authenticate().
     methods = []
@@ -2450,7 +2461,7 @@ async def session_license(request: web.Request) -> web.Response:
                 description: Base64-encoded CDM challenge
               drm_type:
                 type: string
-                enum: [widevine, playready, monalisa]
+                enum: [widevine, playready, custom]
                 description: DRM type (default widevine)
               is_certificate:
                 type: boolean

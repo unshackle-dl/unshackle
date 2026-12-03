@@ -17,7 +17,7 @@ from typing import Any, BinaryIO
 from uuid import UUID
 
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack
-from unshackle.core.drm import DRM_T, WHOLE_FILE_DRM, ClearKeyCENC, ClearKeyCTR, MonaLisa, PlayReady, Widevine, cbcs
+from unshackle.core.drm import DRM_T, WHOLE_FILE_DRM, ClearKeyCENC, ClearKeyCTR, CustomDRM, PlayReady, Widevine, cbcs
 from unshackle.core.drm.cbcs import SampleDecrypter
 from unshackle.core.drm.segment_decrypt import SegmentDecrypter
 from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry
@@ -111,10 +111,10 @@ def licensing(ctx: DownloadContext) -> Iterator[None]:
 
 
 LICENSABLE: dict[Track.Descriptor, tuple[type, ...]] = {
-    Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR),
-    Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC),
-    Track.Descriptor.HLS: (Widevine, PlayReady, MonaLisa),
-    Track.Descriptor.ISM: (Widevine, PlayReady),
+    Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR, CustomDRM),
+    Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC, CustomDRM),
+    Track.Descriptor.HLS: (Widevine, PlayReady, CustomDRM),
+    Track.Descriptor.ISM: (Widevine, PlayReady, CustomDRM),
 }
 """The DRM systems the licence step licenses, by the kind of manifest the track comes from."""
 
@@ -160,7 +160,7 @@ def license_drm(
     if not isinstance(drm, LICENSABLE[track.descriptor]):
         return
     track_kid = None
-    if not isinstance(drm, MonaLisa):
+    if not isinstance(drm, CustomDRM) or drm.probe_kid:
         track_kid = kid or (probe() if probe else None)
         if not track_kid and track.descriptor in (Track.Descriptor.HLS, Track.Descriptor.ISM):
             track_kid = getattr(drm, "kid", None)

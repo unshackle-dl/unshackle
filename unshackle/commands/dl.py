@@ -30,7 +30,7 @@ from rich.table import Table
 
 from unshackle.core import binaries, login, process_exit
 from unshackle.core.cdm.choice import choose_cdm
-from unshackle.core.cdm.detect import cdm_system, cdm_type_stub, is_playready_cdm, is_remote_cdm
+from unshackle.core.cdm.detect import cdm_system, cdm_type_stub, is_custom_cdm, is_playready_cdm, is_remote_cdm
 from unshackle.core.config import (
     cdm_entry_names_device,
     check_filename_replacements,
@@ -58,7 +58,7 @@ from unshackle.core.downloaders import (
 )
 from unshackle.core.drm import (
     WHOLE_FILE_DRM,
-    MonaLisa,
+    CustomDRM,
     verify,
 )
 from unshackle.core.drm.discovery import fairplay_only
@@ -292,8 +292,15 @@ def take_unmuxable_audio(tracks: Tracks) -> list[Audio]:
 
 def cdm_summary(cdm: Any) -> dict[str, Any]:
     """The loaded CDM's DRM system, whether it is remote, its device and its security level, for the load log."""
-    drm_type = "PlayReady" if is_playready_cdm(cdm) else "Widevine"
     remote = is_remote_cdm(cdm)
+    if is_custom_cdm(cdm):
+        return {
+            "drm_type": getattr(cdm, "drm_type", "Custom"),
+            "remote": remote,
+            "device": getattr(cdm, "device", "None"),
+            "security_level": getattr(cdm, "security_level", None),
+        }
+    drm_type = "PlayReady" if is_playready_cdm(cdm) else "Widevine"
     if remote:
         device = getattr(cdm, "label", None) or cdm.device_name
     elif drm_type == "Widevine":
@@ -1350,6 +1357,8 @@ class dl:
             self.log.info(f"Using profile: '{self.profile}'")
 
         self.is_remote = bool(ctx.params.get("remote"))
+        self.remote_server = ctx.params.get("server")
+        self.is_import = Services.is_import(ctx)
 
         with console.status("Loading Service Config...", spinner="dots"):
             self.service_config = load_service_config(self.service, local=not self.is_remote)
@@ -1435,9 +1444,8 @@ class dl:
             if self.cdm:
                 cdm_info = cdm_summary(self.cdm)
                 where = " Remote" if cdm_info["remote"] else ""
-                self.log.info(
-                    f"Loaded {cdm_info['drm_type']}{where} CDM: {cdm_info['device']} (L{cdm_info['security_level']})"
-                )
+                level = f" (L{cdm_info['security_level']})" if cdm_info["security_level"] is not None else ""
+                self.log.info(f"Loaded {cdm_info['drm_type']}{where} CDM: {cdm_info['device']}{level}")
                 log_event("load_cdm", level="INFO", service=self.service, context={"cdm": cdm_info})
 
         if ctx.params.get("local_proxy"):
@@ -2271,11 +2279,12 @@ class dl:
             server_cdm_type = None
             if self._remote_service and self._remote_service.key_arrival.needs_no_cdm:
                 server_cdm_type = self._remote_service.server_cdm_type
-                self.cdm = cdm_type_stub(server_cdm_type)
+                if not is_custom_cdm(self.cdm):
+                    self.cdm = cdm_type_stub(server_cdm_type)
                 if self._remote_service.key_arrival is KeyArrival.EXPORT:
                     self.log.info("Using keys from the export; no CDM required")
                 elif (keyed := [*title.tracks.videos, *title.tracks.audio]) and all(
-                    track.drm and all(isinstance(drm, (*WHOLE_FILE_DRM, MonaLisa)) for drm in track.drm)
+                    track.drm and all(isinstance(drm, (*WHOLE_FILE_DRM, CustomDRM)) for drm in track.drm)
                     for track in keyed
                 ):
                     self.log.info("Using keys from the server; no local CDM required")
@@ -2543,8 +2552,8 @@ class dl:
                             drm = track.get_drm_for_cdm(self.cdm)
                             if drm and hasattr(drm, "decrypt"):
                                 self.keys.decrypt_verified(drm, track.path, prepare_drm_for(track), track=track)
-                                if not isinstance(drm, MonaLisa):
-                                    # MonaLisa decrypts per segment; its decrypt() here is a no-op
+                                if not isinstance(drm, CustomDRM):
+                                    # CustomDRM may decrypt per segment; its decrypt() here is a no-op
                                     assert_fragments_decrypted(track.path)
                                     has_decrypted = True
                                 events.emit(events.Types.TRACK_REPACKED, track=track)
@@ -2947,9 +2956,39 @@ class dl:
         """
         # A per-request override (set by the REST API per job) takes precedence over the
         # global config, so a job can select a specific CDM device without mutating shared state.
+        if not drm and not quality:
+            if getattr(self, "is_remote", False):
+                from unshackle.core.cdm.loader import CustomCDM
+                from unshackle.core.remote_service import find_remote_service, remote_service_list
+
+                remote_services = remote_service_list(getattr(self, "remote_server", None))
+                if remote_services:
+                    svc_info = find_remote_service(remote_services, service)
+                    custom_info = svc_info.get("custom_cdm") if isinstance(svc_info, dict) else None
+                    if isinstance(custom_info, dict):
+                        return CustomCDM(
+                            drm_type=str(custom_info.get("drm_type") or "Custom"),
+                            device=str(custom_info.get("device") or "None"),
+                            is_remote_cdm=True,
+                        )
+            elif not getattr(self, "is_import", False):
+                from unshackle.core.cdm.loader import load_custom_cdm
+                from unshackle.core.services import ensure_loaded
+
+                service_cls = ensure_loaded(service)
+                if service_cls is not None:
+                    custom_cdm = load_custom_cdm(service_cls, service, getattr(self, "cdm_override", None))
+                    if custom_cdm is not None:
+                        return custom_cdm
+
         cdm_name = resolve_cdm_name(config.cdm, service, getattr(self, "cdm_override", None))
         if not cdm_name:
             return None
+        if isinstance(cdm_name, str):
+            from unshackle.core.cdm.loader import find_device
+
+            if find_device(cdm_name) is None and Path(cdm_name).is_file():
+                return None
 
         if isinstance(cdm_name, dict):
             if quality:

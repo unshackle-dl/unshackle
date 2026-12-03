@@ -17,7 +17,7 @@ from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.cdm.choice import SYSTEMS, choose_cdm
 from unshackle.core.cdm.detect import cdm_system
 from unshackle.core.cdm.loader import device_system
-from unshackle.core.drm import WHOLE_FILE_DRM, MonaLisa, is_null_key, monalisa_drm, whole_file_cipher
+from unshackle.core.drm import WHOLE_FILE_DRM, CustomDRM, custom_drm, is_null_key, whole_file_cipher
 from unshackle.core.drm.discovery import drm_from_init_segment, ensure_track_drm, fetch_init_segment, track_pssh
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.title_source import service_licence
@@ -479,8 +479,8 @@ def note_served_keys(session: Any, keys: dict[str, str], sources: dict[str, str]
         session.served_keys[kid] = (key, sources.get(kid, "cdm"))
 
 
-def served_monalisa_keys(session: Any, drm: MonaLisa) -> dict[str, str]:
-    """The content keys of a MonaLisa DRM the service built on the server, recorded as served by its device."""
+def served_custom_keys(session: Any, drm: CustomDRM) -> dict[str, str]:
+    """The content keys of a CustomDRM the service built on the server, recorded as served by its device."""
     keys = {kid.hex: key for kid, key in drm.content_keys.items()}
     note_served_keys(session, keys, {})
     return keys
@@ -644,10 +644,10 @@ def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy:
         track = session.tracks.get(tid)
         if not track:
             continue
-        monalisa = monalisa_drm(track)
-        if monalisa is not None:
-            if session.licensing.server_cdm and monalisa.content_keys:
-                batch.keys[tid] = served_monalisa_keys(session, monalisa)
+        custom = custom_drm(track)
+        if custom is not None:
+            if session.licensing.server_cdm and custom.content_keys:
+                batch.keys[tid] = served_custom_keys(session, custom)
             continue
 
         svc_session = getattr(service, "session", None)

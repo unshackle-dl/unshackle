@@ -55,7 +55,7 @@ from unshackle.core.cdm.detect import cdm_type_stub
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
-from unshackle.core.drm import cbcs, monalisa_drm, real_kids, whole_file_cipher
+from unshackle.core.drm import cbcs, custom_drm, real_kids, whole_file_cipher
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
@@ -147,10 +147,17 @@ def load_full_cdm(service: str, profile: str | None, cdm_type: str | None = None
     view from :meth:`KeyPolicy.cdm_config`; None reads the server's own ``cdm``.
     """
     from unshackle.core.cdm import load_cdm
+    from unshackle.core.cdm.loader import load_custom_cdm
+    from unshackle.core.services import ensure_loaded
 
     app_config = app_config or config
     if not isinstance(cdm_type, str):
         cdm_type = None
+    service_cls = ensure_loaded(service)
+    if service_cls is not None:
+        custom_cdm = load_custom_cdm(service_cls, service, app_config=app_config)
+        if custom_cdm is not None:
+            return custom_cdm
     cdm_name = choose_cdm(app_config.cdm, service, profile, cdm_type).name
 
     if not cdm_name:
@@ -3793,13 +3800,13 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
         title = server_keys.find_title_for_track(track_id, session)
         service = session.service_instance
 
-        monalisa = monalisa_drm(track)
-        if monalisa is not None and mode == "server_cdm":
+        custom = custom_drm(track)
+        if custom is not None and mode == "server_cdm":
             if vault_only:
                 raise APIError(
                     APIErrorCode.FORBIDDEN, "Server licensing is not enabled for this session on this service"
                 )
-            return web.json_response(LicenseReply(keys=server_keys.served_monalisa_keys(session, monalisa)))
+            return web.json_response(LicenseReply(keys=server_keys.served_custom_keys(session, custom)))
 
         cipher = whole_file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):
