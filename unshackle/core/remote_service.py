@@ -44,7 +44,6 @@ from unshackle.core.config import config
 from unshackle.core.console import SyncLive, console
 from unshackle.core.constants import AnyTrack, DownloadCancelled, RunCancel
 from unshackle.core.credential import Credential
-from unshackle.core.dl_options import remote_dl_params
 from unshackle.core.drm import MonaLisa, cbcs, real_kids
 from unshackle.core.drm.cenc import PLACEHOLDER_KIDS
 from unshackle.core.drm.discovery import track_pssh
@@ -86,6 +85,7 @@ from unshackle.core.remote_protocol import (
     cap_note,
     coded,
 )
+from unshackle.core.run_plan import session_request
 from unshackle.core.search_result import SearchResult
 from unshackle.core.session import MAX_BACKOFF, record_requests
 from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch, TitleSource
@@ -1073,15 +1073,11 @@ class RemoteService(TitleSource):
     def open_session(self, credential: Credential | None) -> None:
         """Make the remote session and wait for its login; what it opens belongs to ``lifetime``."""
         self.credential = credential
-        profile = self.ctx.parent.params.get("profile") if self.ctx.parent else None
-        proxy = self.ctx.parent.params.get("proxy") if self.ctx.parent else None
-        no_proxy = self.ctx.parent.params.get("no_proxy", False) if self.ctx.parent else False
-
-        create_data: SessionCreate = {
-            "service": self.service_tag,
-            "title_id": self.title_id,
-            **self.client_login(profile),
-        }
+        params = self.ctx.parent.params if self.ctx.parent else {}
+        profile = params.get("profile")
+        proxy = params.get("proxy")
+        no_proxy = params.get("no_proxy", False)
+        login = self.client_login(profile)
 
         if self._server_accounts is not None:
             self.credential = None
@@ -1101,72 +1097,45 @@ class RemoteService(TitleSource):
                 pass
 
         providers = getattr(self.ctx.obj, "proxy_providers", None)
-        local = bool(self.ctx.parent and self.ctx.parent.params.get("local_proxy"))
+        local = bool(params.get("local_proxy"))
+        route: SessionCreate = {}
         if local:
-            create_data["proxy"] = self.tunnel()
+            route["proxy"] = self.tunnel()
         elif not no_proxy and not proxy and self._server_accounts and not self._server_accounts.get("global"):
             regions = [str(r).lower() for r in self._server_accounts.get("regions") or []]
             if regions and client_region and client_region not in regions:
                 try:
-                    create_data["proxy"] = resolve_remote_proxy_arg(regions[0], providers)
-                    create_data["proxy_region"] = regions[0]
+                    route["proxy"] = resolve_remote_proxy_arg(regions[0], providers)
+                    route["proxy_region"] = regions[0]
                     self.log.info(f"Using a '{regions[0]}' proxy to match a server account ({', '.join(regions)})")
                 except click.ClickException:
                     self.log.warning(
                         f"No local proxy for the server's account region ({', '.join(regions)}), "
                         f"you are in {client_region}"
                     )
-        elif not no_proxy and proxy and self.ctx.parent:
-            resolved_proxy = resolve_remote_proxy_arg(server_proxy_arg(self.ctx.parent.params), providers)
+        elif not no_proxy and proxy:
+            resolved_proxy = resolve_remote_proxy_arg(server_proxy_arg(params), providers)
             if resolved_proxy:
-                create_data["proxy"] = resolved_proxy
+                route["proxy"] = resolved_proxy
                 query = launch_keys(self.ctx).get("proxy_query") or proxy
                 country = re.match(r"^(?:[a-z]+:)?([a-z]{2})\d*(?:@.*)?$", query, re.IGNORECASE)
                 if country:
-                    create_data["proxy_region"] = country.group(1).lower()
-        self.require_reachable_proxy(create_data.get("proxy"))
-        local_proxy = None if no_proxy else proxy if local else proxy or create_data.get("proxy")
+                    route["proxy_region"] = country.group(1).lower()
+        self.require_reachable_proxy(route.get("proxy"))
+        local_proxy = None if no_proxy else proxy if local else proxy or route.get("proxy")
         if local_proxy:
             self.session.proxies["all"] = local_proxy
             run_proxy.pin(self.session)
 
         if not no_proxy and not proxy and client_region:
-            create_data["client_region"] = client_region
+            route["client_region"] = client_region
         elif not no_proxy and not proxy and self._server_accounts and not self._server_accounts.get("global"):
             self.log.warning("Could not detect your region; pass --proxy <country> so the server can pick an account")
 
-        if profile:
-            create_data["profile"] = profile
-        if no_proxy:
-            create_data["no_proxy"] = True
-        # Forward track selection params so the server fetches the right manifests
-        if self.ctx.parent:
-            range_ = self.ctx.parent.params.get("range_")
-            if range_:
-                create_data["range_"] = [r.name for r in range_]
-            vcodec = self.ctx.parent.params.get("vcodec")
-            if vcodec:
-                create_data["vcodec"] = [c.name for c in vcodec]
-            quality = self.ctx.parent.params.get("quality")
-            if quality:
-                create_data["quality"] = list(quality)
-            if self.ctx.parent.params.get("best_available"):
-                create_data["best_available"] = True
-            if self.ctx.parent.params.get("generate_dv"):
-                create_data["generate_dv"] = True
-            # Services pick the manifests to fetch from these. They go in their own
-            # object: flat, a service option with the same name would take them (or override them).
-            dl_params = remote_dl_params(self.ctx.parent.params)
-            if dl_params:
-                create_data["dl_params"] = dl_params
-
-        # sent even empty: without it the server reads service options from the flat dl keys
-        create_data["service_params"] = self._service_params
-
         # sent with the server CDM too: a capped server hands the tracks above its cap to this device
         cdm = self.local_cdm
-        cdm_name = self.ctx.parent and self.ctx.parent.params.get("cdm_name")
-        cdm_only = bool(self.ctx.parent and self.ctx.parent.params.get("cdm_only"))
+        cdm_name = params.get("cdm_name")
+        cdm_only = bool(params.get("cdm_only"))
         if cdm_only and cdm is None:
             raise click.ClickException(f"--cdm-only over --remote needs a local CDM for {self.service_tag}")
         expected = self.expected_server_cdm
@@ -1176,23 +1145,28 @@ class RemoteService(TitleSource):
                 f"The cdm entry for {self.service_tag} did not load a device for this remote session, "
                 "so the server decides who licenses it"
             )
+        if cdm is not None and (cdm_entry or cdm_name or cdm_only):
+            self._server_cdm_request = expected = False
+
+        create_data: SessionCreate = {
+            "service": self.service_tag,
+            "title_id": self.title_id,
+            **login,
+            **route,
+            **session_request(params, self._service_params),
+        }
         if cdm is not None:
             from unshackle.core.cdm.detect import cdm_system
 
-            if cdm_entry or cdm_name or cdm_only:
-                self._server_cdm_request = expected = False
             if expected is False:
                 create_data["server_cdm"] = False
             create_data["cdm_type"] = cdm_system(cdm) or "widevine"
-            level = getattr(cdm, "security_level", None)
-            if isinstance(level, int):
+            if isinstance(level := getattr(cdm, "security_level", None), int):
                 create_data["cdm_security_level"] = level
             create_data["cdm_relay"] = True
-            system_id = getattr(cdm, "system_id", None)
-            if isinstance(system_id, int):
+            if isinstance(system_id := getattr(cdm, "system_id", None), int):
                 create_data["cdm_system_id"] = system_id
-            device_type = getattr(getattr(cdm, "device_type", None), "name", None)
-            if device_type:
+            if device_type := getattr(getattr(cdm, "device_type", None), "name", None):
                 create_data["cdm_device_type"] = device_type
             if self._client_config:
                 create_data["service_config"] = self._client_config

@@ -11,6 +11,7 @@ import pytest
 from tests.remote.sessions import hold_session, session_entry, stub_service_build
 from unshackle.core.manifests.snapshot import match_track
 from unshackle.core.remote_service import RemoteService
+from unshackle.core.run_plan import session_request
 from unshackle.core.titles.episode import Episode
 from unshackle.core.titles.movie import Movie
 from unshackle.core.tracks import Audio, Subtitle, Video
@@ -719,6 +720,7 @@ def _remote_service(parent_params: dict, service_params: dict) -> RemoteService:
     svc._server_accounts = {"global": True}
     svc._server_cdm_request = True
     svc._service_params = service_params
+    svc._client_config = None
     svc.session = requests.Session()
     svc.log = logging.getLogger("test")
     svc.client = SimpleNamespace(post=post, server_url="https://server.example")
@@ -730,6 +732,14 @@ def _sent_create_data(parent_params: dict, service_params: dict) -> dict:
     with pytest.raises(_SentCreate) as exc:
         _remote_service(parent_params, service_params).authenticate()
     return exc.value.args[0]
+
+
+def test_open_session_posts_what_session_request_builds() -> None:
+    parent = {"profile": "work", "lang": ["en"], "range_": [Video.Range.DV], "quality": [1080]}
+    data = _sent_create_data(parent, {"lang": 3})
+    sent = {k: v for k, v in data.items() if k not in ("service", "title_id", "client", "session_id")}
+    assert sent == session_request({"no_proxy": True, **parent}, {"lang": 3})
+    assert sent["dl_params"]["lang"] == ["en"]
 
 
 @pytest.mark.parametrize("no_proxy, expected", [(False, {"all": "http://proxy.example:8080"}), (True, {})])
@@ -747,40 +757,6 @@ def test_the_client_session_downloads_through_the_proxy_it_sends(
     assert dict(svc.session.proxies) == expected
     assert svc.session.trust_env is no_proxy  # a proxied session ignores HTTP(S)_PROXY
     assert exc.value.args[0].get("proxy") == (None if no_proxy else "http://proxy.example:8080")
-
-
-def test_dl_selection_travels_nested_and_a_service_option_cannot_override_it() -> None:
-    parent_params = {
-        "lang": ["orig", "es-419"],
-        "v_lang": [],
-        "a_lang": [],
-        "s_lang": ["ko"],
-        "acodec": [Audio.Codec.EC3],
-        "forced_subs": True,
-        "exact_lang": True,
-    }
-    data = _sent_create_data(parent_params, {"lang": 3, "a_lang": "x"})
-    assert data["dl_params"] == {
-        "lang": ["orig", "es-419"],
-        "v_lang": [],
-        "a_lang": [],
-        "s_lang": ["ko"],
-        "acodec": ["EC3"],
-        "forced_subs": True,
-        "exact_lang": True,
-    }
-    assert "lang" not in data and "a_lang" not in data
-    assert data["service_params"] == {"lang": 3, "a_lang": "x"}
-
-
-def test_a_service_profile_option_travels_nested_and_keeps_the_credential_profile() -> None:
-    data = _sent_create_data({"profile": "work"}, {"profile": "QC"})
-    assert data["profile"] == "work"
-    assert data["service_params"] == {"profile": "QC"}
-
-
-def test_no_dl_params_when_the_ctx_has_no_selection() -> None:
-    assert "dl_params" not in _sent_create_data({}, {})
 
 
 def test_resolve_manifest_data_keeps_the_periods_the_server_filtered() -> None:

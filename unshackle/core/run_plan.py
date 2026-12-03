@@ -13,7 +13,7 @@ from unshackle.core.dl_options import DL_OPTION_API_NAMES, FORWARDED_DL_PARAMS, 
 from unshackle.core.downloaders import parse_speed_limit
 from unshackle.core.providers.anilist import parse_anilist_ref
 from unshackle.core.providers.tvdb import SEASON_TYPES
-from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.remote_protocol import APIErrorCode, SessionCreate
 from unshackle.core.utilities import inherited_exclusions, kind_only_conflict, partition_exclusions
 
 ID_PROVIDER_KEYS = {"tmdb": "tmdb_api_key", "tvdb": "tvdb_api_key", "omdb": "omdb_api_key"}
@@ -204,6 +204,34 @@ def api_plan(params: Mapping[str, Any], client_keys: Collection[str] | None = No
     plan = cast_plan(params, params.keys() if client_keys is None else client_keys)
     check_options(plan.params)
     return plan
+
+
+def session_request(params: Mapping[str, Any], service_params: dict[str, Any]) -> SessionCreate:
+    """The dl part of a remote session create body from dl ``params``: the pair of :func:`served_plan`.
+
+    ``SESSION_DL_KEYS`` go flat, as an older server reads them. An empty list in ``dl_params`` is sent as-is,
+    because only an absent key falls back to the dl default. ``service_params`` goes even empty: without it the
+    server reads service options from the flat keys.
+    """
+    body: SessionCreate = {}
+    if params.get("profile"):
+        body["profile"] = params["profile"]
+    if params.get("no_proxy"):
+        body["no_proxy"] = True
+    for key in SESSION_DL_KEYS:
+        if value := params.get(key):
+            body[key] = True if isinstance(value, bool) else [getattr(v, "name", v) for v in value]  # type: ignore[literal-required]
+    dl_params: dict[str, Any] = {}
+    for key, option in FORWARDED_DL_PARAMS:
+        if option.remote == "flag":
+            if key in params:
+                dl_params[key] = bool(params[key])
+        elif params.get(key) is not None:
+            dl_params[key] = [c.name if option.remote == "audio_codecs" else str(c) for c in params[key]]
+    if dl_params:
+        body["dl_params"] = dl_params
+    body["service_params"] = service_params
+    return body
 
 
 def served_plan(
