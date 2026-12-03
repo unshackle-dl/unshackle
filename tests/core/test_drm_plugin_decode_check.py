@@ -16,6 +16,7 @@ from tests.core.key_resolver import MemoryVault, resolver, vaults_of
 from tests.core.test_rolling_merge_hls_ism import _Handler, base, make_ctx
 from tests.drm_plugins import EXAMPLE, xor
 from unshackle.core import binaries, plugins
+from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import CustomDRM, key_resolution, verify
 from unshackle.core.manifests import HLS
@@ -27,9 +28,12 @@ KEY, WRONG = "a5" * 16, "5a" * 16
 PLAIN = [b"EXAMPLE clear segment %d. " % i * 8 for i in range(3)]
 
 
-@pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch, example_plugins: None) -> Iterator[ThreadingHTTPServer]:
-    """An HLS playlist of EXAMPLE segments; ffmpeg "decodes" a file only when it is the plaintext."""
+@pytest.fixture(params=[False, True], ids=["post-merge", "rolling"])
+def server(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, example_plugins: None
+) -> Iterator[ThreadingHTTPServer]:
+    """An HLS playlist of EXAMPLE segments, merged after or during the download; ffmpeg "decodes" only the plaintext."""
+    monkeypatch.setattr(config, "merge_segments", request.param)
     monkeypatch.setattr(binaries, "FFMPEG", Path("ffmpeg"))
     monkeypatch.setattr(verify, "kid_windows", lambda path: None)
     monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda path, **kw: path.read_bytes() == b"".join(PLAIN))

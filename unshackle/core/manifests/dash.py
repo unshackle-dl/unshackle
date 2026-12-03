@@ -31,7 +31,7 @@ from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, An
 from unshackle.core.downloaders.requests import parse_content_range, range_answers, request_range
 from unshackle.core.drm import DRM_T, ClearKeyCENC, PlayReady, Widevine
 from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, common_pssh_kids
-from unshackle.core.drm.segment_decrypt import SEGMENT_DRM_T, SegmentDecrypter, can_use
+from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import has_encrypted_entry, has_encrypted_sample_entry, walk
 from unshackle.core.manifests.segment_pipeline import (
     append_segment,
@@ -698,9 +698,9 @@ class DASH:
         known = timed and len(period_starts) > 1
         rebase_vtt = known and is_text_subtitle and track.codec == Subtitle.Codec.WebVTT
 
-        decrypter: SegmentDecrypter | None = None
+        decrypter: SegmentPool | None = None
         if use_segment_decrypt and init_data:
-            decrypter = SegmentDecrypter(cast(SEGMENT_DRM_T, drm), init_data, save_dir.parent, ctx.max_workers)
+            decrypter = make_decrypter(drm, init_data, save_dir.parent, ctx.max_workers)
 
         rebase: PeriodRebase | None = None
         timescale = mdhd_timescale(init_data) if known and init_data and not is_text_subtitle else None

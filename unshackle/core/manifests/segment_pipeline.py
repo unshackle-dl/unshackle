@@ -30,7 +30,7 @@ from unshackle.core.drm import (
     own_cipher,
 )
 from unshackle.core.drm.cbcs import SampleDecrypter
-from unshackle.core.drm.segment_decrypt import SegmentDecrypter
+from unshackle.core.drm.segment_decrypt import SegmentPool
 from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -202,7 +202,7 @@ def fetch_segments(
     rolling: bool = False,
     init: bytes | None = None,
     append: Callable[[BinaryIO, Path], None] | None = None,
-    decrypter: SegmentDecrypter | None = None,
+    decrypter: SegmentPool | None = None,
 ) -> tuple[RollingMerge | None, bytes | None]:
     """Download the segment requests and return the rolling merge, if any, and the init that heads the output.
 
@@ -382,14 +382,25 @@ def check_decrypted(track: AnyTrack, path: Path, drm: DRM_T | None) -> None:
         track.needs_repack = True
 
 
+def check_segments(
+    track: AnyTrack, path: Path, drm: DRM_T, licence: Callable | None = None, kid: UUID | None = None
+) -> None:
+    """Check a file whose segments are already clear; a plugin first runs its finish, which says if it proves a content key."""
+    if not isinstance(drm, CustomDRM) or drm.finish(path, track):
+        decrypt_track(drm, path, licence, kid, decrypt=False, track=track)
+
+
 def decrypt_output(
     track: AnyTrack, ctx: DownloadContext, drm: DRM_T, decrypt: bool = True, kid: UUID | None = None
 ) -> None:
     """Decrypt ctx.save_path through decrypt_track, check it, and emit TRACK_DECRYPTED.
 
-    `decrypt=False` means a SegmentDecrypter already decrypted the segments, so only the check runs.
+    `decrypt=False` means a segment decrypter already decrypted the segments, so only the check runs.
     """
-    decrypt_track(drm, ctx.save_path, ctx.license_widevine, kid, decrypt=decrypt, track=track)
+    if decrypt:
+        decrypt_track(drm, ctx.save_path, ctx.license_widevine, kid, track=track)
+    else:
+        check_segments(track, ctx.save_path, drm, ctx.license_widevine, kid)
     check_decrypted(track, ctx.save_path, drm)
     track.drm = None
     events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=None)
@@ -430,6 +441,7 @@ __all__ = (
     "append_segment",
     "check_decrypted",
     "check_merged",
+    "check_segments",
     "text_subtitle_bytes",
     "complete_track",
     "decrypt_output",

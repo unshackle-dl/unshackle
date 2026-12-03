@@ -38,7 +38,8 @@ class DrmPlugin:
     ``id`` names the system on the wire, in an export and in the CDM catalogue. ``licensing`` is "held" when
     the DRM holds its content key from the start, or "local" when a plugin device licenses it. ``media`` "own" is a
     cipher that is not CENC: no KID to probe and no fragment to check. ``mode`` "segment" decrypts each
-    segment, then calls ``finish`` on the merged file; "track" decrypts the merged file once.
+    segment as it lands, several at once, then calls ``finish`` on the merged file; "track" decrypts the merged file once.
+    ``decrypt`` writes only its destination path, whatever its name.
     ``wire_data`` names the keys of ``CustomDRM.data`` that a peer and an export may carry. ``finish`` returns
     False for a track that the cipher leaves clear: its merged file proves no content key, so it gets no decode check.
     The CDM that ``load_device`` builds may carry a ``device_name`` for the load log.

@@ -13,7 +13,7 @@ from tests.core.test_hls_kid_from_init import keyed_segment, no_kid_pssh, playli
 from tests.core.test_hls_service_drm_keys import KID, OTHER_KID, SKD_KEY, encrypted_init
 from unshackle.core.cdm.detect import cdm_type_stub
 from unshackle.core.constants import DOWNLOAD_CANCELLED
-from unshackle.core.drm import PlayReady, Widevine, cenc
+from unshackle.core.drm import CustomDRM, PlayReady, Widevine, cenc
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.hls_key_plan import HlsKeyPlan
 from unshackle.core.tracks import Video
@@ -168,6 +168,23 @@ def test_one_init_segment_and_one_key_tag_make_a_single_init_track(text: str, si
     manifest = m3u8.loads(text)
 
     assert plan.single_init(manifest.segments) is single
+
+
+@pytest.mark.parametrize(
+    "text, single",
+    [
+        pytest.param(playlist("#EXTINF:6.0,\nseg.ts\n"), True, id="no-init-segment"),
+        pytest.param(playlist("#EXT-X-KEY:METHOD=NONE\n#EXTINF:6.0,\nseg.ts\n"), True, id="method-none"),
+        pytest.param(playlist("#EXTINF:6.0,\nseg.ts\n", "#EXTINF:6.0,\nnext.ts\n"), False, id="discontinuity"),
+    ],
+)
+def test_a_cipher_that_is_not_cenc_needs_no_init_segment_or_key_tag(
+    example_plugins: None, text: str, single: bool
+) -> None:
+    plan, _ = plan_of(text)
+    plan.drm = CustomDRM("example")
+
+    assert plan.single_init(m3u8.loads(text).segments) is single
 
 
 @pytest.mark.parametrize("system, drm_class", [("playready", PlayReady), ("widevine", Widevine)])

@@ -222,6 +222,16 @@ class FakeDRM:
     kids = [KID]
 
 
+CIPHER = [b"CIPHER%d" % i + b"X" * (50 + i) for i in range(len(PARTS))]
+
+
+def keyed_example() -> CustomDRM:
+    """An EXAMPLE plugin DRM that holds the content key of KID."""
+    drm = CustomDRM("example", kids=[KID])
+    drm.content_keys[KID] = "00" * 16
+    return drm
+
+
 class FakeSegmentDecrypter:
     """Per-segment decryption that hands each segment straight back, with a fixed decrypted init."""
 
@@ -292,7 +302,7 @@ def test_ism_encrypted_rolling_matches_post_merge(server, tmp_path, monkeypatch)
 
 def test_hls_segment_decrypt_rolling_writes_decrypted_init(server, tmp_path, monkeypatch):
     monkeypatch.setattr(hls_module, "can_use", lambda *a, **kw: True)
-    monkeypatch.setattr(hls_module, "SegmentDecrypter", FakeSegmentDecrypter)
+    monkeypatch.setattr(hls_module, "make_decrypter", FakeSegmentDecrypter)
     decrypted = no_decrypt(monkeypatch)
 
     def make():
@@ -333,7 +343,7 @@ def test_dash_hands_the_drm_to_the_decrypt_step(server, tmp_path, monkeypatch):
 @pytest.mark.parametrize("merge_segments", [False, True], ids=["post-merge", "rolling"])
 def test_dash_segment_decrypt_writes_decrypted_init_and_only_checks(server, tmp_path, monkeypatch, merge_segments):
     monkeypatch.setattr(dash_module, "can_use", lambda *a, **kw: True)
-    monkeypatch.setattr(dash_module, "SegmentDecrypter", FakeSegmentDecrypter)
+    monkeypatch.setattr(dash_module, "make_decrypter", FakeSegmentDecrypter)
     monkeypatch.setattr(config, "merge_segments", merge_segments)
     decrypted = no_decrypt(monkeypatch)
     track = dash_track(server)
@@ -343,6 +353,31 @@ def test_dash_segment_decrypt_writes_decrypted_init_and_only_checks(server, tmp_
     DASH.download_track(track, ctx)
     assert ctx.save_path.read_bytes() == DECRYPTED_INIT + b"".join(PARTS)
     assert [decrypt for _, decrypt in decrypted] == [False]
+
+
+@pytest.mark.parametrize("merge_segments", [False, True], ids=["post-merge", "rolling"])
+def test_dash_segment_plugin_decrypts_each_segment_then_finishes(
+    server, tmp_path, monkeypatch, example_plugins, merge_segments
+):
+    monkeypatch.setattr(config, "merge_segments", merge_segments)
+    monkeypatch.setattr(
+        plugins,
+        "PLUGINS",
+        {
+            "example": dataclasses.replace(
+                EXAMPLE, decrypt=lambda drm, src, dst: dst.write_bytes(src.read_bytes().upper())
+            )
+        },
+    )
+    decrypted = no_decrypt(monkeypatch)
+    drm = keyed_example()
+    track = dash_track(server)
+    track.drm = [drm]
+    ctx = make_ctx(tmp_path, "dash.mp4")
+    DASH.download_track(track, ctx)
+    assert ctx.save_path.read_bytes() == INIT + b"".join(PARTS).upper()
+    assert FINISHED == [ctx.save_path]
+    assert decrypted == [(drm, False)]
 
 
 @pytest.mark.parametrize("site", ["session-drm", "plugin"])
@@ -391,7 +426,7 @@ def test_hls_plugin_decrypts_every_segment_once(server, tmp_path, monkeypatch, e
     hook = resolver(vaults_of(MemoryVault())).decrypt_verified if hooked else None
     monkeypatch.setattr(verify, "DECRYPT_HOOK", hook)
     monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda *args, **kwargs: True)
-    parts = [b"CIPHER%d" % i + b"X" * (50 + i) for i in range(len(PARTS))]
+    parts = CIPHER
     for i, part in enumerate(parts):
         server.routes[f"/part{i}.m4s"] = part
     lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:4"]
@@ -406,8 +441,7 @@ def test_hls_plugin_decrypts_every_segment_once(server, tmp_path, monkeypatch, e
         lines += ["#EXTINF:4.0,", f"part{i}.m4s"]
     server.routes["/v.m3u8"] = "\n".join([*lines, "#EXT-X-ENDLIST"]).encode()
     track = Video(url=f"{base(server)}v.m3u8", language="en", codec=Video.Codec.HEVC, descriptor=Video.Descriptor.HLS)
-    drm = CustomDRM("example", kids=[KID])
-    drm.content_keys[KID] = "00" * 16
+    drm = keyed_example()
     track.drm = [drm]
 
     ctx = make_ctx(tmp_path, "plugin.mp4")
@@ -418,6 +452,94 @@ def test_hls_plugin_decrypts_every_segment_once(server, tmp_path, monkeypatch, e
     assert ctx.save_path.read_bytes() == (init.swapcase() if mode == "track" else init) + plain
     assert len(runs) == (len(parts) if mode == "segment" else 2 if playlist == "discontinuity" else 1)
     assert len(FINISHED) == (mode == "segment")
+
+
+def plugin_track(srv, parts: list[bytes], method_none: bool = False) -> Video:
+    """An HLS track of `parts` with no init segment, whose EXAMPLE plugin DRM holds its content key."""
+    for i, part in enumerate(parts):
+        srv.routes[f"/part{i}.ts"] = part
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:4"]
+    if method_none:
+        lines.append("#EXT-X-KEY:METHOD=NONE")
+    for i in range(len(parts)):
+        lines += ["#EXTINF:4.0,", f"part{i}.ts"]
+    srv.routes["/ts.m3u8"] = "\n".join([*lines, "#EXT-X-ENDLIST"]).encode()
+    track = Video(url=f"{base(srv)}ts.m3u8", language="en", codec=Video.Codec.HEVC, descriptor=Video.Descriptor.HLS)
+    drm = keyed_example()
+    track.drm = [drm]
+    return track
+
+
+@pytest.mark.parametrize("merge_segments", [False, True])
+@pytest.mark.parametrize("method_none", [False, True])
+def test_hls_segment_plugin_decrypts_as_segments_land(
+    server, tmp_path, monkeypatch, example_plugins, merge_segments, method_none
+):
+    """A segment plugin decrypts on the decrypter pool, joins the rolling merge, and finishes before the decode check."""
+    monkeypatch.setattr(config, "merge_segments", merge_segments)
+    order: list[str] = []
+    threads: set[str] = set()
+
+    def run_tool(drm, src, dst):
+        threads.add(threading.current_thread().name)
+        dst.write_bytes(src.read_bytes().swapcase())
+
+    def finish(drm, path, track):
+        order.append("finish")
+        return True
+
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": dataclasses.replace(EXAMPLE, decrypt=run_tool, finish=finish)})
+
+    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None):
+        order.append(f"check decrypt={decrypt}")
+
+    for module in (segment_pipeline, hls_module):
+        monkeypatch.setattr(module, "decrypt_track", decrypt_track)
+    parts = CIPHER
+    ctx = make_ctx(tmp_path, "plugin.ts")
+    ctx.license_widevine = lambda *a, **kw: None
+    HLS.download_track(plugin_track(server, parts, method_none), ctx)
+
+    assert ctx.save_path.read_bytes() == b"".join(parts).swapcase()
+    assert threading.main_thread().name not in threads
+    assert order == ["finish", "check decrypt=False"]
+    assert ("Merging" in ctx.statuses) is not merge_segments
+    assert not ctx.save_dir.exists() or not list(ctx.save_dir.glob("*"))
+
+
+def test_hls_segment_plugin_resumes_with_its_clear_segments(server, tmp_path, monkeypatch, example_plugins):
+    """A failed segment plugin download keeps its decrypted segments, and the next run decrypts only the others."""
+    monkeypatch.setattr(config, "continue_downloads", True)
+    runs: list[bytes] = []
+    fail = threading.Event()
+    fail.set()
+    others_done = threading.Event()
+
+    def run_tool(drm, src, dst):
+        data = src.read_bytes()
+        if fail.is_set() and data.startswith(b"CIPHER3"):
+            others_done.wait(10)
+            raise RuntimeError("EXAMPLE decrypt failed")
+        dst.write_bytes(data.swapcase())
+        runs.append(data[:7])
+        if len(runs) == len(parts) - 1:
+            others_done.set()
+
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": dataclasses.replace(EXAMPLE, decrypt=run_tool)})
+    no_decrypt(monkeypatch)
+    parts = CIPHER
+    ctx = make_ctx(tmp_path, "plugin.ts")
+    ctx.license_widevine = lambda *a, **kw: None
+    with pytest.raises(RuntimeError, match="EXAMPLE decrypt failed"):
+        HLS.download_track(plugin_track(server, parts), ctx)
+    kept = {int(path.stem) for path in ctx.save_dir.rglob("*.clear")}
+    assert kept == {0, 1, 2, 4}
+
+    fail.clear()
+    runs.clear()
+    HLS.download_track(plugin_track(server, parts), ctx)
+    assert runs == [b"CIPHER3"]
+    assert ctx.save_path.read_bytes() == b"".join(parts).swapcase()
 
 
 def test_hls_aes128_keeps_post_merge(server, tmp_path, monkeypatch):

@@ -31,7 +31,7 @@ from unshackle.core import binaries
 from unshackle.core.cdm.detect import cdm_type_stub, is_playready_cdm, is_widevine_cdm
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, AnyTrack
-from unshackle.core.drm import DRM_T, ClearKey, ClearKeyCENC, CustomDRM, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, ClearKey, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.cenc import (
     PLACEHOLDER_KIDS,
     PLAYREADY_ID,
@@ -44,7 +44,7 @@ from unshackle.core.drm.cenc import (
     key_data,
     key_system,
 )
-from unshackle.core.drm.segment_decrypt import SegmentDecrypter, can_use
+from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import decrypt_track
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
@@ -53,6 +53,7 @@ from unshackle.core.manifests.segment_pipeline import (
     append_segment,
     check_decrypted,
     check_merged,
+    check_segments,
     complete_track,
     fetch_segments,
 )
@@ -703,13 +704,15 @@ class HLS:
 
         single_init = plan.single_init(wanted_segments)
         use_segment_decrypt = (
-            isinstance(session_drm, (Widevine, PlayReady)) and can_use(session_drm, config.decryption) and single_init
+            isinstance(session_drm, (Widevine, PlayReady, CustomDRM))
+            and can_use(session_drm, config.decryption)
+            and single_init
         )
         use_rolling_merge = (
             config.merge_segments
             and single_init
             and not isinstance(track, Subtitle)
-            and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)))
+            and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)) or use_segment_decrypt)
         )
 
         total_segments = len(master.segments) - len(unwanted_segments)
@@ -743,16 +746,16 @@ class HLS:
         segment_save_dir = save_dir / "segments"
 
         map_data: tuple[m3u8.model.InitializationSection, bytes] | None = None
-        if use_segment_decrypt or use_rolling_merge:
-            init_section = wanted_segments[0].init_section
+        init_section = wanted_segments[0].init_section if use_segment_decrypt or use_rolling_merge else None
+        if init_section:
             init_content, _ = HLS.fetch_init_section(session, init_section, 0)
             map_data = (init_section, init_content)
             use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
 
-        segment_decrypter: SegmentDecrypter | None = None
+        segment_decrypter: SegmentPool | None = None
         if use_segment_decrypt:
-            assert isinstance(session_drm, (Widevine, PlayReady, ClearKeyCENC))
-            segment_decrypter = SegmentDecrypter(session_drm, init_content, save_dir.parent, ctx.max_workers)
+            init = map_data[1] if map_data else b""
+            segment_decrypter = make_decrypter(session_drm, init, save_dir.parent, ctx.max_workers)
 
         store = SegmentStore(track, save_dir)
         store.open(
@@ -916,6 +919,8 @@ class HLS:
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
                 decrypt_track(drm, merged_path, license_widevine, track=track)
                 merged_path.rename(decrypted_path)
+            elif segment_decrypter:
+                merge(to=merged_path, via=files, delete=True, include_map_data=True)
             else:
                 # AES segments must be decrypted individually before merging: each segment
                 # likely carries its own 16-byte padding
@@ -1099,8 +1104,7 @@ class HLS:
         store.complete()
 
         if isinstance(session_drm, CustomDRM) and session_drm.plugin.mode == "segment":
-            if session_drm.finish(save_path, track):
-                decrypt_track(session_drm, save_path, decrypt=False, track=track)
+            check_segments(track, save_path, session_drm)
         if session_drm:
             track.drm = None
         complete_track(track, ctx, None)

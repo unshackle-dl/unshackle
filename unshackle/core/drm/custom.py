@@ -69,13 +69,17 @@ class CustomDRM:
             raise ValueError(f"Target file does not exist: {path}")
         output = path.with_name(f"{path.stem}.decrypted{path.suffix}")
         try:
-            self.plugin.decrypt(self, path, output)
-            if not output.is_file():
-                raise ValueError(f"The {self.label} decrypter wrote no output for {path.name}")
+            self.decrypt_to(path, output)
             output.replace(path)
         finally:
             with contextlib.suppress(OSError):
                 output.unlink(missing_ok=True)
+
+    def decrypt_to(self, path: Path, output: Path) -> None:
+        """Decrypt ``path`` with the plugin into ``output``."""
+        self.plugin.decrypt(self, path, output)
+        if not output.is_file():
+            raise ValueError(f"The {self.label} decrypter wrote no output for {path.name}")
 
     def finish(self, path: Path, track: Any) -> bool:
         """Run the plugin's fix of a merged file that the plugin decrypted per segment; False when it proves no content key."""

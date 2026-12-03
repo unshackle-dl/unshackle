@@ -13,7 +13,7 @@ from m3u8 import M3U8
 from unshackle.core.cdm.choice import drm_system
 from unshackle.core.cdm.detect import cdm_system
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, AnyTrack
-from unshackle.core.drm import DRM_T, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, PlayReady, Widevine, own_cipher
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.hls_keys import KeySpan, ReadInit, key_spans
 from unshackle.core.manifests.segment_pipeline import license_drm, licensing
@@ -196,10 +196,10 @@ class HlsKeyPlan:
         """Whether every wanted segment shares one init segment and one EXT-X-KEY tag, with no discontinuity.
 
         Only then does the track merge into a single file with one init segment and one set of content keys, which
-        segment-by-segment decryption needs.
+        segment-by-segment decryption needs. A cipher that is not CENC decrypts every segment alike, so it needs neither
+        an init segment nor an EXT-X-KEY tag.
         """
-        if len(self.spans) != 1 or not self.spans[0].init_section:
+        if len(self.spans) != 1 or any(segment.discontinuity for segment in wanted_segments[1:]):
             return False
-        return not any(segment.discontinuity for segment in wanted_segments[1:]) and (
-            not self.spans[0].keys or self.first is not None
-        )
+        span = self.spans[0]
+        return own_cipher(self.drm) or (bool(span.init_section) and (not span.keys or self.first is not None))
