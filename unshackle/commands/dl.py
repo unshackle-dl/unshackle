@@ -57,12 +57,11 @@ from unshackle.core.downloaders import (
     set_speed_limit,
 )
 from unshackle.core.drm import (
-    WHOLE_FILE_DRM,
     MonaLisa,
     verify,
 )
 from unshackle.core.drm.discovery import fairplay_only
-from unshackle.core.drm.key_resolution import ContentKeyResolver
+from unshackle.core.drm.key_resolution import ContentKeyResolver, needs_no_cdm_system
 from unshackle.core.drm.verify import has_encrypted_sample_entry
 from unshackle.core.events import events
 from unshackle.core.export_name import season_episodes
@@ -2274,10 +2273,7 @@ class dl:
                 self.cdm = cdm_type_stub(server_cdm_type)
                 if self._remote_service.key_arrival is KeyArrival.EXPORT:
                     self.log.info("Using keys from the export; no CDM required")
-                elif (keyed := [*title.tracks.videos, *title.tracks.audio]) and all(
-                    track.drm and all(isinstance(drm, (*WHOLE_FILE_DRM, MonaLisa)) for drm in track.drm)
-                    for track in keyed
-                ):
+                elif needs_no_cdm_system([*title.tracks.videos, *title.tracks.audio]):
                     self.log.info("Using keys from the server; no local CDM required")
                 else:
                     server_system = "PlayReady" if server_cdm_type == "playready" else "Widevine"

@@ -14,6 +14,7 @@ import pytest
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
 from tests.remote.key_source import CAPPED, PR_DEVICE, MemoryKeySource, one_title, remote_keys, remote_session
 from unshackle.core.drm.key_resolution import ContentKeyResolver
+from unshackle.core.title_source import HeldKeys, KeyBatch
 
 pytestmark = pytest.mark.unit
 
@@ -49,9 +50,8 @@ def run_prepare(vaults, kids, licence_keys, track_kid):
     return drm
 
 
-def batch(keys, source, title):
-    """Run the batch step for ``title`` with ``source``, whose keys are already on the tracks."""
-    source.resolve_server_keys = lambda title: None
+def batch(keys, title):
+    """Run the batch step for ``title`` with the KeyBatch of the resolver's source."""
     keys.take_server_keys(title)
     keys.wait_vault_writes()
 
@@ -74,7 +74,7 @@ def capped_run(vaults):
     drm = type("Widevine", (FakeWidevine,), {})([CACHED])
     track = SimpleNamespace(id="vid", height=2160, drm=[drm], drm_preference=None)
     keys = make_resolver(vaults, svc)
-    svc.resolve_server_keys(one_title(track))
+    svc.batch_keys(one_title(track))
 
     prepare(keys, drm, CACHED, track)
     return drm
@@ -110,14 +110,10 @@ def test_a_capped_track_no_vault_holds_raises_the_refusal():
 def test_batch_resolved_keys_are_cached_before_download():
     """The batch licence fills track.drm before prepare_drm, so dl caches it at the call site."""
     vaults = memory_vaults()
-    source = MemoryKeySource()
-    keys = make_resolver(vaults, source)
+    keys = make_resolver(vaults, MemoryKeySource(batch=KeyBatch({"vid": HeldKeys({NEW: "k_new"}, kids=(NEW,))})))
+    title = SimpleNamespace(tracks=[SimpleNamespace(id="vid", drm=None), SimpleNamespace(id="aud", drm=None)])
 
-    drm = FakeWidevine([NEW])
-    drm.content_keys = {NEW: "k_new"}
-    title = SimpleNamespace(tracks=[SimpleNamespace(drm=[drm]), SimpleNamespace(drm=None)])
-
-    batch(keys, source, title)
+    batch(keys, title)
 
     assert vaults.vaults[0].added == {NEW: "k_new"}
 
@@ -132,8 +128,7 @@ def test_vault_hits_wait_for_the_decrypt_before_replicating():
 def test_server_vault_keys_are_held_back_until_verified():
     """A key the server took from its vault is sourced like a local vault hit and not pushed yet."""
     vaults = memory_vaults()
-    remote = MemoryKeySource({CACHED: "k_cached", NEW: "k_new"})
-    remote.server_vault_keys = {CACHED: "k_cached"}
+    remote = MemoryKeySource({CACHED: "k_cached", NEW: "k_new"}, vault_kids=[CACHED])
     stub = object()
     remote.server_vault = stub
 
@@ -146,12 +141,38 @@ def test_server_vault_keys_are_held_back_until_verified():
     assert vaults.vaults[0].added == {NEW: "k_new"}
     assert vaults.source_of(CACHED, "k_cached") is stub
 
-    # the batch path caches at its own call site and must hold the same key back
-    drm2 = FakeWidevine([CACHED])
-    drm2.content_keys = {CACHED: "k_cached"}
-    ContentKeyResolver.LICENSE_KEY_CACHE.clear()
-    batch(keys, remote, SimpleNamespace(tracks=[SimpleNamespace(drm=[drm2])]))
+
+def test_a_batch_server_vault_key_is_held_back_until_verified():
+    """The batch path caches at its own call site and must hold a server vault key back the same way."""
+    vaults = memory_vaults()
+    held = HeldKeys({CACHED: "k_cached", NEW: "k_new"}, frozenset({CACHED}), kids=(CACHED, NEW))
+    remote = MemoryKeySource(batch=KeyBatch({"vid": held}))
+    stub = object()
+    remote.server_vault = stub
+    keys = make_resolver(vaults, remote)
+
+    batch(keys, SimpleNamespace(tracks=[SimpleNamespace(id="vid", drm=None)]))
+
     assert vaults.vaults[0].added == {NEW: "k_new"}
+    assert vaults.source_of(CACHED, "k_cached") is stub
+
+
+def test_a_local_vault_key_goes_before_a_batch_server_vault_key():
+    """The server vault key waits as an offer, and the local key is what the track decrypts with first."""
+    vaults = memory_vaults({CACHED: "k_local"})
+    remote = MemoryKeySource(
+        batch=KeyBatch({"vid": HeldKeys({CACHED: "k_cached"}, frozenset({CACHED}), kids=(CACHED,))})
+    )
+    remote.server_vault = object()
+    track = SimpleNamespace(id="vid", drm=None)
+
+    batch(make_resolver(vaults, remote), SimpleNamespace(tracks=[track]))
+
+    assert (track.drm[0].content_keys, vaults.source_of(CACHED, "k_cached"), vaults.vaults[0].added) == (
+        {CACHED: "k_local"},
+        None,
+        {},
+    )
 
 
 def test_tracks_sharing_one_drm_licence_and_push_once():
@@ -193,8 +214,7 @@ def test_cdm_only_still_reuses_keys_from_the_run_cache():
 def test_a_forced_licence_trusts_server_vault_keys():
     """A forced licence (cdm_only=True, as --all-drm passes) does not name the server vault as a source, so no decode check."""
     vaults = memory_vaults()
-    remote = MemoryKeySource({CACHED: "k_cached"})
-    remote.server_vault_keys = {CACHED: "k_cached"}
+    remote = MemoryKeySource({CACHED: "k_cached"}, vault_kids=[CACHED])
     remote.server_vault = object()
 
     drm = FakeWidevine([CACHED])
@@ -234,19 +254,14 @@ def test_a_null_key_from_the_server_licence_is_dropped():
     assert NULL not in ContentKeyResolver.LICENSE_KEY_CACHE
 
 
-def test_a_null_key_from_the_batch_licence_is_dropped(monkeypatch):
+def test_a_null_key_from_the_batch_licence_is_dropped():
     vaults = memory_vaults()
-    source = MemoryKeySource()
-    keys = make_resolver(vaults, source)
-    drm = FakeWidevine([NEW])
-    title = SimpleNamespace(tracks=[SimpleNamespace(drm=[drm])])
-    monkeypatch.setattr(
-        source, "resolve_server_keys", lambda t: drm.content_keys.update({NEW: "k_new", NULL: "0" * 32})
-    )
+    held = HeldKeys({NEW: "k_new", NULL: "0" * 32}, kids=(NEW,))
+    keys = make_resolver(vaults, MemoryKeySource(batch=KeyBatch({"vid": held})))
+    track = SimpleNamespace(id="vid", drm=None)
 
-    keys.take_server_keys(title)
-    keys.wait_vault_writes()
+    batch(keys, SimpleNamespace(tracks=[track]))
 
-    assert drm.content_keys == {NEW: "k_new"}
+    assert track.drm[0].content_keys == {NEW: "k_new"}
     assert vaults.vaults[0].added == {NEW: "k_new"}
     assert NULL not in ContentKeyResolver.LICENSE_KEY_CACHE

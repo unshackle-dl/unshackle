@@ -25,7 +25,7 @@ from unshackle.core.proxies.resolve import REGION_QUERY
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.remote_service import resolve_proxy_arg, segment_uri_filter
 from unshackle.core.session import failure_response, record_requests
-from unshackle.core.title_source import KeyArrival, TitleSource
+from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch, TitleSource
 from unshackle.core.titles import Album, Episode, Movies, Series, Song, Title_T, Titles_T, remap_titles
 from unshackle.core.tracks import Audio, Chapter, Chapters, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
@@ -717,7 +717,7 @@ class ImportService(TitleSource):
         """Always False: an import licenses nothing."""
         return False
 
-    def license_track(self, track: AnyTrack, drm: Any, kid: UUID | None = None) -> dict[UUID, str] | None:
+    def license_track(self, track: AnyTrack, drm: Any, kid: UUID | None = None) -> HeldKeys | None:
         """Raise the error that names the KIDs of ``track`` neither the export nor a vault holds."""
         raise self.missing_key(track)
 
@@ -725,21 +725,18 @@ class ImportService(TitleSource):
         """Raise the error that names the track: an export holds no content key of a whole-file cipher."""
         raise self.missing_key(track)
 
-    def vault_source(self, kid: UUID, key: str) -> None:
-        """Always None: no server vault serves an import."""
-        return None
-
     @property
     def server_vault(self) -> None:
         """Always None: an import has no server to push content keys to."""
         return None
 
-    def resolve_server_keys(self, title: Title_T) -> None:
-        """Inject exported keys into the selected encrypted tracks by KID (no network).
+    def batch_keys(self, title: Title_T) -> KeyBatch:
+        """The exported keys of the selected encrypted tracks by KID (no network).
 
-        dl.py calls this method after selection. It touches only encrypted video and audio
-        tracks. A track gets only the content keys for the KIDs it declares: first the KIDs
-        its row in the export lists, which needs no probe, then the KIDs of its DRM, manifest
+        dl.py calls this method after selection. It keys only encrypted video and audio
+        tracks, and never an HLS AES-128 track, which fetches its own key. A track gets only
+        the content keys for the KIDs it declares: first the KIDs its row in the export lists,
+        which needs no probe, then the KIDs of its DRM, manifest
         or init segment. It gets the whole title pool only when it declares no KID. Encrypted
         DASH tracks (no DRM at parse time)
         get a stub holding the content keys, which DASH.download_track preserves. The
@@ -748,10 +745,11 @@ class ImportService(TitleSource):
         """
         pool = self.key_pool(str(title.id)) or self.key_pool()
         if not pool:
-            return
+            return KeyBatch()
 
         system = self.exported_drm_system()
         title_id = str(title.id)
+        entries: dict[str, HeldKeys] = {}
 
         for track in title.tracks:
             if not isinstance(track, (Video, Audio)):
@@ -765,17 +763,14 @@ class ImportService(TitleSource):
                 if declared is None:
                     continue
                 keys = {kid: key for kid, key in pool.items() if kid in declared} if declared else pool
-            if track.drm:
-                drm_obj: Any = next(iter(track.drm))
-                # HLS AES-128 fetches its own key
-                if isinstance(drm_obj, ClearKey):
-                    continue
-            else:
-                drm_obj = drm_stub(system, [kid.hex for kid in (declared or pool)])
-            for kid, key in keys.items():
-                drm_obj.content_keys[kid] = key
-            track.drm = [drm_obj]
-            self.server_cdm_type = drm_obj.__class__.__name__.lower()
+            own = next(iter(track.drm), None) if track.drm else None
+            if isinstance(own, ClearKey):
+                continue
+            entries[str(track.id)] = HeldKeys(keys=keys, system=system, kids=tuple(declared or pool), own_drm=True)
+            self.server_cdm_type = (
+                own.__class__.__name__.lower() if own else ("playready" if system == "playready" else "widevine")
+            )
+        return KeyBatch(entries)
 
     @classmethod
     def track_is_encrypted(cls, track: Any, session: requests.Session | None = None) -> bool:

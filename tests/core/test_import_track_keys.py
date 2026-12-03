@@ -17,6 +17,7 @@ from uuid import UUID
 import click
 from pywidevine.pssh import PSSH
 
+from tests.core.key_resolver import install_batch
 from tests.core.test_export import make_writer, written
 from unshackle.core.drm import ClearKey, Widevine
 from unshackle.core.drm.key_args import ZERO_KID
@@ -117,7 +118,7 @@ def keys_by_track(svc: ImportService) -> dict[str, dict[UUID, str]]:
     movie = next(iter(svc.get_titles()))
     with patch.object(DASH, "from_url", side_effect=lambda url, session=None, **kw: DASH.from_text(MPD, url)):
         movie.tracks = svc.get_tracks(movie)
-    svc.resolve_server_keys(movie)
+    install_batch(svc, movie)
     return {label(t): dict(t.drm[0].content_keys) for t in [*movie.tracks.videos, *movie.tracks.audio]}
 
 
@@ -230,7 +231,7 @@ def hls_import(
     svc = import_service(export)
     movie = next(iter(svc.get_titles()))
     movie.tracks = svc.get_tracks(movie)
-    svc.resolve_server_keys(movie)
+    install_batch(svc, movie)
     return {label(t): t.drm for t in movie.tracks}
 
 
@@ -268,6 +269,6 @@ def test_a_track_whose_drm_holds_its_own_key_is_left_alone() -> None:
         patch.object(ImportService, "exported_kids", return_value=[VIDEO_KID.hex]),
         patch.object(ImportService, "exported_keys", return_value={VIDEO_KID: VIDEO_KEY}),
     ):
-        svc.resolve_server_keys(cast(Any, title))
+        install_batch(svc, cast(Any, title))
 
     assert isinstance(track.drm[0], ClearKey)

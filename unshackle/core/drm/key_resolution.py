@@ -26,6 +26,7 @@ from unshackle.core.console import console
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack, DownloadCancelled
 from unshackle.core.drm import (
     DRM_T,
+    WHOLE_FILE_DRM,
     ClearKey,
     ClearKeyCENC,
     ClearKeyCTR,
@@ -34,11 +35,15 @@ from unshackle.core.drm import (
     Widevine,
     drop_null_keys,
     is_null_key,
+    monalisa_drm,
     real_kids,
     verify,
+    whole_file_cipher,
 )
+from unshackle.core.drm.cenc import drm_stub
+from unshackle.core.manifests import HLS
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.title_source import TitleSource, service_licence
+from unshackle.core.title_source import HeldKeys, KeyBatch, TitleSource, service_licence
 from unshackle.core.titles import Title_T
 from unshackle.core.tracks import Video
 from unshackle.core.utilities import log_event
@@ -47,8 +52,16 @@ from unshackle.core.utils.subprocess import ffmpeg_decodes
 from unshackle.core.vaults import KeySource, Vaults
 
 if TYPE_CHECKING:
+    from unshackle.core.remote_service import ServerVault
     from unshackle.core.title_source import ServerKeySource
     from unshackle.core.utilities import DebugLogger
+
+
+def needs_no_cdm_system(tracks: list[AnyTrack]) -> bool:
+    """True when ``tracks`` are some, each with DRM, all of it a whole-file cipher or MonaLisa: no CDM licenses them."""
+    return bool(tracks) and all(
+        track.drm and all(isinstance(drm, (*WHOLE_FILE_DRM, MonaLisa)) for drm in track.drm) for track in tracks
+    )
 
 
 def truncate_pssh_for_display(pssh_string: str, drm_type: str) -> str:
@@ -378,19 +391,74 @@ class ContentKeyResolver:
         self.log.info(f"Cached {keys} Key{'' if keys == 1 else 's'} to {successful_caches}/{len(self.vaults)} Vaults")
 
     def take_server_keys(self, title: Title_T) -> None:
-        """Put the content keys of the server key source on the tracks of ``title``, drop the null keys, then cache the rest."""
+        """Put the KeyBatch of the server key source on the tracks of ``title``, drop the null keys, then cache the rest."""
         source = self.source
         if source is None:
             return
-        source.resolve_server_keys(title)
+        batch = source.batch_keys(title)
+        self.install_keys(batch, title)
         for track in title.tracks:
             for drm in track.drm or []:
                 drop_null_keys(drm)
+        server_vault = source.server_vault
+        vault_keys = (
+            set()
+            if server_vault is None
+            else {
+                (kid, key)
+                for entry in batch.tracks.values()
+                for kid, key in entry.keys.items()
+                if kid in entry.vault_kids
+            }
+        )
         if not self.cdm_only:
-            self._prefer_vault_keys(source, title)
-        self._cache_resolved_keys(source, title)
+            self._prefer_vault_keys(server_vault, title, vault_keys)
+            for track in title.tracks:
+                for drm in track.drm or []:
+                    for kid, key in getattr(drm, "content_keys", {}).items():
+                        if server_vault is not None and (kid, key) in vault_keys:
+                            self.vaults.supplied(kid, key, server_vault)
+        self._cache_resolved_keys(title, vault_keys)
 
-    def _prefer_vault_keys(self, source: ServerKeySource, title: Title_T) -> None:
+    def install_keys(self, batch: KeyBatch, title: Title_T) -> None:
+        """Put the content keys of ``batch`` on the DRM of each track of ``title``.
+
+        This is the one place that picks the DRM a server or export key goes on: the track's MonaLisa DRM, its
+        whole-file cipher, else a stub of the batch entry, or the track's own DRM when the entry keeps it.
+        """
+        for track in title.tracks:
+            track_id = str(track.id)
+            entry = batch.tracks.get(track_id, HeldKeys())
+            if (monalisa := monalisa_drm(track)) is not None:
+                monalisa.content_keys.update(entry.keys)
+                continue
+            if (cipher := whole_file_cipher(track)) is not None:
+                if entry.file_key is not None:
+                    try:
+                        cipher.take_key(entry.file_key)
+                    except ValueError as e:
+                        self.log.warning("Failed to resolve server CDM keys: %s", e)
+                continue
+            if not entry.keys and not entry.own_drm:
+                if track_id in batch.unanswered:
+                    from unshackle.core.api.progress import track_log_label
+
+                    self.log.warning(f"Server CDM returned no content keys for track {track_log_label(track)}")
+                continue
+            drm: Any
+            if entry.own_drm and track.drm:
+                drm = next(iter(track.drm))
+            elif entry.bridged:
+                drm = HLS.bridge_stub(entry.system, list(entry.kids))
+            else:
+                drm = drm_stub(entry.system, [kid.hex for kid in entry.kids])
+            drm.content_keys.update(entry.keys)
+            track.drm = [drm]
+            self.log.debug(f"Track {track.id}: set DRM to {drm.__class__.__name__} with {len(entry.keys)} key(s)")
+
+    def _prefer_vault_keys(
+        self, server_vault: ServerVault | None, title: Title_T, vault_keys: set[tuple[UUID, str]]
+    ) -> None:
         """Let the client vaults answer before a content key the server batch licence returned.
 
         The client only learns the KIDs from the batch response, so the server has already
@@ -415,14 +483,13 @@ class ContentKeyResolver:
                     if not vault_key or vault_key == server_key:
                         continue
                     drm.content_keys[kid] = vault_key
-                    server_vault = source.vault_source(kid, server_key)
-                    if server_vault is not None:
+                    if server_vault is not None and (kid, server_key) in vault_keys:
                         self.vaults.offer(kid, server_key, server_vault)
                     elif kid not in self.LICENSE_KEY_CACHE:
                         self.LICENSE_KEY_CACHE[kid] = server_key
                         self._flush_vault_writes([partial(self._cache_keys_to_vaults, {kid: server_key})])
 
-    def _cache_resolved_keys(self, source: ServerKeySource, title: Title_T) -> None:
+    def _cache_resolved_keys(self, title: Title_T, vault_keys: set[tuple[UUID, str]]) -> None:
         """Cache the keys a batch licence or an import put on the tracks.
 
         Both fill track.drm before any _prepare_drm call, so this is the only point where those
@@ -434,7 +501,7 @@ class ContentKeyResolver:
             for drm in (getattr(track, "drm", None) or [])
             for kid, key in getattr(drm, "content_keys", {}).items()
             if kid not in self.LICENSE_KEY_CACHE
-            and source.vault_source(kid, key) is None
+            and (kid, key) not in vault_keys
             and self.vaults.source_of(kid, key) is None
         }
         keys = {kid: key for kid, key in resolved.items() if not self.vaults.held_locally(kid, key)}
@@ -896,19 +963,26 @@ class ContentKeyResolver:
                     self._take_licence_turn(licence_turn, drm, vault_kids, track, track_kid, None)
                 known_keys = set(drm.content_keys)
 
+                answer = HeldKeys()
                 if missing_track_key():
                     server_keys = remote.license_track(track, drm, track_kid)
                     if server_keys is None:
                         licensed_locally = True
                     else:
-                        drm.content_keys.update(server_keys)
+                        answer = server_keys
+                        drm.content_keys.update(answer.keys)
                 drop_null_keys(drm)
 
+                server_vault = remote.server_vault
                 new_keys = {}
                 for kid, key in drm.content_keys.items():
-                    source = None if cdm_only else remote.vault_source(kid, key)
-                    if source is not None:
-                        self.vaults.supplied(kid, key, source)
+                    if (
+                        server_vault is not None
+                        and not cdm_only
+                        and kid in answer.vault_kids
+                        and answer.keys[kid] == key
+                    ):
+                        self.vaults.supplied(kid, key, server_vault)
                     elif kid not in known_keys:
                         new_keys[kid] = key
                 if new_keys:

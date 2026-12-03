@@ -191,7 +191,7 @@ def test_a_capped_track_moves_to_the_local_device():
     track = SimpleNamespace(id="vid", drm=[_WV()], drm_preference=None)
     svc = remote_session(SimpleNamespace(is_playready=False, security_level=1), CAPPED)
 
-    svc.resolve_server_keys(one_title(track))
+    svc.batch_keys(one_title(track))
 
     assert svc.client_licensed == {"vid"}
     assert track.drm_preference == "widevine"
@@ -206,7 +206,7 @@ def fails_at_the_track_licence(local_cdm, match):
     """The batch licence defers the refusal, so dl reads the local vaults before the track licence raises it."""
     track = capped_track()
     svc = remote_session(local_cdm, CAPPED)
-    svc.resolve_server_keys(one_title(track))
+    svc.batch_keys(one_title(track))
     assert svc.client_licensed == set()
     assert "vid" in svc.deferred_refusals
 
@@ -232,7 +232,7 @@ def test_a_server_vault_miss_without_the_local_drm_system_fails_at_once():
     svc = remote_session(PR_DEVICE, {"keys": {}, "capped_tracks": {"vid": {}}})
     svc.licensing = LicensingMode(Licensor.CLIENT_DEVICE, server_vault=True)
     with pytest.raises(click.ClickException, match="server vault") as ei:
-        svc.resolve_server_keys(one_title(track))
+        svc.batch_keys(one_title(track))
     assert "-q" not in ei.value.message
 
 
@@ -473,16 +473,16 @@ def test_a_capped_answer_to_the_track_licence_moves_dl_to_the_local_device():
 def test_a_capped_hls_track_with_no_drm_yet_moves_to_the_local_device():
     track = SimpleNamespace(id="vid", drm=[], drm_preference=None)
     svc = remote_session(SimpleNamespace(is_playready=False, security_level=1), CAPPED)
-    svc.resolve_server_keys(one_title(track))
+    svc.batch_keys(one_title(track))
     assert svc.client_licensed == {"vid"}
     assert track.drm_preference == "widevine"
 
 
-def test_resolve_server_keys_forgets_the_last_titles_handovers():
+def test_batch_keys_forgets_the_last_titles_handovers():
     track = SimpleNamespace(id="vid", drm=[_WV()], drm_preference=None)
     svc = remote_session(SimpleNamespace(is_playready=False, security_level=1), {"keys": {}})
     svc.client_licensed = {"vid"}
-    svc.resolve_server_keys(one_title(track))
+    svc.batch_keys(one_title(track))
     assert svc.client_licensed == set()
 
 
@@ -762,7 +762,7 @@ def test_a_capped_track_moves_to_the_clients_device_for_its_drm_system():
     asked: list = []
     svc.ctx.obj.cdm_for = lambda system, quality: asked.append((system, quality)) or SimpleNamespace(is_playready=False)
 
-    svc.resolve_server_keys(one_title(track))
+    svc.batch_keys(one_title(track))
 
     assert asked == [("widevine", 2160)]
     assert svc.client_licensed == {"vid"}
@@ -775,7 +775,7 @@ def test_a_capped_track_keeps_the_refusal_when_the_client_has_no_device_for_its_
     svc = remote_session(PR_DEVICE, CAPPED)
     svc.ctx.obj.cdm_for = lambda system, quality: SimpleNamespace(is_playready=True)
 
-    svc.resolve_server_keys(one_title(track))
+    svc.batch_keys(one_title(track))
 
     assert svc.client_licensed == set()
     assert "vid" in svc.deferred_refusals

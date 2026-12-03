@@ -1,13 +1,14 @@
 import logging
 from collections.abc import Iterable
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
+from tests.core.key_resolver import resolver
 from tests.remote.sessions import hold_session
-from unshackle.core.remote_protocol import LicensingMode, Licensor
-from unshackle.core.remote_service import RemoteService, ServerVault
-from unshackle.core.title_source import KeyArrival
+from unshackle.core.remote_protocol import LicenseReply, LicensingMode, Licensor
+from unshackle.core.remote_service import RemoteService, ServerVault, key_batch
+from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch
 
 
 def remote_keys(
@@ -22,7 +23,6 @@ def remote_keys(
     svc.server_cdm_type = server_cdm_type
     svc.client_licensed = set()
     svc.deferred_refusals = {}
-    svc.server_vault_keys = {}
     svc.served_keys = set()
     svc.server_vault = ServerVault(svc)
     svc.ctx = SimpleNamespace(obj=SimpleNamespace(cdm=local_cdm, cdm_for=None))
@@ -30,37 +30,43 @@ def remote_keys(
 
 
 class MemoryKeySource:
-    """A ServerKeySource in memory: ``license_track`` answers with ``licence`` and records each call in ``asked``.
+    """A ServerKeySource in memory: ``batch_keys`` answers with ``batch``, ``license_track`` with ``licence``.
 
-    A ``licence`` of None hands the track to this machine, as a capped server does.
+    ``license_track`` records each call in ``asked``; a ``licence`` of None hands the track to this machine, as a capped
+    server does. The keys whose KID is in ``vault_kids`` came from the server vault.
     """
 
     key_arrival = KeyArrival.SERVER
     server_cdm_type = "widevine"
     server_vault: Any = None
 
-    def __init__(self, licence: Any = (), local_cdm: Any = None, client_licensed: Iterable[str] = ()) -> None:
+    def __init__(
+        self,
+        licence: Any = (),
+        local_cdm: Any = None,
+        client_licensed: Iterable[str] = (),
+        batch: KeyBatch | None = None,
+        vault_kids: Iterable[UUID] = (),
+    ) -> None:
         self.licence = licence
         self.local_cdm = local_cdm
         self.client_licensed = set(client_licensed)
-        self.server_vault_keys: dict[UUID, str] = {}
+        self.batch = batch or KeyBatch()
+        self.vault_kids = frozenset(vault_kids)
         self.asked: list[tuple[Any, UUID | None]] = []
 
-    def resolve_server_keys(self, title: Any) -> None:
-        pass
+    def batch_keys(self, title: Any) -> KeyBatch:
+        return self.batch
 
     def licenses_locally(self, track: Any) -> bool:
         return str(track.id) in self.client_licensed
 
-    def license_track(self, track: Any, drm: Any, kid: UUID | None = None) -> dict[UUID, str] | None:
+    def license_track(self, track: Any, drm: Any, kid: UUID | None = None) -> HeldKeys | None:
         self.asked.append((track.id, kid))
         if self.licence is None:
             self.client_licensed.add(str(track.id))
             return None
-        return dict(self.licence)
-
-    def vault_source(self, kid: UUID, key: str) -> Any:
-        return self.server_vault if self.server_vault_keys.get(kid) == key else None
+        return HeldKeys(dict(self.licence), self.vault_kids)
 
 
 CAPPED = {"keys": {}, "capped_tracks": {"vid": {"reason": "server_cdm_max_height", "max_height": 1080}}}
@@ -89,6 +95,11 @@ class OneTrack(list):
     @property
     def audio(self) -> list:
         return []
+
+
+def install_reply(reply: dict, title: Any, drm_type: str = "widevine") -> None:
+    """Put the KeyBatch of a server batch licence ``reply`` on the tracks of ``title``, as ``take_server_keys`` does first."""
+    resolver().install_keys(key_batch(cast(LicenseReply, reply), title.tracks, str, drm_type), title)
 
 
 def one_title(track: Any) -> SimpleNamespace:

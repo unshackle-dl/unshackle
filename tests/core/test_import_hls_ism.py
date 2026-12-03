@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.core.key_resolver import install_batch
 from tests.core.test_export import make_writer, written
 from unshackle.core.import_service import ImportService
 from unshackle.core.manifests import HLS, ISM
@@ -110,7 +111,7 @@ ISM_ENCRYPTED = """<?xml version="1.0"?>
 
 
 def test_encrypted_ism_rung_gets_the_exported_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """resolve_server_keys must recognise an ISM manifest's protection, not only a DASH one.
+    """batch_keys must recognise an ISM manifest's protection, not only a DASH one.
 
     ISM.download_track reads only ``track.drm``, so a rung that misses key injection downloads
     encrypted and muxes without error. DASH survives the same omission because it re-derives its
@@ -128,7 +129,7 @@ def test_encrypted_ism_rung_gets_the_exported_keys(tmp_path: Path, monkeypatch: 
     svc, tracks = import_tracks(export)
     movie = next(iter(svc.get_titles()))
     movie.tracks = tracks
-    svc.resolve_server_keys(movie)
+    install_batch(svc, movie)
 
     other = min(tracks.videos, key=lambda t: t.bitrate or 0)
     assert svc.track_is_encrypted(other), "an ISM ProtectionHeader means the rung is encrypted"

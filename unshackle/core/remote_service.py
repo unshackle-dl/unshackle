@@ -45,11 +45,10 @@ from unshackle.core.console import SyncLive, console
 from unshackle.core.constants import AnyTrack, DownloadCancelled, RunCancel
 from unshackle.core.credential import Credential
 from unshackle.core.dl_options import remote_dl_params
-from unshackle.core.drm import MonaLisa, cbcs, monalisa_drm, real_kids, whole_file_cipher
-from unshackle.core.drm.cenc import PLACEHOLDER_KIDS, drm_stub
+from unshackle.core.drm import MonaLisa, cbcs, real_kids
+from unshackle.core.drm.cenc import PLACEHOLDER_KIDS
 from unshackle.core.drm.discovery import track_pssh
 from unshackle.core.launch import launch_keys
-from unshackle.core.manifests import HLS
 from unshackle.core.manifests.snapshot import match_track
 from unshackle.core.proxies.resolve import is_loopback
 from unshackle.core.remote_protocol import (
@@ -89,7 +88,7 @@ from unshackle.core.remote_protocol import (
 )
 from unshackle.core.search_result import SearchResult
 from unshackle.core.session import MAX_BACKOFF, record_requests
-from unshackle.core.title_source import KeyArrival, TitleSource
+from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch, TitleSource
 from unshackle.core.titles import Title_T, Titles_T, remap_titles
 from unshackle.core.titles.episode import Episode, Series
 from unshackle.core.titles.movie import Movies
@@ -787,6 +786,55 @@ def cache_key_filter(service_tag: str, profile: str | None) -> Callable[[str], b
     return relevant
 
 
+def held_keys(keys: Mapping[str, str], vault_kids: set[str], **placement: Any) -> HeldKeys:
+    """The content keys of a licence reply by KID; those whose KID is in ``vault_kids`` came from a server vault."""
+    return HeldKeys(
+        keys={UUID(hex=kid): key for kid, key in keys.items()},
+        vault_kids=frozenset(UUID(hex=kid) for kid in keys if kid in vault_kids),
+        **placement,
+    )
+
+
+def key_batch(reply: LicenseReply, tracks: Tracks, server_id: Callable[[Any], str], drm_type: str) -> KeyBatch:
+    """The KeyBatch of a batch licence ``reply`` to a request for the video and audio of ``tracks``.
+
+    A stub names the KIDs of the track's own DRM that have a content key, else every KID of the reply; the stub of a
+    bridged track names its bridge KIDs.
+    """
+    keys_by_track = reply.get("keys", {})
+    file_keys = reply.get("file_keys", {})
+    vault_kids = set(reply.get("vault_keys", []))
+    server_type = reply.get("drm_type", drm_type)
+    drm_types = reply.get("drm_types", {})
+    bridge_kids = reply.get("bridge_kids", {})
+    answered = set(reply.get("clear_tracks", [])) | set(reply.get("capped_tracks") or {})
+    asked_ids = {server_id(track.id) for track in tracks.videos + tracks.audio}
+    entries: dict[str, HeldKeys] = {}
+    unanswered: set[str] = set()
+    for track in tracks:
+        sid = server_id(track.id)
+        track_keys = keys_by_track.get(sid, {})
+        file_key = file_keys.get(sid)
+        if not track_keys and sid in asked_ids and sid not in answered:
+            unanswered.add(str(track.id))
+        if not track_keys and file_key is None:
+            continue
+        if bridged := bridge_kids.get(sid):
+            kids = [UUID(hex=kid) for kid in bridged]
+        else:
+            named = {kid.hex for drm in track.drm or [] for kid in real_kids(drm)} & track_keys.keys()
+            kids = [UUID(hex=kid) for kid in sorted(named) or list(track_keys)]
+        entries[str(track.id)] = held_keys(
+            track_keys,
+            vault_kids,
+            system=drm_types.get(sid, server_type),
+            kids=tuple(kids),
+            bridged=bool(bridged),
+            file_key=file_key,
+        )
+    return KeyBatch(entries, frozenset(unanswered))
+
+
 class ServerVault:
     """The server's vaults as one content-key source for the client, which reports bad pairs to it and pushes proven ones.
 
@@ -872,7 +920,6 @@ class RemoteService(TitleSource):
         self.lifetime = RemoteSessionLifetime(self.client, self.save_session_cache)
         self.client_licensed: set[str] = set()  # track ids this machine's device licenses by challenge relay
         self.deferred_refusals: dict[str, str] = {}
-        self.server_vault_keys: dict[UUID, str] = {}
         self.served_keys: set[tuple[UUID, str]] = set()
         self.server_vault = ServerVault(self)
         self._segment_filters: dict[str, Callable[[Any], bool]] = {}
@@ -1526,28 +1573,23 @@ class RemoteService(TitleSource):
 
         return segment_filter
 
-    def resolve_server_keys(self, title: Title_T) -> None:
-        """Get the DRM content keys through the server CDM for all tracks on a title.
+    def batch_keys(self, title: Title_T) -> KeyBatch:
+        """The content keys the server CDM or the server vault holds for the tracks of ``title``, from one request.
 
-        Called by dl.py between track selection and download. The server
-        decides which CDM device to use and tells the client through
-        server_cdm_type. We send track IDs and the server does the full
-        CDM flow, returning KID:KEY pairs. The stub of a track the server bridged names the KIDs of its init
-        segments, so a licence without their content keys stops it. A capped track this machine's device cannot
-        license waits in ``deferred_refusals``, so dl reads the local vaults before ``license_track`` raises it.
+        The server decides which CDM device to use and tells the client through server_cdm_type. A track the
+        server refused goes to this machine's own device; a capped track this machine's device cannot license
+        waits in ``deferred_refusals``, so dl reads the local vaults before ``license_track`` raises it.
         """
         # track ids can repeat across titles, so a refusal for the last title must not carry over
         self.client_licensed.clear()
         self.deferred_refusals.clear()
         licensing = self.licensing
         if licensing is None or not licensing.reads_server_keys:
-            return
-
-        from uuid import UUID
+            return KeyBatch()
 
         keyed = title.tracks.videos + title.tracks.audio
         if not keyed:
-            return
+            return KeyBatch()
 
         drm_type = self.server_cdm_type
         if licensing.vault_first:
@@ -1557,6 +1599,7 @@ class RemoteService(TitleSource):
         self.log.debug(f"Requesting server CDM keys (server_cdm_type={drm_type})")
 
         capped: dict[str, Any] = {}
+        batch = KeyBatch()
         try:
             with console.status("Retrieving Remote License...", spinner="dots"):
                 resp = cast(
@@ -1572,55 +1615,17 @@ class RemoteService(TitleSource):
                         )
                     ),
                 )
-            track_ids = [self.server_track_id(t.id) for t in keyed]
             self.drain_server_logs()
-            keys_by_track = resp.get("keys", {})
-            file_keys = resp.get("file_keys", {})
-            clear_tracks = set(resp.get("clear_tracks", []))
-            vault_kids = set(resp.get("vault_keys", []))
-            for track_keys in keys_by_track.values():
-                self.note_vault_keys(track_keys, vault_kids)
-            server_drm_type = resp.get("drm_type", drm_type)
-            drm_types_by_track = resp.get("drm_types", {})
             capped = resp.get("capped_tracks") or {}
-            bridge_kids = resp.get("bridge_kids", {})
-            self.server_cdm_type = server_drm_type
-            self.log.debug(f"Server responded with drm_type={server_drm_type}, keys for {len(keys_by_track)} track(s)")
-
-            for track in title.tracks:
-                server_id = self.server_track_id(track.id)
-                if (monalisa := monalisa_drm(track)) is not None:
-                    for kid_hex, key_hex in keys_by_track.get(server_id, {}).items():
-                        monalisa.content_keys[UUID(hex=kid_hex)] = key_hex
-                    continue
-                cipher = whole_file_cipher(track)
-                if cipher is not None:
-                    if server_id in file_keys:
-                        cipher.take_key(file_keys[server_id])
-                    continue
-                track_keys = keys_by_track.get(server_id, {})
-                if not track_keys:
-                    if server_id in track_ids and server_id not in clear_tracks | set(capped):
-                        from unshackle.core.api.progress import track_log_label
-
-                        self.log.warning(f"Server CDM returned no content keys for track {track_log_label(track)}")
-                    continue
-
-                track_drm_type = drm_types_by_track.get(server_id, server_drm_type)
-                if bridged := bridge_kids.get(server_id):
-                    drm_obj = HLS.bridge_stub(track_drm_type, [UUID(hex=kid) for kid in bridged])
-                else:
-                    named = {kid.hex for drm in track.drm or [] for kid in real_kids(drm)} & track_keys.keys()
-                    drm_obj = drm_stub(track_drm_type, sorted(named) or list(track_keys))
-                for kid_hex, key_hex in track_keys.items():
-                    drm_obj.content_keys[UUID(hex=kid_hex)] = key_hex
-                track.drm = [drm_obj]
-                self.log.debug(
-                    f"Track {track.id}: set DRM to {drm_obj.__class__.__name__} with {len(track_keys)} key(s)"
-                )
-            key_count = sum(len(v) for v in keys_by_track.values())
-            if key_count:
-                self.log.debug(f"Server CDM resolved {key_count} key(s) using {server_drm_type.upper()}")
+            batch = key_batch(resp, title.tracks, self.server_track_id, drm_type)
+            for entry in batch.tracks.values():
+                self.served_keys.update(entry.keys.items())
+            self.server_cdm_type = resp.get("drm_type", drm_type)
+            self.log.debug(
+                f"Server responded with drm_type={self.server_cdm_type}, keys for {len(resp.get('keys', {}))} track(s)"
+            )
+            if key_count := sum(len(entry.keys) for entry in batch.tracks.values()):
+                self.log.debug(f"Server CDM resolved {key_count} key(s) using {self.server_cdm_type.upper()}")
         except Exception as e:
             self.log.warning("Failed to resolve server CDM keys: %s", e)
 
@@ -1635,6 +1640,7 @@ class RemoteService(TitleSource):
                         raise
                     self.deferred_refusals[str(track.id)] = e.message
                     self.log.debug(f"{e.message}; trying the local vaults first")
+        return batch
 
     def license_locally(
         self, track: AnyTrack, refusal: dict[str, Any], drm: Any = None, kid: UUID | None = None
@@ -1716,20 +1722,6 @@ class RemoteService(TitleSource):
         """True when the server handed ``track`` to this machine's own CDM to license."""
         return str(track.id) in self.client_licensed
 
-    def vault_source(self, kid: UUID, key: str) -> ServerVault | None:
-        """The server vault when it served ``key`` for ``kid``, else None."""
-        return self.server_vault if self.server_vault_keys.get(kid) == key else None
-
-    def note_vault_keys(self, keys: dict[str, str], vault_kids: set[str]) -> None:
-        """Remember every served pair, and which of them a server vault supplied. ``served_keys`` also takes each pair the server accepted."""
-        for kid_hex, key in keys.items():
-            kid = UUID(hex=kid_hex)
-            self.served_keys.add((kid, key))
-            if kid_hex in vault_kids:
-                self.server_vault_keys[kid] = key
-            else:
-                self.server_vault_keys.pop(kid, None)
-
     def report_bad_key(self, kid: UUID, key: str) -> None:
         """Tell the server a vault key it served did not decrypt, so it flags its own row."""
         try:
@@ -1809,7 +1801,7 @@ class RemoteService(TitleSource):
             self.log.debug("The server sent a service certificate that is not Base64")
         return None
 
-    def license_track(self, track: AnyTrack, drm: Any, kid: UUID | None = None) -> dict[UUID, str] | None:
+    def license_track(self, track: AnyTrack, drm: Any, kid: UUID | None = None) -> HeldKeys | None:
         """The content keys the server CDM licenses for ``drm`` of ``track``, or None when the server hands it to this machine.
 
         The request sends the header of ``drm`` when it is of a system the server licenses, as a playlist can name a
@@ -1831,7 +1823,7 @@ class RemoteService(TitleSource):
                 drm_type, pssh_b64 = other_type, track_pssh(track, other_type, drm)
             if not pssh_b64:
                 self.log.warning(f"Track {track.id} has no PSSH to send to the server CDM")
-                return {}
+                return HeldKeys()
             request = LicenseRequest(drm_type=drm_type, mode="server_cdm", pssh=pssh_b64)
         if kid:
             request["kid"] = kid.hex
@@ -1846,14 +1838,14 @@ class RemoteService(TitleSource):
                 )
             if resp.get("error_code") != APIErrorCode.SERVER_CDM_CAPPED:
                 self.server_cdm_type = resp.get("drm_type", server_type)
-                keys = resp.get("keys", {})
-                self.note_vault_keys(keys, set(resp.get("vault_keys", [])))
-                return {UUID(hex=kid_hex): key for kid_hex, key in keys.items()}
+                licence = held_keys(resp.get("keys", {}), set(resp.get("vault_keys", [])))
+                self.served_keys.update(licence.keys.items())
+                return licence
         except DownloadCancelled:
             raise
         except (Exception, RemoteError) as e:
             self.log.warning("server_cdm license failed: %s", e)
-            return {}
+            return HeldKeys()
         self.license_locally(track, resp.get("details") or {}, drm, kid)
         return None
 

@@ -19,6 +19,7 @@ from uuid import UUID
 import click
 import pytest
 
+from tests.core.key_resolver import install_batch
 from unshackle.core.import_service import ImportService
 from unshackle.core.manifests import HLS
 from unshackle.core.tracks import Video
@@ -122,7 +123,7 @@ def test_each_hls_track_gets_the_keys_its_media_playlist_names(tmp_path: Path) -
     svc, episode = import_title(
         write_export(tmp_path, "en"), master(), {"video.m3u8": VIDEO_KID, "audio.m3u8": AUDIO_KID}
     )
-    svc.resolve_server_keys(episode)
+    install_batch(svc, episode)
 
     video, audio = episode.tracks.videos[0], episode.tracks.audio[0]
     assert video.drm and video.drm[0].content_keys == {VIDEO_KID: KEYS[VIDEO_KID]}
@@ -132,7 +133,7 @@ def test_each_hls_track_gets_the_keys_its_media_playlist_names(tmp_path: Path) -
 
 def test_an_hls_track_whose_playlist_names_no_key_stays_clear(tmp_path: Path) -> None:
     svc, episode = import_title(write_export(tmp_path, "en"), master(), {"video.m3u8": VIDEO_KID})
-    svc.resolve_server_keys(episode)
+    install_batch(svc, episode)
 
     assert not episode.tracks.audio[0].drm
     assert isinstance(episode.tracks.videos[0], Video) and episode.tracks.videos[0].drm
