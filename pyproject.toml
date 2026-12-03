@@ -60,7 +60,6 @@ dependencies = [
     "pysubs2>=1.7.0,<2",
     "pycountry>=24.6.1",
     "language-data>=1.4.0,<2",
-    "wasmtime>=41.0.0",
     "rnet>=2.4.2,<3",
     "mutagen>=1.47.0,<2",
     "rich-click>=1.9.8,<2",

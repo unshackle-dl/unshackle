@@ -28,19 +28,13 @@ import requests
 from langcodes import Language
 from pywidevine.pssh import PSSH as WidevinePSSH
 
+from unshackle.core import plugins
 from unshackle.core.config import config
 from unshackle.core.constants import AUDIO_CODEC_MAP, DYNAMIC_RANGE_MAP, VIDEO_CODEC_MAP
-from unshackle.core.drm import (
-    WHOLE_FILE_DRM,
-    BlowfishStripe,
-    ClearKeyCENC,
-    ClearKeyCTR,
-    MonaLisa,
-    PlayReady,
-    Widevine,
-)
+from unshackle.core.drm import ClearKeyCENC, ClearKeyCTR, CustomDRM, PlayReady, Widevine
 from unshackle.core.manifests import HLS
 from unshackle.core.manifests.snapshot import restore, restore_playlists, shared_url
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.titles import Album, Episode, Movie, Music, Song, Title_T
 from unshackle.core.titles.availability import availability_metadata
 from unshackle.core.titles.music import MUSIC_DATA_KEYS, MUSIC_FIELDS, SONG_FIELDS, song_metadata
@@ -57,6 +51,10 @@ client_log = logging.getLogger("remote_service")
 EPISODE_PLACEHOLDER_NAME = re.compile(r"Episode ?#?\d+", re.IGNORECASE)
 MANIFEST_DATA_KEYS = ("hls", "dash", "ism")
 ATTACHMENT_INLINE_LIMIT = 20 * 1024 * 1024
+PSSHLESS_DRM_TYPES = ("clearkeyctr",)
+# the client rebuilds no clearkey or clearkeycenc entry: it parses the manifest again
+KNOWN_DRM_TYPES = ("widevine", "playready", "clearkey", "clearkeycenc", *PSSHLESS_DRM_TYPES)
+EXPORT_SYSTEMS = ("Widevine", "PlayReady", "ClearKeyCENC")
 
 
 def enum_name(value: Any) -> str:
@@ -364,7 +362,7 @@ def build_music(songs: list[Title_T], info: Any) -> Album:
 
 
 def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
-    """Serialise DRM objects to JSON-serializable list. A MonaLisa entry holds its KID only, never its content key or ticket."""
+    """Serialise DRM objects to a JSON-serializable list. A plugin DRM entry never holds its content keys."""
     if not drm_list:
         return None
 
@@ -373,16 +371,15 @@ def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
 
     result = []
     for drm in drm_list:
-        if isinstance(drm, MonaLisa):
-            if drm.kid:
-                result.append({"type": "monalisa", "kid": drm.kid.hex})
+        if isinstance(drm, CustomDRM):
+            result.append({"type": drm.plugin_id, **custom_fields(drm)})
             continue
         drm_info = {}
         drm_class = drm.__class__.__name__
         drm_info["type"] = drm_class.lower()
-        if isinstance(drm, WHOLE_FILE_DRM) and drm.key is not None:
-            drm_info["key"] = drm.key.hex()
         if isinstance(drm, ClearKeyCTR):
+            if drm.key is not None:
+                drm_info["key"] = drm.key.hex()
             drm_info.update(iv=drm.iv.hex(), magic=drm.magic.hex(), skip=drm.skip)
 
         # pywidevine exposes dumps(); pyplayready's PSSH does not, so PlayReady falls back
@@ -406,7 +403,7 @@ def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
         if hasattr(drm, "kids") and drm.kids:
             drm_info["kids"] = [str(kid) for kid in drm.kids]
 
-        if hasattr(drm, "content_keys") and drm.content_keys:
+        if isinstance(drm, (Widevine, PlayReady, ClearKeyCENC)) and drm.content_keys:
             drm_info["content_keys"] = {str(k): v for k, v in drm.content_keys.items()}
 
         # Get license URL - essential for remote licensing
@@ -421,26 +418,34 @@ def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
 
 
 def reconstruct_drm(drm_list: list | None) -> list:
-    """Reconstruct DRM objects from the REST form."""
+    """Reconstruct DRM objects from the REST form. A type this client does not know stops the title."""
     if not drm_list:
         return []
     result: list[Any] = []
     for drm_info in drm_list:
         drm_type = drm_info.get("type", "")
+        if drm_type not in KNOWN_DRM_TYPES:
+            if plugins.get(drm_type) is None:
+                raise coded(
+                    click.ClickException(f"Unknown DRM type {drm_type!r} from the server"), APIErrorCode.DRM_ERROR
+                )
+            try:
+                result.append(custom_from_dict(drm_type, drm_info))
+            except (TypeError, ValueError) as e:
+                raise coded(
+                    click.ClickException(f"Bad {drm_type} DRM entry from the server: {e}"), APIErrorCode.DRM_ERROR
+                ) from None
+            continue
         pssh_str = drm_info.get("pssh")
-        if not pssh_str and drm_type not in ("blowfishstripe", "clearkeyctr", "monalisa"):
+        if not pssh_str and drm_type not in PSSHLESS_DRM_TYPES:
             continue
         try:
-            if drm_type == "blowfishstripe":
-                result.append(BlowfishStripe(drm_info["key"]))
-            elif drm_type == "clearkeyctr":
+            if drm_type == "clearkeyctr":
                 result.append(
                     ClearKeyCTR(
                         None, drm_info["iv"], drm_info["magic"], drm_info.get("skip", 0), key=drm_info.get("key")
                     )
                 )
-            elif drm_type == "monalisa":
-                result.append(MonaLisa(kid=drm_info["kid"]))
             elif drm_type in ("widevine", "playready"):
                 result.append(pssh_drm(drm_type, pssh_str, drm_info.get("kids")))
         # a dropped entry can leave the track with no DRM, so never skip silently
@@ -461,13 +466,37 @@ def pssh_drm(system: str, pssh_b64: str, kids: list[str] | None) -> Widevine | P
     return Widevine(pssh=wv_pssh, kid=kids[0] if kids and not wv_pssh.key_ids else None)
 
 
-def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC | MonaLisa) -> dict[str, Any]:
+def custom_fields(drm: CustomDRM) -> dict[str, Any]:
+    """The fields of a plugin DRM that the wire and the export carry: never a content key, a callable or a path."""
+    fields: dict[str, Any] = {"kids": [kid.hex for kid in drm.kids], "label": drm.label}
+    if drm.display_id:
+        fields["display_id"] = drm.display_id
+    if data := drm.wire_data():
+        fields["data"] = data
+    return fields
+
+
+def custom_from_dict(plugin_id: str, data: dict[str, Any]) -> CustomDRM:
+    """A plugin DRM from its wire or export form; ``data`` keeps only the names the plugin lets a peer send."""
+    sent = data.get("data")
+    drm = CustomDRM(
+        plugin_id,
+        kids=data.get("kids") or [],
+        label=data.get("label"),
+        display_id=data.get("display_id"),
+        data=sent if isinstance(sent, dict) else None,
+    )
+    drm.data = drm.wire_data()
+    return drm
+
+
+def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC | CustomDRM) -> dict[str, Any]:
     """A DRM in the export form: its system, PSSH, KIDs and the FairPlay bridged mark.
 
-    The export keeps the content keys once at title level, not here. A MonaLisa entry holds its KID only, as on the wire.
+    The export keeps the content keys once at title level, not here. A plugin DRM entry holds what it holds on the wire.
     """
-    if isinstance(drm, MonaLisa):
-        return {"system": "MonaLisa", "kids": [kid.hex for kid in drm.kids]}
+    if isinstance(drm, CustomDRM):
+        return {"system": drm.plugin_id, **custom_fields(drm)}
     if isinstance(drm, ClearKeyCENC):
         data: dict[str, Any] = {
             "system": "ClearKeyCENC",
@@ -486,35 +515,40 @@ def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC | MonaLisa) -> dict[str
     return data
 
 
-def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC | MonaLisa:
-    """Reconstruct a Widevine/PlayReady/ClearKeyCENC/MonaLisa DRM instance from its export form.
+def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC | CustomDRM:
+    """Reconstruct a Widevine/PlayReady/ClearKeyCENC/plugin DRM instance from its export form.
 
-    Rebuilds the PSSH from the stored base64 (KIDs for ClearKey and MonaLisa, which have no PSSH, and for
+    Rebuilds the PSSH from the stored base64 (KIDs for ClearKey and a plugin DRM, which have no PSSH, and for
     a bridged stub, whose PlayReady PSSH names only its first KID) and re-injects any saved
     content keys so the resulting object can decrypt without contacting a license server.
     """
-    system = data.get("system")
+    system = export_system(data.get("system"))
     pssh_b64 = data.get("pssh_b64")
     kids = data.get("kids") or []
     content_keys = data.get("content_keys") or {}
 
     if system == "ClearKeyCENC":
-        drm: Widevine | PlayReady | ClearKeyCENC | MonaLisa = ClearKeyCENC(kids=kids, laurl=data.get("laurl"))
-    elif system == "MonaLisa":
-        drm = MonaLisa(kid=kids[0] if kids else None)
-    elif data.get("bridged") and system in ("PlayReady", "Widevine"):
+        drm: Widevine | PlayReady | ClearKeyCENC | CustomDRM = ClearKeyCENC(kids=kids, laurl=data.get("laurl"))
+    elif system not in EXPORT_SYSTEMS:
+        drm = custom_from_dict(system, data)
+    elif data.get("bridged"):
         drm = HLS.bridge_stub(system.lower(), [UUID(hex=kid) for kid in kids])
     elif not pssh_b64:
         raise ValueError("Cannot reconstruct DRM without a stored PSSH.")
-    elif system in ("PlayReady", "Widevine"):
-        drm = pssh_drm(system.lower(), pssh_b64, kids)
     else:
-        raise ValueError(f"Unsupported DRM system for reconstruction: {system!r}")
+        drm = pssh_drm(system.lower(), pssh_b64, kids)
 
     for kid_hex, key in content_keys.items():
         drm.content_keys[UUID(hex=kid_hex)] = key
 
     return drm
+
+
+def export_system(system: Any) -> str:
+    """The system of an export-form DRM entry: a built-in one or a plugin id; any other stops the track."""
+    if system not in EXPORT_SYSTEMS and plugins.get(system) is None:
+        raise coded(click.ClickException(f"Unknown DRM system {system!r} in the export"), APIErrorCode.DRM_ERROR)
+    return str(system)
 
 
 def serialize_track_data(track: Any) -> dict[str, Any] | None:

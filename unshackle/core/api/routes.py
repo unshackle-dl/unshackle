@@ -2074,9 +2074,9 @@ async def session_create(request: web.Request) -> web.Response:
                   the request has no `service_params`
               cdm_type:
                 type: string
-                enum: [widevine, playready]
                 description: |
-                  DRM system of the client's local CDM; absent when the client has none.
+                  DRM system of the client's local CDM: `widevine`, `playready` or the id of a DRM plugin
+                  that both peers load; absent when the client has none.
                   A server CDM session loads the device of this system when the server's
                   cdm entry for the service names both systems, unless the request sets one
                   of the service's SERVER_DEVICE_OPTIONS: then the entry's first-listed device
@@ -2089,7 +2089,7 @@ async def session_create(request: web.Request) -> web.Response:
                 type: boolean
                 description: |
                   True when the client answers CDM calls, so the service sees a stand-in for its
-                  device instead of the server's
+                  device instead of the server's. A plugin `cdm_type` gets no relay
               cdm_system_id:
                 type: integer
                 description: System ID of the client's Widevine device
@@ -2450,8 +2450,8 @@ async def session_license(request: web.Request) -> web.Response:
                 description: Base64-encoded CDM challenge
               drm_type:
                 type: string
-                enum: [widevine, playready, monalisa]
-                description: DRM type (default widevine)
+                pattern: "^[a-z][a-z0-9_]*$"
+                description: DRM type, `widevine` (default), `playready`, or the id of a DRM plugin both peers load
               is_certificate:
                 type: boolean
                 description: >-

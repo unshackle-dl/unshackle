@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from unshackle.core.api import licence_cap
+from unshackle.core.cdm.choice import drm_system
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.config import config
 from unshackle.core.launch import load_service_config
@@ -265,10 +266,10 @@ def _identity_error(where: str, entry: dict[str, Any], app_config: Any) -> str |
         named = {str(system).lower(): device for system, device in named.items()}
         if (
             not named
-            or not set(named) <= {"widevine", "playready", "default"}
+            or not all(system == "default" or drm_system(system) == system for system in named)
             or not all(isinstance(device, str) for device in named.values())
         ):
-            return f"{where}.cdm.{tag} must be a device name or a widevine/playready/default mapping of device names"
+            return f"{where}.cdm.{tag} must be a device name or a mapping of DRM system or default to device names"
         for system, device in named.items():
             found = device_system(device, app_config)
             if found is None or system != "default" and found != system:

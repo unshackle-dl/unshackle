@@ -32,13 +32,28 @@ from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.track import Track
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.collections import ci_get
-from unshackle.core.wire import apply_track_dict, build_title, drm_from_dict, track_from_dict
+from unshackle.core.wire import apply_track_dict, build_title, drm_from_dict, export_system, track_from_dict
 
 log = logging.getLogger("import")
 E = TypeVar("E", bound=Enum)
 
 PARSERS: dict[str, type[DASH] | type[HLS] | type[ISM]] = {"DASH": DASH, "HLS": HLS, "ISM": ISM}
 MANIFEST_DATA_KEYS = {"DASH": "dash", "ISM": "ism"}
+# None: no DRM is rebuilt from another tool's HLS AES-128 or from a v2 export's ClearKeyCENC
+SHARED_SYSTEMS = {
+    "widevine": "Widevine",
+    "playready": "PlayReady",
+    "clearkey": "ClearKeyCENC",
+    "aes-128": None,
+    "clearkeycenc": None,
+}
+
+
+def shared_system(system: str) -> str | None:
+    """The export-form system of a shared-format DRM entry, or None for one that rebuilds no DRM."""
+    if not system:
+        return None
+    return SHARED_SYSTEMS[system] if system in SHARED_SYSTEMS else export_system(system)
 
 
 def fallback_language(language: Any) -> Any | None:
@@ -418,10 +433,12 @@ class ImportService(TitleSource):
         HLS/URL: rebuild from the stored per-track dicts, since the variant is re-fetched from
         track.url at download time and a master playlist can hand out a new token on every fetch.
         An export from another tool with no manifest gets all its tracks from its file rows.
+        A DRM system of the title that this version does not know stops the title (``title_drm_dicts``).
         """
         title_id = str(title.id)
         if title_id in self.tracks_by_title:
             return self.tracks_by_title[title_id]
+        self.title_drm_dicts(title_id)
 
         entry = self.titles_data.get(title_id, {})
         tracks_map: dict[str, Any] = entry.get("tracks") or {}
@@ -624,7 +641,7 @@ class ImportService(TitleSource):
         return {UUID(hex=kid): key for kid, key in keys.items()}
 
     def title_drm_dicts(self, title_id: str) -> list[dict[str, Any]]:
-        """The title's DRM entries in ``drm_from_dict`` form.
+        """The title's DRM entries in ``drm_from_dict`` form; a system this version does not know raises.
 
         unshackle's own export keeps the exact ``to_dict`` output under ``x-unshackle``, so a
         ClearKeyCENC licence URL or a PlayReady PSSH comes back byte for byte.
@@ -634,11 +651,12 @@ class ImportService(TitleSource):
             return []
         own = (entry.extensions.get("x-unshackle") or {}).get("drm")
         if own:
+            for d in own:
+                export_system(d.get("system"))
             return list(own)
         out = []
         for d in entry.drm:
-            system = {"widevine": "Widevine", "playready": "PlayReady", "clearkey": "ClearKeyCENC"}.get(d.system)
-            if system:
+            if system := shared_system(d.system):
                 out.append({"system": system, "pssh_b64": d.pssh, "kids": list(entry.keys)})
         return out
 
@@ -660,6 +678,8 @@ class ImportService(TitleSource):
 
     def rebuild_drm(self, track_dict: dict[str, Any], title_id: str) -> list[Any] | None:
         """Rebuild a DRM object (from stored PSSH, falling back to a stub) with the exported keys.
+
+        A DRM system that this version does not know stops the track instead of becoming a stub.
 
         Keys and DRM are title-level in the shared format; a legacy v2 track dict that still
         carries its own is honoured first. The track's row in the export can list its KIDs;
@@ -688,6 +708,7 @@ class ImportService(TitleSource):
             drm_dicts = [d for d in drm_dicts if row_kids & {str(kid).lower() for kid in d.get("kids") or []}]
         if not drm_dicts and not keys and not row_kids:
             return None
+        systems = [export_system(d.get("system")) for d in drm_dicts]
 
         drm_obj = None
         if drm_dicts and (own_drm or len(drm_dicts) == 1):
@@ -702,8 +723,7 @@ class ImportService(TitleSource):
 
         stub_kids = list(keys) or sorted(row_kids or [])
         if drm_obj is None and stub_kids:
-            drm_type = (drm_dicts[0].get("system", "Widevine").lower()) if drm_dicts else "widevine"
-            drm_obj = drm_stub(drm_type, stub_kids)
+            drm_obj = drm_stub(systems[0].lower() if systems else "widevine", stub_kids)
             drm_obj.bridged = any(d.get("bridged") for d in drm_dicts)
 
         if drm_obj is None:
@@ -825,10 +845,10 @@ class ImportService(TitleSource):
         return None
 
     def exported_drm_system(self) -> str:
-        """The DRM system the exporter licensed (e.g. 'playready'), defaulting to widevine."""
+        """The first DRM system this version knows that the exporter licensed (e.g. 'playready'), defaulting to widevine."""
         for entry in self.doc.titles:
             for d in entry.drm:
-                if d.system:
+                if d.system in SHARED_SYSTEMS:
                     return d.system
         return "widevine"
 

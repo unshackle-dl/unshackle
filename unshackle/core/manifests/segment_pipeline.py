@@ -18,7 +18,17 @@ from typing import Any, BinaryIO
 from uuid import UUID
 
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack
-from unshackle.core.drm import DRM_T, WHOLE_FILE_DRM, ClearKeyCENC, ClearKeyCTR, MonaLisa, PlayReady, Widevine, cbcs
+from unshackle.core.drm import (
+    DRM_T,
+    ClearKeyCENC,
+    ClearKeyCTR,
+    CustomDRM,
+    PlayReady,
+    Widevine,
+    cbcs,
+    held_key,
+    own_cipher,
+)
 from unshackle.core.drm.cbcs import SampleDecrypter
 from unshackle.core.drm.segment_decrypt import SegmentDecrypter
 from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry
@@ -114,10 +124,13 @@ def licensing(ctx: DownloadContext) -> Iterator[None]:
 LICENSABLE: dict[Track.Descriptor, tuple[type, ...]] = {
     Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR),
     Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC),
-    Track.Descriptor.HLS: (Widevine, PlayReady, MonaLisa),
+    Track.Descriptor.HLS: (Widevine, PlayReady, CustomDRM),
     Track.Descriptor.ISM: (Widevine, PlayReady),
 }
-"""The DRM systems the licence step licenses, by the kind of manifest the track comes from."""
+"""The DRM systems the licence step licenses, by the kind of manifest the track comes from.
+
+A plugin DRM that holds its key gets no licence (``held_key``).
+"""
 
 
 def inflate_gzip(path: Path) -> None:
@@ -154,14 +167,14 @@ def license_drm(
 
     A DRM system that LICENSABLE does not list for the track gets no licence. The track KID is `kid`, else
     what `probe` reads from the init. An HLS or ISM DRM comes from the track's own key tag or protection
-    header, so its first KID stands in when the init names none. A MonaLisa DRM gets no KID: its ticket gives
-    the track's own key. A failed `probe` fails only this track; a failed licence cancels the run.
+    header, so its first KID stands in when the init names none. A cipher that is not CENC (``own_cipher``) gets
+    no KID: there is none in its media. A failed `probe` fails only this track; a failed licence cancels the run.
     ctx.license_widevine licenses every DRM system; dl and services pass it by keyword.
     """
-    if not isinstance(drm, LICENSABLE[track.descriptor]):
+    if not isinstance(drm, LICENSABLE[track.descriptor]) or held_key(drm):
         return
     track_kid = None
-    if not isinstance(drm, MonaLisa):
+    if not own_cipher(drm):
         track_kid = kid or (probe() if probe else None)
         if not track_kid and track.descriptor in (Track.Descriptor.HLS, Track.Descriptor.ISM):
             track_kid = getattr(drm, "kid", None)
@@ -360,10 +373,10 @@ def merge_downloaded(
 def check_decrypted(track: AnyTrack, path: Path, drm: DRM_T | None) -> None:
     """Raise if a fragment of `path` still carries encryption, and mark the track for a repack when its moov does.
 
-    A whole-file cipher leaves no fragments to check. An encrypted sample entry that survives the decrypt
+    A cipher that is not CENC leaves no fragments to check. An encrypted sample entry that survives the decrypt
     would lock the muxer to a generic codec.
     """
-    if not isinstance(drm, WHOLE_FILE_DRM):
+    if not own_cipher(drm):
         assert_fragments_decrypted(path)
     if has_encrypted_sample_entry(path):
         track.needs_repack = True

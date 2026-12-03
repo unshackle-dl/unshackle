@@ -80,7 +80,9 @@ needs a device for each system from one of these shapes.
 unshackle finds the resolved name in [`remote_cdm`](#remote_cdm) by `name` first. If no entry
 matches, unshackle loads it as a local device file, in this order: `<name>.prd` in
 `directories.prds`, `<name>.prd` in `directories.wvds`, then `<name>.wvd` in
-`directories.wvds`.
+`directories.wvds`, then a device file of a DRM plugin, `<name><suffix>` in `directories.wvds` or
+`directories.prds`, then in the device files of the plugin. A service that needs a plugin device gets
+the default device of the plugin when its entry names no device of that system.
 
 ## `remote_cdm`
 

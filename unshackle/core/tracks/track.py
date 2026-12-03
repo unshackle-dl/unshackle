@@ -23,11 +23,11 @@ from requests.adapters import HTTPAdapter, Retry
 
 from unshackle.core import binaries
 from unshackle.core.cdm.choice import SYSTEMS
-from unshackle.core.cdm.detect import is_playready_cdm, is_widevine_cdm
+from unshackle.core.cdm.detect import cdm_system, is_playready_cdm
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, DownloadCancelled
 from unshackle.core.downloaders.requests import requests
-from unshackle.core.drm import DRM_T, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.cbcs import SampleDecrypter
 from unshackle.core.drm.cenc import cenc_key, init_kid
 from unshackle.core.drm.verify import (
@@ -926,7 +926,7 @@ class Track:
         return f"{name} {label}" if name else label
 
     def get_drm_for_cdm(self, cdm: object | None) -> DRM_T | None:
-        """Return the DRM matching the provided CDM, if available."""
+        """Return the DRM of the system of the provided CDM, if the track has one, else its first DRM."""
         if not self.drm:
             return None
 
@@ -936,15 +936,20 @@ class Track:
                 if isinstance(drm, wanted):
                     return drm
 
-        if is_widevine_cdm(cdm):
+        system = cdm_system(cdm)
+        if system == "widevine":
             for drm in self.drm:
                 if isinstance(drm, Widevine):
                     return drm
-        elif is_playready_cdm(cdm):
+        elif system == "playready":
             playready = [drm for drm in self.drm if isinstance(drm, PlayReady)]
             if playready:
                 playready[0].absorb(*playready[1:])
                 return playready[0]
+        else:
+            for drm in self.drm:
+                if isinstance(drm, CustomDRM) and drm.plugin_id == system:
+                    return drm
 
         return next(iter(self.drm))
 

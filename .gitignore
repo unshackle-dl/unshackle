@@ -30,6 +30,7 @@ unshackle/cache/
 unshackle/cookies/
 unshackle/certs/
 unshackle/WVDs/
+unshackle/plugins/
 unshackle/PRDs/
 unshackle/exports/
 temp/

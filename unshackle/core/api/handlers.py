@@ -21,7 +21,7 @@ from typing import Any, Final, Literal, NamedTuple, Optional
 import click
 from aiohttp import web
 
-from unshackle.core import login
+from unshackle.core import login, plugins
 from unshackle.core.api import api_proxy, licence_cap, server_keys
 from unshackle.core.api.compression import InflateLimitError, safe_inflate
 from unshackle.core.api.errors import APIError, categorize_exception, handle_api_exception
@@ -50,10 +50,10 @@ from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
 from unshackle.core.cdm.choice import choose_cdm, drm_system
 from unshackle.core.cdm.detect import cdm_type_stub
-from unshackle.core.cdm.loader import device_system
+from unshackle.core.cdm.loader import default_device, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
-from unshackle.core.drm import cbcs, monalisa_drm, real_kids, whole_file_cipher
+from unshackle.core.drm import cbcs, custom_drm, device_licensed, real_kids, whole_file_cipher
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
@@ -139,7 +139,8 @@ def load_full_cdm(service: str, profile: str | None, cdm_type: str | None = None
     for list_titles / list_tracks / search. :func:`choose_cdm` picks the device as for
     ``dl.get_cdm``, without the quality tiers (no track context yet). It falls back to the stub
     if the configuration has no device, or if loading fails. ``app_config`` is an API key's
-    view from :meth:`KeyPolicy.cdm_config`; None reads the server's own ``cdm``.
+    view from :meth:`KeyPolicy.cdm_config`; None reads the server's own ``cdm``. A DRM plugin ``cdm_type`` whose
+    system the config names no device of gets the plugin's default device.
     """
     from unshackle.core.cdm import load_cdm
 
@@ -147,12 +148,15 @@ def load_full_cdm(service: str, profile: str | None, cdm_type: str | None = None
     if not isinstance(cdm_type, str):
         cdm_type = None
     cdm_name = choose_cdm(app_config.cdm, service, profile, cdm_type).name
+    wanted = drm_system(cdm_type)
+    found = device_system(cdm_name, app_config) if cdm_name else None
+    if (not cdm_name or found not in (None, wanted)) and (default := default_device(wanted)):
+        cdm_name, found = default, None
 
     if not cdm_name:
         return resolve_server_cdm(service, profile, cdm_type, app_config)
 
-    wanted = drm_system(cdm_type)
-    if wanted and device_system(cdm_name, app_config) not in (None, wanted):
+    if wanted and found not in (None, wanted):
         return cdm_type_stub(wanted)
 
     try:
@@ -914,6 +918,12 @@ def launch_served(
             follows_client = True
         cdm = load_full_cdm(service, profile, data.get("cdm_type") if follows_client else None, key_config)
 
+    server_licenses = session.licensing.server_cdm if session else policy.allows("server_cdm", service)
+
+    def server_cdm_for(system: str, quality: int | None = None) -> Any:
+        """The server's device of ``system``, for a service that licenses with it itself, as a plugin DRM does."""
+        return load_full_cdm(service, profile, system, key_config)
+
     anonymous = purpose == SEARCH and getattr(service_module, "ANONYMOUS_SEARCH", False)
     cookies, credential = (
         (None, None) if anonymous else server_login_material(data, service, account, profile, session is not None)
@@ -926,7 +936,13 @@ def launch_served(
         keys["client_device"] = session.licensing.client_device
         keys["client_identity"] = client_identity
     parent_ctx = served_parent(
-        ContextData(config=service_config, cdm=cdm, proxy_providers=proxy_providers, profile=profile),
+        ContextData(
+            config=service_config,
+            cdm=cdm,
+            proxy_providers=proxy_providers,
+            profile=profile,
+            cdm_for=server_cdm_for if server_licenses else None,
+        ),
         data,
         keys,
         proxy_param,
@@ -2807,7 +2823,7 @@ def client_device_cdm(
 
     level = data.get("cdm_security_level")
     level = level if is_whole_number(level) else None
-    if not (data.get("cdm_relay") is True and input_bridge is not None):
+    if not (data.get("cdm_relay") is True and input_bridge is not None) or plugins.get(data.get("cdm_type")):
         return cdm_type_stub(str(data.get("cdm_type")), level)
 
     from pywidevine import DeviceTypes
@@ -3647,13 +3663,13 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
         title = server_keys.find_title_for_track(track_id, session)
         service = session.service_instance
 
-        monalisa = monalisa_drm(track)
-        if monalisa is not None and mode == "server_cdm":
+        custom = custom_drm(track)
+        if custom is not None and device_licensed(custom) and mode == "server_cdm":
             if vault_only:
                 raise APIError(
                     APIErrorCode.FORBIDDEN, "Server licensing is not enabled for this session on this service"
                 )
-            return web.json_response(LicenseReply(keys=server_keys.served_monalisa_keys(session, monalisa)))
+            return web.json_response(LicenseReply(keys=server_keys.served_custom_keys(session, custom)))
 
         cipher = whole_file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):

@@ -26,16 +26,16 @@ from unshackle.core.console import console
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack, DownloadCancelled
 from unshackle.core.drm import (
     DRM_T,
-    WHOLE_FILE_DRM,
     ClearKey,
     ClearKeyCENC,
     ClearKeyCTR,
-    MonaLisa,
+    CustomDRM,
     PlayReady,
     Widevine,
+    custom_drm,
+    device_licensed,
     drop_null_keys,
     is_null_key,
-    monalisa_drm,
     real_kids,
     verify,
     whole_file_cipher,
@@ -58,9 +58,9 @@ if TYPE_CHECKING:
 
 
 def needs_no_cdm_system(tracks: list[AnyTrack]) -> bool:
-    """True when ``tracks`` are some, each with DRM, all of it a whole-file cipher or MonaLisa: no CDM licenses them."""
+    """True when ``tracks`` are some, each with DRM, all of it a whole-file cipher or a plugin DRM: no CDM licenses them."""
     return bool(tracks) and all(
-        track.drm and all(isinstance(drm, (*WHOLE_FILE_DRM, MonaLisa)) for drm in track.drm) for track in tracks
+        track.drm and all(isinstance(drm, (ClearKeyCTR, CustomDRM)) for drm in track.drm) for track in tracks
     )
 
 
@@ -162,12 +162,12 @@ class ContentKeyResolver:
         vaults, the ciphertext is restored, and the licence runs again; ``Vaults`` tells the
         vault that served it. Every vault skips a flagged pair, so each pass burns at most one
         vault; when the vaults run out the CDM answers, and a CDM key is not checked, except that of a
-        bridged FairPlay-only track or a MonaLisa track: one that does not decode stops the track. A CDM
+        bridged FairPlay-only track or a track of a DRM plugin that licenses locally: one that does not decode stops the track. A CDM
         that returns the flagged key clears the flag and stores the content key again, because
         then the decode check was wrong.
 
         With ``decrypt=False`` the downloader already decrypted the segments in place, so a
-        failure can only flag and raise; the next run skips the flagged pair. A MonaLisa track also loses its output.
+        failure can only flag and raise; the next run skips the flagged pair. A locally licensed plugin track also loses its output.
 
         After a decrypt that passes, the server key source's vault gets the proven content keys of
         ``track``: each licence key, and each vault key the decode check passed. A bridged track sends only
@@ -241,8 +241,8 @@ class ContentKeyResolver:
             found = {kid: self.vaults.source_of(kid, key) for kid, key in keys.items()}
             return {kid: source for kid, source in found.items() if source is not None}
 
-        monalisa = isinstance(drm, MonaLisa)
-        bridged = bool(getattr(drm, "bridged", False)) or monalisa
+        local = device_licensed(drm)
+        bridged = bool(getattr(drm, "bridged", False)) or local
         backup = path.with_name(path.name + ".enc")
         backup.unlink(missing_ok=True)  # a killed run leaves one behind; its bytes may not match
         checking = bool((vault_kids() or bridged) and decrypt and binaries.FFMPEG)
@@ -280,7 +280,7 @@ class ContentKeyResolver:
         def refuse(kid: UUID) -> None:
             """Delete the output and stop the track for the content key of ``kid``."""
             path.unlink(missing_ok=True)
-            name = "MonaLisa" if monalisa else "licence"
+            name = drm.label if isinstance(drm, CustomDRM) else "licence"
             raise coded(
                 click.ClickException(
                     f"The {name} content key of KID {kid.hex} does not decrypt track {getattr(track, 'id', path.name)}"
@@ -289,10 +289,10 @@ class ContentKeyResolver:
             )
 
         def refuse_bad_licence_keys() -> set[UUID]:
-            """Stop a bridged or MonaLisa track whose licence key does not decode; flag the pair like a bad vault key.
+            """Stop a bridged or locally licensed plugin track whose licence key does not decode; flag the pair.
 
             A multi-DRM licence server can issue a PlayReady or Widevine content key that is not the FairPlay one,
-            and a BBTS decrypter reports no error for a wrong key. The flag goes through the vault writer, after the
+            and a plugin decrypter can report no error for a wrong key. The flag goes through the vault writer, after the
             licence's own write of the pair. Returns the KIDs that the check decoded.
             """
             if not (bridged and binaries.FFMPEG and path.exists()):
@@ -359,7 +359,7 @@ class ContentKeyResolver:
                         self.log.debug(f"{key} from {kids[kid].name} was bad")
                     self.vaults.flag_bad_key(kid, key)
                 if not retry:
-                    if monalisa:
+                    if local:
                         refuse(min(bad))
                     raise ValueError("The content key from the vault did not decrypt the track; run again")
                 path.unlink()
@@ -423,14 +423,14 @@ class ContentKeyResolver:
     def install_keys(self, batch: KeyBatch, title: Title_T) -> None:
         """Put the content keys of ``batch`` on the DRM of each track of ``title``.
 
-        This is the one place that picks the DRM a server or export key goes on: the track's MonaLisa DRM, its
+        This is the one place that picks the DRM a server or export key goes on: the track's plugin DRM, its
         whole-file cipher, else a stub of the batch entry, or the track's own DRM when the entry keeps it.
         """
         for track in title.tracks:
             track_id = str(track.id)
             entry = batch.tracks.get(track_id, HeldKeys())
-            if (monalisa := monalisa_drm(track)) is not None:
-                monalisa.content_keys.update(entry.keys)
+            if (custom := custom_drm(track)) is not None:
+                custom.content_keys.update(entry.keys)
                 continue
             if (cipher := whole_file_cipher(track)) is not None:
                 if entry.file_key is not None:
@@ -541,7 +541,7 @@ class ContentKeyResolver:
     def _take_licence_turn(
         self,
         turn: ExitStack,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kids: list[UUID],
         track: AnyTrack,
         track_kid: UUID | None,
@@ -561,7 +561,7 @@ class ContentKeyResolver:
 
     def _take_cached_key(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kid: UUID,
         track: AnyTrack,
         track_kid: UUID | None,
@@ -584,7 +584,7 @@ class ContentKeyResolver:
 
     def _take_vault_key(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kid: UUID,
         track: AnyTrack,
         track_kid: UUID | None,
@@ -623,7 +623,7 @@ class ContentKeyResolver:
 
     def _take_known_keys(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kids: list[UUID],
         track: AnyTrack,
         track_kid: UUID | None,
@@ -919,7 +919,7 @@ class ContentKeyResolver:
 
     def _prepare_drm(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady | MonaLisa,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         track: AnyTrack,
         title: Title_T,
         table: Table,
@@ -992,9 +992,9 @@ class ContentKeyResolver:
 
         if server_cdm and not licensed_locally:
             if not drm.content_keys:
-                if isinstance(drm, MonaLisa):
+                if isinstance(drm, CustomDRM):
                     raise coded(
-                        click.ClickException(f"The server sent no MonaLisa content key for track {track.id}"),
+                        click.ClickException(f"The server sent no {drm.label} content key for track {track.id}"),
                         APIErrorCode.DRM_ERROR,
                     )
                 self.log.warning("Server CDM did not resolve any keys for this track")
@@ -1007,8 +1007,8 @@ class ContentKeyResolver:
             assert remote is not None
             server_drm_type = remote.server_cdm_type
             drm_name = (
-                "MonaLisa"
-                if isinstance(drm, MonaLisa)
+                drm.label
+                if isinstance(drm, CustomDRM)
                 else {"widevine": "Widevine", "playready": "PlayReady"}.get(server_drm_type, drm.__class__.__name__)
             )
             log_event(
@@ -1106,20 +1106,21 @@ class ContentKeyResolver:
             if self.export:
                 self.export(title, track, drm)
 
-        elif isinstance(drm, MonaLisa):
+        elif isinstance(drm, CustomDRM):
             if not drm.content_keys:
                 self._take_known_keys(drm, drm.kids, track, track_kid, None)
             if not drm.content_keys:
                 raise coded(
                     click.ClickException(
-                        f"No MonaLisa content key for track {track.id} from a vault or the server CDM"
+                        f"No {drm.label} content key for track {track.id} from a vault or the server CDM"
                     ),
                     APIErrorCode.DRM_ERROR,
                 )
             with self.drm_lock(drm):
-                display_id = drm.content_id or drm.pssh
-                pssh_display = truncate_pssh_for_display(display_id, "MonaLisa")
-                cek_tree = Tree(Text.assemble(("MonaLisa", "cyan"), (f"({pssh_display})", "text"), overflow="fold"))
+                id_part = (
+                    [(f"({truncate_pssh_for_display(drm.display_id, drm.label)})", "text")] if drm.display_id else []
+                )
+                cek_tree = Tree(Text.assemble((drm.label, "cyan"), *id_part, overflow="fold"))
                 pre_existing_tree = next(
                     (x for x in table.columns[0].cells if isinstance(x, Tree) and x.label == cek_tree.label), None
                 )
@@ -1127,7 +1128,7 @@ class ContentKeyResolver:
                     cek_tree = pre_existing_tree
 
                 for kid_, key in drm.content_keys.items():
-                    self._add_key_label(cek_tree, kid_, key, track_kid=kid_)  # every MonaLisa key is the track's own
+                    self._add_key_label(cek_tree, kid_, key, track_kid=kid_)  # every plugin key is the track's own
 
                 if cek_tree.children and not pre_existing_tree:
                     table.add_row()

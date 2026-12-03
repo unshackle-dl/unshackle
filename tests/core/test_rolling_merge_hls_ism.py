@@ -11,6 +11,7 @@ The last test runs Track.download for each descriptor and counts the TRACK_DOWNL
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 from concurrent.futures import Future
 from functools import partial
@@ -28,11 +29,11 @@ from pywidevine.pssh import PSSH
 from tests.core.key_resolver import MemoryVault, resolver, vaults_of
 from tests.core.test_hls_kid_from_init import KEY_LINE, no_kid_pssh
 from tests.core.test_ism_init import piff_fragment
-from unshackle.core import constants
+from tests.drm_plugins import EXAMPLE, FINISHED
+from unshackle.core import constants, plugins
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
-from unshackle.core.downloaders import requests as requests_downloader
-from unshackle.core.drm import ClearKeyCENC, MonaLisa, Widevine
+from unshackle.core.drm import ClearKeyCENC, CustomDRM, Widevine
 from unshackle.core.drm import cenc as cenc_module
 from unshackle.core.drm import key_resolution, verify
 from unshackle.core.events import events
@@ -344,14 +345,9 @@ def test_dash_segment_decrypt_writes_decrypted_init_and_only_checks(server, tmp_
     assert [decrypt for _, decrypt in decrypted] == [False]
 
 
-@pytest.mark.parametrize("site", ["session-drm", "monalisa"])
-def test_hls_licence_failure_cancels_the_other_tracks(server, tmp_path, monkeypatch, site):
-    if site == "monalisa":
-        # extract_keys needs a real device file
-        monkeypatch.setattr(MonaLisa, "extract_keys", lambda self: None)
-        drm = MonaLisa("ticket", Path("unused.mld"))
-    else:
-        drm = widevine()
+@pytest.mark.parametrize("site", ["session-drm", "plugin"])
+def test_hls_licence_failure_cancels_the_other_tracks(server, tmp_path, example_plugins, site):
+    drm = CustomDRM("example") if site == "plugin" else widevine()
     track = hls_track(server, False)
     track.drm = [drm]
     licensed: list[object] = []
@@ -369,15 +365,14 @@ def test_hls_licence_failure_cancels_the_other_tracks(server, tmp_path, monkeypa
     assert ctx.statuses[-2:] == ["LICENSING", "[red]FAILED"]
 
 
-@pytest.mark.parametrize("mode", ["segments", "core-whole", "service-whole", "service-whole-keeps-cipher"])
+@pytest.mark.parametrize("mode", ["segment", "track"])
 @pytest.mark.parametrize("playlist", ["plain", "discontinuity", "init", "method-none"])
 @pytest.mark.parametrize("hooked", [False, True])
-def test_hls_monalisa_decrypts_every_segment_once(server, tmp_path, monkeypatch, mode, playlist, hooked):
-    """A segment tool runs per segment, a whole-track tool on each merged block or in the service's downloader.
+def test_hls_plugin_decrypts_every_segment_once(server, tmp_path, monkeypatch, example_plugins, mode, playlist, hooked):
+    """A segment plugin decrypts each segment, then finishes the merged file; a track plugin decrypts each merged block.
 
     With the hook of dl installed, the content key resolver runs the whole-track decrypt.
     """
-    monkeypatch.setattr(MonaLisa, "extract_keys", lambda self: None)
     monkeypatch.setattr(
         HLS,
         "merge_segments",
@@ -387,11 +382,11 @@ def test_hls_monalisa_decrypts_every_segment_once(server, tmp_path, monkeypatch,
     )
     runs: list[bytes] = []
 
-    def run_tool(self, path, output_path=None, *, timeout=None):
-        runs.append(path.read_bytes())
-        (output_path or path).write_bytes(path.read_bytes().swapcase())
+    def run_tool(drm, src, dst):
+        runs.append(src.read_bytes())
+        dst.write_bytes(src.read_bytes().swapcase())
 
-    monkeypatch.setattr(MonaLisa, "_execute_decrypt", run_tool)
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": dataclasses.replace(EXAMPLE, mode=mode, decrypt=run_tool)})
 
     hook = resolver(vaults_of(MemoryVault())).decrypt_verified if hooked else None
     monkeypatch.setattr(verify, "DECRYPT_HOOK", hook)
@@ -411,40 +406,18 @@ def test_hls_monalisa_decrypts_every_segment_once(server, tmp_path, monkeypatch,
         lines += ["#EXTINF:4.0,", f"part{i}.m4s"]
     server.routes["/v.m3u8"] = "\n".join([*lines, "#EXT-X-ENDLIST"]).encode()
     track = Video(url=f"{base(server)}v.m3u8", language="en", codec=Video.Codec.HEVC, descriptor=Video.Descriptor.HLS)
-    drm = MonaLisa("ticket", Path("unused.mld"), segment_decrypt=mode == "segments")
-    drm._kid = KID
+    drm = CustomDRM("example", kids=[KID])
     drm.content_keys[KID] = "00" * 16
     track.drm = [drm]
 
-    if mode.startswith("service"):
-
-        def download(**kwargs):
-            segments = []
-            for status in requests_downloader(**kwargs):
-                if status.get("file_downloaded"):
-                    segments.append(status["file_downloaded"])
-                yield status
-            folder = segments[0].parent
-            merged = folder.parent / "segments_encrypted.ts"
-            merged.write_bytes(b"".join(s.read_bytes() for s in sorted(segments)))
-            out = folder.parent / "out.mp4"
-            drm.decrypt(merged, out)
-            for segment in segments:
-                segment.unlink()
-            out.rename(folder / "000.mp4")
-            if mode == "service-whole":
-                merged.unlink()
-
-        track.downloader = download
-
-    ctx = make_ctx(tmp_path, "monalisa.mp4")
+    ctx = make_ctx(tmp_path, "plugin.mp4")
     ctx.license_widevine = lambda *a, **kw: None
     HLS.download_track(track, ctx)
-    init = b"INIT" if playlist == "init" and not mode.startswith("service") else b""
+    init = b"INIT" if playlist == "init" else b""
     plain = b"".join(parts).swapcase()
-    assert ctx.save_path.read_bytes() == (init.swapcase() if mode == "core-whole" else init) + plain
-    expected = {"segments": len(parts), "core-whole": 2 if playlist == "discontinuity" else 1}
-    assert len(runs) == expected.get(mode, 1)
+    assert ctx.save_path.read_bytes() == (init.swapcase() if mode == "track" else init) + plain
+    assert len(runs) == (len(parts) if mode == "segment" else 2 if playlist == "discontinuity" else 1)
+    assert len(FINISHED) == (mode == "segment")
 
 
 def test_hls_aes128_keeps_post_merge(server, tmp_path, monkeypatch):

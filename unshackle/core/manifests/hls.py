@@ -31,8 +31,7 @@ from unshackle.core import binaries
 from unshackle.core.cdm.detect import cdm_type_stub, is_playready_cdm, is_widevine_cdm
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, AnyTrack
-from unshackle.core.drm import DRM_T, ClearKey, ClearKeyCENC, MonaLisa, PlayReady, Widevine
-from unshackle.core.drm.bbts import renumber_continuity
+from unshackle.core.drm import DRM_T, ClearKey, ClearKeyCENC, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.cenc import (
     PLACEHOLDER_KIDS,
     PLAYREADY_ID,
@@ -900,7 +899,7 @@ class HLS:
             ]
             if not files:
                 raise ValueError(f"None of the segment files for {segment_range} exist...")
-            elif len(files) != range_len and not (isinstance(drm, MonaLisa) and drm.track_decrypted):
+            elif len(files) != range_len:
                 raise ValueError(f"Missing {range_len - len(files)} segment files for {segment_range}...")
 
             if isinstance(drm, (Widevine, PlayReady)):
@@ -913,9 +912,9 @@ class HLS:
                 decrypt_track(drm, merged_path, license_widevine, decrypt=not segment_decrypter, track=track)
                 check_decrypted(track, merged_path, drm)
                 merged_path.rename(decrypted_path)
-            elif isinstance(drm, MonaLisa) and not drm.supports_segment_decrypt:
-                merge(to=merged_path, via=files, delete=True, include_map_data=not drm.track_decrypted)
-                decrypt_track(drm, merged_path, license_widevine, decrypt=not drm.track_decrypted, track=track)
+            elif isinstance(drm, CustomDRM) and drm.plugin.mode == "track":
+                merge(to=merged_path, via=files, delete=True, include_map_data=True)
+                decrypt_track(drm, merged_path, license_widevine, track=track)
                 merged_path.rename(decrypted_path)
             else:
                 # AES segments must be decrypted individually before merging: each segment
@@ -1017,7 +1016,7 @@ class HLS:
                     decrypt(include_this_segment=False)
 
                 if key is None:
-                    encryption_data = (None, session_drm) if isinstance(session_drm, MonaLisa) else None
+                    encryption_data = (None, session_drm) if isinstance(session_drm, CustomDRM) else None
                 elif not encryption_data or encryption_data[0] != key:
                     previous = encryption_data[1] if encryption_data else None
                     encryption_data = (key, plan.switch(ctx, key, previous, map_data))
@@ -1047,8 +1046,6 @@ class HLS:
             return sorted(segments)
 
         segments_to_merge = find_segments_recursively(save_dir)
-        if isinstance(session_drm, MonaLisa) and session_drm.track_decrypted:
-            segments_to_merge = [file for file in segments_to_merge if file.stem.isdigit()]
 
         log_event(
             "manifest_hls_download_complete",
@@ -1101,9 +1098,9 @@ class HLS:
 
         store.complete()
 
-        if isinstance(session_drm, MonaLisa) and session_drm.supports_segment_decrypt and isinstance(track, Video):
-            renumber_continuity(save_path)
-            decrypt_track(session_drm, save_path, decrypt=False, track=track)
+        if isinstance(session_drm, CustomDRM) and session_drm.plugin.mode == "segment":
+            if session_drm.finish(save_path, track):
+                decrypt_track(session_drm, save_path, decrypt=False, track=track)
         if session_drm:
             track.drm = None
         complete_track(track, ctx, None)

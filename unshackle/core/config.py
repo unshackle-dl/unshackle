@@ -105,6 +105,7 @@ class Config:
         services: list[Path | str] = [namespace_dir / "services"]
         vaults = namespace_dir / "vaults"
         fonts = namespace_dir / "fonts"
+        plugins = namespace_dir / "plugins"
         user_configs = core_dir.parent
         data = core_dir.parent
         downloads = core_dir.parent.parent / "downloads"

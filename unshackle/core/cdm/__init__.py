@@ -16,7 +16,6 @@ from .detect import is_playready_cdm, is_remote_cdm, is_widevine_cdm
 __all__ = [
     "DecryptLabsRemoteCDM",
     "CustomRemoteCDM",
-    "MonaLisaCDM",
     "load_cdm",
     "is_remote_cdm",
     "is_playready_cdm",
@@ -33,10 +32,6 @@ def __getattr__(name: str) -> Any:
         from .custom_remote_cdm import CustomRemoteCDM
 
         return CustomRemoteCDM
-    if name == "MonaLisaCDM":
-        from .monalisa import MonaLisaCDM
-
-        return MonaLisaCDM
     if name == "load_cdm":
         from .loader import load_cdm
 

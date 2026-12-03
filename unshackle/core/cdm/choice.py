@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from unshackle.core import plugins
 from unshackle.core.utils.collections import ci_get
 
 SYSTEMS = ("widevine", "playready")
@@ -12,8 +13,10 @@ SYSTEM_NAMES = {"wv": "widevine", "widevine": "widevine", "pr": "playready", "pl
 
 
 def drm_system(name: Any) -> str | None:
-    """``widevine`` or ``playready`` for either name or its short form in any case; None for anything else."""
-    return SYSTEM_NAMES.get(name.lower()) if isinstance(name, str) else None
+    """``widevine`` or ``playready`` for either name or its short form in any case, or a DRM plugin id; else None."""
+    if not isinstance(name, str):
+        return None
+    return SYSTEM_NAMES.get(name.lower()) or (name.lower() if plugins.get(name.lower()) else None)
 
 
 @dataclass(frozen=True)
@@ -57,10 +60,10 @@ def choose_cdm(
         return CdmChoice(entry, (), False)
 
     lower = {key.lower(): value for key, value in entry.items()}
-    systems = tuple(key for key in lower if key in SYSTEMS)
+    systems = tuple(key for key in lower if key in SYSTEMS or plugins.get(key))
     both = set(SYSTEMS) <= {key.lower() for key, value in entry.items() if value}
     if view == "licence":
-        device = (lower.get(drm) if drm in SYSTEMS else None) or lower.get("default") or ci_get(cdm, "default")
+        device = (lower.get(drm) if drm in systems else None) or lower.get("default") or ci_get(cdm, "default")
     elif view == "stub" and systems:
         device = next(filter(None, (lower[system] for system in systems)), None)
     elif view == "stub":

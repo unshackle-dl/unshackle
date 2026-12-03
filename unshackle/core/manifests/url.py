@@ -16,7 +16,7 @@ from unshackle.core.constants import (
     AnyTrack,
     DownloadCancelled,
 )
-from unshackle.core.drm import WHOLE_FILE_DRM, PlayReady, Widevine
+from unshackle.core.drm import PlayReady, Widevine, own_cipher
 from unshackle.core.manifests.segment_pipeline import complete_track, license_drm, text_subtitle_bytes
 from unshackle.core.session import AnySession
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Video
@@ -45,7 +45,7 @@ def download_track(track: AnyTrack, ctx: DownloadContext, session: AnySession) -
             track.drm_from_pssh(ctx.cdm, lambda system: system.from_track(track, session), log)
 
         drm = track.get_drm_for_cdm(ctx.cdm) if track.drm else None
-        track_kid = track.get_key_id(session=session) if drm and not isinstance(drm, WHOLE_FILE_DRM) else None
+        track_kid = track.get_key_id(session=session) if drm and not own_cipher(drm) else None
         if drm:
             license_drm(track, drm, ctx, track_kid)
 

@@ -102,7 +102,7 @@ class ExportWriter:
                         own.append(d)
                     system = str(d.get("system", "")).lower().replace("cenc", "")
                     pssh = str(d.get("pssh_b64") or "")
-                    # the shared format names these systems only; MonaLisa stays under x-unshackle
+                    # the shared format names these systems only; a plugin DRM stays under x-unshackle
                     if system in ("widevine", "playready", "clearkey") and all(
                         x.pssh != pssh or x.system != system for x in entry.drm
                     ):

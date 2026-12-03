@@ -98,7 +98,7 @@ def test_a_job_is_refused_for_a_key_with_its_own_identity(server, monkeypatch):
         ({"cdm": "dev"}, "mapping of service tag"),
         ({"cdm": {"default": "dev"}}, "a key has no default entry"),
         ({"service_config": {"DEFAULT": {"device_id": "x"}}}, "a key has no default entry"),
-        ({"cdm": {"EXAMPLE": {"widevine": "dev", "tiers": "x"}}}, "device name or a widevine/playready/default"),
+        ({"cdm": {"EXAMPLE": {"widevine": "dev", "tiers": "x"}}}, "device name or a mapping of DRM system"),
         ({"cdm": {"EXAMPLE": "missing"}}, "no CDM device named 'missing'"),
         ({"service_config": {"EXAMPLE": "device_id"}}, "mapping of config key"),
     ],
