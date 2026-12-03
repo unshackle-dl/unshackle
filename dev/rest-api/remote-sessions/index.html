@@ -2808,6 +2808,12 @@ See <a href="../../../reference/configuration/drm/"><code>cdm</code></a>.</p>
 </div>
 </div>
 <div class="admonition note">
+<p class="admonition-title">A DRM type that the client does not know</p>
+<p>The client rebuilds the DRM of each track from the track list of the server. When the server
+sends a DRM <code>type</code> that the client does not know, the client stops the title with one
+<code>DRM_ERROR</code> line that names the type. Update the client to the version of the server.</p>
+</div>
+<div class="admonition note">
 <p class="admonition-title">A height limit on the server CDM</p>
 <p>An API key with <code>server_cdm_max_height</code> gets the server CDM only up to that height. The
 session create response tells the client who licenses the session in <code>server_cdm</code> and gives
@@ -3066,8 +3072,10 @@ session when the new one is stored, and the server answers the ID of another API
 <code>credentials</code>, <code>cookies</code> (base64 of zlib-compressed Netscape cookie file), <code>proxy</code>,
 <code>no_proxy</code>, <code>profile</code>, <code>cache</code> (a map of <code>filename → base64(zlib(bytes))</code>),
 <code>client_region</code>, <code>server_cdm</code> (<code>false</code> when the user picked the local CDM), <code>cdm_type</code>, <code>cdm_security_level</code>, <code>cdm_relay</code> (<code>true</code> when the client
-answers CDM calls), <code>cdm_system_id</code> and <code>cdm_device_type</code> (Widevine only), <code>service_config</code>
-(the identity config keys the service lists in <code>client_config</code>), <code>client</code> (a freeform identity
+answers CDM calls; a plugin <code>cdm_type</code> gets no relay), <code>cdm_system_id</code> and <code>cdm_device_type</code> (Widevine only), <code>service_config</code>
+(the identity config keys the service lists in <code>client_config</code>), <code>plugins</code> (the version of each DRM plugin of the
+client and the values of the plugin device attributes that the plugin names in <code>device_facts</code>; see
+<a href="../endpoints/#post-apisessioncreate">endpoints</a>), <code>client</code> (a freeform identity
 object the dashboard shows as sent), and the track-selection hints <code>range_</code>, <code>vcodec</code>,
 <code>quality</code>, <code>best_available</code>, <code>generate_dv</code>, plus arbitrary service CLI options
 (<code>additionalProperties: true</code>).</p>

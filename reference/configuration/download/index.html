@@ -2605,8 +2605,8 @@ ranges must all match the previous download, or the download silently restarts c
 <li>Single-file (non-segmented) downloads and DASH tracks collapsed to a single ranged
   download never make segment files, so this option does not apply to them (the
   downloader has its own in-flight partial-file handling for those).</li>
-<li>HLS resumes Widevine/PlayReady and unencrypted titles only. An AES-128 title always
-  restarts. An HLS failure after the post-download merge step starts to join or decrypt
+<li>HLS resumes Widevine/PlayReady titles, unencrypted titles, and titles of a DRM plugin
+  that decrypts each segment. An AES-128 title always restarts. An HLS failure after the post-download merge step starts to join or decrypt
   segments also restarts, and so does a failure of a multi-period DASH WebVTT subtitle
   during its merge step. A failure before that point, such as a failed init segment
   fetch, keeps the downloaded segments.</li>
@@ -2614,7 +2614,7 @@ ranges must all match the previous download, or the download silently restarts c
   <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> resumes too. A merge during the download
   keeps its output file up to the last segment it appended, and the next download cuts the
   file back to that point and appends from there. A segment that
-  <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> decrypted stays decrypted. The next
+  <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> or a DRM plugin decrypted stays decrypted. The next
   download reuses it only with the same content key, and downloads it again when the
   content key changed.</li>
 <li>A multi-period DASH track whose periods restart their timeline does not resume with
@@ -2649,8 +2649,10 @@ file while the workers write many segment files can make the head seek. If a dow
 with the option on, turn it off.</p>
 <p>This applies to video and audio tracks from DASH, ISM, and HLS. An HLS track qualifies
 only when every segment shares one init segment and one <code>EXT-X-KEY</code>, with no
-<code>EXT-X-DISCONTINUITY</code>, and the DRM is Widevine, PlayReady, or none. AES-128 tracks, tracks
-with content key rotation or discontinuities, and subtitle tracks keep the merge after the download.</p>
+<code>EXT-X-DISCONTINUITY</code>, and the DRM is Widevine, PlayReady, or none. A track of a DRM plugin that
+decrypts each segment needs no init segment and no <code>EXT-X-KEY</code>, only no <code>EXT-X-DISCONTINUITY</code>.
+AES-128 tracks, tracks with content key rotation or discontinuities, and subtitle tracks keep the
+merge after the download.</p>
 <p>With <a href="#continue_downloads"><code>continue_downloads</code></a> on, a failed track keeps its output file and
 the number of segments in it, and the next download continues from there.</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">merge_segments</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>

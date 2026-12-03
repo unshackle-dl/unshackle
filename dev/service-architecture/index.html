@@ -3219,7 +3219,7 @@ least one and no track is left.</p>
 </ul>
 <h2 id="drm-hooks">DRM hooks<a class="headerlink" href="#drm-hooks" title="Permanent link">&para;</a></h2>
 <p>If a track carries DRM, the framework licenses and decrypts it, but it needs your
-service to talk to the platform's license server. unshackle recognizes seven DRM systems:</p>
+service to talk to the platform's license server. unshackle recognizes six DRM classes:</p>
 <table>
 <thead>
 <tr>
@@ -3250,14 +3250,9 @@ service to talk to the platform's license server. unshackle recognizes seven DRM
 <td>content key fetched directly from a URI; no CDM, no challenge</td>
 </tr>
 <tr>
-<td><code>MonaLisa</code></td>
-<td>Proprietary WASM DRM</td>
-<td>keys extracted locally; no license server. Without <code>tool_path</code>, core uses <code>bbtsdecrypt</code> per segment, else its built-in decrypter (<code>core/drm/bbts.py</code>) per segment. <code>command_builder</code> sets the command of the decryption backend, and <code>segment_decrypt=False</code> runs it once on the merged file. Over <code>--remote</code> only the KID goes to the client, and the server sends the content key under the server CDM. An export also holds only the KID as its DRM, never the tool or the command. One process extracts the keys of one ticket at a time, because the wasmtime bindings are not thread-safe</td>
-</tr>
-<tr>
-<td><code>BlowfishStripe</code></td>
-<td>Blowfish CBC stripe cipher</td>
-<td>the service gives the per-track key; no CDM, no license server</td>
+<td><code>CustomDRM</code></td>
+<td>a system that a DRM plugin adds</td>
+<td><code>CustomDRM("&lt;plugin id&gt;", kids=..., data=...)</code>. For a plugin that holds its key, put the key in <code>data</code>. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. The plugin decrypts. Its README names the <code>data</code> it reads</td>
 </tr>
 <tr>
 <td><code>ClearKeyCTR</code></td>

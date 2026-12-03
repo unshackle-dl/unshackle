@@ -2745,9 +2745,9 @@
 <p><strong>Inspect:</strong> the licence server gave no content key for a key ID of the init segments, or gave a PlayReady or Widevine content key that is not the FairPlay one. unshackle flags a content key that does not decode. The next licence of that key ID clears the flag, so each run licenses and checks the key again. Operate unshackle with <code>-d</code> and read the <code>Key check on</code> debug line for the result of each window. See <a href="../drm-and-cdm/">DRM &amp; CDM</a>.</p>
 </div>
 <div class="admonition example">
-<p class="admonition-title">A MonaLisa track stops after its decryption</p>
-<p><strong>Symptom:</strong> the download of a MonaLisa video track stops with <code>The MonaLisa content key of KID &lt;kid&gt; does not decrypt track &lt;id&gt;</code>, and unshackle keeps no output file.</p>
-<p><strong>Inspect:</strong> FFmpeg could not decode the decrypted track, so the content key is wrong, or the platform changed its BBTS format and the decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Run again with the other decrypter: hide <code>bbtsdecrypt</code> to use the built-in one, or install it. If both fail, the content key is wrong. See <a href="../drm-and-cdm/">DRM &amp; CDM</a>.</p>
+<p class="admonition-title">A plugin DRM track stops after its decryption</p>
+<p><strong>Symptom:</strong> the download of a track of a DRM plugin stops with <code>The &lt;label&gt; content key of KID &lt;kid&gt; does not decrypt track &lt;id&gt;</code>, and unshackle keeps no output file.</p>
+<p><strong>Inspect:</strong> FFmpeg could not decode the decrypted track. The content key is wrong, or the platform changed its format and the plugin decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Read the README of the plugin for its other decrypter. See <a href="../drm-and-cdm/#drm-plugins">DRM plugins</a>.</p>
 </div>
 <div class="admonition example">
 <p class="admonition-title">A network request fails at the connection or TLS layer</p>
