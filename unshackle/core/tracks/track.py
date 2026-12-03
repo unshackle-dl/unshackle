@@ -1061,7 +1061,7 @@ class Track:
             segments = [
                 s for s in playlist.segments if not (callable(self.OnSegmentFilter) and self.OnSegmentFilter(s))
             ]
-            if kids := HLS.get_bridge_kids(playlist, segments, self, session):
+            if kids := HLS.get_bridge_kids(playlist, segments, self, HLS.init_reader(playlist, session)):
                 drm_list = [HLS.bridge_stub(system, kids) for system in SYSTEMS]
         if drm_list:
             self.drm = drm_list

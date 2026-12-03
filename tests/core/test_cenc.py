@@ -294,5 +294,8 @@ def test_the_hls_probe_reads_the_pssh_kid_only_when_asked() -> None:
 
     track.get_key_id = lambda data: cenc.init_kid(data)  # type: ignore[method-assign]
 
-    assert HLS.get_track_kid_from_init(manifest, track, session) is None
-    assert HLS.get_track_kid_from_init(manifest, track, session, pssh=True) == TRACK_KID
+    read_init = HLS.init_reader(manifest, session)
+    init_section = manifest.segments[0].init_section
+
+    assert HLS.get_track_kid_from_init(track, read_init, init_section) is None
+    assert HLS.get_track_kid_from_init(track, read_init, init_section, pssh=True) == TRACK_KID

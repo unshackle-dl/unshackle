@@ -45,7 +45,7 @@ seg1.m4s
 """
 
 
-def test_licence_only_licenses_a_key_that_starts_part_way(tmp_path: Path, monkeypatch: Any) -> None:
+def test_licence_only_licenses_a_key_that_starts_part_way(tmp_path: Path) -> None:
     playlist = tmp_path / "media.m3u8"
     playlist.write_text(PLAYLIST, encoding="utf-8")
     track = Video(
@@ -55,8 +55,6 @@ def test_licence_only_licenses_a_key_that_starts_part_way(tmp_path: Path, monkey
         codec=Video.Codec.HEVC,
     )
     track.from_file = playlist
-    # the KID normally comes from the init segment; this test is offline
-    monkeypatch.setattr(HLS, "get_track_kid_from_init", staticmethod(lambda *args, **kwargs: None))
 
     licensed: list[UUID] = []
     ctx = DownloadContext(
@@ -77,7 +75,7 @@ def test_licence_only_licenses_a_key_that_starts_part_way(tmp_path: Path, monkey
     assert track.data["hls"]["unwanted_segments"] == []
 
 
-def test_a_refused_later_key_fails_through_the_licence_step(tmp_path: Path, monkeypatch: Any) -> None:
+def test_a_refused_later_key_fails_through_the_licence_step(tmp_path: Path) -> None:
     """The rotation loop licenses each later key through the licence step, so a refusal shows FAILED and cancels."""
     playlist = tmp_path / "media.m3u8"
     playlist.write_text(PLAYLIST, encoding="utf-8")
@@ -88,7 +86,6 @@ def test_a_refused_later_key_fails_through_the_licence_step(tmp_path: Path, monk
         codec=Video.Codec.HEVC,
     )
     track.from_file = playlist
-    monkeypatch.setattr(HLS, "get_track_kid_from_init", staticmethod(lambda *args, **kwargs: None))
 
     def licence(drm: Any, track_kid: Any = None) -> None:
         if track_kid == LATER_KID:
@@ -115,11 +112,10 @@ def test_a_refused_later_key_fails_through_the_licence_step(tmp_path: Path, monk
     assert statuses == ["LICENSING", "[yellow]LICENSED", "LICENSING", "[red]FAILED"]
 
 
-def test_licence_only_skips_the_key_of_a_filtered_segment(tmp_path: Path, monkeypatch: Any) -> None:
+def test_licence_only_skips_the_key_of_a_filtered_segment(tmp_path: Path) -> None:
     """The filtered segment URIs go to the track data, and an import filter built from them drops the same segment."""
     playlist = tmp_path / "media.m3u8"
     playlist.write_text(PLAYLIST, encoding="utf-8")
-    monkeypatch.setattr(HLS, "get_track_kid_from_init", staticmethod(lambda *args, **kwargs: None))
 
     def licence_only(segment_filter: Any) -> tuple[list[UUID], list[str]]:
         track = Video(
@@ -152,13 +148,10 @@ def test_licence_only_skips_the_key_of_a_filtered_segment(tmp_path: Path, monkey
     assert licence_only(segment_uri_filter(unwanted)) == (licensed, unwanted)
 
 
-def test_licence_only_warns_when_no_dropped_segment_is_in_the_playlist(
-    tmp_path: Path, monkeypatch: Any, caplog: Any
-) -> None:
+def test_licence_only_warns_when_no_dropped_segment_is_in_the_playlist(tmp_path: Path, caplog: Any) -> None:
     """A changed host or path makes an exported list match nothing, and the download then keeps every segment."""
     playlist = tmp_path / "media.m3u8"
     playlist.write_text(PLAYLIST, encoding="utf-8")
-    monkeypatch.setattr(HLS, "get_track_kid_from_init", staticmethod(lambda *args, **kwargs: None))
     track = Video(
         url="https://example.test/media.m3u8",
         language="en",

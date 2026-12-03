@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from itertools import takewhile
 from typing import Any, NamedTuple
 
 import m3u8
 from m3u8 import M3U8
+
+ReadInit = Callable[[m3u8.model.InitializationSection], bytes | None]
+"""Reads the bytes of an init segment (EXT-X-MAP), or None when the request for it fails."""
 
 
 class KeySpan(NamedTuple):
