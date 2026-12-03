@@ -2986,6 +2986,10 @@ apply to music. The audio sort ranks a hi-res FLAC above a CD FLAC by <code>bitr
 <code>bit_depth</code> and <code>sample_rate</code> (Hz) on each <code>Audio</code> track, and <code>--list</code> shows them as
 "24-bit / 96 kHz", so do not write that text into <code>name</code>. The same two keys in
 <code>Song.data</code> give the Hi-Res badge in the release listing.</p>
+<p>When the first song's <code>Song.data</code> has no bit depth or sample rate, or a lower one, <code>dl</code>
+copies them from the best selected lossless track (FLAC, ALAC or PCM) of the first song.
+If that changes the Quality row, <code>dl</code> shows the release header again. A lossy track
+changes nothing.</p>
 <p>A <code>Song</code> is an ordinary <code>Title</code> on the one generic download path. unshackle has no
 music-specific service API and no separate music download loop. The
 <code>GROUP_AUDIO_DOWNLOADS</code> flag, <code>get_music_track_options</code> and <code>get_music_collection_label</code>
