@@ -128,7 +128,7 @@ class Song(Title):
 
         `position` is the number in a playlist: it replaces `track` in the listing and in `-w`, not in tags or names.
 
-        `synced_lyrics` (timed LRC or TTML) is saved beside the audio file with `lyrics_suffix` (".lrc", ".ttml").
+        `synced_lyrics` (timed LRC, SRT or TTML) is saved beside the audio file with `lyrics_suffix` (".lrc", ".srt", ".ttml").
         """
         super().__init__(id_, service, language, data)
 
