@@ -9,7 +9,7 @@ from typing import Any
 import click
 from aiohttp import web
 
-from unshackle.core.api import handlers, licence_cap
+from unshackle.core.api import api_proxy, handlers, licence_cap
 from unshackle.core.api.download_manager import plan_keys, stamped_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.config import config
@@ -103,9 +103,7 @@ def job_spec(data: dict[str, Any], server: str | None, request: web.Request | No
         handlers.cast_or_refuse(cli_params, click.Context(click.Command(service)), options)
         handlers.warn_ignored(ignored)
         params["service_params"] = options
-    policy = handlers.request_policy(request)
-    params["server_proxy"] = policy.allows("server_proxy")
-    params["local_proxy"] = policy.local_proxy
+    params.update(handlers.proxy_grant(request).stamps())
     return JobSpec(service, data["title_id"], params)
 
 
@@ -226,9 +224,9 @@ def enforce_download_gates(params: dict[str, Any], request: web.Request | None =
 
     A download job licenses with the server CDM, so the API key needs ``server_cdm`` for the service, and an API
     key with its own device config for the service gets a refusal. Under ``server_cdm_max_height`` the job must set a quality at or
-    under the cap, no ``best_available`` and no HYBRID range. Without ``server_proxy`` a proxy must be a full URI or
-    nothing, as in :func:`resolve_handler_proxy`. A ``cdm`` override needs ``serve.cdm_overrides`` (a device list,
-    or ``true`` for any), and a ``credential`` needs ``serve.allow_job_credentials``.
+    under the cap, no ``best_available`` and no HYBRID range. The proxy values pass :func:`api_proxy.admit`. A ``cdm``
+    override needs ``serve.cdm_overrides`` (a device list, or ``true`` for any), and a ``credential`` needs
+    ``serve.allow_job_credentials``.
     """
     service = params.get("service")
     policy = handlers.request_policy(request)
@@ -244,22 +242,10 @@ def enforce_download_gates(params: dict[str, Any], request: web.Request | None =
         )
     licence_cap.check_job(policy.max_height(service), params)
 
-    if params.get("proxy_download") is not None and not isinstance(params["proxy_download"], str):
-        raise APIError(APIErrorCode.INVALID_INPUT, "proxy_download must be a string.")
-
-    if any(str(params.get(key) or "").startswith("tunnel:") for key in ("proxy", "proxy_download")):
-        raise APIError(
-            APIErrorCode.INVALID_PROXY,
-            "A download job cannot use a tunnel: proxy, because a tunnel belongs to one --remote client run.",
-        )
-
-    if not policy.allows("server_proxy"):
-        handlers.resolve_handler_proxy(params, service or "", request)
-        if params.get("proxy_download"):
-            # the download proxy is gated like the main one: a full URI or nothing, never a server provider
-            handlers.resolve_handler_proxy(
-                {**params, "proxy": params["proxy_download"], "client_region": None}, service or "", request
-            )
+    tag = service or ""
+    api_proxy.admit(
+        handlers.proxy_grant(request), tag, params, server_account=lambda: handlers.server_account_for(policy, tag)
+    )
 
     requested_cdm = params.get("cdm")
     if requested_cdm:
@@ -276,20 +262,6 @@ def enforce_download_gates(params: dict[str, Any], request: web.Request | None =
         "allow_job_credentials"
     ):
         raise APIError(APIErrorCode.FORBIDDEN, "Per-request credentials are not permitted for API downloads.")
-
-
-def check_job_start(service: str, params: dict[str, Any]) -> None:
-    """INVALID_PROXY when a queued job's proxy now reaches the server's own network.
-
-    Admission resolved the proxy host when the client submitted the job, so the job runs the same check again when it
-    starts. The ``local_proxy`` stamp keeps the API key's right of admission, which a later config reload cannot widen.
-    """
-    if params.get("no_proxy") or params.get("local_proxy"):
-        return
-    for key in ("proxy", "proxy_download"):
-        value = params.get(key)
-        if isinstance(value, str) and (refusal := handlers.local_proxy_refusal(value)):
-            raise APIError(APIErrorCode.INVALID_PROXY, refusal, details={"service": service})
 
 
 def service_dl_defaults(service: str) -> dict[str, Any]:

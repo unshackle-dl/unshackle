@@ -396,15 +396,14 @@ def perform_download(
         if params.pop(banned, None) is not None:
             log.warning(f"Ignoring '{banned}' in API download parameters; post-scripts are config-only")
 
+    from unshackle.core.api.api_proxy import job_providers
     from unshackle.core.api.handlers import DL_TRANSPORT_KEYS, instantiate_service, relay_label
     from unshackle.core.launch import launch
-    from unshackle.core.proxies.resolve import initialize_proxy_providers
     from unshackle.core.run_plan import RunStopped, api_plan
 
     ctx = api_plan(params, client_sent_keys(params)).context(dl.cli, service)
     launch(ctx, {"client_argv": f"{relay_label(params)} download job {job_id}"})
-    providers = initialize_proxy_providers(quiet=True) if params.get("server_proxy") is True else []
-    dl_instance = dl(ctx=ctx, proxy_providers=providers, **ctx.params)
+    dl_instance = dl(ctx=ctx, proxy_providers=job_providers(params), **ctx.params)
     dl_instance.archive_scope = archive_scope
     dl_instance.archive_cache = archive_cache
     # Per-request credential ("user:pass"); feed it into the map get_credentials() reads so a
@@ -778,9 +777,9 @@ class DownloadQueueManager:
         log.info(f"Executing download for job {job.job_id}")
 
         try:
-            from unshackle.core.api.job_admission import check_job_start
+            from unshackle.core.api.api_proxy import recheck
 
-            await asyncio.to_thread(check_job_start, job.service, job.parameters)
+            await asyncio.to_thread(recheck, job.service, job.parameters)
             output_files = await self.run_download_async(job)
             job.status = JobStatus.COMPLETED
             job.output_files = output_files

@@ -4,7 +4,6 @@ import functools
 import json
 import logging
 import re
-import socket
 import threading
 import time
 import uuid
@@ -18,13 +17,12 @@ from functools import partial
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, Optional
-from urllib.parse import urlsplit
 
 import click
 from aiohttp import web
 
 from unshackle.core import login
-from unshackle.core.api import licence_cap, server_keys
+from unshackle.core.api import api_proxy, licence_cap, server_keys
 from unshackle.core.api.compression import InflateLimitError, safe_inflate
 from unshackle.core.api.errors import APIError, categorize_exception, handle_api_exception
 from unshackle.core.api.input_bridge import InputBridge, NoUserBridge
@@ -59,7 +57,6 @@ from unshackle.core.drm import cbcs, monalisa_drm, real_kids, whole_file_cipher
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
-from unshackle.core.proxies.resolve import REGION_QUERY, initialize_proxy_providers, is_loopback, resolve_proxy
 from unshackle.core.remote_protocol import (
     HEALTH_ROUTE,
     APIErrorCode,
@@ -94,8 +91,6 @@ from unshackle.core.tunnel import (
     MAX_TUNNELS,
     TUNNELS,
     Tunnel,
-    is_ip_literal,
-    is_public_ip,
     tunnel_proxy,
 )
 from unshackle.core.utilities import call_licence, declared_kwargs
@@ -450,18 +445,6 @@ def remote_server(data: dict[str, Any], request: web.Request | None = None) -> t
     return name, info
 
 
-def geofence_proxy(data: dict[str, Any], info: dict, request: web.Request | None = None) -> dict[str, Any]:
-    """``{"proxy": region}`` for a geofenced remote service the request sends no proxy for; else {}.
-
-    The remote counterpart of a local service's geofence auto-proxy, under the same ``server_proxy`` gate.
-    """
-    if data.get("proxy") or data.get("no_proxy") or not request_policy(request).allows("server_proxy"):
-        return {}
-    blocked = {str(r).lower() for r in info.get("geoblock") or []}
-    fence = [str(r).lower() for r in info.get("geofence") or [] if r and str(r).lower() not in blocked]
-    return {"proxy": fence[0]} if fence else {}
-
-
 async def relay_target(
     data: dict[str, Any], request: web.Request | None = None
 ) -> tuple[str | None, dict | None, dict[str, Any]]:
@@ -473,7 +456,8 @@ async def relay_target(
     if relay is None:
         return None, None, data
     server, info = relay
-    return server, info, {**data, "service": info["tag"], **geofence_proxy(data, info, request)}
+    fence = api_proxy.geofence_proxy(proxy_grant(request), data, info)
+    return server, info, {**data, "service": info["tag"], **fence}
 
 
 def relay_label(data: dict[str, Any]) -> str:
@@ -3402,158 +3386,28 @@ async def get_validated_session(session_id: str, request: web.Request | None) ->
     return session
 
 
-PROXY_URI = re.compile(r"^(https?://|socks)")
-
-
-def local_proxy_refusal(proxy: str) -> str | None:
-    """Why an http(s) or socks proxy URI may reach the server's own machine or network, or None when it cannot.
-
-    The host must be a plain DNS name or an IP literal: an HTTP client that follows the WHATWG URL standard
-    reads a backslash or a percent-escape in the authority differently from ``urlsplit``.
-    """
-    if not PROXY_URI.match(proxy):
-        return None
-    try:
-        host = urlsplit(proxy).hostname or ""
-    except ValueError:
-        host = ""
-    literal = is_ip_literal(host)
-    if "\\" in proxy or not (literal or re.fullmatch(r"[a-z0-9._-]+", host)):
-        return "Proxy URI has no plain host name or IP address"
-    if literal or is_loopback(proxy):
-        addresses = {host}
-    else:
-        try:
-            addresses = {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
-        except (socket.gaierror, UnicodeError):
-            return f"Proxy host {sanitize_log(host)} does not resolve"
-        # shortcut: the HTTP client resolves the name again when it connects, so a name whose answer changes after this
-        # check still reaches a local address; pin the checked IP into http and socks URIs (an https proxy needs its name
-        # for TLS) when a client that controls its own DNS is in scope.
-    if not all(is_public_ip(address) for address in addresses):
-        return f"Proxy host {sanitize_log(host)} is not a public address"
-    return None
+def proxy_grant(request: web.Request | None = None) -> api_proxy.ProxyGrant:
+    """The proxy grant of the caller's API key."""
+    policy = request_policy(request)
+    return api_proxy.ProxyGrant(
+        server_proxy=policy.allows("server_proxy"),
+        local_proxy=policy.local_proxy,
+        owner=request_secret_key(request) if request else None,
+    )
 
 
 def resolve_handler_proxy(
     data: dict[str, Any], normalized_service: str, request: web.Request | None = None
-) -> tuple[str | None, list]:
-    """Get the proxy and the proxy providers for an API request.
-
-    ``server_proxy`` on the calling API key decides whether the server spends its own proxy
-    subscriptions on this client. Without it the proxy-provider list stays empty, so the server
-    rejects a country code in ``proxy``, and a client in another region must send a full proxy
-    URI or ``no_proxy``. The returned list reaches ``ContextData.proxy_providers``, so the same gate
-    also governs the geofence auto-proxy in ``Service.__init__``.
-
-    The client region is the client-reported ``client_region`` field: an identifier, not a
-    security boundary, because the spend gate is ``server_proxy`` on the API key. A client that
-    reports no region, and an unknown region on either side, never blocks the request.
-    """
-    proxy_param = data.get("proxy")
-    no_proxy = data.get("no_proxy", False)
-    proxy_providers: list = []
-    policy = request_policy(request)
-    allowed = policy.allows("server_proxy")
-
-    if (
-        proxy_param
-        and (PROXY_URI.match(str(proxy_param)) or str(proxy_param).startswith(("controld://", "tunnel:")))
-        and server_account_for(policy, normalized_service)
-    ):
-        raise APIError(
-            APIErrorCode.FORBIDDEN,
-            "A server-account service takes a country code or no proxy, not a proxy URI",
-            details={"service": normalized_service},
-        )
-
-    if isinstance(proxy_param, str) and not no_proxy and not policy.local_proxy:
-        refusal = local_proxy_refusal(proxy_param)
-        if refusal:
-            raise APIError(APIErrorCode.INVALID_PROXY, refusal, details={"service": normalized_service})
-
-    if isinstance(proxy_param, str) and proxy_param.startswith("tunnel:") and not no_proxy:
-        proxy_param = tunnel_proxy(
-            proxy_param.removeprefix("tunnel:"), request_secret_key(request) if request else None
-        )
-        if not proxy_param:
-            raise APIError(
-                APIErrorCode.INVALID_PROXY,
-                "The tunnel for this proxy is not open. Run the command again.",
-                details={"service": normalized_service},
-            )
-
-    if allowed and not no_proxy:
-        proxy_providers = initialize_proxy_providers(quiet=True)
-
-    if proxy_param and not no_proxy:
-        try:
-            proxy_param = resolve_proxy(proxy_param, proxy_providers)
-        except ValueError as e:
-            if allowed:
-                raise APIError(
-                    APIErrorCode.INVALID_PROXY,
-                    f"Proxy error: {redact_text(str(e))}",
-                    details={"proxy": redact_text(data.get("proxy")), "service": normalized_service},
-                ) from e
-            raise APIError(
-                APIErrorCode.INVALID_PROXY,
-                "This server does not resolve country codes into proxies, pass a full proxy URI",
-                details={"service": normalized_service},
-            ) from None
-        if not PROXY_URI.match(proxy_param or ""):
-            raise APIError(
-                APIErrorCode.INVALID_PROXY,
-                "Proxy URI has no http, https or socks scheme",
-                details={"service": normalized_service},
-            )
-
-    client_region = data.get("client_region")
-    if client_region is not None and not isinstance(client_region, str):
-        raise APIError(
-            APIErrorCode.INVALID_INPUT,
-            "client_region must be a string country code.",
-            details={"service": normalized_service},
-        )
-
-    if not proxy_param and not no_proxy and client_region and (proxy_providers or not allowed):
-        try:
-            from unshackle.core.utils.ip_info import get_ip_info
-
-            server_ip_info = get_ip_info(None, cached=True)
-            server_region = server_ip_info.get("country", "").lower() if server_ip_info else None
-        except Exception as e:
-            log.debug(f"Server region lookup failed: {e!r}")
-            server_region = None
-
-        geoblock: Any = ()
-        with suppress(KeyError):  # a relayed tag need not be installed on this server
-            geoblock = getattr(Services.load(normalized_service), "GEOBLOCK", ()) or ()
-        if client_region.lower() in {x.lower() for x in geoblock}:
-            raise APIError(
-                APIErrorCode.GEOFENCE,
-                f"Service is not available in your region ({client_region.upper()})",
-                details={"service": normalized_service},
-            )
-
-        in_client_region = bool(server_region) and server_region == client_region.lower()
-        if not allowed:
-            if server_region and not in_client_region:
-                raise APIError(
-                    APIErrorCode.INVALID_PROXY,
-                    "This server is in a different region from yours, pass --proxy or --no-proxy",
-                    details={"service": normalized_service},
-                )
-        elif in_client_region:
-            log.info(f"Server already in client region '{sanitize_log(client_region)}', no proxy needed")
-        elif REGION_QUERY.fullmatch(client_region):
-            try:
-                proxy_param = resolve_proxy(client_region, proxy_providers)
-                log.info(f"Using server proxy for client region '{sanitize_log(client_region)}'")
-            except ValueError:
-                log.debug(f"No server proxy available for client region '{sanitize_log(client_region)}'")
-
-    return proxy_param, proxy_providers
+) -> api_proxy.ProxyDecision:
+    """The proxy and the proxy providers for an API request, from :func:`api_proxy.decide`."""
+    return api_proxy.decide(
+        proxy_grant(request),
+        normalized_service,
+        data.get("proxy"),
+        data.get("client_region"),
+        data.get("no_proxy", False),
+        server_account=lambda: server_account_for(request_policy(request), normalized_service),
+    )
 
 
 def handle_proxy_license(
