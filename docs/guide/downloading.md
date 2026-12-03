@@ -1036,6 +1036,13 @@ An export with no manifest, for example a unidl export of whole media files, get
 tracks from those URLs. If such an export does not give the title a language, `orig` has no
 value: select the languages with `-l` and `-vl`.
 
+Each exported track keeps the values that the service set on it, also when the import parses
+the manifest again: for example Atmos, the bit depth, the sample rate and the note at the end of
+its `--list` line. A track that the export does not hold shows only what the manifest gives. A
+song imports as a song, with its artist, album and track number. An export that an older
+unshackle wrote records a song as a movie. Its import then stops at the video selection, because
+a song has no video track. Export the song again.
+
 An import uses only the content keys in the file and in your vaults. It never gets a licence
 from a CDM. When a track needs a content key that neither has, the import stops and names the
 KID. To fix this, export the title again with that track selected.

@@ -26,13 +26,13 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.remote_service import resolve_proxy_arg, segment_uri_filter
 from unshackle.core.session import failure_response, record_requests
 from unshackle.core.title_source import KeyArrival, TitleSource
-from unshackle.core.titles import Episode, Movies, Series, Title_T, Titles_T, remap_titles
+from unshackle.core.titles import Album, Episode, Movies, Series, Song, Title_T, Titles_T, remap_titles
 from unshackle.core.tracks import Audio, Chapter, Chapters, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.track import Track
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.collections import ci_get
-from unshackle.core.wire import build_title, drm_from_dict, track_from_dict
+from unshackle.core.wire import apply_track_dict, build_title, drm_from_dict, track_from_dict
 
 log = logging.getLogger("import")
 E = TypeVar("E", bound=Enum)
@@ -373,9 +373,13 @@ class ImportService(TitleSource):
             build_title(self.title_meta(entry), self.service_tag, fallback_id=title_id)
             for title_id, entry in self.titles_data.items()
         ]
-        self.titles = (
-            Series(titles_list) if titles_list and isinstance(titles_list[0], Episode) else Movies(titles_list)
-        )
+        first = titles_list[0] if titles_list else None
+        if isinstance(first, Episode):
+            self.titles = Series(titles_list)
+        elif isinstance(first, Song):
+            self.titles = Album(titles_list)
+        else:
+            self.titles = Movies(titles_list)
         return self.titles
 
     @staticmethod
@@ -404,8 +408,10 @@ class ImportService(TitleSource):
         """Reconstruct the title's tracks from the export.
 
         DASH/ISM: re-fetch and re-parse ``manifest_url`` for the full ladder on that MPD (the importer
-        picks quality with normal dl flags, and injects the keys by KID later), then merge in exported
-        DASH/ISM tracks from other MPDs (e.g. a separate HEVC manifest) and direct-URL side-loads.
+        picks quality with normal dl flags, and injects the keys by KID later). A re-parsed track takes
+        the values its exported dict records, since the service can set them after the parse. Then
+        merge in exported DASH/ISM tracks from other MPDs (e.g. a separate HEVC manifest) and direct-URL
+        side-loads.
         A service side-loads its own subtitles when the manifest's are the worse copy, so any
         direct-URL subtitle in the export means unshackle drops the whole re-parsed subtitle
         set in favour of the exported one.
@@ -461,6 +467,12 @@ class ImportService(TitleSource):
                         f"Failed to parse the {manifest_type} manifest for '{title}': {e}"
                     )
             for parsed_track in parsed:
+                exported = tracks_map.get(str(parsed_track.id))
+                if exported and exported.get("type") == type(parsed_track).__name__:
+                    try:
+                        apply_track_dict(parsed_track, exported)
+                    except Exception as e:
+                        self.log.warning(f"Keeping the manifest values of exported track {parsed_track.id!r}: {e}")
                 tracks.add(parsed_track)
             parsed_ids = {str(t.id) for t in tracks}
             url_dicts = [t for t in tracks_map.values() if t.get("descriptor", "URL") == "URL"]

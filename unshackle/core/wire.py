@@ -137,11 +137,8 @@ def serialize_title(title: Title_T, service: Any) -> dict[str, Any]:
                 title.air_date.isoformat() if isinstance(title.air_date, date_) else str(title.air_date)
             )
         result.update(episode_flags(title))
-    if is_song:
-        for field in SONG_FIELDS:
-            result[field] = getattr(title, field, None)
-        metadata = song_metadata(title)
-        result["music_data"] = {key: metadata[key] for key in MUSIC_DATA_KEYS if metadata.get(key) not in (None, "")}
+    if isinstance(title, Song):
+        result.update(song_fields(title))
     if isinstance(title, (Episode, Movie)) and getattr(title, "anime", None) is not None:
         result["anime"] = title.anime
     if isinstance(title, (Episode, Movie)) and getattr(title, "metadata_provider", None) is not None:
@@ -170,6 +167,15 @@ def serialize_music(titles: Any) -> dict[str, Any]:
     return facts
 
 
+def song_fields(title: Song) -> dict[str, Any]:
+    """The Song fields and the music_data that both forms carry."""
+    metadata = song_metadata(title)
+    return {
+        **{field: getattr(title, field, None) for field in SONG_FIELDS},
+        "music_data": {key: metadata[key] for key in MUSIC_DATA_KEYS if metadata.get(key) not in (None, "")},
+    }
+
+
 def title_to_meta(title: Title_T) -> dict[str, Any]:
     """The export form of a title: the fields an import needs to rebuild it for output naming.
 
@@ -194,6 +200,8 @@ def title_to_meta(title: Title_T) -> dict[str, Any]:
         meta.update(episode_flags(title))
     elif isinstance(title, Movie):
         meta.update(type="movie", name=title.name, year=title.year)
+    elif isinstance(title, Song):
+        meta.update(type="song", name=title.name, year=title.year, **song_fields(title))
     else:
         meta.update(type="movie", name=str(title))
     if getattr(title, "anime", None) is not None:
@@ -934,6 +942,20 @@ def track_to_dict(track: Track) -> dict[str, Any]:
             }
         )
     return data
+
+
+def apply_track_dict(track: Video | Audio | Subtitle, data: dict[str, Any]) -> None:
+    """Set on ``track`` the values its export form records, except its id, url and descriptor.
+
+    A field that an older export does not write keeps the value of ``track``. A subtitle also keeps its codec:
+    the export records a subtitle after its download, which converts it to another codec.
+    """
+    exported = track_from_dict({**data, "url": track.url})
+    kept = {"type", "id", "url", "descriptor", "atmos", *(["codec"] if isinstance(track, Subtitle) else [])}
+    for key in track_to_dict(exported).keys() & (data.keys() - kept):
+        setattr(track, key, getattr(exported, key))
+    if isinstance(exported, Audio) and exported.atmos:
+        track.extra["atmos"] = True
 
 
 def track_from_dict(data: dict[str, Any]) -> Video | Audio | Subtitle:
