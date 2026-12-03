@@ -1,7 +1,8 @@
 """The segment pipeline: the steps DASH, HLS and ISM share to download a segmented track.
 
 Each manifest finds its own segments and supplies its own quirks; the pipeline runs the
-licence step, the download with its rolling merge, the decrypt hand-off and the cleanup.
+licence step, the download with its rolling merge, the DASH and ISM merge after the download, the decrypt
+hand-off and the cleanup.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import shutil
 import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID
@@ -288,6 +289,74 @@ def check_merged(merger: RollingMerge, total: int, track: AnyTrack, ctx: Downloa
     raise FileNotFoundError(error_msg)
 
 
+def merge_downloaded(
+    track: AnyTrack,
+    ctx: DownloadContext,
+    label: str,
+    store: SegmentStore,
+    init: bytes | None,
+    append: Callable[[BinaryIO, Path], None],
+    prepare: Callable[[list[Path]], None] | None = None,
+) -> None:
+    """Merge the segment files of ctx.save_dir into ctx.save_path in name order after the download.
+
+    The init heads the output, `prepare` gets the segment files before the first write, and the merge removes each
+    segment file after it appends it. A missing segment directory, or one with no segment file, raises
+    FileNotFoundError.
+    """
+    save_dir = ctx.save_dir
+    event = f"manifest_{label.lower()}_download"
+    context = {
+        "track_id": getattr(track, "id", None),
+        "track_type": track.__class__.__name__,
+        "save_dir": str(save_dir),
+        "downloader": "requests",
+    }
+    if not save_dir.exists():
+        error_msg = f"Output directory does not exist: {save_dir}"
+        log_event(
+            f"{event}_output_missing",
+            level="ERROR",
+            message=error_msg,
+            context={**context, "save_path": str(ctx.save_path)},
+        )
+        raise FileNotFoundError(error_msg)
+
+    store.merging()
+    segment_files = [x for x in sorted(save_dir.iterdir()) if x.is_file()]
+    log_event(
+        f"{event}_complete",
+        level="DEBUG",
+        message=f"{label} download complete, preparing to merge",
+        context={
+            **context,
+            "segments_found": len(segment_files),
+            "segment_files": [f.name for f in segment_files[:10]],
+        },
+    )
+    if not segment_files:
+        error_msg = f"No segment files found in output directory: {save_dir}"
+        log_event(
+            f"{event}_no_segments",
+            level="ERROR",
+            message=error_msg,
+            context={**context, "directory_contents": [str(p) for p in save_dir.iterdir()]},
+        )
+        raise FileNotFoundError(error_msg)
+
+    if prepare:
+        prepare(segment_files)
+    ctx.progress(downloaded="Merging", completed=0, total=len(segment_files))
+    with open(ctx.save_path, "wb") as f:
+        if init:
+            f.write(init)
+        for segment_file in segment_files:
+            append(f, segment_file)
+            with suppress(OSError):
+                segment_file.unlink()
+            ctx.progress(advance=1)
+
+
 def check_decrypted(track: AnyTrack, path: Path, drm: DRM_T | None) -> None:
     """Raise if a fragment of `path` still carries encryption, and mark the track for a repack when its moov does.
 
@@ -355,4 +424,5 @@ __all__ = (
     "fetch_segments",
     "license_drm",
     "licensing",
+    "merge_downloaded",
 )

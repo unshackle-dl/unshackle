@@ -9,7 +9,6 @@ import re
 import shutil
 from bisect import bisect_right
 from collections.abc import Callable, Collection
-from contextlib import suppress
 from copy import deepcopy
 from functools import cache, partial
 from pathlib import Path
@@ -40,6 +39,7 @@ from unshackle.core.manifests.segment_pipeline import (
     complete_track,
     fetch_segments,
     license_drm,
+    merge_downloaded,
 )
 from unshackle.core.manifests.trim import trim_overlaps
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -769,77 +769,17 @@ class DASH:
             store.merging()
             check_merged(merger, len(segments), track, ctx, "DASH")
         else:
-            if not save_dir.exists():
-                error_msg = f"Output directory does not exist: {save_dir}"
-                log_event(
-                    "manifest_dash_download_output_missing",
-                    level="ERROR",
-                    message=error_msg,
-                    context={
-                        "track_id": getattr(track, "id", None),
-                        "track_type": track.__class__.__name__,
-                        "save_dir": str(save_dir),
-                        "save_path": str(save_path),
-                        "downloader": "requests",
-                    },
-                )
-                raise FileNotFoundError(error_msg)
 
-            store.merging()
-
-            segments_to_merge = [x for x in sorted(save_dir.iterdir()) if x.is_file()]
-
-            log_event(
-                "manifest_dash_download_complete",
-                level="DEBUG",
-                message="DASH download complete, preparing to merge",
-                context={
-                    "track_id": getattr(track, "id", None),
-                    "track_type": track.__class__.__name__,
-                    "save_dir": str(save_dir),
-                    "save_dir_exists": save_dir.exists(),
-                    "segments_found": len(segments_to_merge),
-                    "segment_files": [f.name for f in segments_to_merge[:10]],
-                    "downloader": "requests",
-                },
-            )
-
-            if not segments_to_merge:
-                error_msg = f"No segment files found in output directory: {save_dir}"
-                all_contents = list(save_dir.iterdir()) if save_dir.exists() else []
-                log_event(
-                    "manifest_dash_download_no_segments",
-                    level="ERROR",
-                    message=error_msg,
-                    context={
-                        "track_id": getattr(track, "id", None),
-                        "track_type": track.__class__.__name__,
-                        "save_dir": str(save_dir),
-                        "directory_contents": [str(p) for p in all_contents],
-                        "downloader": "requests",
-                    },
-                )
-                raise FileNotFoundError(error_msg)
-
-            if rebase_vtt:
+            def rebase_periods(segment_files: list[Path]) -> None:
                 firsts = sorted(period_starts)
                 groups: list[list[Path]] = [[] for _ in firsts]
-                for segment_file in segments_to_merge:
+                for segment_file in segment_files:
                     groups[bisect_right(firsts, int(segment_file.stem)) - 1].append(segment_file)
                 last_start, last_duration, _ = period_starts[firsts[-1]]
                 bounds = [*(period_starts[i][0] for i in firsts), last_start + last_duration]
                 rebase_webvtt_files(groups, [round(t * 1000) for t in bounds])
 
-            with open(save_path, "wb") as f:
-                if init_data:
-                    f.write(init_data)
-                if len(segments_to_merge) > 1:
-                    progress(downloaded="Merging", completed=0, total=len(segments_to_merge))
-                for segment_file in segments_to_merge:
-                    append(f, segment_file)
-                    with suppress(OSError):
-                        segment_file.unlink()
-                    progress(advance=1)
+            merge_downloaded(track, ctx, "DASH", store, init_data, append, rebase_periods if rebase_vtt else None)
 
         if rebase and rebase.joins and isinstance(track, Audio):
             try:
