@@ -14,7 +14,8 @@ import pytest
 from unshackle.core import binaries, console, process_exit
 from unshackle.core import session as http_session
 from unshackle.core.config import config
-from unshackle.core.constants import RunCancel
+from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, RunCancel
+from unshackle.core.drm import verify
 from unshackle.core.providers import anilist
 from unshackle.core.proxies.proxy import CATALOGUES
 from unshackle.core.update_checker import UpdateChecker
@@ -98,6 +99,13 @@ def default_codec_names(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_filename_replacements(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep names as sanitize_filename makes them, whatever filename_replacements the local unshackle.yaml sets."""
     monkeypatch.setattr(config, "filename_replacements", {})
+
+
+@pytest.fixture(autouse=True)
+def no_dl_run_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start without the decrypt hook and the licence-only flag that a dl run of an earlier test leaves set."""
+    monkeypatch.setattr(verify, "DECRYPT_HOOK", None)
+    DOWNLOAD_LICENCE_ONLY.clear()
 
 
 @pytest.fixture(autouse=True)
