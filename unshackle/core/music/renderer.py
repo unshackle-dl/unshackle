@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from rich.console import Group, RenderableType
@@ -13,6 +14,8 @@ from unshackle.core.console import listing_panel
 from unshackle.core.music.extract import first_number, first_text, format_duration
 from unshackle.core.titles.music import Music, Song, release_song
 from unshackle.core.tracks.audio import Audio
+
+LOSSLESS_CODECS = (Audio.Codec.FLAC, Audio.Codec.ALAC, Audio.Codec.PCM)
 
 
 class MusicRenderer:
@@ -55,19 +58,7 @@ class MusicRenderer:
             )
         )
         length = self.format_total_duration(getattr(music, "total_duration", None) or self.sum_duration(music))
-        bit_depth, sample_rate = self.resolution(data, metadata)
-        quality = self.quality_summary(
-            first_text(
-                getattr(music, "quality", None),
-                data.get("quality"),
-                metadata.get("quality"),
-                metadata.get("quality_label"),
-            ),
-            lossless=self.as_bool(self.first_value(data.get("lossless"), metadata.get("lossless"))),
-            hires=self.as_bool(self.first_value(data.get("hires"), metadata.get("hires"))),
-            bit_depth=bit_depth,
-            sample_rate=sample_rate,
-        )
+        quality = self.header_quality(music, data, metadata)
 
         grid = Table.grid(padding=(0, 2))
         grid.add_column(style="bright_black", no_wrap=True)
@@ -96,6 +87,50 @@ class MusicRenderer:
             grid.add_row("Label", Text(release.label))
 
         return grid
+
+    def header_quality(self, music: Music, data: dict[str, Any], metadata: dict[str, Any]) -> str:
+        bit_depth, sample_rate = self.resolution(data, metadata)
+        return self.quality_summary(
+            first_text(
+                getattr(music, "quality", None),
+                data.get("quality"),
+                metadata.get("quality"),
+                metadata.get("quality_label"),
+            ),
+            lossless=self.as_bool(self.first_value(data.get("lossless"), metadata.get("lossless"))),
+            hires=self.as_bool(self.first_value(data.get("hires"), metadata.get("hires"))),
+            bit_depth=bit_depth,
+            sample_rate=sample_rate,
+        )
+
+    def redraw_header(self, music: Music, audio: Sequence[Audio]) -> Table | None:
+        """
+        Fill the release song's missing or lower bit depth and sample rate, and a missing lossless flag, from the best
+        lossless track of `audio`.
+
+        Return the header when that changes its Quality row, else None. A lossy track fills nothing, and a collection
+        of several releases has no release song, so both are left as they are.
+        """
+        release = release_song(music)
+        lossless = [track for track in audio if track.codec in LOSSLESS_CODECS]
+        if not release or not lossless:
+            return None
+        if release.data is None:
+            release.data = {}
+        if not isinstance(release.data, dict):
+            return None
+        data = release.data
+        metadata = m if isinstance(m := data.get("metadata"), dict) else {}
+        before = self.header_quality(music, data, metadata)
+        bit_depth, sample_rate = self.resolution(data, metadata)
+        best = max(lossless, key=lambda track: (track.bit_depth or 0, track.sample_rate or 0))
+        if best.bit_depth and best.bit_depth > (bit_depth or 0):
+            data["bit_depth"] = best.bit_depth
+        if best.sample_rate and best.sample_rate > (sample_rate or 0):
+            data["sample_rate"] = best.sample_rate
+        if self.first_value(data.get("lossless"), metadata.get("lossless")) is None:
+            data["lossless"] = True
+        return self.render_header(music) if self.header_quality(music, data, metadata) != before else None
 
     def render_tracks(self, music: Music) -> Panel:
         total = len(music)

@@ -68,6 +68,7 @@ from unshackle.core.events import events
 from unshackle.core.export_name import season_episodes
 from unshackle.core.export_writer import ExportWriter
 from unshackle.core.launch import LaunchKeys, launch, load_service_config
+from unshackle.core.music.renderer import MusicRenderer
 from unshackle.core.mux_step import mux_title
 from unshackle.core.placement import SAMPLE_DIR, Placement, sample_name
 from unshackle.core.providers.tvdb import SEASON_TYPES
@@ -85,7 +86,7 @@ from unshackle.core.services import ROUTING_PARAMS, Services
 from unshackle.core.temp import low_free_space, temp_root, with_task_temp
 from unshackle.core.title_metadata import Enrichment, TitleMetadata, apply_enrich
 from unshackle.core.title_source import KeyArrival, TitleSource
-from unshackle.core.titles import Movie, Movies, Series, Song, Title_T
+from unshackle.core.titles import Movie, Movies, Music, Series, Song, Title_T
 from unshackle.core.titles.episode import Episode
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
@@ -2026,6 +2027,16 @@ class dl:
             if not mux_skipped(no_mux, title):
                 settle_post_script_group(title)
 
+        header_music = titles if isinstance(titles, Music) else None
+
+        def redraw_header(audio: Sequence[Audio]) -> None:
+            """Draw the release header again, once, when the first chosen audio track changes its Quality row."""
+            nonlocal header_music
+            if header_music is not None and audio:
+                if header := MusicRenderer().redraw_header(header_music, audio):
+                    print_listing(header)
+                header_music = None
+
         for i, title in enumerate(titles):
             if not title_wanted(title, wanted):
                 continue
@@ -2189,6 +2200,7 @@ class dl:
                 )
 
             if list_:
+                redraw_header([audio for audio in title.tracks.audio if not acodec or audio.codec in acodec])
                 available_tracks, _ = title.tracks.tree()
                 print_listing(listing_panel(available_tracks, "Available Tracks"))
                 continue
@@ -2202,6 +2214,7 @@ class dl:
             if isinstance(outcome, Skip):
                 skip_title(title, outcome.reason, outcome.kind_only)
                 continue
+            redraw_header(title.tracks.audio)
             range_ = outcome.ranges
 
             receipt_entries = archive_entries(self.service, title, archive_options) if archive else []
