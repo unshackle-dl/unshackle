@@ -326,7 +326,7 @@ async def test_every_response_carries_a_generic_server_header(make_app, aiohttp_
 
 
 async def test_services_load_errors_go_to_the_admin_key_only(
-    make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch
+    make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch, example_service: None
 ) -> None:
     from unshackle.core import services as services_module
     from unshackle.core.api import routes

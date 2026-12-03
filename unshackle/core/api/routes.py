@@ -2103,6 +2103,25 @@ async def session_create(request: web.Request) -> web.Response:
                 description: |
                   The client's own identity config for the service. The server takes only the keys
                   the service lists in `client_config`, and only when the client's device licenses.
+              plugins:
+                type: object
+                description: |
+                  The client's DRM plugins by id. A client that sends none gets no track list for a
+                  title with a plugin DRM track. A value over 16384 bytes of JSON, or of another
+                  shape, is INVALID_INPUT.
+                additionalProperties:
+                  type: object
+                  properties:
+                    version:
+                      type: string
+                    device:
+                      type: object
+                      additionalProperties: true
+                      description: |
+                        The plain values of the device attributes that the plugin names in
+                        `device_facts`, from the plugin device that the client licenses with.
+                        The server gives them to the service only in a remote session that the
+                        client's device licenses.
               client:
                 type: object
                 additionalProperties: true
@@ -2280,6 +2299,10 @@ async def session_tracks(request: web.Request) -> web.Response:
           arrives as the error body with status 200.
       '404':
         description: Remote session or title not found
+      '422':
+        description: >-
+          DRM_ERROR when a track of the title needs a DRM plugin that the client did not list in
+          `plugins` when it created the remote session, or the client sent no `plugins` list.
     """
     session_id = request.match_info["session_id"]
     data = await json_body(request)

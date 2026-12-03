@@ -169,6 +169,7 @@ def test_session_transport_keys_are_the_create_body():
         "best_available",
         "generate_dv",
         "dl_params",
+        "plugins",
     }
 
 

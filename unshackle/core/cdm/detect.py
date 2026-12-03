@@ -7,24 +7,36 @@ see ``loader.find_device``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
 
 from unshackle.core import plugins
 
 
-def cdm_type_stub(cdm_type: str, security_level: int | None = None) -> SimpleNamespace:
+def cdm_type_stub(
+    cdm_type: str, security_level: int | None = None, facts: Mapping[str, Any] | None = None
+) -> SimpleNamespace:
     """A CDM stand-in that only carries its DRM system, for when another machine holds the device.
 
     ``security_level`` lets a service pick a robustness tier; the attribute is absent when unknown.
-    A plugin id gives a stand-in of that plugin's system.
+    A plugin id gives a stand-in of that plugin's system, with the ``facts`` that the plugin names in ``device_facts``.
     """
     stub = SimpleNamespace(is_playready=cdm_type == "playready")
-    if plugins.get(cdm_type):
+    if plugin := plugins.get(cdm_type):
         stub.drm_system = cdm_type
+        if facts is not None:
+            for name in plugin.device_facts:
+                setattr(stub, name, facts.get(name))
     if security_level is not None:
         stub.security_level = security_level
     return stub
+
+
+def plugin_device(cdm_for: Any, plugin_id: str) -> Any:
+    """The device that ``cdm_for`` gives for the DRM plugin ``plugin_id``; None when it gives none of that plugin."""
+    cdm = cdm_for(plugin_id) if cdm_for else None
+    return cdm if cdm_system(cdm) == plugin_id else None
 
 
 def cdm_system(cdm: Any) -> str | None:

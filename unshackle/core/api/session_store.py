@@ -28,7 +28,7 @@ from unshackle.core.api.input_bridge import AUTH_INPUT_TIMEOUT, InputBridge
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.api.session_channel import SessionChannel, drain_message
 from unshackle.core.config import config
-from unshackle.core.remote_protocol import APIErrorCode, AuthStatus, LicensingMode, Licensor
+from unshackle.core.remote_protocol import APIErrorCode, AuthStatus, ClientPlugin, LicensingMode, Licensor
 from unshackle.core.tracks import Track, Tracks
 
 if TYPE_CHECKING:
@@ -81,6 +81,7 @@ class SessionEntry:
     presence: ClientPresence = field(default_factory=ClientPresence, repr=False, compare=False)
     auth_error: str | None = None
     client: dict[str, Any] = field(default_factory=dict)  # version/argv/platform the client reported
+    client_plugins: dict[str, ClientPlugin] | None = None  # None: a client too old to list its DRM plugins
     actions: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=500))
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_accessed: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -310,6 +311,7 @@ class SessionStore:
         input_bridge: InputBridge | None = None,
         log_buffer: Any | None = None,
         pending: PendingCreate | None = None,
+        client_plugins: dict[str, ClientPlugin] | None = None,
     ) -> SessionEntry:
         """Make a new remote session, complete with every field the dashboard shows, and announce it.
 
@@ -346,6 +348,7 @@ class SessionStore:
                 licensing=licensing,
                 client_auth=client_auth,
                 client=client or {},
+                client_plugins=client_plugins,
                 input_bridge=input_bridge,
                 log_buffer=log_buffer,
                 presence=ClientPresence(named=pending is not None and pending.named),

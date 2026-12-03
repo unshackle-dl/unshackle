@@ -49,7 +49,7 @@ from unshackle.core.api.session_store import (
 from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
 from unshackle.core.cdm.choice import choose_cdm, drm_system
-from unshackle.core.cdm.detect import cdm_type_stub
+from unshackle.core.cdm.detect import cdm_system, cdm_type_stub
 from unshackle.core.cdm.loader import default_device, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
@@ -58,10 +58,12 @@ from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
 from unshackle.core.remote_protocol import (
+    DEVICE_FACT_TYPES,
     HEALTH_ROUTE,
     APIErrorCode,
     AuthStatus,
     BadKeyReport,
+    ClientPlugin,
     LicenseReply,
     LicenseRequest,
     LicensingMode,
@@ -85,6 +87,7 @@ from unshackle.core.services import Services
 from unshackle.core.session import RnetSession
 from unshackle.core.title_source import service_licence
 from unshackle.core.titles import Episode, Song
+from unshackle.core.tracks import Tracks
 from unshackle.core.tunnel import (
     HEARTBEAT,
     MAX_MESSAGE,
@@ -849,6 +852,7 @@ class SessionLaunch:
     licensing: LicensingMode
     input_bridge: InputBridge
     cache_dir: str
+    client_plugins: dict[str, ClientPlugin] | None = None
 
 
 class Launched(NamedTuple):
@@ -924,6 +928,18 @@ def launch_served(
         """The server's device of ``system``, for a service that licenses with it itself, as a plugin DRM does."""
         return load_full_cdm(service, profile, system, key_config)
 
+    listed_plugins = (session.client_plugins if session else None) or {}
+
+    def client_cdm_for(system: str, quality: int | None = None) -> Any:
+        """A stand-in of the client's device of the plugin ``system``, with the device facts the client sent.
+
+        A built-in system gets the session's device when it is of that system, as ``ctx.obj.cdm`` holds it.
+        """
+        if not plugins.get(system):
+            return cdm if cdm_system(cdm) == system else None
+        device = listed_plugins.get(system, {}).get("device")
+        return None if device is None else cdm_type_stub(system, facts=device)
+
     anonymous = purpose == SEARCH and getattr(service_module, "ANONYMOUS_SEARCH", False)
     cookies, credential = (
         (None, None) if anonymous else server_login_material(data, service, account, profile, session is not None)
@@ -941,7 +957,7 @@ def launch_served(
             cdm=cdm,
             proxy_providers=proxy_providers,
             profile=profile,
-            cdm_for=server_cdm_for if server_licenses else None,
+            cdm_for=server_cdm_for if server_licenses else client_cdm_for if session else None,
         ),
         data,
         keys,
@@ -2815,6 +2831,43 @@ def client_config_overlay(
     return merged, identity
 
 
+MAX_CLIENT_PLUGINS_BYTES = 16384
+
+
+def client_plugins(listed: Any) -> dict[str, ClientPlugin] | None:
+    """The DRM plugins that a remote client listed when it created the remote session; None for a client too old to list them."""
+    if listed is None:
+        return None
+
+    def well_formed(entry: Any) -> bool:
+        device = entry.get("device", {}) if isinstance(entry, dict) else None
+        return (
+            isinstance(device, dict)
+            and isinstance(entry.get("version", ""), str)
+            and all(isinstance(value, DEVICE_FACT_TYPES) for value in device.values())
+        )
+
+    if not (
+        isinstance(listed, dict)
+        and all(map(well_formed, listed.values()))
+        and len(json.dumps(listed)) <= MAX_CLIENT_PLUGINS_BYTES
+    ):
+        raise APIError(
+            APIErrorCode.INVALID_INPUT,
+            f"plugins must be an object of plugin versions and device facts under {MAX_CLIENT_PLUGINS_BYTES} bytes",
+        )
+    return listed
+
+
+def refuse_missing_plugins(session: Any, tracks: Tracks) -> None:
+    """Refuse a title with a plugin DRM track that the remote client cannot decrypt, before its track list goes out."""
+    listed = session.client_plugins
+    needed = {drm.plugin_id for t in [*tracks.videos, *tracks.audio] if (drm := custom_drm(t))}
+    if missing := sorted(needed - set(listed or ())):
+        why = "and your unshackle sends no plugin list" if listed is None else "which your unshackle does not have"
+        raise APIError(APIErrorCode.DRM_ERROR, f"This title needs the DRM plugin {missing[0]!r}, {why}")
+
+
 def client_device_cdm(
     data: dict[str, Any], input_bridge: InputBridge | None, server_device: Callable[[], Any] | None = None
 ) -> Any:
@@ -2933,12 +2986,13 @@ async def create_session(
         log.info(f"Using server account '{sanitize_log(profile or 'default')}' for {normalized_service}")
 
     licensing = session_licensing(policy, normalized_service, data)
+    listed_plugins = client_plugins(data.get("plugins"))
     bridge = InputBridge()
     log_buffer = None if server_account else SessionLogBuffer()
     service_class_name = getattr(Services.load(normalized_service), "__name__", normalized_service)
 
     purpose = SessionLaunch(
-        (proxy_param, proxy_providers), policy, server_account, licensing, bridge, session_cache_dir
+        (proxy_param, proxy_providers), policy, server_account, licensing, bridge, session_cache_dir, listed_plugins
     )
 
     def build_service() -> Launched:
@@ -2972,6 +3026,7 @@ async def create_session(
             input_bridge=bridge,
             log_buffer=log_buffer,
             pending=pending,
+            client_plugins=listed_plugins,
         )
         if store.peek(session_id) is not session:
             pending.refuse()
@@ -3154,6 +3209,7 @@ async def session_tracks_handler(
             finally:
                 session.touch()
 
+            refuse_missing_plugins(session, tracks)
             session.add_tracks(str(title_id), tracks)
             SessionStore.publish_update(session)
 
@@ -3201,6 +3257,8 @@ async def session_tracks_handler(
         )
         return web.json_response({**reply, **snapshot, **session_fields})
 
+    except APIError:
+        raise
     except (Exception, SystemExit) as e:
         log.exception(f"Error getting tracks for title {sanitize_log(title_id)}")
         debug_mode = request.app.get("debug_api", False) if request else False
@@ -3664,12 +3722,10 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
         service = session.service_instance
 
         custom = custom_drm(track)
-        if custom is not None and device_licensed(custom) and mode == "server_cdm":
-            if vault_only:
-                raise APIError(
-                    APIErrorCode.FORBIDDEN, "Server licensing is not enabled for this session on this service"
-                )
-            return web.json_response(LicenseReply(keys=server_keys.served_custom_keys(session, custom)))
+        if device_licensed(custom) and mode == "server_cdm":
+            plugin_sources: dict[str, str] = {}
+            keys = server_keys.plugin_keys(session, track, custom, plugin_sources)
+            return web.json_response(LicenseReply(keys=keys, vault_keys=list(plugin_sources)))
 
         cipher = whole_file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):

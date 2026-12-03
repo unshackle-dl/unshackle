@@ -497,7 +497,9 @@ session when the new one is stored, and the server answers the ID of another API
 `no_proxy`, `profile`, `cache` (a map of `filename → base64(zlib(bytes))`),
 `client_region`, `server_cdm` (`false` when the user picked the local CDM), `cdm_type`, `cdm_security_level`, `cdm_relay` (`true` when the client
 answers CDM calls; a plugin `cdm_type` gets no relay), `cdm_system_id` and `cdm_device_type` (Widevine only), `service_config`
-(the identity config keys the service lists in `client_config`), `client` (a freeform identity
+(the identity config keys the service lists in `client_config`), `plugins` (the version of each DRM plugin of the
+client and the values of the plugin device attributes that the plugin names in `device_facts`; see
+[endpoints](endpoints.md#post-apisessioncreate)), `client` (a freeform identity
 object the dashboard shows as sent), and the track-selection hints `range_`, `vcodec`,
 `quality`, `best_available`, `generate_dv`, plus arbitrary service CLI options
 (`additionalProperties: true`).

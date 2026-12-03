@@ -17,8 +17,16 @@ class CustomDRM:
     """The DRM of a track whose system a plugin adds: plain data that can cross the wire and the export.
 
     It holds the plugin id, its label, KIDs, a display id, the content keys and the plugin's own JSON
-    ``data``; never a callable or a path. A plugin id that no loaded plugin has stops the track.
+    ``data``; never a callable or a path. A plugin id that no loaded plugin has stops the track. With no ``kids``
+    given, the plugin reads them from ``data``.
     """
+
+    class Exceptions:
+        class CEKNotFound(click.ClickException):
+            error_code = APIErrorCode.DRM_ERROR
+
+        class EmptyLicense(click.ClickException):
+            error_code = APIErrorCode.DRM_ERROR
 
     def __init__(
         self,
@@ -38,6 +46,8 @@ class CustomDRM:
         self.display_id: str | None = display_id
         self.data: dict[str, Any] = data or {}
         self.content_keys: dict[UUID, str] = {}
+        if not self.kids and found.kids is not None:
+            self.kids = list(found.kids(self))
 
     @property
     def plugin_id(self) -> str:

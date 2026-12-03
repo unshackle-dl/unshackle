@@ -21,7 +21,7 @@ from rich.text import Text
 from rich.tree import Tree
 
 from unshackle.core import binaries
-from unshackle.core.cdm.detect import cdm_system, is_playready_cdm
+from unshackle.core.cdm.detect import cdm_system, is_playready_cdm, plugin_device
 from unshackle.core.console import console
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack, DownloadCancelled
 from unshackle.core.drm import (
@@ -652,7 +652,7 @@ class ContentKeyResolver:
 
     def _license_drm(
         self,
-        drm: ClearKeyCENC | Widevine | PlayReady,
+        drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         get_keys: Callable[[], None],
         track: AnyTrack,
         title: Title_T,
@@ -661,18 +661,20 @@ class ContentKeyResolver:
         cdm_only: bool,
         force: bool,
     ) -> None:
-        """Give a Widevine, PlayReady or ClearKey DRM its content keys: run cache, then key vaults, then ``get_keys``.
+        """Give a Widevine, PlayReady, ClearKey or plugin DRM its content keys: run cache, then key vaults, then ``get_keys``.
 
         A held key for ``track_kid`` skips the licence, as the file is encrypted with that KID;
         ``decrypt_verified`` licenses any other KID the file turns out to use.
         ``force`` skips the run cache, so the licence runs again for each KID no vault answers.
         A licence can answer a KID with a blank or null key; a vault key for that KID wins.
         Every content key of the licence goes to the vaults and to the server key source's vault at once; for a
-        bridged DRM, the server key source's vault gets them only once ``decrypt_verified`` passes the track.
+        bridged DRM or a plugin DRM, the server key source's vault gets them only once ``decrypt_verified`` passes the track.
         """
         pssh: str | None = None
         if isinstance(drm, ClearKeyCENC):
             name = "ClearKey"
+        elif isinstance(drm, CustomDRM):
+            name, pssh = drm.label, drm.display_id
         else:
             name = type(drm).__name__
             pssh = drm.pssh.dumps() if isinstance(drm, Widevine) else drm.pssh_b64 or ""
@@ -791,7 +793,7 @@ class ContentKeyResolver:
                 licensed = {k: v for k, v in drm.content_keys.items() if k not in from_vaults}
                 pending_vault_writes.append(partial(self._cache_keys_to_vaults, licensed))
                 server_vault = self.source.server_vault if self.source else None
-                if server_vault is not None and not getattr(drm, "bridged", False):
+                if server_vault is not None and not (getattr(drm, "bridged", False) or device_licensed(drm)):
                     pending_vault_writes.append(
                         partial(server_vault.add_keys, self.tag, cast(dict[UUID | str, str], licensed), track)
                     )
@@ -818,6 +820,18 @@ class ContentKeyResolver:
         if source:
             label += f" {source}"
         tree.add(label)
+
+    def _plugin_licence(self, drm: CustomDRM, track: AnyTrack) -> None:
+        """License a plugin DRM with this machine's device of its plugin, which loads only when no content-key source answered.
+
+        The device is the one a service reads with no quality while it lists, as the plugin data can be bound to it.
+        """
+        cdm = plugin_device(self.cdms.cdm_for, drm.plugin_id)
+        if cdm is None:
+            raise coded(
+                click.ClickException(f"No {drm.label} device to license track {track.id}"), APIErrorCode.DRM_ERROR
+            )
+        drm.license(cdm)
 
     def _service_licence(self, drm_system: str | None = None, **kwargs: Any) -> Any:
         """Call the service's licence function, or its FairPlay bridge hook, for the track's DRM system (``service_licence``).
@@ -1095,44 +1109,21 @@ class ContentKeyResolver:
                 else:
                     raise ValueError(f"Title needs a {name} CDM but {self.tag} is configured with {other}.")
 
-        if isinstance(drm, (Widevine, PlayReady, ClearKeyCENC)):
+        if isinstance(drm, (Widevine, PlayReady, ClearKeyCENC, CustomDRM)):
             if isinstance(drm, ClearKeyCENC):
                 clearkey_licence = partial(self.service.get_clearkey_license, title=title, track=track)
                 get_keys = partial(drm.get_content_keys, licence=clearkey_licence, session=self.service.session)
+            elif isinstance(drm, CustomDRM):
+                if not drm.kids:
+                    raise coded(
+                        click.ClickException(f"The {drm.label} DRM of track {track.id} names no KID"),
+                        APIErrorCode.DRM_ERROR,
+                    )
+                get_keys = partial(self._plugin_licence, drm, track)
+                track_kid = track_kid or drm.kid
             else:
                 certificate = partial(self.service.get_widevine_service_certificate, title=title, track=track)
                 get_keys = partial(drm.get_content_keys, cdm=track_cdm, licence=licence, certificate=certificate)
             self._license_drm(drm, get_keys, track, title, track_kid, table, cdm_only, force)
             if self.export:
                 self.export(title, track, drm)
-
-        elif isinstance(drm, CustomDRM):
-            if not drm.content_keys:
-                self._take_known_keys(drm, drm.kids, track, track_kid, None)
-            if not drm.content_keys:
-                raise coded(
-                    click.ClickException(
-                        f"No {drm.label} content key for track {track.id} from a vault or the server CDM"
-                    ),
-                    APIErrorCode.DRM_ERROR,
-                )
-            with self.drm_lock(drm):
-                id_part = (
-                    [(f"({truncate_pssh_for_display(drm.display_id, drm.label)})", "text")] if drm.display_id else []
-                )
-                cek_tree = Tree(Text.assemble((drm.label, "cyan"), *id_part, overflow="fold"))
-                pre_existing_tree = next(
-                    (x for x in table.columns[0].cells if isinstance(x, Tree) and x.label == cek_tree.label), None
-                )
-                if pre_existing_tree:
-                    cek_tree = pre_existing_tree
-
-                for kid_, key in drm.content_keys.items():
-                    self._add_key_label(cek_tree, kid_, key, track_kid=kid_)  # every plugin key is the track's own
-
-                if cek_tree.children and not pre_existing_tree:
-                    table.add_row()
-                    table.add_row(cek_tree)
-
-                if self.export:
-                    self.export(title, track, drm)

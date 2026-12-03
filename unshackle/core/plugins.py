@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from importlib.resources.abc import Traversable
+    from uuid import UUID
 
     from unshackle.core.drm.custom import CustomDRM
 
@@ -40,12 +41,18 @@ class DrmPlugin:
     cipher that is not CENC: no KID to probe and no fragment to check. ``mode`` "segment" decrypts each
     segment as it lands, several at once, then calls ``finish`` on the merged file; "track" decrypts the merged file once.
     ``decrypt`` writes only its destination path, whatever its name.
-    ``wire_data`` names the keys of ``CustomDRM.data`` that a peer and an export may carry. ``finish`` returns
-    False for a track that the cipher leaves clear: its merged file proves no content key, so it gets no decode check.
+    ``wire_data`` names the keys of ``CustomDRM.data`` that a peer and an export may carry: licence data, never a
+    server secret. ``kids`` reads the KIDs from that data before any licence, so a vault can answer first, and may
+    set the ``display_id`` of the DRM; ``licence`` runs at the licence step of a download with a device of this
+    plugin. ``finish`` returns False for a track that the cipher leaves clear: its merged file proves no content key,
+    so it gets no decode check.
     The CDM that ``load_device`` builds may carry a ``device_name`` for the load log.
     ``devices`` gives the plugin's own folder of device files (``importlib.resources``, so a zip works too), searched
     after the operator's device folders; a call per lookup keeps a zip plugin closed. ``default_device`` names the
     device a service gets when its config names none of this system.
+    ``version`` goes to a remote server with the id. ``device_facts`` names the device attributes a service may read
+    to pick streams; a remote client sends their values, never a path or a device file, so that a server whose session
+    the client's device licenses gives the service a stand-in with them.
     """
 
     id: str
@@ -60,7 +67,10 @@ class DrmPlugin:
     devices: Callable[[], Traversable] | None = None
     default_device: str | None = None
     licence: Callable[[CustomDRM, Any], None] | None = None
+    kids: Callable[[CustomDRM], list[UUID]] | None = None
     finish: Callable[[CustomDRM, Path, Any], bool] | None = None
+    version: str = ""
+    device_facts: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not ID.fullmatch(self.id) or self.id in BUILT_IN:
@@ -71,7 +81,7 @@ class DrmPlugin:
             raise ValueError(f"Bad mode of DRM plugin {self.id!r}")
         if bool(self.device_suffix) != (self.load_device is not None):
             raise ValueError(f"DRM plugin {self.id!r} needs both device_suffix and load_device, or neither")
-        if (self.devices is not None or self.default_device) and not self.device_suffix:
+        if (self.devices is not None or self.default_device or self.device_facts) and not self.device_suffix:
             raise ValueError(f"DRM plugin {self.id!r} has devices but no device_suffix")
 
 
