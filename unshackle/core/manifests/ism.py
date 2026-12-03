@@ -2,13 +2,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import html
 import logging
 import re
-import shutil
 import struct
 import urllib.parse
-from contextlib import suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -35,12 +32,14 @@ from unshackle.core.manifests.segment_pipeline import (
     complete_track,
     fetch_segments,
     license_drm,
+    merge_downloaded,
+    text_subtitle_bytes,
 )
 from unshackle.core.session import RnetSession
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Track, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
 from unshackle.core.tracks.track import iter_top_level_boxes
-from unshackle.core.utilities import log_event, try_ensure_utf8
+from unshackle.core.utilities import log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
 from unshackle.core.utils.xml import load_xml
@@ -459,22 +458,32 @@ class ISM:
             },
         )
 
+        is_text_subtitle = (
+            not session_drm
+            and isinstance(track, Subtitle)
+            and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
+        )
         iv_size = first_iv_size(save_path) if store.cursor and session_drm else 8
+        head = not store.cursor
 
         def append_ism(dst: BinaryIO, segment_file: Path) -> None:
-            """Write one fragment; segment 0 also synthesises the init box the fragments lack."""
-            nonlocal iv_size
-            if int(segment_file.stem) == 0:
+            """Write one fragment; the first fragment of the output also synthesises the init box the fragments lack."""
+            nonlocal iv_size, head
+            if head:
+                head = False
                 segment_data = segment_file.read_bytes()
-                init_segment = ISM.init_segment(track, session_drm, segment_data)
-                if init_segment:
+                if init_segment := ISM.init_segment(track, session_drm, segment_data):
                     dst.write(init_segment)
-                iv_size = (read_per_sample_iv_size(segment_data) if session_drm else None) or 8
-                dst.write(piff_senc_to_cenc(segment_data, iv_size) if session_drm else segment_data)
+                if session_drm:
+                    iv_size = read_per_sample_iv_size(segment_data) or 8
+                    segment_data = piff_senc_to_cenc(segment_data, iv_size)
+                elif is_text_subtitle:
+                    segment_data = text_subtitle_bytes(segment_data)
+                dst.write(segment_data)
             elif session_drm:
                 dst.write(piff_senc_to_cenc(segment_file.read_bytes(), iv_size))
             else:
-                append_segment(dst, segment_file, is_text_subtitle=False)
+                append_segment(dst, segment_file, is_text_subtitle)
 
         merger, _ = fetch_segments(
             track,
@@ -489,98 +498,11 @@ class ISM:
             append=append_ism,
         )
 
-        if not save_dir.exists():
-            error_msg = f"Output directory does not exist: {save_dir}"
-            log_event(
-                "manifest_ism_download_output_missing",
-                level="ERROR",
-                message=error_msg,
-                context={
-                    "track_id": getattr(track, "id", None),
-                    "track_type": track.__class__.__name__,
-                    "save_dir": str(save_dir),
-                    "save_path": str(save_path),
-                    "downloader": "requests",
-                },
-            )
-            raise FileNotFoundError(error_msg)
-
-        store.merging()
-
         if merger:
+            store.merging()
             check_merged(merger, len(segments), track, ctx, "ISM")
-
-        segments_to_merge = [] if merger else [x for x in sorted(save_dir.iterdir()) if x.is_file()]
-
-        log_event(
-            "manifest_ism_download_complete",
-            level="DEBUG",
-            message="ISM download complete, preparing to merge",
-            context={
-                "track_id": getattr(track, "id", None),
-                "track_type": track.__class__.__name__,
-                "save_dir": str(save_dir),
-                "save_dir_exists": save_dir.exists(),
-                "segments_found": merger.merged if merger else len(segments_to_merge),
-                "segment_files": [f.name for f in segments_to_merge[:10]],
-                "rolling_merge": merger is not None,
-                "downloader": "requests",
-            },
-        )
-
-        if not segments_to_merge and not merger:
-            error_msg = f"No segment files found in output directory: {save_dir}"
-            all_contents = list(save_dir.iterdir()) if save_dir.exists() else []
-            log_event(
-                "manifest_ism_download_no_segments",
-                level="ERROR",
-                message=error_msg,
-                context={
-                    "track_id": getattr(track, "id", None),
-                    "track_type": track.__class__.__name__,
-                    "save_dir": str(save_dir),
-                    "directory_contents": [str(p) for p in all_contents],
-                    "downloader": "requests",
-                },
-            )
-            raise FileNotFoundError(error_msg)
-
-        if not merger:
-            is_text_subtitle = (
-                not session_drm
-                and isinstance(track, Subtitle)
-                and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
-            )
-            progress(downloaded="Merging", completed=0, total=len(segments_to_merge))
-            with open(save_path, "wb") as f:
-                first_segment = segments_to_merge[0].read_bytes() if segments_to_merge else None
-                init_segment = ISM.init_segment(track, session_drm, first_segment)
-                if init_segment:
-                    f.write(init_segment)
-                iv_size = (read_per_sample_iv_size(first_segment) if session_drm and first_segment else None) or 8
-                for index, segment_file in enumerate(segments_to_merge):
-                    if is_text_subtitle:
-                        # first segment was already read for the init synthesis, reuse it
-                        segment_data = first_segment if index == 0 and first_segment else segment_file.read_bytes()
-                        segment_data = try_ensure_utf8(segment_data)
-                        segment_data = (
-                            segment_data.decode("utf8")
-                            .replace("&lrm;", html.unescape("&lrm;"))
-                            .replace("&rlm;", html.unescape("&rlm;"))
-                            .encode("utf8")
-                        )
-                        f.write(segment_data)
-                    elif session_drm:
-                        segment_data = first_segment if index == 0 and first_segment else segment_file.read_bytes()
-                        f.write(piff_senc_to_cenc(segment_data, iv_size))
-                    elif index == 0 and first_segment:
-                        f.write(first_segment)
-                    else:
-                        with open(segment_file, "rb") as src:
-                            shutil.copyfileobj(src, f, 1024 * 1024)
-                    with suppress(OSError):
-                        segment_file.unlink()
-                    progress(advance=1)
+        else:
+            merge_downloaded(track, ctx, "ISM", store, None, append_ism)
 
         complete_track(track, ctx, session_drm)
 

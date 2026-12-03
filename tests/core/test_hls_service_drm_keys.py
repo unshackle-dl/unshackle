@@ -9,7 +9,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
 from uuid import UUID
 
 import m3u8
@@ -98,13 +97,6 @@ def download(
         DOWNLOAD_LICENCE_ONLY.clear()
 
 
-def init_kid_probe(monkeypatch: Any, kid: UUID | None) -> Mock:
-    """The KID normally comes from the init segment; these tests are offline."""
-    probe = Mock(return_value=kid)
-    monkeypatch.setattr(HLS, "get_track_kid_from_init", probe)
-    return probe
-
-
 def test_key_tags_no_licence_route_can_use_are_dropped() -> None:
     manifest = m3u8.loads(playlist(SKD_KEY))
 
@@ -112,7 +104,7 @@ def test_key_tags_no_licence_route_can_use_are_dropped() -> None:
 
     assert manifest.keys == []
     assert all(segment.keys == [] for segment in manifest.segments)
-    assert HLS.single_init_no_rotation(manifest.segments, key_spans(manifest, manifest.segments), None, None)
+    assert all(not span.keys for span in key_spans(manifest, manifest.segments))
 
 
 @pytest.mark.parametrize(
@@ -171,21 +163,20 @@ def test_only_a_key_tag_of_a_drm_system_is_unsupported(text: str, unsupported: b
 def test_the_server_builds_no_stub_for_an_identity_sample_aes_track(tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setattr("unshackle.core.tracks.track.utf8_text", lambda response: playlist(IDENTITY_KEY))
     track = hls_video(tmp_path, playlist(IDENTITY_KEY))
-    probe = init_kid_probe(monkeypatch, KID)
+    session = InitServer(init=encrypted_init(KID))
 
-    assert not track.load_drm_from_playlist(InitServer(), bridge=True)
+    assert not track.load_drm_from_playlist(session, bridge=True)
     assert not track.drm
-    assert not probe.called
+    assert "init.mp4" not in session.requests
 
 
 def test_a_playlist_with_no_key_tag_is_left_alone() -> None:
     assert not HLS.drop_unsupported_keys(m3u8.loads(playlist()))
 
 
-def test_the_drm_of_the_service_licenses_the_track(tmp_path: Path, monkeypatch: Any) -> None:
+def test_the_drm_of_the_service_licenses_the_track(tmp_path: Path) -> None:
     track = hls_video(tmp_path, playlist(SKD_KEY))
     track.drm = [drm_stub("playready", [KID.hex])]
-    init_kid_probe(monkeypatch, KID)
     licensed: list[tuple[str, UUID | None]] = []
 
     download(
@@ -193,6 +184,7 @@ def test_the_drm_of_the_service_licenses_the_track(tmp_path: Path, monkeypatch: 
         None,
         lambda drm, track_kid=None: licensed.append((type(drm).__name__, track_kid)),
         licence_only=True,
+        session=InitServer(init=encrypted_init(KID)),
     )
 
     assert licensed == [("PlayReady", KID)]
@@ -201,10 +193,10 @@ def test_the_drm_of_the_service_licenses_the_track(tmp_path: Path, monkeypatch: 
 @pytest.mark.parametrize("method", ["SAMPLE-AES", "SAMPLE-AES-CTR"])
 @pytest.mark.parametrize("system, drm_class", [("playready", "PlayReady"), ("widevine", "Widevine")])
 def test_a_track_with_no_drm_licenses_through_the_cdm(
-    tmp_path: Path, monkeypatch: Any, caplog: pytest.LogCaptureFixture, system: str, drm_class: str, method: str
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, system: str, drm_class: str, method: str
 ) -> None:
     track = hls_video(tmp_path, playlist(SKD_KEY.replace("SAMPLE-AES", method)))
-    probe = init_kid_probe(monkeypatch, KID)
+    session = InitServer(init=encrypted_init(KID))
     licensed: list[tuple[str, list[UUID], UUID | None]] = []
 
     with caplog.at_level("DEBUG", logger="HLS"):
@@ -213,11 +205,12 @@ def test_a_track_with_no_drm_licenses_through_the_cdm(
             cdm_type_stub(system),
             lambda drm, track_kid=None: licensed.append((type(drm).__name__, drm.kids, track_kid)),
             licence_only=True,
+            session=session,
         )
 
     assert licensed == [(drm_class, [KID], KID)]
     assert [type(drm).__name__ for drm in track.drm] == [drm_class]
-    assert probe.call_count == 1
+    assert session.requests == ["init.mp4"]
     lines = [record.getMessage() for record in caplog.records if KID.hex in record.getMessage()]
     assert len(lines) == 1 and track.id in lines[0] and drm_class in lines[0]
 
@@ -238,24 +231,24 @@ def two_inits(between: str, lead_key: str = "") -> str:
     ],
 )
 def test_the_key_id_comes_from_the_init_segment_of_the_encrypted_segments(
-    tmp_path: Path, monkeypatch: Any, text: str, skip_lead: bool
+    tmp_path: Path, text: str, skip_lead: bool
 ) -> None:
     track = hls_video(tmp_path, text)
     if skip_lead:
         track.OnSegmentFilter = lambda segment: segment.uri.startswith("ad")
     licensed: list[UUID | None] = []
-    init_kid_probe(monkeypatch, None).side_effect = lambda master, track, session, init_section=None, pssh=False: {
-        "init.mp4": KID
-    }.get(init_section.uri)
+    session = InitServer(ad=encrypted_init(OTHER_KID), init=encrypted_init(KID))
 
     download(
         track,
         cdm_type_stub("playready"),
         lambda drm, track_kid=None: licensed.append(track_kid),
         licence_only=True,
+        session=session,
     )
 
     assert licensed == [KID]
+    assert session.requests == ["init.mp4"]
 
 
 def filter_first_segment(track: Video) -> None:
@@ -265,15 +258,20 @@ def filter_first_segment(track: Video) -> None:
 @pytest.mark.parametrize(
     "cdm", [pytest.param(cdm_type_stub("playready"), id="bridge"), pytest.param(None, id="refused")]
 )
-def test_a_key_tag_on_a_skipped_segment_stays_in_force(tmp_path: Path, monkeypatch: Any, cdm: Any) -> None:
+def test_a_key_tag_on_a_skipped_segment_stays_in_force(tmp_path: Path, cdm: Any) -> None:
     """python-m3u8 puts a key tag on the next segment only, and ``--sample`` can skip that segment."""
     track = hls_video(tmp_path, playlist(SKD_KEY))
     filter_first_segment(track)
-    init_kid_probe(monkeypatch, KID)
     licensed: list[UUID | None] = []
 
     def run() -> None:
-        download(track, cdm, lambda drm, track_kid=None: licensed.append(track_kid), licence_only=True)
+        download(
+            track,
+            cdm,
+            lambda drm, track_kid=None: licensed.append(track_kid),
+            licence_only=True,
+            session=InitServer(init=encrypted_init(KID)),
+        )
 
     if cdm:
         run()
@@ -296,17 +294,25 @@ TWO_KEYS = playlist(SKD_KEY).replace("seg0.m4s\n", f"seg0.m4s\n{SKD_KEY.replace(
     ],
 )
 def test_one_keyed_init_segment_reads_its_pssh_only_in_a_one_key_playlist(
-    tmp_path: Path, monkeypatch: Any, text: str, skip_first: bool, pssh: bool
+    tmp_path: Path, text: str, skip_first: bool, pssh: bool
 ) -> None:
     """With an all-zero tenc, a decrypter gives the one content key to every segment, so a second key is garbage."""
     track = hls_video(tmp_path, text)
     if skip_first:
         filter_first_segment(track)
-    probe = init_kid_probe(monkeypatch, KID)
+    licensed: list[UUID | None] = []
+    session = InitServer()
 
-    download(track, cdm_type_stub("playready"), lambda drm, track_kid=None: None, licence_only=True)
+    if pssh:
+        download(
+            track, cdm_type_stub("playready"), lambda drm, track_kid=None: licensed.append(track_kid), True, session
+        )
+    else:
+        with pytest.raises(NotImplementedError, match="com.apple.streamingkeydelivery"):
+            download(track, cdm_type_stub("playready"), session=session)
 
-    assert [call.kwargs["pssh"] for call in probe.call_args_list] == [pssh]
+    assert licensed == ([KID] if pssh else [])
+    assert session.requests == ["init.mp4"]
 
 
 OTHER_KID = UUID("44444444-4444-4444-4444-444444444444")
@@ -333,6 +339,10 @@ def stitched(*inits: str, keyed_from: int = 1, clear_from: int | None = None) ->
         blocks[clear_from] = f"{NONE_KEY}\n{blocks[clear_from]}"
     body = "#EXT-X-DISCONTINUITY\n".join(blocks)
     return f"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n{body}#EXT-X-ENDLIST\n"
+
+
+def read_init(manifest: m3u8.M3U8, session: Session) -> Any:
+    return HLS.init_reader(manifest, session)
 
 
 class InitServer(Session):
@@ -421,7 +431,9 @@ def test_the_key_id_of_two_keys_comes_from_the_init_after_a_method_none_lead(tmp
     manifest = m3u8.loads(text, "https://example.test/media.m3u8")
     session = InitServer(real=encrypted_init(KID))
 
-    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), session) == [KID]
+    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == [
+        KID
+    ]
     assert session.requests == ["real.mp4"]
 
 
@@ -488,7 +500,7 @@ def test_a_first_encrypted_init_with_no_key_id_stops_the_reads(tmp_path: Path) -
     manifest = m3u8.loads(stitched("lead.mp4", "init.mp4", "tail.mp4"), "https://example.test/media.m3u8")
     session = InitServer(init=encrypted_init(ZERO_KID), tail=ZERO_INIT)
 
-    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), session) == []
+    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == []
     assert session.requests == ["init.mp4"]
 
 
@@ -498,7 +510,9 @@ def test_an_all_zero_key_id_from_ffprobe_reads_the_pssh(tmp_path: Path, monkeypa
     manifest = m3u8.loads(stitched("lead.mp4", "init.mp4", "lead.mp4"), "https://example.test/media.m3u8")
     session = InitServer()
 
-    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), session) == [KID]
+    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == [
+        KID
+    ]
 
 
 def test_a_stitched_playlist_with_two_keys_is_refused(tmp_path: Path) -> None:
@@ -513,7 +527,7 @@ def test_a_first_init_segment_that_cannot_be_read_stops_the_reads(tmp_path: Path
     session = InitServer(init=None)
     manifest = m3u8.loads(stitched("lead.mp4", "init.mp4", "tail.mp4"), "https://example.test/media.m3u8")
 
-    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), session) == []
+    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == []
     assert session.requests == ["init.mp4"]
 
 
@@ -713,33 +727,34 @@ def test_the_server_takes_the_same_key_id_of_a_stitched_playlist(
     ],
 )
 def test_a_track_with_no_drm_that_cannot_be_bridged_is_refused_before_the_download(
-    tmp_path: Path, monkeypatch: Any, text: str, kid: UUID | None, cdm: Any
+    tmp_path: Path, text: str, kid: UUID | None, cdm: Any
 ) -> None:
     track = hls_video(tmp_path, text)
-    probe = init_kid_probe(monkeypatch, kid)
-    session = InitServer()
+    session = InitServer(init=encrypted_init(kid or ZERO_KID))
 
     with pytest.raises(NotImplementedError, match="None of the key systems are supported: SAMPLE-AES"):
         download(track, cdm, session=session)
 
     assert not track.drm
-    assert probe.called == (kid != KID)
-    assert not session.requests
+    assert session.requests == ([] if kid == KID else ["init.mp4"])
 
 
-def test_a_licence_with_no_content_key_stops_the_bridge_before_a_segment(tmp_path: Path, monkeypatch: Any) -> None:
+def test_a_licence_with_no_content_key_stops_the_bridge_before_a_segment(tmp_path: Path) -> None:
     track = hls_video(tmp_path, playlist(SKD_KEY))
-    init_kid_probe(monkeypatch, KID)
 
     with pytest.raises(PlayReady.Exceptions.CEKNotFound, match=KID.hex):
-        download(track, cdm_type_stub("playready"), lambda drm, track_kid=None: None)
+        download(
+            track,
+            cdm_type_stub("playready"),
+            lambda drm, track_kid=None: None,
+            session=InitServer(init=encrypted_init(KID)),
+        )
 
 
-def test_a_track_whose_drm_cannot_stand_in_is_refused_before_the_download(tmp_path: Path, monkeypatch: Any) -> None:
+def test_a_track_whose_drm_cannot_stand_in_is_refused_before_the_download(tmp_path: Path) -> None:
     """The refusal comes before a segment is requested: a ClearKey would otherwise write the ciphertext as the output."""
     track = hls_video(tmp_path, playlist(SKD_KEY))
     track.drm = [ClearKey(key=bytes(16))]
-    init_kid_probe(monkeypatch, KID)
 
     with pytest.raises(NotImplementedError, match="com.apple.streamingkeydelivery"):
         download(track, cdm_type_stub("playready"))

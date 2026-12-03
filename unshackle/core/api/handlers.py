@@ -4,7 +4,6 @@ import functools
 import json
 import logging
 import re
-import socket
 import threading
 import time
 import uuid
@@ -18,13 +17,12 @@ from functools import partial
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, Optional
-from urllib.parse import urlsplit
 
 import click
 from aiohttp import web
 
-from unshackle.core import login
-from unshackle.core.api import licence_cap, server_keys
+from unshackle.core import login, plugins
+from unshackle.core.api import api_proxy, licence_cap, server_keys
 from unshackle.core.api.compression import InflateLimitError, safe_inflate
 from unshackle.core.api.errors import APIError, categorize_exception, handle_api_exception
 from unshackle.core.api.input_bridge import InputBridge, NoUserBridge
@@ -51,20 +49,21 @@ from unshackle.core.api.session_store import (
 from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
 from unshackle.core.cdm.choice import choose_cdm, drm_system
-from unshackle.core.cdm.detect import cdm_type_stub
-from unshackle.core.cdm.loader import device_system
+from unshackle.core.cdm.detect import cdm_system, cdm_type_stub
+from unshackle.core.cdm.loader import default_device, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
-from unshackle.core.drm import cbcs, custom_drm, real_kids, whole_file_cipher
+from unshackle.core.drm import cbcs, custom_drm, device_licensed, real_kids, whole_file_cipher
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
-from unshackle.core.proxies.resolve import REGION_QUERY, initialize_proxy_providers, is_loopback, resolve_proxy
 from unshackle.core.remote_protocol import (
+    DEVICE_FACT_TYPES,
     HEALTH_ROUTE,
     APIErrorCode,
     AuthStatus,
     BadKeyReport,
+    ClientPlugin,
     LicenseReply,
     LicenseRequest,
     LicensingMode,
@@ -88,14 +87,13 @@ from unshackle.core.services import Services
 from unshackle.core.session import RnetSession
 from unshackle.core.title_source import service_licence
 from unshackle.core.titles import Episode, Song
+from unshackle.core.tracks import Tracks
 from unshackle.core.tunnel import (
     HEARTBEAT,
     MAX_MESSAGE,
     MAX_TUNNELS,
     TUNNELS,
     Tunnel,
-    is_ip_literal,
-    is_public_ip,
     tunnel_proxy,
 )
 from unshackle.core.utilities import call_licence, declared_kwargs
@@ -144,27 +142,24 @@ def load_full_cdm(service: str, profile: str | None, cdm_type: str | None = None
     for list_titles / list_tracks / search. :func:`choose_cdm` picks the device as for
     ``dl.get_cdm``, without the quality tiers (no track context yet). It falls back to the stub
     if the configuration has no device, or if loading fails. ``app_config`` is an API key's
-    view from :meth:`KeyPolicy.cdm_config`; None reads the server's own ``cdm``.
+    view from :meth:`KeyPolicy.cdm_config`; None reads the server's own ``cdm``. A DRM plugin ``cdm_type`` whose
+    system the config names no device of gets the plugin's default device.
     """
     from unshackle.core.cdm import load_cdm
-    from unshackle.core.cdm.loader import load_custom_cdm
-    from unshackle.core.services import ensure_loaded
 
     app_config = app_config or config
     if not isinstance(cdm_type, str):
         cdm_type = None
-    service_cls = ensure_loaded(service)
-    if service_cls is not None:
-        custom_cdm = load_custom_cdm(service_cls, service, app_config=app_config)
-        if custom_cdm is not None:
-            return custom_cdm
     cdm_name = choose_cdm(app_config.cdm, service, profile, cdm_type).name
+    wanted = drm_system(cdm_type)
+    found = device_system(cdm_name, app_config) if cdm_name else None
+    if (not cdm_name or found not in (None, wanted)) and (default := default_device(wanted)):
+        cdm_name, found = default, None
 
     if not cdm_name:
         return resolve_server_cdm(service, profile, cdm_type, app_config)
 
-    wanted = drm_system(cdm_type)
-    if wanted and device_system(cdm_name, app_config) not in (None, wanted):
+    if wanted and found not in (None, wanted):
         return cdm_type_stub(wanted)
 
     try:
@@ -457,18 +452,6 @@ def remote_server(data: dict[str, Any], request: web.Request | None = None) -> t
     return name, info
 
 
-def geofence_proxy(data: dict[str, Any], info: dict, request: web.Request | None = None) -> dict[str, Any]:
-    """``{"proxy": region}`` for a geofenced remote service the request sends no proxy for; else {}.
-
-    The remote counterpart of a local service's geofence auto-proxy, under the same ``server_proxy`` gate.
-    """
-    if data.get("proxy") or data.get("no_proxy") or not request_policy(request).allows("server_proxy"):
-        return {}
-    blocked = {str(r).lower() for r in info.get("geoblock") or []}
-    fence = [str(r).lower() for r in info.get("geofence") or [] if r and str(r).lower() not in blocked]
-    return {"proxy": fence[0]} if fence else {}
-
-
 async def relay_target(
     data: dict[str, Any], request: web.Request | None = None
 ) -> tuple[str | None, dict | None, dict[str, Any]]:
@@ -480,7 +463,8 @@ async def relay_target(
     if relay is None:
         return None, None, data
     server, info = relay
-    return server, info, {**data, "service": info["tag"], **geofence_proxy(data, info, request)}
+    fence = api_proxy.geofence_proxy(proxy_grant(request), data, info)
+    return server, info, {**data, "service": info["tag"], **fence}
 
 
 def relay_label(data: dict[str, Any]) -> str:
@@ -868,6 +852,7 @@ class SessionLaunch:
     licensing: LicensingMode
     input_bridge: InputBridge
     cache_dir: str
+    client_plugins: dict[str, ClientPlugin] | None = None
 
 
 class Launched(NamedTuple):
@@ -937,6 +922,24 @@ def launch_served(
             follows_client = True
         cdm = load_full_cdm(service, profile, data.get("cdm_type") if follows_client else None, key_config)
 
+    server_licenses = session.licensing.server_cdm if session else policy.allows("server_cdm", service)
+
+    def server_cdm_for(system: str, quality: int | None = None) -> Any:
+        """The server's device of ``system``, for a service that licenses with it itself, as a plugin DRM does."""
+        return load_full_cdm(service, profile, system, key_config)
+
+    listed_plugins = (session.client_plugins if session else None) or {}
+
+    def client_cdm_for(system: str, quality: int | None = None) -> Any:
+        """A stand-in of the client's device of the plugin ``system``, with the device facts the client sent.
+
+        A built-in system gets the session's device when it is of that system, as ``ctx.obj.cdm`` holds it.
+        """
+        if not plugins.get(system):
+            return cdm if cdm_system(cdm) == system else None
+        device = listed_plugins.get(system, {}).get("device")
+        return None if device is None else cdm_type_stub(system, facts=device)
+
     anonymous = purpose == SEARCH and getattr(service_module, "ANONYMOUS_SEARCH", False)
     cookies, credential = (
         (None, None) if anonymous else server_login_material(data, service, account, profile, session is not None)
@@ -949,7 +952,13 @@ def launch_served(
         keys["client_device"] = session.licensing.client_device
         keys["client_identity"] = client_identity
     parent_ctx = served_parent(
-        ContextData(config=service_config, cdm=cdm, proxy_providers=proxy_providers, profile=profile),
+        ContextData(
+            config=service_config,
+            cdm=cdm,
+            proxy_providers=proxy_providers,
+            profile=profile,
+            cdm_for=server_cdm_for if server_licenses else client_cdm_for if session else None,
+        ),
         data,
         keys,
         proxy_param,
@@ -2822,6 +2831,43 @@ def client_config_overlay(
     return merged, identity
 
 
+MAX_CLIENT_PLUGINS_BYTES = 16384
+
+
+def client_plugins(listed: Any) -> dict[str, ClientPlugin] | None:
+    """The DRM plugins that a remote client listed when it created the remote session; None for a client too old to list them."""
+    if listed is None:
+        return None
+
+    def well_formed(entry: Any) -> bool:
+        device = entry.get("device", {}) if isinstance(entry, dict) else None
+        return (
+            isinstance(device, dict)
+            and isinstance(entry.get("version", ""), str)
+            and all(isinstance(value, DEVICE_FACT_TYPES) for value in device.values())
+        )
+
+    if not (
+        isinstance(listed, dict)
+        and all(map(well_formed, listed.values()))
+        and len(json.dumps(listed)) <= MAX_CLIENT_PLUGINS_BYTES
+    ):
+        raise APIError(
+            APIErrorCode.INVALID_INPUT,
+            f"plugins must be an object of plugin versions and device facts under {MAX_CLIENT_PLUGINS_BYTES} bytes",
+        )
+    return listed
+
+
+def refuse_missing_plugins(session: Any, tracks: Tracks) -> None:
+    """Refuse a title with a plugin DRM track that the remote client cannot decrypt, before its track list goes out."""
+    listed = session.client_plugins
+    needed = {drm.plugin_id for t in [*tracks.videos, *tracks.audio] if (drm := custom_drm(t))}
+    if missing := sorted(needed - set(listed or ())):
+        why = "and your unshackle sends no plugin list" if listed is None else "which your unshackle does not have"
+        raise APIError(APIErrorCode.DRM_ERROR, f"This title needs the DRM plugin {missing[0]!r}, {why}")
+
+
 def client_device_cdm(
     data: dict[str, Any], input_bridge: InputBridge | None, server_device: Callable[[], Any] | None = None
 ) -> Any:
@@ -2830,7 +2876,7 @@ def client_device_cdm(
 
     level = data.get("cdm_security_level")
     level = level if is_whole_number(level) else None
-    if not (data.get("cdm_relay") is True and input_bridge is not None):
+    if not (data.get("cdm_relay") is True and input_bridge is not None) or plugins.get(data.get("cdm_type")):
         return cdm_type_stub(str(data.get("cdm_type")), level)
 
     from pywidevine import DeviceTypes
@@ -2940,12 +2986,13 @@ async def create_session(
         log.info(f"Using server account '{sanitize_log(profile or 'default')}' for {normalized_service}")
 
     licensing = session_licensing(policy, normalized_service, data)
+    listed_plugins = client_plugins(data.get("plugins"))
     bridge = InputBridge()
     log_buffer = None if server_account else SessionLogBuffer()
     service_class_name = getattr(Services.load(normalized_service), "__name__", normalized_service)
 
     purpose = SessionLaunch(
-        (proxy_param, proxy_providers), policy, server_account, licensing, bridge, session_cache_dir
+        (proxy_param, proxy_providers), policy, server_account, licensing, bridge, session_cache_dir, listed_plugins
     )
 
     def build_service() -> Launched:
@@ -2979,6 +3026,7 @@ async def create_session(
             input_bridge=bridge,
             log_buffer=log_buffer,
             pending=pending,
+            client_plugins=listed_plugins,
         )
         if store.peek(session_id) is not session:
             pending.refuse()
@@ -3161,6 +3209,7 @@ async def session_tracks_handler(
             finally:
                 session.touch()
 
+            refuse_missing_plugins(session, tracks)
             session.add_tracks(str(title_id), tracks)
             SessionStore.publish_update(session)
 
@@ -3208,6 +3257,8 @@ async def session_tracks_handler(
         )
         return web.json_response({**reply, **snapshot, **session_fields})
 
+    except APIError:
+        raise
     except (Exception, SystemExit) as e:
         log.exception(f"Error getting tracks for title {sanitize_log(title_id)}")
         debug_mode = request.app.get("debug_api", False) if request else False
@@ -3409,158 +3460,28 @@ async def get_validated_session(session_id: str, request: web.Request | None) ->
     return session
 
 
-PROXY_URI = re.compile(r"^(https?://|socks)")
-
-
-def local_proxy_refusal(proxy: str) -> str | None:
-    """Why an http(s) or socks proxy URI may reach the server's own machine or network, or None when it cannot.
-
-    The host must be a plain DNS name or an IP literal: an HTTP client that follows the WHATWG URL standard
-    reads a backslash or a percent-escape in the authority differently from ``urlsplit``.
-    """
-    if not PROXY_URI.match(proxy):
-        return None
-    try:
-        host = urlsplit(proxy).hostname or ""
-    except ValueError:
-        host = ""
-    literal = is_ip_literal(host)
-    if "\\" in proxy or not (literal or re.fullmatch(r"[a-z0-9._-]+", host)):
-        return "Proxy URI has no plain host name or IP address"
-    if literal or is_loopback(proxy):
-        addresses = {host}
-    else:
-        try:
-            addresses = {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
-        except (socket.gaierror, UnicodeError):
-            return f"Proxy host {sanitize_log(host)} does not resolve"
-        # shortcut: the HTTP client resolves the name again when it connects, so a name whose answer changes after this
-        # check still reaches a local address; pin the checked IP into http and socks URIs (an https proxy needs its name
-        # for TLS) when a client that controls its own DNS is in scope.
-    if not all(is_public_ip(address) for address in addresses):
-        return f"Proxy host {sanitize_log(host)} is not a public address"
-    return None
+def proxy_grant(request: web.Request | None = None) -> api_proxy.ProxyGrant:
+    """The proxy grant of the caller's API key."""
+    policy = request_policy(request)
+    return api_proxy.ProxyGrant(
+        server_proxy=policy.allows("server_proxy"),
+        local_proxy=policy.local_proxy,
+        owner=request_secret_key(request) if request else None,
+    )
 
 
 def resolve_handler_proxy(
     data: dict[str, Any], normalized_service: str, request: web.Request | None = None
-) -> tuple[str | None, list]:
-    """Get the proxy and the proxy providers for an API request.
-
-    ``server_proxy`` on the calling API key decides whether the server spends its own proxy
-    subscriptions on this client. Without it the proxy-provider list stays empty, so the server
-    rejects a country code in ``proxy``, and a client in another region must send a full proxy
-    URI or ``no_proxy``. The returned list reaches ``ContextData.proxy_providers``, so the same gate
-    also governs the geofence auto-proxy in ``Service.__init__``.
-
-    The client region is the client-reported ``client_region`` field: an identifier, not a
-    security boundary, because the spend gate is ``server_proxy`` on the API key. A client that
-    reports no region, and an unknown region on either side, never blocks the request.
-    """
-    proxy_param = data.get("proxy")
-    no_proxy = data.get("no_proxy", False)
-    proxy_providers: list = []
-    policy = request_policy(request)
-    allowed = policy.allows("server_proxy")
-
-    if (
-        proxy_param
-        and (PROXY_URI.match(str(proxy_param)) or str(proxy_param).startswith(("controld://", "tunnel:")))
-        and server_account_for(policy, normalized_service)
-    ):
-        raise APIError(
-            APIErrorCode.FORBIDDEN,
-            "A server-account service takes a country code or no proxy, not a proxy URI",
-            details={"service": normalized_service},
-        )
-
-    if isinstance(proxy_param, str) and not no_proxy and not policy.local_proxy:
-        refusal = local_proxy_refusal(proxy_param)
-        if refusal:
-            raise APIError(APIErrorCode.INVALID_PROXY, refusal, details={"service": normalized_service})
-
-    if isinstance(proxy_param, str) and proxy_param.startswith("tunnel:") and not no_proxy:
-        proxy_param = tunnel_proxy(
-            proxy_param.removeprefix("tunnel:"), request_secret_key(request) if request else None
-        )
-        if not proxy_param:
-            raise APIError(
-                APIErrorCode.INVALID_PROXY,
-                "The tunnel for this proxy is not open. Run the command again.",
-                details={"service": normalized_service},
-            )
-
-    if allowed and not no_proxy:
-        proxy_providers = initialize_proxy_providers(quiet=True)
-
-    if proxy_param and not no_proxy:
-        try:
-            proxy_param = resolve_proxy(proxy_param, proxy_providers)
-        except ValueError as e:
-            if allowed:
-                raise APIError(
-                    APIErrorCode.INVALID_PROXY,
-                    f"Proxy error: {redact_text(str(e))}",
-                    details={"proxy": redact_text(data.get("proxy")), "service": normalized_service},
-                ) from e
-            raise APIError(
-                APIErrorCode.INVALID_PROXY,
-                "This server does not resolve country codes into proxies, pass a full proxy URI",
-                details={"service": normalized_service},
-            ) from None
-        if not PROXY_URI.match(proxy_param or ""):
-            raise APIError(
-                APIErrorCode.INVALID_PROXY,
-                "Proxy URI has no http, https or socks scheme",
-                details={"service": normalized_service},
-            )
-
-    client_region = data.get("client_region")
-    if client_region is not None and not isinstance(client_region, str):
-        raise APIError(
-            APIErrorCode.INVALID_INPUT,
-            "client_region must be a string country code.",
-            details={"service": normalized_service},
-        )
-
-    if not proxy_param and not no_proxy and client_region and (proxy_providers or not allowed):
-        try:
-            from unshackle.core.utils.ip_info import get_ip_info
-
-            server_ip_info = get_ip_info(None, cached=True)
-            server_region = server_ip_info.get("country", "").lower() if server_ip_info else None
-        except Exception as e:
-            log.debug(f"Server region lookup failed: {e!r}")
-            server_region = None
-
-        geoblock: Any = ()
-        with suppress(KeyError):  # a relayed tag need not be installed on this server
-            geoblock = getattr(Services.load(normalized_service), "GEOBLOCK", ()) or ()
-        if client_region.lower() in {x.lower() for x in geoblock}:
-            raise APIError(
-                APIErrorCode.GEOFENCE,
-                f"Service is not available in your region ({client_region.upper()})",
-                details={"service": normalized_service},
-            )
-
-        in_client_region = bool(server_region) and server_region == client_region.lower()
-        if not allowed:
-            if server_region and not in_client_region:
-                raise APIError(
-                    APIErrorCode.INVALID_PROXY,
-                    "This server is in a different region from yours, pass --proxy or --no-proxy",
-                    details={"service": normalized_service},
-                )
-        elif in_client_region:
-            log.info(f"Server already in client region '{sanitize_log(client_region)}', no proxy needed")
-        elif REGION_QUERY.fullmatch(client_region):
-            try:
-                proxy_param = resolve_proxy(client_region, proxy_providers)
-                log.info(f"Using server proxy for client region '{sanitize_log(client_region)}'")
-            except ValueError:
-                log.debug(f"No server proxy available for client region '{sanitize_log(client_region)}'")
-
-    return proxy_param, proxy_providers
+) -> api_proxy.ProxyDecision:
+    """The proxy and the proxy providers for an API request, from :func:`api_proxy.decide`."""
+    return api_proxy.decide(
+        proxy_grant(request),
+        normalized_service,
+        data.get("proxy"),
+        data.get("client_region"),
+        data.get("no_proxy", False),
+        server_account=lambda: server_account_for(request_policy(request), normalized_service),
+    )
 
 
 def handle_proxy_license(
@@ -3801,12 +3722,10 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
         service = session.service_instance
 
         custom = custom_drm(track)
-        if custom is not None and mode == "server_cdm":
-            if vault_only:
-                raise APIError(
-                    APIErrorCode.FORBIDDEN, "Server licensing is not enabled for this session on this service"
-                )
-            return web.json_response(LicenseReply(keys=server_keys.served_custom_keys(session, custom)))
+        if device_licensed(custom) and mode == "server_cdm":
+            plugin_sources: dict[str, str] = {}
+            keys = server_keys.plugin_keys(session, track, custom, plugin_sources)
+            return web.json_response(LicenseReply(keys=keys, vault_keys=list(plugin_sources)))
 
         cipher = whole_file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):

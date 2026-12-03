@@ -22,6 +22,7 @@ from unshackle.core import temp
 from unshackle.core.drm import Widevine, key_resolution
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.import_service import ImportService
+from unshackle.core.title_source import HeldKeys
 from unshackle.core.vaults import Vaults
 from unshackle.vaults.SQLite import SQLite
 
@@ -67,7 +68,7 @@ class CountedImport(ImportService):
         self.calls = calls
         self.server_cdm_type = "widevine"
 
-    def license_track(self, track: Any, drm: Any, kid: UUID | None = None) -> dict[UUID, str] | None:
+    def license_track(self, track: Any, drm: Any, kid: UUID | None = None) -> HeldKeys | None:
         self.calls.append("licence")
         return super().license_track(track, drm, kid)
 

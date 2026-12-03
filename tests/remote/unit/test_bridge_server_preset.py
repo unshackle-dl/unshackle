@@ -6,7 +6,7 @@ import dataclasses
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -24,13 +24,15 @@ from tests.core.test_hls_service_drm_keys import (
     playlist,
     rotation_server,
 )
-from tests.remote.key_source import one_title, remote_session
+from tests.remote.key_source import MemoryKeySource, install_reply, one_title
 from tests.remote.sessions import session_entry
 from unshackle.core.api import server_keys
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.cdm.detect import cdm_type_stub
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import PlayReady, Widevine, cenc
+from unshackle.core.remote_protocol import LicenseReply
+from unshackle.core.remote_service import key_batch
 from unshackle.core.tracks import Video
 
 pytestmark = pytest.mark.unit
@@ -86,20 +88,17 @@ def licence_on_the_client(
     A single-track licence of the server CDM answers with ``licence`` and lands in ``asked``.
     """
 
-    def license_track(track: Video, drm: Any, kid: UUID | None = None) -> dict[UUID, str]:
-        if asked is not None:
-            asked.append(kid)
-        return dict(licence)
-
-    remote = remote_session(None, answer)
-    remote.license_track = license_track  # type: ignore[method-assign,assignment]
     track = hls_video(tmp_path, text)
     track.id = "vid"
     title = one_title(track)
-    remote.resolve_server_keys(title)  # type: ignore[arg-type]
+    source = MemoryKeySource(licence, batch=key_batch(cast(LicenseReply, answer), title.tracks, str, "playready"))
+    source.server_cdm_type = "playready"
     keys = resolver(cdm=cdm_type_stub("playready"))
-    keys.source = remote
+    keys.source = source
+    keys.take_server_keys(title)  # type: ignore[arg-type]
     download(track, None, keys.licence_for(track, title, key_table()), True, origin())  # type: ignore[arg-type]
+    if asked is not None:
+        asked.extend(kid for _, kid in source.asked)
     return track
 
 
@@ -132,11 +131,10 @@ def test_the_stub_of_a_track_the_server_did_not_bridge_is_unchanged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     answer = server_answer(monkeypatch, tmp_path, playlist(WIDEVINE_KEY), {KID: KEY}, "widevine")
-    remote = remote_session(None, answer)
     track = hls_video(tmp_path, playlist(WIDEVINE_KEY))
     track.id = "vid"
 
-    remote.resolve_server_keys(one_title(track))  # type: ignore[arg-type]
+    install_reply(answer, one_title(track), "widevine")
 
     [drm] = track.drm or []
     assert "bridge_kids" not in answer

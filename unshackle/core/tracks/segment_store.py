@@ -186,12 +186,14 @@ class SegmentStore:
 
         A rolling merge whose append keeps state from one segment to the next cannot restart at a checkpoint.
         The HLS merge decrypts AES-128 segments and every DRM other than Widevine and PlayReady in place,
-        segment by segment, so a kept file can be plain or encrypted.
+        segment by segment, so a kept file can be plain or encrypted; a segment decrypter writes .clear files instead.
         """
         if not self.keeps or (mode.rolling_merge and mode.stateful_merge):
             return False
         if self.track.descriptor is self.track.Descriptor.HLS:
-            return not mode.aes128 and (mode.drm is None or isinstance(mode.drm, (Widevine, PlayReady)))
+            return not mode.aes128 and (
+                mode.drm is None or isinstance(mode.drm, (Widevine, PlayReady)) or bool(mode.segment_keys)
+            )
         return True
 
     def open(

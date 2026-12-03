@@ -11,9 +11,17 @@ from click.core import ParameterSource
 from unshackle.commands.dl import dl
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.config import config
-from unshackle.core.dl_options import remote_dl_params
+from unshackle.core.dl_options import FORWARDED_DL_PARAMS
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.run_plan import PlanError, api_plan, bitrate_range, check_options, served_plan
+from unshackle.core.run_plan import (
+    SESSION_DL_KEYS,
+    PlanError,
+    api_plan,
+    bitrate_range,
+    check_options,
+    served_plan,
+    session_request,
+)
 from unshackle.core.tracks import Audio, Video
 
 
@@ -110,38 +118,85 @@ def test_dl_checks_the_plan_before_the_service_loads(monkeypatch: pytest.MonkeyP
         dl.cli.main(["--sample", "--include-sample", "EXAMPLE", "t"], standalone_mode=False)
 
 
-def test_the_served_plan_reads_what_a_remote_client_sends() -> None:
-    parent = {
-        "lang": ["orig", "es-419"],
-        "v_lang": [],
-        "a_lang": ["en"],
-        "s_lang": ["all"],
-        "acodec": [Audio.Codec.EC3],
-        "forced_subs": True,
-        "exact_lang": True,
-    }
-    data = {
-        "range_": ["DV", "HDR10P"],
-        "vcodec": ["HEVC"],
-        "quality": [720, 1080],
-        "best_available": True,
-        "generate_dv": True,
-        "no_proxy": True,
-        "dl_params": remote_dl_params(parent),
-        "service_params": {},
-    }
-    plan = served_plan(data, "http://proxy", "work")
-    assert plan.params["range_"] == [Video.Range.DV, Video.Range.HDR10P]
-    assert plan.params["vcodec"] == [Video.Codec.HEVC]
-    assert plan.params["quality"] == [1080, 720]
-    assert {k: plan.params[k] for k in ("best_available", "generate_dv", "no_proxy")} == dict.fromkeys(
-        ("best_available", "generate_dv", "no_proxy"), True
-    )
-    assert {k: plan.params[k] for k in parent} == parent
+@pytest.mark.parametrize(
+    "args",
+    [
+        (),
+        (
+            "--no-proxy",
+            "-r",
+            "DV,HDR10P",
+            "-v",
+            "HEVC",
+            "-q",
+            "1080,720",
+            "--best-available",
+            "-l",
+            "orig,es-419",
+            "--a-lang",
+            "en",
+            "--v-lang",
+            "",
+            "-a",
+            "EC3",
+            "--forced-subs",
+            "--exact-lang",
+        ),
+    ],
+)
+@pytest.mark.parametrize("generate_dv", [False, True])
+def test_the_served_plan_reads_what_session_request_sends(args: tuple[str, ...], generate_dv: bool) -> None:
+    sent = {**cli_params(*args), "generate_dv": generate_dv}
+    body = session_request(sent, {})
+    plan = served_plan(body, "http://proxy", "work")
+    forwarded = [*SESSION_DL_KEYS, *(key for key, _ in FORWARDED_DL_PARAMS), "no_proxy"]
+    assert {k: plan.params[k] for k in forwarded} == {k: sent[k] for k in forwarded}
     assert (plan.params["proxy"], plan.params["profile"]) == ("http://proxy", "work")
     assert plan.sources["range_"] is ParameterSource.COMMANDLINE
-    assert plan.sources["proxy"] is ParameterSource.COMMANDLINE
     assert plan.sources["workers"] is ParameterSource.DEFAULT
+    assert session_request(served_plan(body).params, {}) == body
+
+
+def test_every_forwarded_option_round_trips_off_its_default() -> None:
+    """A new ``remote=`` kind fails here until session_request and served_plan both carry it."""
+    off_default = {"langs": ["es-419", "ko"], "audio_codecs": [Audio.Codec.EC3], "flag": True}
+    sent = {**cli_params(), **{key: off_default[str(option.remote)] for key, option in FORWARDED_DL_PARAMS}}
+    params = served_plan(session_request(sent, {})).params
+    assert {key: params[key] for key, _ in FORWARDED_DL_PARAMS} == {key: sent[key] for key, _ in FORWARDED_DL_PARAMS}
+
+
+def test_session_request_keeps_the_create_body_an_older_server_reads() -> None:
+    params = cli_params("--no-proxy", "--profile", "work", "-r", "DV", "-v", "HEVC", "-q", "1080", "--best-available")
+    body = session_request({**params, "generate_dv": True}, {"x": 1})
+    assert list(body.items()) == [
+        ("profile", "work"),
+        ("no_proxy", True),
+        ("range_", ["DV"]),
+        ("vcodec", ["HEVC"]),
+        ("quality", [1080]),
+        ("best_available", True),
+        ("generate_dv", True),
+        (
+            "dl_params",
+            {
+                "lang": ["orig"],
+                "v_lang": [],
+                "a_lang": [],
+                "s_lang": ["all"],
+                "acodec": [],
+                "forced_subs": False,
+                "exact_lang": False,
+            },
+        ),
+        ("service_params", {"x": 1}),
+    ]
+    assert session_request({}, {}) == {"service_params": {}}
+
+
+def test_a_service_option_travels_nested_and_never_overrides_a_dl_value() -> None:
+    body = session_request({"profile": "work", "lang": ["en"]}, {"profile": "QC", "lang": 3})
+    assert (body["profile"], body["dl_params"], "lang" in body) == ("work", {"lang": ["en"]}, False)
+    assert body["service_params"] == {"profile": "QC", "lang": 3}
 
 
 def test_the_served_plan_gives_an_old_client_the_dl_defaults() -> None:

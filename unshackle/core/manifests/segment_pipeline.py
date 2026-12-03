@@ -1,7 +1,8 @@
 """The segment pipeline: the steps DASH, HLS and ISM share to download a segmented track.
 
 Each manifest finds its own segments and supplies its own quirks; the pipeline runs the
-licence step, the download with its rolling merge, the decrypt hand-off and the cleanup.
+licence step, the download with its rolling merge, the DASH and ISM merge after the download, the decrypt
+hand-off and the cleanup.
 """
 
 from __future__ import annotations
@@ -11,15 +12,25 @@ import shutil
 import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID
 
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack
-from unshackle.core.drm import DRM_T, WHOLE_FILE_DRM, ClearKeyCENC, ClearKeyCTR, CustomDRM, PlayReady, Widevine, cbcs
+from unshackle.core.drm import (
+    DRM_T,
+    ClearKeyCENC,
+    ClearKeyCTR,
+    CustomDRM,
+    PlayReady,
+    Widevine,
+    cbcs,
+    held_key,
+    own_cipher,
+)
 from unshackle.core.drm.cbcs import SampleDecrypter
-from unshackle.core.drm.segment_decrypt import SegmentDecrypter
+from unshackle.core.drm.segment_decrypt import SegmentPool
 from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -111,12 +122,15 @@ def licensing(ctx: DownloadContext) -> Iterator[None]:
 
 
 LICENSABLE: dict[Track.Descriptor, tuple[type, ...]] = {
-    Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR, CustomDRM),
-    Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC, CustomDRM),
+    Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR),
+    Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC),
     Track.Descriptor.HLS: (Widevine, PlayReady, CustomDRM),
-    Track.Descriptor.ISM: (Widevine, PlayReady, CustomDRM),
+    Track.Descriptor.ISM: (Widevine, PlayReady),
 }
-"""The DRM systems the licence step licenses, by the kind of manifest the track comes from."""
+"""The DRM systems the licence step licenses, by the kind of manifest the track comes from.
+
+A plugin DRM that holds its key gets no licence (``held_key``).
+"""
 
 
 def inflate_gzip(path: Path) -> None:
@@ -153,14 +167,14 @@ def license_drm(
 
     A DRM system that LICENSABLE does not list for the track gets no licence. The track KID is `kid`, else
     what `probe` reads from the init. An HLS or ISM DRM comes from the track's own key tag or protection
-    header, so its first KID stands in when the init names none. A MonaLisa DRM gets no KID: its ticket gives
-    the track's own key. A failed `probe` fails only this track; a failed licence cancels the run.
+    header, so its first KID stands in when the init names none. A cipher that is not CENC (``own_cipher``) gets
+    no KID: there is none in its media. A failed `probe` fails only this track; a failed licence cancels the run.
     ctx.license_widevine licenses every DRM system; dl and services pass it by keyword.
     """
-    if not isinstance(drm, LICENSABLE[track.descriptor]):
+    if not isinstance(drm, LICENSABLE[track.descriptor]) or held_key(drm):
         return
     track_kid = None
-    if not isinstance(drm, CustomDRM) or drm.probe_kid:
+    if not own_cipher(drm):
         track_kid = kid or (probe() if probe else None)
         if not track_kid and track.descriptor in (Track.Descriptor.HLS, Track.Descriptor.ISM):
             track_kid = getattr(drm, "kid", None)
@@ -188,7 +202,7 @@ def fetch_segments(
     rolling: bool = False,
     init: bytes | None = None,
     append: Callable[[BinaryIO, Path], None] | None = None,
-    decrypter: SegmentDecrypter | None = None,
+    decrypter: SegmentPool | None = None,
 ) -> tuple[RollingMerge | None, bytes | None]:
     """Download the segment requests and return the rolling merge, if any, and the init that heads the output.
 
@@ -288,16 +302,92 @@ def check_merged(merger: RollingMerge, total: int, track: AnyTrack, ctx: Downloa
     raise FileNotFoundError(error_msg)
 
 
+def merge_downloaded(
+    track: AnyTrack,
+    ctx: DownloadContext,
+    label: str,
+    store: SegmentStore,
+    init: bytes | None,
+    append: Callable[[BinaryIO, Path], None],
+    prepare: Callable[[list[Path]], None] | None = None,
+) -> None:
+    """Merge the segment files of ctx.save_dir into ctx.save_path in name order after the download.
+
+    The init heads the output, `prepare` gets the segment files before the first write, and the merge removes each
+    segment file after it appends it. A missing segment directory, or one with no segment file, raises
+    FileNotFoundError.
+    """
+    save_dir = ctx.save_dir
+    event = f"manifest_{label.lower()}_download"
+    context = {
+        "track_id": getattr(track, "id", None),
+        "track_type": track.__class__.__name__,
+        "save_dir": str(save_dir),
+        "downloader": "requests",
+    }
+    if not save_dir.exists():
+        error_msg = f"Output directory does not exist: {save_dir}"
+        log_event(
+            f"{event}_output_missing",
+            level="ERROR",
+            message=error_msg,
+            context={**context, "save_path": str(ctx.save_path)},
+        )
+        raise FileNotFoundError(error_msg)
+
+    store.merging()
+    segment_files = [x for x in sorted(save_dir.iterdir()) if x.is_file()]
+    log_event(
+        f"{event}_complete",
+        level="DEBUG",
+        message=f"{label} download complete, preparing to merge",
+        context={
+            **context,
+            "segments_found": len(segment_files),
+            "segment_files": [f.name for f in segment_files[:10]],
+        },
+    )
+    if not segment_files:
+        error_msg = f"No segment files found in output directory: {save_dir}"
+        log_event(
+            f"{event}_no_segments",
+            level="ERROR",
+            message=error_msg,
+            context={**context, "directory_contents": [str(p) for p in save_dir.iterdir()]},
+        )
+        raise FileNotFoundError(error_msg)
+
+    if prepare:
+        prepare(segment_files)
+    ctx.progress(downloaded="Merging", completed=0, total=len(segment_files))
+    with open(ctx.save_path, "wb") as f:
+        if init:
+            f.write(init)
+        for segment_file in segment_files:
+            append(f, segment_file)
+            with suppress(OSError):
+                segment_file.unlink()
+            ctx.progress(advance=1)
+
+
 def check_decrypted(track: AnyTrack, path: Path, drm: DRM_T | None) -> None:
     """Raise if a fragment of `path` still carries encryption, and mark the track for a repack when its moov does.
 
-    A whole-file cipher leaves no fragments to check. An encrypted sample entry that survives the decrypt
+    A cipher that is not CENC leaves no fragments to check. An encrypted sample entry that survives the decrypt
     would lock the muxer to a generic codec.
     """
-    if not isinstance(drm, WHOLE_FILE_DRM):
+    if not own_cipher(drm):
         assert_fragments_decrypted(path)
     if has_encrypted_sample_entry(path):
         track.needs_repack = True
+
+
+def check_segments(
+    track: AnyTrack, path: Path, drm: DRM_T, licence: Callable | None = None, kid: UUID | None = None
+) -> None:
+    """Check a file whose segments are already clear; a plugin first runs its finish, which says if it proves a content key."""
+    if not isinstance(drm, CustomDRM) or drm.finish(path, track):
+        decrypt_track(drm, path, licence, kid, decrypt=False, track=track)
 
 
 def decrypt_output(
@@ -305,9 +395,12 @@ def decrypt_output(
 ) -> None:
     """Decrypt ctx.save_path through decrypt_track, check it, and emit TRACK_DECRYPTED.
 
-    `decrypt=False` means a SegmentDecrypter already decrypted the segments, so only the check runs.
+    `decrypt=False` means a segment decrypter already decrypted the segments, so only the check runs.
     """
-    decrypt_track(drm, ctx.save_path, ctx.license_widevine, kid, decrypt=decrypt, track=track)
+    if decrypt:
+        decrypt_track(drm, ctx.save_path, ctx.license_widevine, kid, track=track)
+    else:
+        check_segments(track, ctx.save_path, drm, ctx.license_widevine, kid)
     check_decrypted(track, ctx.save_path, drm)
     track.drm = None
     events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=None)
@@ -348,6 +441,7 @@ __all__ = (
     "append_segment",
     "check_decrypted",
     "check_merged",
+    "check_segments",
     "text_subtitle_bytes",
     "complete_track",
     "decrypt_output",
@@ -355,4 +449,5 @@ __all__ = (
     "fetch_segments",
     "license_drm",
     "licensing",
+    "merge_downloaded",
 )

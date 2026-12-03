@@ -41,8 +41,9 @@ then decrypts the file with those keys.
 
 ## Supported DRM systems
 
-unshackle implements seven DRM systems. Only the first two need a device file and a
-license-server handshake. The rest are special cases.
+unshackle has five DRM systems built in. Only the first two need a device file and a
+license-server handshake. The rest are special cases. A DRM plugin adds another system (see
+[DRM plugins](#drm-plugins)).
 
 | System | Device file | License flow | Decryption |
 |--------|-------------|--------------|------------|
@@ -50,8 +51,6 @@ license-server handshake. The rest are special cases.
 | **PlayReady** (Microsoft) | `.prd` | CDM challenge (WRM header) → license server → CDM parses → keys | shaka-packager / mp4decrypt |
 | **ClearKey (CENC)**, W3C EME `org.w3.clearkey` or the W3C common PSSH | none | JSON `{"kids":[...],"type":"temporary"}` → license server returns a JWK Set. No CDM. | shaka-packager / mp4decrypt |
 | **ClearKey (HLS)**, AES-128 `EXT-X-KEY` | none | Key fetched directly from a URI or `data:` URL. No CDM, no challenge. | in-process AES-CBC |
-| **MonaLisa** (proprietary, WASM) | `.mld` | Ticket from the service API; keys extracted locally via WASM. No license server. Over `--remote` the server extracts the content key and sends it to the client, only when the remote session uses the server CDM. | The tool that the service names, else `bbtsdecrypt` per segment, else the built-in decrypter per segment, which needs no tool. Over `--remote` the client decrypts with its own tool or the built-in decrypter. An export holds the KID and the content key, and an import decrypts like a `--remote` client. After the merge FFmpeg decode-checks the video track; a content key that does not decode stops the track. |
-| **Blowfish stripe** | none | The service gives the per-track key. No CDM, no license server. | in-process Blowfish-CBC on every third 2048-byte chunk |
 | **ClearKey (CTR)**, AES-128-CTR | none | The service gives the per-track key and IV. No CDM, no license server. | in-process AES-CTR over the whole file |
 
 !!! warning "Three different ClearKeys"
@@ -601,6 +600,49 @@ unshackle dl --skip-dl --all-drm --export EXAMPLE 81234567
     - A remote session that the server CDM licenses, and `unshackle import`. unshackle
       shows a warning and ignores the flag.
     - A remote CDM that stores content keys can answer without a challenge to the service.
+
+## DRM plugins
+
+A DRM system that is not built in comes from a plugin. A plugin is a zip file or a folder that holds
+one Python package. Put it in [`directories.plugins`](../reference/configuration/directories.md).
+unshackle loads the plugins once per process, at the first DRM lookup, and never from a peer or a URL.
+Restart `unshackle serve` after you add or replace a plugin. A plugin that
+does not load gives one warning that names its file. A track that needs a plugin that is not loaded
+stops with `No DRM plugin '<id>' is installed`.
+
+A plugin sets the facts of its system: its id, its label, how it gets the content key, and how it
+decrypts. The service gives the content key of a plugin that holds its key. A plugin device licenses
+a plugin that licenses locally, at the licence step of a download, after the vault lookup, as for a CDM
+track: `--list` sends no licence, and `--vaults-only` and `--cdm-only` apply. A plugin decrypts each segment and then the merged file, or the
+merged file once. The README of each plugin gives its device files, its tools and its limits.
+
+- **Devices:** a plugin device file is `<name><suffix>`, with the suffix that the plugin sets. A plugin
+  can carry its own device files and name a default device. unshackle looks for a device in
+  `directories.wvds`, then in `directories.prds`, then in the device files of the plugin, so your own
+  file comes first. A service that needs a plugin device gets the default device of the plugin when
+  its [`cdm`](#selecting-which-device-to-use-the-cdm-config) entry names no device of that system.
+  To use another device, name it under the plugin id in the `cdm` mapping, as you name a device
+  under `widevine`.
+- **`--remote`:** the server and each client must load the same plugin. When a client opens a
+  remote session, it sends the id and the version of each plugin it loads. For a plugin device, it also sends
+  the values of the device attributes that the plugin names (for example the security level), never a
+  path or a device file. The server sends the plugin id, the KIDs, the label and the data that the
+  plugin lets a peer carry; never a content key or a path. The server refuses a title with a track of
+  a plugin that the client did not send with `This title needs the DRM plugin '<id>', which your
+  unshackle does not have`, before it sends the track list. A client that sends no plugin list (an
+  older unshackle) gets `This title needs the DRM plugin '<id>', and your unshackle sends no plugin
+  list`. In a remote session that the client's device licenses, the service on the server reads the
+  values that the client sent, so it picks the data that the client's device can license.
+  In a remote session that uses the server CDM, the server licenses a plugin DRM that licenses locally
+  with its own plugin device, under the licence cap of the API key. With `--cdm-only`, in a session
+  that the client licenses, and for a track above the cap, the client licenses with its own plugin
+  device. The plugin data can be bound to the device that the service on the server read, so a
+  different client device can fail to read it.
+- **Export:** an export writes a plugin DRM under the plugin id, with the same fields as `--remote`.
+  An import without the plugin stops with `Unknown DRM system '<id>' in the export`.
+- **Decode check:** FFmpeg checks the content key of a plugin DRM that licenses locally after the
+  merge, as for a vault key. A content key that does not decode stops the track (see
+  [Vaults](vaults.md#wrong-keys-from-a-poisoned-vault)).
 
 ## Keys, vaults, and caching
 

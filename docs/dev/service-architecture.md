@@ -448,7 +448,7 @@ least one and no track is left.
 ## DRM hooks
 
 If a track carries DRM, the framework licenses and decrypts it, but it needs your
-service to talk to the platform's license server. unshackle recognizes seven DRM systems:
+service to talk to the platform's license server. unshackle recognizes six DRM classes:
 
 | DRM class | System | License flow |
 |---|---|---|
@@ -456,8 +456,7 @@ service to talk to the platform's license server. unshackle recognizes seven DRM
 | `PlayReady` | PlayReady | CDM challenge (WRM header) → license server → content keys (`.prd` device) |
 | `ClearKeyCENC` | W3C `org.w3.clearkey` or W3C common PSSH over CENC | JSON KID request → JWK set; no CDM |
 | `ClearKey` | HLS AES-128 | content key fetched directly from a URI; no CDM, no challenge |
-| `MonaLisa` | Proprietary WASM DRM | keys extracted locally; no license server. Without `tool_path`, core uses `bbtsdecrypt` per segment, else its built-in decrypter (`core/drm/bbts.py`) per segment. `command_builder` sets the command of the decryption backend, and `segment_decrypt=False` runs it once on the merged file. Over `--remote` only the KID goes to the client, and the server sends the content key under the server CDM. An export also holds only the KID as its DRM, never the tool or the command. One process extracts the keys of one ticket at a time, because the wasmtime bindings are not thread-safe |
-| `BlowfishStripe` | Blowfish CBC stripe cipher | the service gives the per-track key; no CDM, no license server |
+| `CustomDRM` | a system that a DRM plugin adds | `CustomDRM("<plugin id>", kids=..., data=...)`. For a plugin that holds its key, put the key in `data`. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. The plugin decrypts. Its README names the `data` it reads |
 | `ClearKeyCTR` | AES-128-CTR over a whole file | the service gives the IV and licenses the content key at the licence step; no CDM, no license server |
 
 !!! warning "`ClearKey` vs `ClearKeyCENC`"
@@ -593,8 +592,8 @@ init segment that gives no real key ID does not count.
 A service that must choose the DRM system itself, or one that knows the key ID, puts the DRM object
 on the track:
 
-1. Read the key ID from the init segment of the track. `HLS.get_track_kid_from_init` returns it. It reads
-   the first init segment of the playlist, unless you give it the init segment of the encrypted segments.
+1. Read the key ID from the init segment of the encrypted segments. `HLS.get_track_kid_from_init` returns it
+   for the track, a reader of init segments (`HLS.init_reader(playlist, session)`) and that init segment.
 2. Put a DRM object that names the key ID on the track: `drm_stub` from `unshackle.core.drm.cenc`
    with `"playready"` or `"widevine"` and the key ID. When only one of the two systems issues the
    content key, also set `track.drm_preference` to it.

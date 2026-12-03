@@ -80,7 +80,9 @@ needs a device for each system from one of these shapes.
 unshackle finds the resolved name in [`remote_cdm`](#remote_cdm) by `name` first. If no entry
 matches, unshackle loads it as a local device file, in this order: `<name>.prd` in
 `directories.prds`, `<name>.prd` in `directories.wvds`, then `<name>.wvd` in
-`directories.wvds`.
+`directories.wvds`, then a device file of a DRM plugin, `<name><suffix>` in `directories.wvds` or
+`directories.prds`, then in the device files of the plugin. A service that needs a plugin device gets
+the default device of the plugin when its entry names no device of that system.
 
 ## `remote_cdm`
 
@@ -228,6 +230,10 @@ cannot decrypt a segment without its init segment. It applies to DASH tracks and
 tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.
+
+A DRM plugin that decrypts each segment does so as the segments arrive, whatever this option
+and `decryption` say, on an HLS track with no `EXT-X-DISCONTINUITY`. The plugin then runs its
+fix on the merged file once.
 
 With [`continue_downloads`](download.md#continue_downloads) on, a failed track keeps its
 decrypted segments, and the next download reuses them when it has the same content key.

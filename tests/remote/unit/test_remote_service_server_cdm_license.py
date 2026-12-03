@@ -17,6 +17,7 @@ from tests.remote.key_source import remote_keys
 from tests.remote.sessions import hold_session
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.remote_protocol import APIErrorCode, LicensingMode, Licensor
+from unshackle.core.title_source import HeldKeys
 
 pytestmark = pytest.mark.unit
 
@@ -64,7 +65,7 @@ def test_server_type_picks_the_header_and_the_posted_type():
     svc = _service("widevine", {"keys": {KID.hex: "k"}, "drm_type": "widevine"})
     track = SimpleNamespace(id="vid", drm=[_PlayReady(), _Widevine()])
 
-    assert svc.license_track(track, None) == {KID: "k"}
+    assert svc.license_track(track, None).keys == {KID: "k"}
 
     assert svc.client.posts == [{"track_id": "vid", "drm_type": "widevine", "mode": "server_cdm", "pssh": "WV"}]
     assert all(drm.content_keys == {} for drm in track.drm)
@@ -133,7 +134,7 @@ def test_a_refused_server_cdm_licence_logs_one_warning(caplog):
     svc.client.post = refuse
     track = SimpleNamespace(id="vid", drm=[_Widevine()])
 
-    assert svc.license_track(track, None) == {}
+    assert svc.license_track(track, None) == HeldKeys()
     assert [r.levelname for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == ["WARNING"]
 
 
@@ -160,7 +161,7 @@ def test_a_track_with_no_header_sends_nothing_and_gets_no_keys():
     svc = _service("widevine", {})
     track = SimpleNamespace(id="vid", drm=[])
 
-    assert svc.license_track(track, None) == {}
+    assert svc.license_track(track, None) == HeldKeys()
     assert svc.client.posts == []
 
 

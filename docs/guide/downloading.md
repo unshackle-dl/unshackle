@@ -1047,6 +1047,10 @@ An import uses only the content keys in the file and in your vaults. It never ge
 from a CDM. When a track needs a content key that neither has, the import stops and names the
 KID. To fix this, export the title again with that track selected.
 
+An import also stops when the export names a DRM system that this version of unshackle does not
+know, and the message names that system. An HLS AES-128 entry from another tool does not stop the
+import, because the playlist gives that content key.
+
 !!! warning "The export file is a secret"
     It holds the content keys and usually a signed manifest URL. Hand it over on purpose,
     not by accident.

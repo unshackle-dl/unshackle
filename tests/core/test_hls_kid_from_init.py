@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from functools import partial
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -12,12 +11,10 @@ import m3u8
 from pywidevine.license_protocol_pb2 import WidevinePsshData
 from pywidevine.pssh import PSSH
 
-from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY
 from unshackle.core.drm import PlayReady, Widevine
 from unshackle.core.import_service import hls_playlist_kids
 from unshackle.core.manifests.hls import HLS
-from unshackle.core.tracks import Video
-from unshackle.core.tracks.track import DownloadContext, Track
+from unshackle.core.tracks.track import Track
 
 INIT_KID = UUID("11111111-1111-1111-1111-111111111111")
 PSSH_KID = UUID("22222222-2222-2222-2222-222222222222")
@@ -51,48 +48,6 @@ def playlist(*segments: str) -> str:
 
 def key_of(pssh: str, extra: str = "") -> m3u8.Key:
     return m3u8.loads(playlist(keyed_segment(pssh, extra))).keys[0]
-
-
-def licence_only(text: str, tmp_path: Path) -> list[tuple[list[UUID], Any]]:
-    """Run a licence-only download of the playlist and return the Key IDs of each licence call."""
-    media = tmp_path / "media.m3u8"
-    media.write_text(text, encoding="utf-8")
-    track = Video(
-        url="https://example.test/media.m3u8",
-        language="en",
-        descriptor=Track.Descriptor.HLS,
-        codec=Video.Codec.AVC,
-    )
-    track.from_file = media
-    licensed: list[tuple[list[UUID], Any]] = []
-    ctx = DownloadContext(
-        save_path=tmp_path / "video.mp4",
-        save_dir=tmp_path / "video_segments",
-        progress=lambda **_: None,
-        license_widevine=lambda drm, track_kid=None: licensed.append((drm.kids, track_kid)),
-        cdm=None,
-    )
-    DOWNLOAD_LICENCE_ONLY.set()
-    try:
-        HLS.download_track(track=track, ctx=ctx)
-    finally:
-        DOWNLOAD_LICENCE_ONLY.clear()
-    return licensed
-
-
-def test_download_track_licenses_with_the_init_segment_kid(tmp_path: Path, monkeypatch: Any) -> None:
-    # the probe itself needs the network and FFprobe; the order of the calls is under test
-    monkeypatch.setattr(HLS, "get_track_kid_from_init", staticmethod(lambda *args, **kwargs: INIT_KID))
-    assert licence_only(playlist(keyed_segment(NO_KID_PSSH)), tmp_path) == [([INIT_KID], INIT_KID)]
-
-
-def test_licence_only_reads_each_later_key_from_its_own_init_segment(tmp_path: Path, monkeypatch: Any) -> None:
-    def probe(master: Any, track: Any, session: Any, init_section: Any = None) -> UUID:
-        return PSSH_KID if init_section is not None and init_section.uri == "init2.mp4" else INIT_KID
-
-    monkeypatch.setattr(HLS, "get_track_kid_from_init", staticmethod(probe))
-    text = playlist(keyed_segment(no_kid_pssh(b"first")), keyed_segment(no_kid_pssh(b"later"), init="init2.mp4"))
-    assert licence_only(text, tmp_path) == [([INIT_KID], INIT_KID), ([PSSH_KID], PSSH_KID)]
 
 
 def test_get_drm_keeps_a_pssh_that_has_its_own_kid() -> None:

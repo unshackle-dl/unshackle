@@ -25,20 +25,35 @@ from unshackle.core.proxies.resolve import REGION_QUERY
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.remote_service import resolve_proxy_arg, segment_uri_filter
 from unshackle.core.session import failure_response, record_requests
-from unshackle.core.title_source import KeyArrival, TitleSource
+from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch, TitleSource
 from unshackle.core.titles import Album, Episode, Movies, Series, Song, Title_T, Titles_T, remap_titles
 from unshackle.core.tracks import Audio, Chapter, Chapters, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.track import Track
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.collections import ci_get
-from unshackle.core.wire import apply_track_dict, build_title, drm_from_dict, track_from_dict
+from unshackle.core.wire import apply_track_dict, build_title, drm_from_dict, export_system, track_from_dict
 
 log = logging.getLogger("import")
 E = TypeVar("E", bound=Enum)
 
 PARSERS: dict[str, type[DASH] | type[HLS] | type[ISM]] = {"DASH": DASH, "HLS": HLS, "ISM": ISM}
 MANIFEST_DATA_KEYS = {"DASH": "dash", "ISM": "ism"}
+# None: no DRM is rebuilt from another tool's HLS AES-128 or from a v2 export's ClearKeyCENC
+SHARED_SYSTEMS = {
+    "widevine": "Widevine",
+    "playready": "PlayReady",
+    "clearkey": "ClearKeyCENC",
+    "aes-128": None,
+    "clearkeycenc": None,
+}
+
+
+def shared_system(system: str) -> str | None:
+    """The export-form system of a shared-format DRM entry, or None for one that rebuilds no DRM."""
+    if not system:
+        return None
+    return SHARED_SYSTEMS[system] if system in SHARED_SYSTEMS else export_system(system)
 
 
 def fallback_language(language: Any) -> Any | None:
@@ -418,10 +433,12 @@ class ImportService(TitleSource):
         HLS/URL: rebuild from the stored per-track dicts, since the variant is re-fetched from
         track.url at download time and a master playlist can hand out a new token on every fetch.
         An export from another tool with no manifest gets all its tracks from its file rows.
+        A DRM system of the title that this version does not know stops the title (``title_drm_dicts``).
         """
         title_id = str(title.id)
         if title_id in self.tracks_by_title:
             return self.tracks_by_title[title_id]
+        self.title_drm_dicts(title_id)
 
         entry = self.titles_data.get(title_id, {})
         tracks_map: dict[str, Any] = entry.get("tracks") or {}
@@ -624,7 +641,7 @@ class ImportService(TitleSource):
         return {UUID(hex=kid): key for kid, key in keys.items()}
 
     def title_drm_dicts(self, title_id: str) -> list[dict[str, Any]]:
-        """The title's DRM entries in ``drm_from_dict`` form.
+        """The title's DRM entries in ``drm_from_dict`` form; a system this version does not know raises.
 
         unshackle's own export keeps the exact ``to_dict`` output under ``x-unshackle``, so a
         ClearKeyCENC licence URL or a PlayReady PSSH comes back byte for byte.
@@ -634,11 +651,12 @@ class ImportService(TitleSource):
             return []
         own = (entry.extensions.get("x-unshackle") or {}).get("drm")
         if own:
+            for d in own:
+                export_system(d.get("system"))
             return list(own)
         out = []
         for d in entry.drm:
-            system = {"widevine": "Widevine", "playready": "PlayReady", "clearkey": "ClearKeyCENC"}.get(d.system)
-            if system:
+            if system := shared_system(d.system):
                 out.append({"system": system, "pssh_b64": d.pssh, "kids": list(entry.keys)})
         return out
 
@@ -660,6 +678,8 @@ class ImportService(TitleSource):
 
     def rebuild_drm(self, track_dict: dict[str, Any], title_id: str) -> list[Any] | None:
         """Rebuild a DRM object (from stored PSSH, falling back to a stub) with the exported keys.
+
+        A DRM system that this version does not know stops the track instead of becoming a stub.
 
         Keys and DRM are title-level in the shared format; a legacy v2 track dict that still
         carries its own is honoured first. The track's row in the export can list its KIDs;
@@ -688,6 +708,7 @@ class ImportService(TitleSource):
             drm_dicts = [d for d in drm_dicts if row_kids & {str(kid).lower() for kid in d.get("kids") or []}]
         if not drm_dicts and not keys and not row_kids:
             return None
+        systems = [export_system(d.get("system")) for d in drm_dicts]
 
         drm_obj = None
         if drm_dicts and (own_drm or len(drm_dicts) == 1):
@@ -702,8 +723,7 @@ class ImportService(TitleSource):
 
         stub_kids = list(keys) or sorted(row_kids or [])
         if drm_obj is None and stub_kids:
-            drm_type = (drm_dicts[0].get("system", "Widevine").lower()) if drm_dicts else "widevine"
-            drm_obj = drm_stub(drm_type, stub_kids)
+            drm_obj = drm_stub(systems[0].lower() if systems else "widevine", stub_kids)
             drm_obj.bridged = any(d.get("bridged") for d in drm_dicts)
 
         if drm_obj is None:
@@ -717,7 +737,7 @@ class ImportService(TitleSource):
         """Always False: an import licenses nothing."""
         return False
 
-    def license_track(self, track: AnyTrack, drm: Any, kid: UUID | None = None) -> dict[UUID, str] | None:
+    def license_track(self, track: AnyTrack, drm: Any, kid: UUID | None = None) -> HeldKeys | None:
         """Raise the error that names the KIDs of ``track`` neither the export nor a vault holds."""
         raise self.missing_key(track)
 
@@ -725,21 +745,18 @@ class ImportService(TitleSource):
         """Raise the error that names the track: an export holds no content key of a whole-file cipher."""
         raise self.missing_key(track)
 
-    def vault_source(self, kid: UUID, key: str) -> None:
-        """Always None: no server vault serves an import."""
-        return None
-
     @property
     def server_vault(self) -> None:
         """Always None: an import has no server to push content keys to."""
         return None
 
-    def resolve_server_keys(self, title: Title_T) -> None:
-        """Inject exported keys into the selected encrypted tracks by KID (no network).
+    def batch_keys(self, title: Title_T) -> KeyBatch:
+        """The exported keys of the selected encrypted tracks by KID (no network).
 
-        dl.py calls this method after selection. It touches only encrypted video and audio
-        tracks. A track gets only the content keys for the KIDs it declares: first the KIDs
-        its row in the export lists, which needs no probe, then the KIDs of its DRM, manifest
+        dl.py calls this method after selection. It keys only encrypted video and audio
+        tracks, and never an HLS AES-128 track, which fetches its own key. A track gets only
+        the content keys for the KIDs it declares: first the KIDs its row in the export lists,
+        which needs no probe, then the KIDs of its DRM, manifest
         or init segment. It gets the whole title pool only when it declares no KID. Encrypted
         DASH tracks (no DRM at parse time)
         get a stub holding the content keys, which DASH.download_track preserves. The
@@ -748,10 +765,11 @@ class ImportService(TitleSource):
         """
         pool = self.key_pool(str(title.id)) or self.key_pool()
         if not pool:
-            return
+            return KeyBatch()
 
         system = self.exported_drm_system()
         title_id = str(title.id)
+        entries: dict[str, HeldKeys] = {}
 
         for track in title.tracks:
             if not isinstance(track, (Video, Audio)):
@@ -765,17 +783,14 @@ class ImportService(TitleSource):
                 if declared is None:
                     continue
                 keys = {kid: key for kid, key in pool.items() if kid in declared} if declared else pool
-            if track.drm:
-                drm_obj: Any = next(iter(track.drm))
-                # HLS AES-128 fetches its own key
-                if isinstance(drm_obj, ClearKey):
-                    continue
-            else:
-                drm_obj = drm_stub(system, [kid.hex for kid in (declared or pool)])
-            for kid, key in keys.items():
-                drm_obj.content_keys[kid] = key
-            track.drm = [drm_obj]
-            self.server_cdm_type = drm_obj.__class__.__name__.lower()
+            own = next(iter(track.drm), None) if track.drm else None
+            if isinstance(own, ClearKey):
+                continue
+            entries[str(track.id)] = HeldKeys(keys=keys, system=system, kids=tuple(declared or pool), own_drm=True)
+            self.server_cdm_type = (
+                own.__class__.__name__.lower() if own else ("playready" if system == "playready" else "widevine")
+            )
+        return KeyBatch(entries)
 
     @classmethod
     def track_is_encrypted(cls, track: Any, session: requests.Session | None = None) -> bool:
@@ -830,10 +845,10 @@ class ImportService(TitleSource):
         return None
 
     def exported_drm_system(self) -> str:
-        """The DRM system the exporter licensed (e.g. 'playready'), defaulting to widevine."""
+        """The first DRM system this version knows that the exporter licensed (e.g. 'playready'), defaulting to widevine."""
         for entry in self.doc.titles:
             for d in entry.drm:
-                if d.system:
+                if d.system in SHARED_SYSTEMS:
                     return d.system
         return "widevine"
 

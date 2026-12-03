@@ -416,7 +416,7 @@ def test_proxy_license_rejects_an_unknown_drm_type() -> None:
     from unshackle.core.api.errors import APIError
 
     with pytest.raises(APIError):
-        _proxy(ClassicService(), "monalisa")
+        _proxy(ClassicService(), "example")
 
 
 class _DelegatingService(Service):

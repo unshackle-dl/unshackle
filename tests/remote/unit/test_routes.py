@@ -326,12 +326,14 @@ async def test_every_response_carries_a_generic_server_header(make_app, aiohttp_
 
 
 async def test_services_load_errors_go_to_the_admin_key_only(
-    make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch
+    make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch, example_service: None
 ) -> None:
     from unshackle.core import services as services_module
+    from unshackle.core.api import routes
     from unshackle.core.config import config
 
     monkeypatch.setattr(services_module, "LOAD_ERRORS", ["BAD: failed to import - ImportError: boom"])
+    monkeypatch.setattr(routes, "service_catalogue", lambda tags: {tag: {"tag": tag} for tag in tags})
     monkeypatch.setattr(config, "serve", {"api_secret": "admin", "users": {"user": {"services": ["EXAMPLE"]}}})
     client = await aiohttp_client(make_app(remote_only=True))
     user = await (await client.get("/api/services", headers={"X-Secret-Key": "user"})).json()

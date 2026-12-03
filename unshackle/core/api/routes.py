@@ -439,19 +439,8 @@ def service_details(tag: str) -> dict[str, Any]:
     service_data["has_drm"] = (
         getattr(service_module, "get_widevine_license", None) is not _BaseService.get_widevine_license
         or getattr(service_module, "get_playready_license", None) is not _BaseService.get_playready_license
-        or getattr(service_module, "get_custom_drm_license", None) is not _BaseService.get_custom_drm_license
         or hasattr(service_module, "get_fairplay_bridge_license")
     )
-
-    from unshackle.core.cdm.loader import get_service_custom_cdm
-
-    custom_cdm_spec = get_service_custom_cdm(service_module)
-    if custom_cdm_spec:
-        default_path = custom_cdm_spec.get("default_path")
-        service_data["custom_cdm"] = {
-            "drm_type": str(custom_cdm_spec.get("drm_type") or "Custom"),
-            "device": default_path.name if default_path else "None",
-        }
 
     # Prefer the service's explicit AUTH_METHODS; otherwise infer from authenticate().
     methods = []
@@ -2085,9 +2074,9 @@ async def session_create(request: web.Request) -> web.Response:
                   the request has no `service_params`
               cdm_type:
                 type: string
-                enum: [widevine, playready]
                 description: |
-                  DRM system of the client's local CDM; absent when the client has none.
+                  DRM system of the client's local CDM: `widevine`, `playready` or the id of a DRM plugin
+                  that both peers load; absent when the client has none.
                   A server CDM session loads the device of this system when the server's
                   cdm entry for the service names both systems, unless the request sets one
                   of the service's SERVER_DEVICE_OPTIONS: then the entry's first-listed device
@@ -2100,7 +2089,7 @@ async def session_create(request: web.Request) -> web.Response:
                 type: boolean
                 description: |
                   True when the client answers CDM calls, so the service sees a stand-in for its
-                  device instead of the server's
+                  device instead of the server's. A plugin `cdm_type` gets no relay
               cdm_system_id:
                 type: integer
                 description: System ID of the client's Widevine device
@@ -2114,6 +2103,25 @@ async def session_create(request: web.Request) -> web.Response:
                 description: |
                   The client's own identity config for the service. The server takes only the keys
                   the service lists in `client_config`, and only when the client's device licenses.
+              plugins:
+                type: object
+                description: |
+                  The client's DRM plugins by id. A client that sends none gets no track list for a
+                  title with a plugin DRM track. A value over 16384 bytes of JSON, or of another
+                  shape, is INVALID_INPUT.
+                additionalProperties:
+                  type: object
+                  properties:
+                    version:
+                      type: string
+                    device:
+                      type: object
+                      additionalProperties: true
+                      description: |
+                        The plain values of the device attributes that the plugin names in
+                        `device_facts`, from the plugin device that the client licenses with.
+                        The server gives them to the service only in a remote session that the
+                        client's device licenses.
               client:
                 type: object
                 additionalProperties: true
@@ -2291,6 +2299,10 @@ async def session_tracks(request: web.Request) -> web.Response:
           arrives as the error body with status 200.
       '404':
         description: Remote session or title not found
+      '422':
+        description: >-
+          DRM_ERROR when a track of the title needs a DRM plugin that the client did not list in
+          `plugins` when it created the remote session, or the client sent no `plugins` list.
     """
     session_id = request.match_info["session_id"]
     data = await json_body(request)
@@ -2461,8 +2473,8 @@ async def session_license(request: web.Request) -> web.Response:
                 description: Base64-encoded CDM challenge
               drm_type:
                 type: string
-                enum: [widevine, playready, custom]
-                description: DRM type (default widevine)
+                pattern: "^[a-z][a-z0-9_]*$"
+                description: DRM type, `widevine` (default), `playready`, or the id of a DRM plugin both peers load
               is_certificate:
                 type: boolean
                 description: >-

@@ -120,6 +120,16 @@ class ClientInfo(TypedDict):
     argv: str
 
 
+DEVICE_FACT_TYPES = (str, int, float, bool, type(None))
+
+
+class ClientPlugin(TypedDict, total=False):
+    """A DRM plugin of a remote client: its version, and the facts of the plugin device the client licenses with."""
+
+    version: str
+    device: dict[str, Any]
+
+
 class SessionCreate(ClientLogin, total=False):
     """The body of a remote session creation."""
 
@@ -149,6 +159,7 @@ class SessionCreate(ClientLogin, total=False):
     best_available: bool
     generate_dv: bool
     dl_params: dict[str, Any]
+    plugins: dict[str, ClientPlugin]
     client: ClientInfo
 
 

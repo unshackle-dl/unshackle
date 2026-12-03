@@ -157,8 +157,6 @@ class Service(TitleSource):
     # Cache key prefixes that hold state built from the device identity (a device ID, device session keys), never
     # login state. A remote session on the server's device keeps them on the server, per API key.
     IDENTITY_CACHE: tuple[str, ...] = ()
-    # Optional custom CDM specification for services that do not use standard Widevine/PlayReady CDMs.
-    CUSTOM_CDM: dict[str, Any] | None = None
 
     def __init__(self, ctx: click.Context) -> None:
         console.print(Padding(Rule(f"[rule.text]Service: {self.__class__.__name__}"), (1, 2)))
@@ -420,15 +418,6 @@ class Service(TitleSource):
         :returns: List of dicts, each with a ``name`` and optional ``candidates`` and ``desc``.
         """
         return []
-
-    @staticmethod
-    def get_custom_cdm() -> dict[str, Any] | None:
-        """
-        Declare a custom CDM specification for services using CustomDRM.
-        :returns: Dict with ``drm_type``, optional ``extension``, ``default_path``, ``loader``, ``required``,
-            ``security_level``; or None when the service uses standard Widevine/PlayReady CDMs.
-        """
-        return None
 
     def authenticate(self, cookies: CookieJar | None = None, credential: Credential | None = None) -> None:
         """

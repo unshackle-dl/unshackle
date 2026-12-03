@@ -480,7 +480,7 @@ def test_a_lent_device_without_the_vault_grant_asks_the_server_for_no_key() -> N
     svc.client = SimpleNamespace(post=lambda *a, **k: pytest.fail("the server refuses every key request"))
     track = SimpleNamespace(id="vid", drm=None)
 
-    svc.resolve_server_keys(SimpleNamespace(tracks=SimpleNamespace(videos=[track], audio=[])))
+    svc.batch_keys(SimpleNamespace(tracks=SimpleNamespace(videos=[track], audio=[])))
     with pytest.raises(click.ClickException, match="cannot read the server vault"):
         svc.license_track(track, None)
 

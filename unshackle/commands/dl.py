@@ -28,9 +28,10 @@ from rich.rule import Rule
 from rich.spinner import Spinner
 from rich.table import Table
 
-from unshackle.core import binaries, login, process_exit
+from unshackle.core import binaries, login, plugins, process_exit
 from unshackle.core.cdm.choice import choose_cdm
-from unshackle.core.cdm.detect import cdm_system, cdm_type_stub, is_custom_cdm, is_playready_cdm, is_remote_cdm
+from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub, is_remote_cdm
+from unshackle.core.cdm.loader import default_device
 from unshackle.core.config import (
     cdm_entry_names_device,
     check_filename_replacements,
@@ -56,13 +57,9 @@ from unshackle.core.downloaders import (
     retries_exhausted,
     set_speed_limit,
 )
-from unshackle.core.drm import (
-    WHOLE_FILE_DRM,
-    CustomDRM,
-    verify,
-)
+from unshackle.core.drm import held_key, own_cipher, verify
 from unshackle.core.drm.discovery import fairplay_only
-from unshackle.core.drm.key_resolution import ContentKeyResolver
+from unshackle.core.drm.key_resolution import ContentKeyResolver, needs_no_cdm_system
 from unshackle.core.drm.verify import has_encrypted_sample_entry
 from unshackle.core.events import events
 from unshackle.core.export_name import season_episodes
@@ -291,23 +288,25 @@ def take_unmuxable_audio(tracks: Tracks) -> list[Audio]:
 
 
 def cdm_summary(cdm: Any) -> dict[str, Any]:
-    """The loaded CDM's DRM system, whether it is remote, its device and its security level, for the load log."""
+    """The loaded CDM's DRM system, whether it is remote, its device and any security level, for the load log.
+
+    A plugin CDM gives its ``device_name``, else the plugin label.
+    """
+    system = cdm_system(cdm)
+    drm_type = cdm_label(cdm)
     remote = is_remote_cdm(cdm)
-    if is_custom_cdm(cdm):
-        return {
-            "drm_type": getattr(cdm, "drm_type", "Custom"),
-            "remote": remote,
-            "device": getattr(cdm, "device", "None"),
-            "security_level": getattr(cdm, "security_level", None),
-        }
-    drm_type = "PlayReady" if is_playready_cdm(cdm) else "Widevine"
     if remote:
         device = getattr(cdm, "label", None) or cdm.device_name
-    elif drm_type == "Widevine":
-        device = str(cdm.system_id)
-    else:
+    elif plugins.get(system):
+        device = getattr(cdm, "device_name", None) or drm_type
+    elif system == "playready":
         device = cdm.certificate_chain.get_name() if cdm.certificate_chain else "Unknown"
-    return {"drm_type": drm_type, "remote": remote, "device": device, "security_level": cdm.security_level}
+    else:
+        device = str(cdm.system_id)
+    summary = {"drm_type": drm_type, "remote": remote, "device": device}
+    if hasattr(cdm, "security_level"):
+        summary["security_level"] = cdm.security_level
+    return summary
 
 
 def apply_service_dl_overrides(ctx: click.Context, service_dl_config: dict[str, Any], log: logging.Logger) -> None:
@@ -1357,8 +1356,6 @@ class dl:
             self.log.info(f"Using profile: '{self.profile}'")
 
         self.is_remote = bool(ctx.params.get("remote"))
-        self.remote_server = ctx.params.get("server")
-        self.is_import = Services.is_import(ctx)
 
         with console.status("Loading Service Config...", spinner="dots"):
             self.service_config = load_service_config(self.service, local=not self.is_remote)
@@ -1444,8 +1441,9 @@ class dl:
             if self.cdm:
                 cdm_info = cdm_summary(self.cdm)
                 where = " Remote" if cdm_info["remote"] else ""
-                level = f" (L{cdm_info['security_level']})" if cdm_info["security_level"] is not None else ""
-                self.log.info(f"Loaded {cdm_info['drm_type']}{where} CDM: {cdm_info['device']}{level}")
+                level = cdm_info.get("security_level")
+                tier = f" (L{level})" if isinstance(level, int) else f" ({level})" if level else ""
+                self.log.info(f"Loaded {cdm_info['drm_type']}{where} CDM: {cdm_info['device']}{tier}")
                 log_event("load_cdm", level="INFO", service=self.service, context={"cdm": cdm_info})
 
         if ctx.params.get("local_proxy"):
@@ -2279,18 +2277,13 @@ class dl:
             server_cdm_type = None
             if self._remote_service and self._remote_service.key_arrival.needs_no_cdm:
                 server_cdm_type = self._remote_service.server_cdm_type
-                if not is_custom_cdm(self.cdm):
-                    self.cdm = cdm_type_stub(server_cdm_type)
+                self.cdm = cdm_type_stub(server_cdm_type)
                 if self._remote_service.key_arrival is KeyArrival.EXPORT:
                     self.log.info("Using keys from the export; no CDM required")
-                elif (keyed := [*title.tracks.videos, *title.tracks.audio]) and all(
-                    track.drm and all(isinstance(drm, (*WHOLE_FILE_DRM, CustomDRM)) for drm in track.drm)
-                    for track in keyed
-                ):
+                elif needs_no_cdm_system([*title.tracks.videos, *title.tracks.audio]):
                     self.log.info("Using keys from the server; no local CDM required")
                 else:
-                    server_system = "PlayReady" if server_cdm_type == "playready" else "Widevine"
-                    self.log.info(f"Using server CDM ({server_system}); no local CDM required")
+                    self.log.info(f"Using server CDM ({cdm_label(self.cdm)}); no local CDM required")
 
             video_tracks = title.tracks.videos
             if video_tracks and not server_cdm_type:
@@ -2354,6 +2347,8 @@ class dl:
                         progress_callables: list[partial],
                         disk_check: DiskCheck | None,
                     ) -> None:
+                        # read before the download, whose decrypt of a held-key DRM clears track.drm
+                        held = next((drm for drm in track.drm or [] if held_key(drm)), None)
                         track.download(
                             session=track.session or service.session,
                             no_proxy_download=no_proxy_download,
@@ -2368,11 +2363,8 @@ class dl:
                             sample_decrypter=service.sample_decrypter(track),
                             fairplay_bridge=service.fairplay_bridge() is not None,
                         )
-                        # DRM-free and HLS-ClearKey tracks never reach prepare_drm, so export here.
-                        # drm=None on purpose: licensed tracks already recorded their DRM/keys
-                        # in prepare_drm, and record merges via setdefault.
                         if self.export:
-                            self.export.record(title, track)
+                            self.export.record(title, track, held)
 
                     def on_subtitle_skipped(track: Subtitle, *, title: Title_T) -> None:
                         lang = str(track.language)
@@ -2552,8 +2544,7 @@ class dl:
                             drm = track.get_drm_for_cdm(self.cdm)
                             if drm and hasattr(drm, "decrypt"):
                                 self.keys.decrypt_verified(drm, track.path, prepare_drm_for(track), track=track)
-                                if not isinstance(drm, CustomDRM):
-                                    # CustomDRM may decrypt per segment; its decrypt() here is a no-op
+                                if not own_cipher(drm):
                                     assert_fragments_decrypted(track.path)
                                     has_decrypted = True
                                 events.emit(events.Types.TRACK_REPACKED, track=track)
@@ -2923,14 +2914,18 @@ class dl:
         verify.DECRYPT_HOOK = self.keys.decrypt_verified
 
     def cdm_for(self, system: str, quality: int | None = None) -> object | None:
-        """Get the CDM for one DRM system, ``widevine`` or ``playready``.
+        """Get the CDM for one DRM system, ``widevine``, ``playready`` or a DRM plugin id.
 
         A quality key that names one device applies to both DRM systems. When that device is for
-        the other system, the ``widevine`` or ``playready`` config key selects the device.
+        the other system, the ``widevine`` or ``playready`` config key selects the device. A plugin system
+        that the config names no device of gets the plugin's default device.
         """
         cdm = self.get_cdm(self.service, self.profile, drm=system, quality=quality)
         if quality and cdm_system(cdm) != system:
             cdm = self.get_cdm(self.service, self.profile, drm=system)
+        if cdm_system(cdm) != system and (name := default_device(system)):
+            self.log.debug(f"Using the default {system} device {name}")
+            cdm = self.load_named_cdm(self.service, self.profile, name)
         return cdm
 
     def cdm_from_service_entry(self) -> bool:
@@ -2956,39 +2951,9 @@ class dl:
         """
         # A per-request override (set by the REST API per job) takes precedence over the
         # global config, so a job can select a specific CDM device without mutating shared state.
-        if not drm and not quality:
-            if getattr(self, "is_remote", False):
-                from unshackle.core.cdm.loader import CustomCDM
-                from unshackle.core.remote_service import find_remote_service, remote_service_list
-
-                remote_services = remote_service_list(getattr(self, "remote_server", None))
-                if remote_services:
-                    svc_info = find_remote_service(remote_services, service)
-                    custom_info = svc_info.get("custom_cdm") if isinstance(svc_info, dict) else None
-                    if isinstance(custom_info, dict):
-                        return CustomCDM(
-                            drm_type=str(custom_info.get("drm_type") or "Custom"),
-                            device=str(custom_info.get("device") or "None"),
-                            is_remote_cdm=True,
-                        )
-            elif not getattr(self, "is_import", False):
-                from unshackle.core.cdm.loader import load_custom_cdm
-                from unshackle.core.services import ensure_loaded
-
-                service_cls = ensure_loaded(service)
-                if service_cls is not None:
-                    custom_cdm = load_custom_cdm(service_cls, service, getattr(self, "cdm_override", None))
-                    if custom_cdm is not None:
-                        return custom_cdm
-
         cdm_name = resolve_cdm_name(config.cdm, service, getattr(self, "cdm_override", None))
         if not cdm_name:
             return None
-        if isinstance(cdm_name, str):
-            from unshackle.core.cdm.loader import find_device
-
-            if find_device(cdm_name) is None and Path(cdm_name).is_file():
-                return None
 
         if isinstance(cdm_name, dict):
             if quality:
@@ -3056,10 +3021,15 @@ class dl:
                 if not cdm_name:
                     return None
 
-        from unshackle.core.cdm import load_cdm
-
         if not isinstance(cdm_name, str):
+            from unshackle.core.cdm import load_cdm
+
             return load_cdm(cdm_name, service_name=service, vaults=self.vaults)
+        return self.load_named_cdm(service, profile, cdm_name)
+
+    def load_named_cdm(self, service: str, profile: str | None, cdm_name: str) -> Any:
+        """The CDM of the device name ``cdm_name``, loaded once per service and profile."""
+        from unshackle.core.cdm import load_cdm
 
         cdm_cache: dict[tuple[str, str | None, str], Any] = getattr(self, "_cdm_cache", {})
         self._cdm_cache = cdm_cache

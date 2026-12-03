@@ -20,11 +20,11 @@ import pytest
 import unshackle.commands.dl as dl_module
 from tests.admission import refusal
 from tests.remote.sessions import launch_session
-from tests.remote.unit.test_remote_service_helpers import _sent_create_data
 from unshackle.core import mux_step, temp
 from unshackle.core.api import download_manager, handlers, key_policy
 from unshackle.core.config import config
 from unshackle.core.mux_step import hybrid_plan, hybrid_source_tracks, hybrid_step_error, missing_hybrid_error
+from unshackle.core.run_plan import session_request
 from unshackle.core.service import Service, TrackRequest
 from unshackle.core.services import Services
 from unshackle.core.tracks import Audio, Chapter, Subtitle, Tracks, Video
@@ -927,7 +927,7 @@ def test_a_rest_job_gives_the_flag_to_the_service_ctx_and_to_dl(
 
 @pytest.mark.parametrize("to_dv", [False, True])
 def test_the_remote_client_forwards_the_flag_only_when_set(to_dv: bool) -> None:
-    data = _sent_create_data({"generate_dv": to_dv}, {})
+    data = session_request({"generate_dv": to_dv}, {})
     assert data.get("generate_dv", False) is to_dv
 
 

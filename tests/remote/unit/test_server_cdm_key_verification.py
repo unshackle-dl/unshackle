@@ -7,6 +7,7 @@ name on its served-key record and flags the row itself, only for a pair it serve
 """
 
 import json
+import logging
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -14,14 +15,15 @@ import click
 import pytest
 
 from tests.core.key_resolver import vaults_of
-from tests.remote.key_source import one_title, remote_keys
+from tests.remote.key_source import install_reply, one_title, remote_keys
 from tests.remote.sessions import hold_session, session_entry
 from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.errors import APIError
-from unshackle.core.drm import BlowfishStripe, ClearKeyCTR
+from unshackle.core.drm import ClearKeyCTR, CustomDRM
 from unshackle.core.drm.cenc import drm_stub
 from unshackle.core.remote_protocol import LicensingMode, Licensor
-from unshackle.core.remote_service import RemoteError, RemoteService
+from unshackle.core.remote_service import RemoteError, RemoteService, held_keys
+from unshackle.core.title_source import HeldKeys
 
 pytestmark = pytest.mark.unit
 
@@ -39,14 +41,10 @@ def remote_service() -> RemoteService:
     return svc
 
 
-def test_client_marks_vault_keys_and_forgets_cdm_keys():
-    svc = remote_service()
-    svc.note_vault_keys({KID.hex: "v", CDM_KID.hex: "c"}, {KID.hex})
-    assert svc.server_vault_keys == {KID: "v"}
-
-    # a re-licence that came from the CDM clears the marker
-    svc.note_vault_keys({KID.hex: "v2"}, set())
-    assert svc.server_vault_keys == {}
+def test_a_reply_marks_the_keys_a_server_vault_served():
+    assert held_keys({KID.hex: "v", CDM_KID.hex: "c"}, {KID.hex}) == HeldKeys(
+        {KID: "v", CDM_KID: "c"}, frozenset({KID})
+    )
 
 
 def test_server_vault_flag_posts_only_the_pair():
@@ -214,12 +212,13 @@ async def test_batch_asks_again_when_a_cached_vault_answer_lacks_the_track_kid(m
 
 @pytest.mark.parametrize(
     ("drm", "head"),
-    [(["drm"], b"head"), ([], None), ([BlowfishStripe(bytes(16))], None), ([KEYED_CIPHER], None)],
-    ids=["with-drm", "clear", "stripe", "ctr"],
+    [(["drm"], b"head"), ([], None), (["held-plugin"], None), ([KEYED_CIPHER], None)],
+    ids=["with-drm", "clear", "held-plugin", "ctr"],
 )
-def test_the_server_reads_the_head_of_a_one_file_track_with_drm(drm, head):
+def test_the_server_reads_the_head_of_a_one_file_track_with_drm(example_plugins, drm, head):
     from unshackle.core.tracks import Video
 
+    drm = [CustomDRM("other", data={"key": "00" * 16}) if d == "held-plugin" else d for d in drm]
     fetched: list = []
     track = SimpleNamespace(
         id="v",
@@ -234,16 +233,9 @@ def test_the_server_reads_the_head_of_a_one_file_track_with_drm(drm, head):
     )
 
 
-def test_resolve_server_keys_does_not_warn_for_clear_tracks(monkeypatch):
+def test_a_track_the_reply_lists_as_clear_draws_no_warning(caplog):
     """A requested track the server lists in clear_tracks carries no DRM, so its
     missing keys are expected and draw no warning."""
-    svc = remote_service()
-    warnings: list = []
-    svc.log = SimpleNamespace(warning=lambda msg, *a, **k: warnings.append(msg), debug=lambda *a, **k: None)
-    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
-    svc.drain_server_logs = lambda: None
-    svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {}, "clear_tracks": ["a-1"]})
-
     video_track = SimpleNamespace(id="v-1", drm=None)
     audio_track = SimpleNamespace(id="a-1", drm=None)
 
@@ -251,24 +243,33 @@ def test_resolve_server_keys_does_not_warn_for_clear_tracks(monkeypatch):
         videos = [video_track]
         audio = [audio_track]
 
-    svc.resolve_server_keys(SimpleNamespace(tracks=Tracks([video_track, audio_track])))
+    with caplog.at_level(logging.WARNING):
+        install_reply({"keys": {}, "clear_tracks": ["a-1"]}, SimpleNamespace(tracks=Tracks([video_track, audio_track])))
 
-    assert warnings == ["Server CDM returned no content keys for track simplenamespace (v-1)"]
+    assert caplog.messages == ["Server CDM returned no content keys for track simplenamespace (v-1)"]
 
 
-def test_resolve_server_keys_takes_the_key_of_a_whole_file_cipher():
+def test_the_batch_takes_the_key_of_a_whole_file_cipher(caplog):
     """The server licensed the track's whole-file cipher: the client takes its key and keeps the cipher."""
-    svc = remote_service()
-    svc.log = SimpleNamespace(warning=lambda msg, *a, **k: pytest.fail(msg), debug=lambda *a, **k: None)
-    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
-    svc.drain_server_logs = lambda: None
-    svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {}, "file_keys": {"v-1": "aa" * 16}})
     cipher = ClearKeyCTR(None, bytes(range(16)), b"OggS")
     track = SimpleNamespace(id="v-1", drm=[cipher])
 
-    svc.resolve_server_keys(one_title(track))
+    with caplog.at_level(logging.WARNING):
+        install_reply({"keys": {}, "file_keys": {"v-1": "aa" * 16}}, one_title(track))
 
-    assert track.drm == [cipher] and cipher.key == bytes.fromhex("aa" * 16)
+    assert (track.drm, cipher.key, caplog.messages) == ([cipher], bytes.fromhex("aa" * 16), [])
+
+
+def test_a_malformed_whole_file_key_warns_and_leaves_the_cipher_unkeyed(caplog):
+    cipher = ClearKeyCTR(None, bytes(range(16)), b"OggS")
+
+    with caplog.at_level(logging.WARNING):
+        install_reply({"keys": {}, "file_keys": {"v-1": "aa" * 15}}, one_title(SimpleNamespace(id="v-1", drm=[cipher])))
+
+    assert (cipher.key, caplog.messages) == (
+        None,
+        ["Failed to resolve server CDM keys: ClearKeyCTR needs a 16-byte key, got 15"],
+    )
 
 
 def test_license_file_asks_the_server_for_the_key_of_a_whole_file_cipher():
@@ -358,25 +359,15 @@ def test_a_track_the_server_gives_no_url_raises(answer):
 
 
 def resolve(manifest_drm, drm_type="widevine"):
-    """Run resolve_server_keys for one track the server answers with its own key and a sibling."""
-    svc = remote_service()
-    svc.log = SimpleNamespace(warning=lambda *a, **k: None, debug=lambda *a, **k: None)
-    svc.licensing = LicensingMode(Licensor.SERVER_CDM)
-    svc.drain_server_logs = lambda: None
+    """Install the batch for one track the server answers with its own key and a sibling."""
     keys = {CDM_KID.hex: "bb" * 16, KID.hex: "aa" * 16}
-    svc.client = SimpleNamespace(post=lambda ep, data: {"keys": {"v-1": keys}, "drm_type": drm_type})
     track = SimpleNamespace(id="v-1", drm=manifest_drm)
-
-    class Tracks(list):
-        videos = [track]
-        audio: list = []
-
-    svc.resolve_server_keys(SimpleNamespace(tracks=Tracks([track])))
+    install_reply({"keys": {"v-1": keys}, "drm_type": drm_type}, one_title(track))
     assert set(track.drm[0].content_keys) == {KID, CDM_KID}
     return track.drm[0]
 
 
-def test_resolve_server_keys_names_only_the_manifest_kids():
+def test_a_stub_names_only_the_manifest_kids():
     """Sibling keys in the licence stay content keys but are not KIDs the track names."""
     from pywidevine.pssh import PSSH
 
@@ -389,7 +380,7 @@ def test_resolve_server_keys_names_only_the_manifest_kids():
     assert resolve([playready], "playready").kids == [KID]
 
 
-def test_resolve_server_keys_names_every_kid_without_manifest_drm():
+def test_a_stub_names_every_kid_without_manifest_drm():
     assert set(resolve(None).kids) == {KID, CDM_KID}
 
 
@@ -445,9 +436,9 @@ async def batch_answer(monkeypatch, track, request=None, licensing=None):
     return json.loads(resp.body)
 
 
-async def test_a_stripe_cipher_that_holds_its_key_is_never_licensed(monkeypatch):
-    """A track whose only DRM is a stripe cipher that holds its key is named as clear and licensed by nothing."""
-    cipher = BlowfishStripe(bytes(16))
+async def test_a_plugin_cipher_that_holds_its_key_is_never_licensed(monkeypatch, example_plugins):
+    """A track whose only DRM is a plugin DRM that holds its key is named as clear and licensed by nothing."""
+    cipher = CustomDRM("other", data={"key": "00" * 16})
     track = SimpleNamespace(id="aud", drm=[cipher])
 
     body = await batch_answer(monkeypatch, track)
