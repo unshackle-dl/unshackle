@@ -561,6 +561,7 @@ class Services(click.Group):
             for param in cli_params:
                 if param.get("kind") == "option":
                     opts = param.get("opts", [f"--{param['name']}"])
+                    opts = [*opts, *(f" /{s}" for s in param.get("secondary_opts") or [])]
                     kwargs: dict = {}
                     if param.get("is_flag"):
                         kwargs["is_flag"] = True

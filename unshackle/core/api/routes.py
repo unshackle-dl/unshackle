@@ -406,6 +406,7 @@ def service_details(tag: str) -> dict[str, Any]:
             else:
                 param_info["kind"] = "option"
                 param_info["opts"] = list(param.opts) if hasattr(param, "opts") else []
+                param_info["secondary_opts"] = list(getattr(param, "secondary_opts", []))
                 param_info["is_flag"] = getattr(param, "is_flag", False)
                 default = param.default
                 if callable(default) or type(default).__name__ == "Sentinel":
