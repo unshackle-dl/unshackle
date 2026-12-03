@@ -46,6 +46,7 @@ AUDIO_CODEC_MAP = {
     "E-AC-3": "DDP",
     "DD+": "DDP",  # Audio.Codec.EC3's value, which the REST API names a track by
     "AC-3": "DD",
+    "AC-4": "AC4",
     "DTS-UHD": "DTS-X",
     "DTS LBR": "DTS-LBR",
     "MPEG-H 3D Audio": "MPEG-H",
