@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import contextlib
 import http
 import json
 import logging
 import math
+import mimetypes
 import random
 import re
 import sys
@@ -16,6 +16,7 @@ from copy import copy
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from http.cookiejar import Cookie, CookieJar
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlencode, urlparse, urlsplit, urlunparse
 
@@ -594,67 +595,45 @@ def failure_reason(exc: BaseException) -> str:
     return f"{type(inner).__name__} ({texts[-1]})" if texts else type(inner).__name__
 
 
-TEXT_TYPES = ("json", "xml", "text/")
-MANIFEST_TYPES = ("dash+xml", "mpegurl", "vnd.ms-sstr")
-MANIFEST_SUFFIXES = (".mpd", ".m3u8", ".m3u", "/manifest")
-FORM_TYPE = "x-www-form-urlencoded"
+MANIFEST_SUFFIXES = (".mpd", ".m3u8")
+BODY_EXTENSIONS = {"dash+xml": ".mpd", "mpegurl": ".m3u8", "json": ".json", "javascript": ".js", "xml": ".xml"}
 
 record_bodies = True
-"""False in a server process (``serve`` and its download job worker): its http_request entries carry no body."""
+"""False in a server process (``serve`` and its download job worker): it writes no body file."""
 
 
-def text_fields(data: bytes, content_type: str) -> dict[str, Any]:
-    """A text body as entry fields: JSON parsed, other text as a string, cut to the body limit."""
-    limit = config.debug_requests_body_limit
-    if limit and len(data) > limit:
-        return {"body": data[:limit].decode("utf-8", errors="replace"), "body_size": len(data), "body_cut": True}
-    if "json" in content_type:
-        with contextlib.suppress(ValueError):
-            return {"body": json.loads(data)}
-    return {"body": data.decode("utf-8", errors="replace")}
+def body_extension(content_type: str, path: str) -> str:
+    """The file extension of a body from its content type: a manifest keeps .mpd or .m3u8, an unknown type is .bin."""
+    kind = content_type.partition(";")[0].strip().lower()
+    suffix = PurePosixPath(path).suffix.lower()
+    if suffix in MANIFEST_SUFFIXES and "json" not in kind:
+        return suffix
+    for marker, extension in BODY_EXTENSIONS.items():
+        if marker in kind:
+            return extension
+    return mimetypes.MimeTypes().guess_extension(kind) or ".bin"
 
 
-def request_body(content_type: str, data: Any) -> dict[str, Any]:
-    """The body fields of a sent request: a JSON, form, XML or text body as sent. A binary body has none."""
-    content_type = content_type.lower()
+def sent_body(content_type: str, data: Any) -> bytes:
+    """The bytes of a sent request body: a string as UTF-8, bytes as they are. A multipart, file or iterator body has none."""
     if isinstance(data, str):
-        data = data.encode("utf-8")
-    if not data or not isinstance(data, bytes):
-        return {}
-    if FORM_TYPE not in content_type and not any(t in content_type for t in TEXT_TYPES):
-        return {}
-    return text_fields(data, content_type)
+        return data.encode("utf-8")
+    if isinstance(data, bytes) and "multipart/" not in content_type.lower():
+        return data
+    return b""
 
 
 def rnet_sent(kwargs: dict[str, Any], headers: Any) -> tuple[str, Any] | None:
-    """The content type and body of an rnet request, for its http_request entry."""
+    """The content type and body of an rnet request, for its request body file."""
     if kwargs.get("json") is not None:
         return "application/json", json.dumps(kwargs["json"])
     if kwargs.get("form") is not None:
-        return FORM_TYPE, urlencode(kwargs["form"])
+        return "application/x-www-form-urlencoded", urlencode(kwargs["form"])
     if kwargs.get("body") is None:
         return None
     merged = {k.lower(): v for k, v in dict(headers).items()}
     merged.update({k.lower(): v for k, v in (kwargs.get("headers") or {}).items()})
     return merged.get("content-type", ""), kwargs["body"]
-
-
-def response_body(response: Any, path: str) -> dict[str, Any]:
-    """The body fields of a response for its http_request entry.
-
-    Only a text content-type has its body read. A manifest has none: a manifest content-type, or a manifest
-    path suffix on a response that is not JSON.
-    """
-    content_type = (response.headers.get("content-type") or "").lower()
-    manifest = any(t in content_type for t in MANIFEST_TYPES) or (
-        "json" not in content_type and path.lower().endswith(MANIFEST_SUFFIXES)
-    )
-    if manifest or "event-stream" in content_type or not any(t in content_type for t in TEXT_TYPES):
-        return {}
-    data: bytes = response.content
-    if not data:
-        return {}
-    return text_fields(data, content_type)
 
 
 def record_request(
@@ -669,48 +648,68 @@ def record_request(
     body: bool = False,
     sent: tuple[str, Any] | None = None,
 ) -> None:
-    """Write one ``http_request`` debug-log entry for an HTTP attempt, with its values as received.
+    """Write one ``http_request`` debug-log entry for an HTTP attempt, through the debug-log sanitisation.
 
-    With ``body`` set, a text response body goes in the entry too, and ``sent`` (content type, body) adds a
-    text request body, except in a server process. A body read that fails writes ``body_error``, and the entry
-    then raises a requests read error again, because a second read of a cut chunked body returns what arrived
+    ``sent`` (content type, body) and, with ``body`` set, the response body each go to a body file as they are,
+    except in a server process; the entry names the files. A body read that fails writes ``body_error``, and the
+    entry then raises a requests read error again, because a second read of a cut chunked body returns what arrived
     without an error. The duration stops at the response headers.
     """
     debug_logger = get_debug_logger()
     if not debug_logger or not debug_logger.enabled:
         return
     parts = urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    number = 0
+
+    def save(data: bytes, content_type: str, *marker: str) -> dict[str, Any]:
+        nonlocal number
+        number = number or debug_logger.body_number()
+        limit = config.debug_requests_body_limit
+        cut = bool(limit) and len(data) > limit
+        name_parts = [method, host, PurePosixPath(parts.path).stem, *marker]
+        name = debug_logger.write_body(
+            number, name_parts, body_extension(content_type, parts.path), data[:limit] if cut else data
+        )
+        if name is None:
+            return {}
+        return {"body_file": name, **({"body_size": len(data), "body_cut": True} if cut else {})}
+
+    sent_fields: dict[str, Any] = {}
+    if sent is not None and record_bodies:
+        try:
+            if data := sent_body(*sent):
+                sent_fields = save(data, sent[0], "request")
+        except Exception as e:
+            sent_fields = {"body_error": failure_reason(e)}
     size: Any = None
     received: dict[str, Any] = {}
     read_error: RequestException | None = None
-    request_fields: dict[str, Any] = {}
-    if sent is not None and record_bodies:
-        try:
-            request_fields = request_body(*sent)
-        except Exception as e:
-            request_fields = {"body_error": failure_reason(e)}
     if response is not None:
         status = response.status_code
+        content_type = response.headers.get("content-type") or ""
         size = response.headers.get("content-length")
-        if body and record_bodies:
+        if body and record_bodies and "event-stream" not in content_type.lower():
             try:
-                received = response_body(response, parts.path)
+                data = response.content
             except Exception as e:
+                data = b""
                 received = {"body_error": failure_reason(e)}
                 if isinstance(e, RequestException):
                     read_error = e
-        if not str(size).isdigit() and "body" in received:
-            size = len(response.content)
+            if data:
+                received = save(data, content_type)
+                if not str(size).isdigit():
+                    size = len(data)
     log_event(
         "http_request",
-        raw=True,
         request={
             "method": method,
-            "host": parts.netloc.rpartition("@")[2],
+            "host": host,
             "path": parts.path or "/",
             "query": parts.query or None,
             "attempt": attempt,
-            **request_fields,
+            **sent_fields,
         },
         response={"status": status, "size": int(size) if str(size).isdigit() else None, **received},
         duration_ms=None if duration is None else round(duration * 1000, 1),
@@ -1089,7 +1088,7 @@ class RnetSession:
     ) -> RnetResponse:
         """Send one HTTP attempt. With debug_requests on, log it, and when ``record`` is set write its debug-log entry.
 
-        ``body`` puts the response body in the entry, and ``sent`` the request body.
+        ``body`` writes the response body to a body file, and ``sent`` the request body.
         """
         started = time.monotonic()
         try:

@@ -675,7 +675,7 @@ A few configuration toggles help when a title will not decrypt:
 |------------|---------|--------|
 | `debug` | `false` | Global debug output. |
 | `debug_keys` | `false` | Log decryption keys. |
-| `debug_requests` | `false` | Log HTTP requests to the console with `-d`, and each request with its response body to the [JSON debug log](troubleshooting.md#debug-requests). The log then holds tokens and content keys as received. |
+| `debug_requests` | `false` | Log HTTP requests to the console with `-d`, each request to the [JSON debug log](troubleshooting.md#debug-requests), and the request and response bodies as files in a folder beside it. The folder holds tokens and content keys as sent and received. |
 
 ```yaml title="unshackle.yaml"
 debug_keys: true

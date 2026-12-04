@@ -35,7 +35,7 @@ from unidecode import unidecode
 
 from unshackle.core.config import config
 from unshackle.core.constants import LANGUAGE_EXACT_DISTANCE, LANGUAGE_MAX_DISTANCE
-from unshackle.core.utils.redact import redact_all, redact_path
+from unshackle.core.utils.redact import redact_all
 
 """
 Utility functions for the unshackle media archival tool.
@@ -1090,6 +1090,8 @@ class DebugLogger:
         self.log_path = log_path
         self.session_id = str(uuid4())[:8]
         self.file_handle = None
+        self.body_count = 0
+        self.body_lock = threading.Lock()
         self.log_keys = log_keys
 
         if self.enabled and self.log_path is not None:
@@ -1129,7 +1131,6 @@ class DebugLogger:
         response: dict[str, Any] | None = None,
         duration_ms: float | None = None,
         success: bool | None = None,
-        raw: bool = False,
         **kwargs: Any,
     ) -> None:
         """
@@ -1146,7 +1147,6 @@ class DebugLogger:
             response: Response details (status, headers, body)
             duration_ms: Operation duration in milliseconds
             success: Whether the operation succeeded
-            raw: True to write the values as received, with only the local folder prefixes redacted
             **kwargs: Additional fields to include in the log entry
         """
         if not self.enabled or not self.file_handle:
@@ -1162,15 +1162,15 @@ class DebugLogger:
             if operation:
                 entry["operation"] = operation
             if message:
-                entry["message"] = self.sanitize_data(message, raw)
+                entry["message"] = self.sanitize_data(message)
             if service:
                 entry["service"] = service
             if context:
-                entry["context"] = self.sanitize_data(context, raw)
+                entry["context"] = self.sanitize_data(context)
             if request:
-                entry["request"] = self.sanitize_data(request, raw)
+                entry["request"] = self.sanitize_data(request)
             if response:
-                entry["response"] = self.sanitize_data(response, raw)
+                entry["response"] = self.sanitize_data(response)
             if duration_ms is not None:
                 entry["duration_ms"] = duration_ms
             if success is not None:
@@ -1187,30 +1187,30 @@ class DebugLogger:
 
             for key, value in kwargs.items():
                 if key not in entry:
-                    entry[key] = self.sanitize_data(value, raw)
+                    entry[key] = self.sanitize_data(value)
 
             self.file_handle.write(json.dumps(entry, default=str) + "\n")
             self.file_handle.flush()
         except Exception as e:
             print(f"Failed to write debug log: {e}", file=sys.stderr)
 
-    def sanitize_data(self, data: Any, raw: bool = False) -> Any:
+    def sanitize_data(self, data: Any) -> Any:
         """
         Sanitise data for JSON serialization.
-        Handles complex objects and removes sensitive information. ``raw`` redacts only the local folder prefixes.
+        Handles complex objects and removes sensitive information.
         """
         if data is None:
             return None
 
         if isinstance(data, str):
             # mask secrets, collapse content/CDN URLs, and strip local path prefixes
-            return redact_path(data) if raw else redact_all(data)
+            return redact_all(data)
 
         if isinstance(data, (int, float, bool)):
             return data
 
         if isinstance(data, (list, tuple)):
-            return [self.sanitize_data(item, raw) for item in data]
+            return [self.sanitize_data(item) for item in data]
 
         if isinstance(data, dict):
             sanitized = {}
@@ -1228,12 +1228,12 @@ class DebugLogger:
                     and not any(safe in key_lower for safe in ["_count", "_id", "_type", "kid", "keys_", "key_found"])
                 )
 
-                should_redact = not raw and (is_always_sensitive or (is_key_field and not self.log_keys))
+                should_redact = is_always_sensitive or (is_key_field and not self.log_keys)
 
                 if should_redact:
                     sanitized[key] = "[REDACTED]"
                 else:
-                    sanitized[key] = self.sanitize_data(value, raw)
+                    sanitized[key] = self.sanitize_data(value)
             return sanitized
 
         if isinstance(data, bytes):
@@ -1314,6 +1314,32 @@ class DebugLogger:
             success=False,
             **kwargs,
         )
+
+    def body_number(self) -> int:
+        """The next body file number of the run; download threads record at the same time."""
+        with self.body_lock:
+            self.body_count += 1
+            return self.body_count
+
+    def write_body(self, number: int, name_parts: list[str], extension: str, data: bytes) -> str | None:
+        """Write one body file in the folder of the run, named after the log; the first body makes the folder.
+
+        The name parts come from a URL, so each keeps only safe characters and a capped length, and the name has no
+        path separator. Gives the file name, or None when the log is closed or the write fails.
+        """
+        if not self.file_handle or self.log_path is None:
+            return None
+        safe = [re.sub(r"[^A-Za-z0-9._-]", "_", part[:40]) for part in name_parts if part]
+        name = "_".join([f"{number:04d}", *safe]) + extension
+        folder = self.log_path.with_suffix("")
+        try:
+            folder.mkdir(exist_ok=True)
+            with open(folder / name, "xb") as file:
+                file.write(data)
+        except OSError as e:
+            print(f"Failed to write debug body file {name}: {e}", file=sys.stderr)
+            return None
+        return name
 
     def close(self) -> None:
         """Close the log file and clean up resources."""
