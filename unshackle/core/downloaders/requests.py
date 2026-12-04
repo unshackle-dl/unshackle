@@ -160,7 +160,7 @@ def parse_speed_limit(value: str | int | float | None) -> float | None:
     if value is None:
         return None
     if isinstance(value, (int, float)):
-        if not math.isfinite(value) or value < 0:
+        if not 0 <= value <= sys.float_info.max:
             raise ValueError(f"Invalid speed limit {value!r}: must be a positive number of bytes/sec.")
         return float(value) or None
     text = value.strip().lower().removesuffix("/s")
@@ -169,7 +169,10 @@ def parse_speed_limit(value: str | int | float | None) -> float | None:
     match = re.fullmatch(r"(\d*\.?\d+)\s*([kmg]b?|b)?", text)
     if not match:
         raise ValueError(f"Invalid speed limit {value!r}: expected 500k, 5M, 1.5G, bytes per second or 'off'")
-    return float(match.group(1)) * SPEED_UNITS[match.group(2) or ""]
+    rate = float(match.group(1)) * SPEED_UNITS[match.group(2) or ""]
+    if rate > sys.float_info.max:
+        raise ValueError(f"Invalid speed limit {value!r}: too large")
+    return rate
 
 
 def format_speed(bytes_per_sec: float) -> str:

@@ -160,7 +160,7 @@ full detail:
 | `track_progress` | list | Per-active-track `{label, progress, speed}` entries. |
 | `segments_done` | number | Segments downloaded for the track in progress. |
 | `segments_total` | number | Total segments for the track in progress. |
-| `speed` | string or `null` | Transfer speed of the track in progress, e.g. `4.20 MB/s`. `null` when no track downloads. |
+| `speed` | string or `null` | Transfer speed of the track in progress, e.g. `4.2 MB/s`. `null` when no track downloads. |
 | `skipped_subtitles` | list | Subtitles that were skipped as non-fatal failures (when `skip_subtitle_errors` is set). |
 | `skipped_titles` | list | Titles that the run skipped because a requested track or language is missing, each `{title, reason}`. |
 | `input_prompt` | string or `null` | The prompt the service waits on. Answer it with `POST /api/download/jobs/{job_id}/input`. |
