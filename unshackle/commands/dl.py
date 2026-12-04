@@ -797,6 +797,12 @@ class dl:
         help="Download only the N most recent episodes available.",
     )
     @click.option(
+        "--max-downloads",
+        type=click.IntRange(min=1),
+        default=None,
+        help="Stop after N titles have downloaded. A skipped title, or a title already in the completion archive, does not count.",
+    )
+    @click.option(
         "-vl",
         "--v-lang",
         type=LANGUAGE_RANGE,
@@ -1597,6 +1603,7 @@ class dl:
         generate_dv: bool = False,
         skip_existing: bool = False,
         force: bool = False,
+        max_downloads: int | None = None,
         *_: Any,
         **__: Any,
     ) -> RunOutcome:
@@ -2043,9 +2050,14 @@ class dl:
                     print_listing(header)
                 header_music = None
 
+        downloaded = 0
         for i, title in enumerate(titles):
             if not title_wanted(title, wanted):
                 continue
+            if max_downloads and downloaded >= max_downloads:
+                self.log.info(f"Reached --max-downloads {max_downloads}: stopping before {title}")
+                break
+            published = len(self.completed_files)
 
             if progress_sink:
                 if isinstance(title, Episode):
@@ -2765,6 +2777,8 @@ class dl:
 
                 if progress_sink:
                     progress_sink({"output_files": [str(p) for p in self.completed_files]})
+            if skip_dl or len(self.completed_files) > published:
+                downloaded += 1
 
             if service.login_cookies is not None:
                 cookie_file = login.get_cookie_path(self.service, self.profile)

@@ -1048,6 +1048,12 @@ async def download(request: web.Request) -> web.Response:
                 type: integer
                 minimum: 1
                 description: Download only the N most recent episodes; overrides latest_episode (default - null)
+              max_downloads:
+                type: integer
+                minimum: 1
+                description: >-
+                  Stop after N titles have downloaded. A skipped title, or a title already in the completion archive,
+                  does not count (default - null)
               lang:
                 type: array
                 items:

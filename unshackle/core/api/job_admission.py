@@ -41,6 +41,7 @@ POSITIVE_INT_KEYS = (
     "tmdb_id",
     "tvdb_id",
     "latest_episodes",
+    "max_downloads",
 )
 
 

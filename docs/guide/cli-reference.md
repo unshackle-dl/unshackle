@@ -128,6 +128,7 @@ unshackle honours the special language tokens `orig`, `all`, and `best` everywhe
 | `--select-titles` | Interactively select what to download: episodes of a series, or films when a title has more than one. **Cannot combine with `-w`.** |
 | `--latest-episode` | Download only the single most recent episode. |
 | `--latest-episodes N` | Download only the N most recent episodes. |
+| `--max-downloads N` | Stop after N titles have downloaded. A skipped title, or a title already in the completion archive, does not count. |
 | `--list-titles` | List titles only; do not download. |
 
 ### Track-type inclusion / exclusion

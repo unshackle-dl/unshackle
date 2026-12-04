@@ -159,6 +159,10 @@ and generated/hybrid video outputs also fall back to normal downloading. So does
 `--skip-subtitle-errors`, which can publish incomplete output. `--include-sample` still records
 the complete output, not the sample.
 
+With `--max-downloads N`, a run downloads the next N titles that have no receipt. A title
+that the archive skips does not count. A mode above that does not update the archive writes no
+receipt, so each run downloads the same first N titles again.
+
 This is a completion log, not a media inventory: deleting or moving an output does not remove
 its receipt. It does not compare audio or subtitle choices or inspect existing files. Use
 `--force` when an archived variant needs to be downloaded again. It does not import job history,
