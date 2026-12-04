@@ -2125,7 +2125,10 @@ the result to the service as <code>self.config</code>. A nested config key repla
 other values in the same section stay.</p>
 <p>Over <code>--remote</code>, the server builds the service from its own config. The client sends only the
 config keys that the service lists for a client identity, see
-<a href="../../../dev/rest-api/remote-sessions/#your-own-device-identity">your own device identity</a>.
+<a href="../../../dev/rest-api/remote-sessions/#your-own-device-identity">your own device identity</a>,
+and the strings, numbers and booleans of its <code>preferences</code> block. Each preference that you set
+replaces the server's value for that config key, in every licensing mode, see
+<a href="../../../dev/rest-api/remote-sessions/#your-preferences">your preferences</a>.
 For every other setting, the value in the server's config applies.</p>
 <p>User- or device-specific values (API keys, account IDs, device attributes) belong in this block
 rather than in the service's own <code>config.yaml</code>, which holds shared defaults. See
@@ -2216,6 +2219,12 @@ applies to remote runs:</p>
 </span></code></pre></div>
 <p>When the server refuses the server CDM for a service whose <code>cdm</code> entry loaded the device,
 unshackle logs the fallback to that device as info, not as a warning.</p>
+<p>The same device licenses a track when the server licence for that track fails, for example with a
+server error or an answer with no content key for the track. unshackle logs one info line that
+gives the server failure and the device. Without a <code>cdm</code> entry for the service that names the
+loaded device, a failed server licence stops the run with one <code>DRM_ERROR</code> line: unshackle never
+falls back to the device of the <code>default</code> entry. When the fallback device also fails, the run
+stops at the licence step of that track.</p>
 <p>The server has the last word. When it keeps the server CDM for a remote session that your
 device was to license, unshackle shows a warning. This occurs with a server that does not read
 your choice, and with a service option that runs the remote session on the server's device.</p>

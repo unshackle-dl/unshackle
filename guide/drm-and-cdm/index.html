@@ -3029,7 +3029,7 @@ that adapts to almost any request/response shape through YAML alone. A minimal e
 </span></code></pre></div>
 <p>The <code>custom_api</code> type supports much more: request/response field remapping,
 transforms (base64/hex/JSON encoding, <code>kid:key</code> parsing), conditional parameters,
-success/error detection, and vault-backed caching. Its full schema is for developers
+and success/error detection. Its full schema is for developers
 who integrate a bespoke CDM API. See the developer note below.</p>
 <div class="admonition note">
 <p class="admonition-title">Developer: full <code>custom_api</code> schema</p>
@@ -3043,7 +3043,6 @@ who integrate a bespoke CDM API. See the developer note below.</p>
   <code>conditional_params</code>, <code>transforms</code>, <code>nested_params</code>, <code>exclude_params</code>) and
   <code>response_mapping</code> (<code>fields</code>, <code>transforms</code>, <code>response_types</code>,
   <code>success_conditions</code>, <code>error_fields</code>, <code>key_fields</code>)</li>
-<li><code>caching</code> (<code>enabled</code>, <code>use_vaults</code>, <code>check_cached_first</code>)</li>
 <li><code>legacy</code> and <code>timeout</code></li>
 </ul>
 <p>unshackle infers PlayReady mode when <code>device.type == PLAYREADY</code> or the device name
