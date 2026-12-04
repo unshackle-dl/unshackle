@@ -868,9 +868,7 @@ class RnetSession:
 
         client_kwargs["cookie_store"] = True
 
-        self.verify: bool = client_kwargs.pop("verify", True)
-        if not self.verify:
-            client_kwargs["danger_accept_invalid_certs"] = True
+        self.verify: bool = client_kwargs.get("verify", True)
 
         self._client_kwargs = dict(client_kwargs)
         self._client: rnet.BlockingClient | None = None
@@ -1146,9 +1144,6 @@ class RnetSession:
             self._origins.add(f"{parsed_origin.scheme}://{parsed_origin.netloc}")
 
         kwargs.setdefault("allow_redirects", True)
-
-        if not self.verify:
-            kwargs.setdefault("verify", False)
 
         # Remove kwargs rnet doesn't understand
         stream = kwargs.pop("stream", None)  # rnet responses are always lazy

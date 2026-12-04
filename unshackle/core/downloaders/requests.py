@@ -1258,6 +1258,7 @@ def build_session_spec(session: Any | None) -> dict[str, Any] | None:
             "cookies": session.cookies.snapshot(),  # stdlib Cookies pickle with their paths
             "origin_cookies": session.export_origin_cookies(),
             "proxy": session.proxies.get("all") or session.proxies.get("https") or session.proxies.get("http"),
+            "verify": session._client_kwargs.get("verify", True),
         }
     return None
 
@@ -1295,7 +1296,7 @@ def rebuild_session(spec: dict[str, Any], max_workers: int) -> Any | None:
     if kind == "rnet":
         from unshackle.core.session import session as make_session
 
-        ns = make_session(spec["impersonate"])
+        ns = make_session(spec["impersonate"], verify=spec.get("verify", True))
         if spec.get("headers"):
             ns.headers.update(spec["headers"])
         ns.cookies.update(spec.get("cookies") or [])
