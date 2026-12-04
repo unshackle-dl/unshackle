@@ -18,12 +18,13 @@ from concurrent.futures.thread import ThreadPoolExecutor
 from copy import copy
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from enum import Enum
 from functools import partial
 from http.cookiejar import CookieJar
 from pathlib import Path
 from queue import Empty, Queue
 from string import Formatter
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from requests import Session
 from requests.adapters import HTTPAdapter, Retry
@@ -398,6 +399,76 @@ def retry_sleep(exc: Exception, attempts: int) -> float:
 def retries_exhausted(exc: BaseException) -> bool:
     """Whether ``exc`` is the error download() re-raised after it spent every attempt."""
     return any(str(note).startswith(GAVE_UP_NOTE) for note in getattr(exc, "__notes__", ()))
+
+
+class RetryAction(Enum):
+    GIVE_UP = "give_up"
+    RESUME = "resume"
+    RETRY = "retry"
+
+
+class RetryVerdict(NamedTuple):
+    action: RetryAction
+    limit: int
+    delay: float = 0.0
+    tries: int = 0
+
+
+class RetryBudget:
+    """The retry counters of one download() call.
+
+    A failure spends MAX_ATTEMPTS, or OUTAGE_ATTEMPTS on a separate counter for an outage, and progress refreshes
+    both, so ``failures`` never resets: the give-up note reports it.
+    """
+
+    def __init__(self) -> None:
+        self.attempts = 1
+        self.outages = 0
+        self.failures = 0
+        self.resumes = 0
+        self.request_limit: int | None = None
+        self.high_water = 0
+
+    def on_progress(self, offset: int | None = None) -> None:
+        """Refresh the budget after a whole sub-range, or when a resume ``offset`` passes the high water."""
+        if offset is not None:
+            if offset <= self.high_water:
+                return
+            self.high_water = offset
+        self.attempts = 1
+        self.outages = 0
+
+    def on_failure(
+        self, exc: Exception, *, outage: bool, progress: int, item_range: bool, stop: bool = False
+    ) -> RetryVerdict:
+        """Count a failure and tell download() to give up, resume or retry after ``delay``.
+
+        ``progress`` is the bytes secured since the try started; ``stop`` gives up at once (cancel, disk error).
+        A cut after MIN_RESUME_PROGRESS new bytes is a resume and spends no attempt, because a CDN that throttles a
+        flow and closes it every few seconds would otherwise spend MAX_ATTEMPTS partway into a large part.
+        """
+        self.failures += 1
+        if outage:
+            self.outages += 1
+        limit = OUTAGE_ATTEMPTS if outage else MAX_ATTEMPTS
+        if stop or (self.outages if outage else self.attempts) >= limit:
+            return RetryVerdict(RetryAction.GIVE_UP, limit)
+        action = RetryAction.RETRY
+        if progress >= MIN_RESUME_PROGRESS and self.resumes < MAX_RESUMES:
+            action = RetryAction.RESUME
+            self.resumes += 1
+            self.attempts = 0
+            if not item_range:
+                # the host cut a body it was already delivering, so ask for less next time
+                self.request_limit = (
+                    REQUEST_CHUNK_SIZE
+                    if self.request_limit is None
+                    else max(MIN_REQUEST_CHUNK, self.request_limit // 2)
+                )
+        tries = self.outages if outage else max(1, self.attempts)
+        if not outage:
+            self.attempts += 1
+        return RetryVerdict(action, limit, retry_sleep(exc, tries), tries)
 
 
 def is_requests_session(session: Any) -> bool:
@@ -873,16 +944,10 @@ def download(
     mode = Mode.PART if part_mode else Mode.ITEM if item_range else Mode.RESUME
     part = (part_offset, part_end) if part_offset is not None and part_end is not None else None
 
-    attempts = 1
-    outages = 0
-    # attempts resets on progress, so the give-up note counts failures on their own
-    failures = 0
+    budget = RetryBudget()
     started = _time()
     written = 0
-    resumes = 0
-    request_limit: int | None = None
     known_total: int | None = None
-    high_water = 0
     progress_seeded = False
     while True:
         if claimed is not None and claimed():
@@ -908,16 +973,16 @@ def download(
             if part_mode and part_offset is not None and part_end is not None:  # spelled so mypy narrows
                 req_start = part_offset + written
                 chunk_end = part_end
-                if request_limit is not None and part_end - req_start + 1 > request_limit:
-                    chunk_end = req_start + request_limit - 1
+                if budget.request_limit is not None and part_end - req_start + 1 > budget.request_limit:
+                    chunk_end = req_start + budget.request_limit - 1
                 req_headers["Range"] = f"bytes={req_start}-{chunk_end}"
             elif resume_offset > 0 and not item_range:
                 if (
-                    request_limit is not None
+                    budget.request_limit is not None
                     and known_total is not None
-                    and known_total - resume_offset > request_limit
+                    and known_total - resume_offset > budget.request_limit
                 ):
-                    chunk_end = resume_offset + request_limit - 1
+                    chunk_end = resume_offset + budget.request_limit - 1
                     req_headers["Range"] = f"bytes={resume_offset}-{chunk_end}"
                 else:
                     req_headers["Range"] = f"bytes={resume_offset}-"
@@ -1060,8 +1125,7 @@ def download(
                 if written < expected:
                     # this request's sub-range arrived whole; the rest of the part is the next
                     # request, not a retry, so the attempt budget starts over for it
-                    attempts = 1
-                    outages = 0
+                    budget.on_progress()
                     continue
             elif content_length and written < content_length:
                 # applies to segments too: a connection FIN'd mid-body is a clean EOF, so the
@@ -1079,10 +1143,7 @@ def download(
                     if resume_offset + written <= resume_start:
                         raise OSError(f"range from byte {resume_start} returned no bytes past it")
                     resume_offset += written
-                    if resume_offset > high_water:
-                        high_water = resume_offset
-                        attempts = 1
-                        outages = 0
+                    budget.on_progress(resume_offset)
                     continue
                 os.replace(tmp_file, save_path)
                 yield dict(file_downloaded=save_path, written=resume_offset + written)
@@ -1098,64 +1159,49 @@ def download(
             # a superseded loser's error must not retry or kill the batch
             if claimed is not None and claimed():
                 return
-            failures += 1
             cancelled = DOWNLOAD_CANCELLED.is_set() or (abort is not None and abort.is_set())
             outage = stream is None and is_outage(exc)
-            if outage:
-                outages += 1
             disk_error = getattr(exc, "errno", None) in LOCAL_DISK_ERRNOS
-            limit = OUTAGE_ATTEMPTS if outage else MAX_ATTEMPTS
-            if cancelled or disk_error or (outages if outage else attempts) >= limit:
+            if not part_mode and not (cancelled or disk_error):
+                resume_offset = tmp_file.stat().st_size if tmp_file.exists() else 0
+            # a slice item rewrites from scratch, so its cut is never progress
+            progress = written if part_mode else (0 if item_range else resume_offset)
+            verdict = budget.on_failure(
+                exc, outage=outage, progress=progress - secured, item_range=item_range, stop=cancelled or disk_error
+            )
+            if verdict.action is RetryAction.GIVE_UP:
                 # cancel/abort is not an error, but a genuine retry-exhaustion is, so surface it
                 # so the caller fails fast instead of hitting a missing segment at merge time
                 if not cancelled:
-                    exc.add_note(f"{GAVE_UP_NOTE} {failures} failed attempts over {_time() - started:.0f}s")
+                    exc.add_note(f"{GAVE_UP_NOTE} {budget.failures} failed attempts over {_time() - started:.0f}s")
                     if disk_error:
                         coded(exc, APIErrorCode.DOWNLOAD_ERROR)
                     raise
                 return
-            if not part_mode:
-                resume_offset = tmp_file.stat().st_size if tmp_file.exists() else 0
-            # a CDN that throttles a flow and closes it every few seconds would otherwise
-            # exhaust MAX_ATTEMPTS partway into a large part; a cut with no progress (or a
-            # slice item, which rewrites from scratch) still spends an attempt, and only
-            # those reach on_retry so the adaptive controller does not slow a healthy flow
-            progress = written if part_mode else (0 if item_range else resume_offset)
-            if progress - secured >= MIN_RESUME_PROGRESS and resumes < MAX_RESUMES:
-                resumes += 1
-                attempts = 0
-                if not item_range:
-                    # the host cut a body it was already delivering, so ask for less next time
-                    request_limit = (
-                        REQUEST_CHUNK_SIZE if request_limit is None else max(MIN_REQUEST_CHUNK, request_limit // 2)
-                    )
-            elif on_retry is not None:
+            # only a no-progress failure reaches on_retry, so the adaptive controller does not slow a healthy flow
+            if verdict.action is RetryAction.RETRY and on_retry is not None:
                 try:
                     on_retry(exc)
                 except Exception:
                     pass
-            tries = outages if outage else max(1, attempts)
-            delay = retry_sleep(exc, tries)
             from unshackle.core.session import failure_reason
 
             log_event(
                 "segment_retry",
-                message=f"{failure_reason(exc)}, retry {tries}/{limit - 1} in {delay:.1f}s",
-                context={"file": save_path.name, "failures": failures, "resumes": resumes},
+                message=f"{failure_reason(exc)}, retry {verdict.tries}/{verdict.limit - 1} in {verdict.delay:.1f}s",
+                context={"file": save_path.name, "failures": budget.failures, "resumes": budget.resumes},
             )
             if abort is not None:
                 # interruptible nap: backoff can reach MAX_BACKOFF, and teardown always
                 # sets the batch abort, so a parked worker must wake and exit at once
                 # instead of stalling shutdown (or the merge) for the full delay
-                if abort.wait(delay):
+                if abort.wait(verdict.delay):
                     return
             else:
                 # no batch abort on this path, but a cross-track cancel must still wake a
                 # parked worker rather than stall teardown for the full backoff
-                if DOWNLOAD_CANCELLED.wait(delay):
+                if DOWNLOAD_CANCELLED.wait(verdict.delay):
                     return
-            if not outage:
-                attempts += 1
 
 
 def rebuildable_adapter(adapter: Any) -> bool:
