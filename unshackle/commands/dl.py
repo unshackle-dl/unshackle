@@ -1591,7 +1591,7 @@ class dl:
         downloads: int,
         worst: bool,
         best_available: bool,
-        speed_limit: str | None = None,
+        speed_limit: str | float | None = None,
         split_audio: bool | None = None,
         merge_video: bool | None = None,
         real_video_bitrate: bool = False,

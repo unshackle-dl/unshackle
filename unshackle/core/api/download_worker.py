@@ -23,7 +23,7 @@ from unshackle.core.api.job_channel import (
     write_result,
 )
 from unshackle.core.console import set_notice_handler, set_prompt_handler
-from unshackle.core.downloaders import format_speed, set_speed_limit
+from unshackle.core.downloaders import format_speed
 from unshackle.core.remote_protocol import APIErrorCode, coded
 
 from .download_manager import perform_download
@@ -71,14 +71,6 @@ def relay_prompts(progress_callback: ProgressSink) -> None:
     set_notice_handler(lambda message, qr: progress_callback({"notice": message, "qr": qr}))
 
 
-def apply_payload_speed_limit(payload: JobPayload) -> None:
-    """Lock this worker's share of the server speed limit so the job cannot clear it."""
-    if not payload.speed_limit:
-        return
-    set_speed_limit(payload.speed_limit, lock=True)
-    log.info(f"Job speed limit: {format_speed(payload.speed_limit)} (share of the global speed limit)")
-
-
 def main(argv: list[str]) -> int:
     if len(argv) not in [3, 4]:
         print(
@@ -97,7 +89,8 @@ def main(argv: list[str]) -> int:
 
     try:
         payload = JobPayload.read(Path(argv[1]))
-        apply_payload_speed_limit(payload)
+        if payload.speed_limit:
+            log.info(f"Job speed limit: {format_speed(payload.speed_limit)} (share of the global speed limit)")
 
         log.info(f"Worker starting job {payload.job_id} ({payload.service}:{payload.title_id})")
 
@@ -111,6 +104,7 @@ def main(argv: list[str]) -> int:
                 payload.parameters,
                 progress_callback=progress,
                 archive_scope=payload.archive_scope,
+                speed_limit=payload.speed_limit,
             )
 
         result = WorkerResult(status="success", output_files=output_files)

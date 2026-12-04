@@ -1,6 +1,5 @@
 import asyncio
 import hashlib
-import importlib
 import json
 import logging
 import threading
@@ -357,12 +356,13 @@ def perform_download(
     progress_callback: ProgressSink | None = None,
     *,
     archive_scope: str = "api-unowned",
+    speed_limit: float | None = None,
 ) -> list[str]:
     """Do the synchronous download work for a job.
 
     ``params`` holds the API's form of the ``dl`` options; ``api_plan`` checks and casts them into the dl context,
     which feeds dl() and dl.result() as on the CLI. The service is built through its click cli like every other
-    server path.
+    server path. ``speed_limit`` is the job's share of serve's global_speed_limit.
     """
 
     from contextlib import redirect_stderr, redirect_stdout
@@ -402,6 +402,7 @@ def perform_download(
     from unshackle.core.run_plan import RunStopped, api_plan
 
     ctx = api_plan(params, client_sent_keys(params)).context(dl.cli, service)
+    ctx.params["speed_limit"] = speed_limit
     launch(ctx, {"client_argv": f"{relay_label(params)} download job {job_id}"})
     dl_instance = dl(ctx=ctx, proxy_providers=job_providers(params), **ctx.params)
     dl_instance.archive_scope = archive_scope
@@ -804,13 +805,12 @@ class DownloadQueueManager:
             raise
 
     def worker_speed_limit(self) -> float | None:
-        """Return one job worker's share of the locked global speed limit, or None when unset."""
-        requests_downloader = importlib.import_module("unshackle.core.downloaders.requests")
+        """Return one job worker's share of serve's global_speed_limit, or None when unset."""
+        from unshackle.core.config import config
+        from unshackle.core.downloaders import parse_speed_limit
 
-        limiter = requests_downloader.speed_limiter
-        if not (requests_downloader.speed_limit_locked and limiter):
-            return None
-        return limiter.rate / max(1, self.max_concurrent_downloads)
+        rate = parse_speed_limit(config.serve.get("global_speed_limit"))
+        return rate / max(1, self.max_concurrent_downloads) if rate else None
 
     async def run_download_async(self, job: DownloadJob) -> list[str]:
         """Invoke a job worker subprocess to do the download."""

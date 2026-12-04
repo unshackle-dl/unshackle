@@ -134,7 +134,6 @@ class TokenBucket:
 
 
 speed_limiter: TokenBucket | None = None
-speed_limit_locked = False
 
 SPEED_UNITS = {
     "": 1,
@@ -177,17 +176,9 @@ def format_speed(bytes_per_sec: float) -> str:
     return f"{filesize.decimal(int(bytes_per_sec))}/s"
 
 
-def set_speed_limit(bytes_per_sec: float | None, lock: bool = False) -> None:
-    """
-    Set (or clear) the global download speed limit shared by all threads.
-
-    A locked limit (serve's global_speed_limit) wins: later unlocked calls,
-    like the per-job one in dl.result(), become no-ops for the process.
-    """
-    global speed_limiter, speed_limit_locked
-    if speed_limit_locked and not lock:
-        return
-    speed_limit_locked = lock
+def set_speed_limit(bytes_per_sec: float | None) -> None:
+    """Set (or clear) the download speed limit shared by all threads."""
+    global speed_limiter
     speed_limiter = TokenBucket(bytes_per_sec) if bytes_per_sec else None
 
 

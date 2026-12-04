@@ -125,9 +125,8 @@ def example_plugins(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_speed_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start with no speed limit, so a limit that an earlier test locked cannot block a later one."""
+    """Start with no speed limit, so a limit that an earlier test set cannot slow a later one."""
     monkeypatch.setattr(requests_downloader, "speed_limiter", None)
-    monkeypatch.setattr(requests_downloader, "speed_limit_locked", False)
 
 
 @pytest.fixture
