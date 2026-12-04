@@ -50,7 +50,8 @@ def sent_create(cdm_for: Any, local_cdm: Any = WIDEVINE_CDM) -> dict:
     svc.title_id = "t1"
     svc._server_accounts = {"global": True}
     svc._service_params = {}
-    svc._client_config = None
+    svc._client_config = {}
+    svc._client_preferences = {}
     svc.ctx.parent = SimpleNamespace(params={"no_proxy": True})
     svc.client = SimpleNamespace(post=post)
     with pytest.raises(_SentCreate) as exc:

@@ -86,6 +86,7 @@ from unshackle.core.remote_protocol import (
     TracksRequest,
     cap_note,
     coded,
+    is_preference,
 )
 from unshackle.core.run_plan import session_request
 from unshackle.core.search_result import SearchResult
@@ -152,6 +153,21 @@ def session_plugins(cdm_for: Callable[..., Any] | None) -> dict[str, ClientPlugi
                 }
         listed[plugin.id] = entry
     return listed
+
+
+def sendable_preferences(preferences: Any) -> dict[str, Any]:
+    """The entries of the client's own ``preferences`` block that a remote server takes."""
+    if not isinstance(preferences, dict):
+        if preferences is not None:
+            log.debug(f"Not sending preferences to the remote server: a {type(preferences).__name__}, not a mapping")
+        return {}
+    sent = {}
+    for key, value in preferences.items():
+        if is_preference(value):
+            sent[key] = value
+        else:
+            log.debug(f"Not sending preferences.{key} to the remote server: a {type(value).__name__} value")
+    return sent
 
 
 RETRY_AFTER_MAX = 3600
@@ -989,7 +1005,10 @@ class RemoteService(TitleSource):
         self._anonymous_search = bool(services_config.get("_anonymous_search"))
         # read before apply_service_config merges the server's values into the same section
         own = ci_get(config.services, service_tag) or {}
-        self._client_config = {k: own[k] for k in services_config.get("_client_config") or [] if k in own}
+        self._client_config = {
+            k: own[k] for k in services_config.get("_client_config") or [] if k in own and k != "preferences"
+        }
+        self._client_preferences = sendable_preferences(own.get("preferences"))
         self.apply_service_config(svc_config)
 
     def apply_service_config(self, svc_config: dict) -> None:
@@ -1200,8 +1219,11 @@ class RemoteService(TitleSource):
                 create_data["cdm_system_id"] = system_id
             if device_type := getattr(getattr(cdm, "device_type", None), "name", None):
                 create_data["cdm_device_type"] = device_type
-            if self._client_config:
-                create_data["service_config"] = self._client_config
+        service_config = dict(self._client_config) if cdm is not None else {}
+        if self._client_preferences:
+            service_config["preferences"] = self._client_preferences
+        if service_config:
+            create_data["service_config"] = service_config
 
         from unshackle.core import __code_hash__, __version__
 

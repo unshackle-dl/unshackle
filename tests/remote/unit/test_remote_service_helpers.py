@@ -720,7 +720,8 @@ def _remote_service(parent_params: dict, service_params: dict) -> RemoteService:
     svc._server_accounts = {"global": True}
     svc._server_cdm_request = True
     svc._service_params = service_params
-    svc._client_config = None
+    svc._client_config = {}
+    svc._client_preferences = {}
     svc.session = requests.Session()
     svc.log = logging.getLogger("test")
     svc.client = SimpleNamespace(post=post, server_url="https://server.example")

@@ -535,7 +535,8 @@ def sent_create(server_cdm, cdm_name=None, local_cdm=WIDEVINE_CDM, cdm_entry=Fal
     svc.title_id = "t1"
     svc._server_accounts = {"global": True}
     svc._service_params = {}
-    svc._client_config = None
+    svc._client_config = {}
+    svc._client_preferences = {}
     svc.ctx.parent = SimpleNamespace(params={"no_proxy": True, "cdm_name": cdm_name})
     svc.client = SimpleNamespace(post=post)
     with pytest.raises(_SentCreate) as exc:

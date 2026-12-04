@@ -2107,8 +2107,10 @@ async def session_create(request: web.Request) -> web.Response:
                 type: object
                 additionalProperties: true
                 description: |
-                  The client's own identity config for the service. The server takes only the keys
-                  the service lists in `client_config`, and only when the client's device licenses.
+                  The client's own config for the service. The server takes the keys the service lists
+                  in `client_config` only when the client's device licenses. It merges `preferences`, an
+                  object of strings, numbers and booleans, over its own `preferences` block in every
+                  remote session.
               plugins:
                 type: object
                 description: |

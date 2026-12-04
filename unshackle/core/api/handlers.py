@@ -81,6 +81,7 @@ from unshackle.core.remote_protocol import (
     TrackKeys,
     TracksReply,
     TracksRequest,
+    is_preference,
 )
 from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
 from unshackle.core.services import Services
@@ -882,6 +883,8 @@ def launch_served(
     api_key = caller_key(request)
     policy = session.policy if session else request_policy(request)
     server_config = service_config = policy.service_yaml(service)
+    if session:
+        server_config = service_config = merge_preferences(server_config, data.get("service_config"))
     proxy_param, proxy_providers = session.proxy if session else resolve_handler_proxy(data, service, request)
 
     if session:
@@ -904,7 +907,7 @@ def launch_served(
             )
 
         def lend_server_device() -> Any:
-            """The server's device, with the server's own config back in the dict the service holds as ``self.config``."""
+            """The server's device, with the server's own config and the client's preferences back in ``self.config``."""
             if service_config is not server_config:
                 service_config.clear()
                 service_config.update(server_config)
@@ -2790,6 +2793,30 @@ SESSION_TRANSPORT_KEYS = (SessionCreate.__required_keys__ | SessionCreate.__opti
 MAX_CLIENT_CONFIG_BYTES = 16384
 
 
+def supplied_config(supplied: Any) -> dict[str, Any]:
+    """The ``service_config`` a remote client sent, refused unless it is an object under the size cap."""
+    if supplied is None:
+        return {}
+    if not isinstance(supplied, dict) or len(json.dumps(supplied, default=str)) > MAX_CLIENT_CONFIG_BYTES:
+        raise APIError(
+            APIErrorCode.INVALID_INPUT, f"service_config must be an object under {MAX_CLIENT_CONFIG_BYTES} bytes"
+        )
+    return supplied
+
+
+def merge_preferences(service_config: dict[str, Any], supplied: Any) -> dict[str, Any]:
+    """The service config with the client's ``preferences`` merged key by key over the server's, in every remote session."""
+    preferences = supplied_config(supplied).get("preferences")
+    if preferences is None:
+        return service_config
+    if not isinstance(preferences, dict) or not all(map(is_preference, preferences.values())):
+        raise APIError(
+            APIErrorCode.INVALID_INPUT, "service_config.preferences must be an object of strings, numbers or booleans"
+        )
+    own = service_config.get("preferences")
+    return {**service_config, "preferences": {**(own if isinstance(own, dict) else {}), **preferences}}
+
+
 def client_config_overlay(
     service_config: dict[str, Any], allowed: Iterable[str], supplied: Any
 ) -> tuple[dict[str, Any], bool]:
@@ -2799,13 +2826,8 @@ def client_config_overlay(
     When the client sends any scalar value (an identity such as an ESN), the server's scalar values for
     the allowed keys are dropped, so the two identities never mix. With none, the server's stay.
     """
-    allowed = set(allowed)
-    if supplied is None:
-        supplied = {}
-    if not isinstance(supplied, dict) or len(json.dumps(supplied, default=str)) > MAX_CLIENT_CONFIG_BYTES:
-        raise APIError(
-            APIErrorCode.INVALID_INPUT, f"service_config must be an object under {MAX_CLIENT_CONFIG_BYTES} bytes"
-        )
+    allowed = set(allowed) - {"preferences"}
+    supplied = supplied_config(supplied)
 
     def scalar(value: Any) -> bool:
         return isinstance(value, str) or is_whole_number(value)
@@ -2819,6 +2841,8 @@ def client_config_overlay(
     identity = any(key in allowed and scalar(value) for key, value in supplied.items())
     merged = {k: v for k, v in service_config.items() if not identity or k not in allowed or isinstance(v, dict)}
     for key, value in supplied.items():
+        if key == "preferences":
+            continue
         if key not in allowed:
             log.warning(f"Ignoring service_config.{sanitize_log(str(key))}: the service does not take it from a client")
         elif isinstance(value, dict):

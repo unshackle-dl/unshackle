@@ -31,7 +31,10 @@ other values in the same section stay.
 
 Over `--remote`, the server builds the service from its own config. The client sends only the
 config keys that the service lists for a client identity, see
-[your own device identity](../../dev/rest-api/remote-sessions.md#your-own-device-identity).
+[your own device identity](../../dev/rest-api/remote-sessions.md#your-own-device-identity),
+and the strings, numbers and booleans of its `preferences` block. Each preference that you set
+replaces the server's value for that config key, in every licensing mode, see
+[your preferences](../../dev/rest-api/remote-sessions.md#your-preferences).
 For every other setting, the value in the server's config applies.
 
 User- or device-specific values (API keys, account IDs, device attributes) belong in this block

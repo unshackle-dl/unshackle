@@ -8,6 +8,7 @@ older peer.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from enum import Enum, StrEnum
 from typing import Any, NotRequired, TypedDict, TypeVar
@@ -121,6 +122,11 @@ class ClientInfo(TypedDict):
 
 
 DEVICE_FACT_TYPES = (str, int, float, bool, type(None))
+
+
+def is_preference(value: Any) -> bool:
+    """True for a value that a remote client sends in its ``preferences`` block: a string, a number or a boolean."""
+    return isinstance(value, (str, int, bool)) or (isinstance(value, float) and math.isfinite(value))
 
 
 class ClientPlugin(TypedDict, total=False):
