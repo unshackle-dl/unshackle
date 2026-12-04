@@ -2,6 +2,7 @@
 
 import asyncio
 import shlex
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -138,6 +139,7 @@ def test_tracks_handler_marks_the_title_live_before_it_fetches(monkeypatch: pyte
         entry = await store.create(
             service_tag="EXAMPLE", service_instance=StubService(), session_id="live", owner_key=None
         )
+        entry.presence.attached()
         entry.title_map = {"t1": FakeTitle("Example Show 2024 S01E01"), "t3": FakeTitle("Example Show 2024 S01E03")}
         published.clear()
         resp = await session_tracks_handler({"title_id": "t3"}, "live")
@@ -176,7 +178,7 @@ def test_the_create_event_carries_the_session_as_created(monkeypatch: pytest.Mon
 
     async def run() -> list:
         mark = bus.seq
-        body = {"service": "EXAMPLE", "title_id": "t", "client": {"version": "1.0"}}
+        body = {"service": "EXAMPLE", "title_id": "t", "session_id": str(uuid.uuid4()), "client": {"version": "1.0"}}
         resp = await handlers.session_create_handler(body)
         await store_mod.get_session_store().delete(json.loads(resp.body)["session_id"])
         return [e["data"] for e in bus.since(mark) if e["event"] == "session" and e["data"]["action"] == "create"]

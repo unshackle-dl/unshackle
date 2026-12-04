@@ -52,7 +52,6 @@ def client_of(answer: dict[str, Any]) -> RemoteService:
     """A client that gets ``answer`` from the titles route."""
     service = make_service()
     service.session_call = lambda call: answer  # type: ignore[method-assign]
-    service.drain_server_logs = lambda: None  # type: ignore[method-assign]
     return service
 
 

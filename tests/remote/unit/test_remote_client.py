@@ -211,14 +211,6 @@ def test_late_error_after_heartbeat_is_fatal(client: RemoteClient) -> None:
     responses.add(responses.GET, "http://srv:8786/api/session/s/titles", body=body, status=200)
     with pytest.raises(SystemExit):
         client.get("/api/session/s/titles")
-    with pytest.raises(RemoteError):
-        client.request("get", "/api/session/s/titles", optional=True)
-
-
-@responses.activate
-def test_an_optional_route_the_server_lacks_answers_empty(client: RemoteClient) -> None:
-    responses.add(responses.POST, "http://srv:8786/api/session/s/segment_filter", body="404: Not Found", status=404)
-    assert client.post_optional("/api/session/s/segment_filter", {}) == {}
 
 
 @pytest.mark.parametrize(
@@ -226,11 +218,11 @@ def test_an_optional_route_the_server_lacks_answers_empty(client: RemoteClient) 
     [(422, "SERVICE_ERROR"), (404, "TRACK_NOT_FOUND"), (404, "SESSION_NOT_FOUND"), (503, "SERVER_DRAINING")],
 )
 @responses.activate
-def test_an_optional_route_that_fails_on_the_server_raises(client: RemoteClient, status: int, code: str) -> None:
+def test_a_route_that_fails_on_the_server_raises(client: RemoteClient, status: int, code: str) -> None:
     body = {"status": "error", "error_code": code, "message": "no"}
     responses.add(responses.POST, "http://srv:8786/api/session/s/segment_filter", json=body, status=status)
     with pytest.raises(RemoteError) as e:
-        client.post_optional("/api/session/s/segment_filter", {})
+        client.post("/api/session/s/segment_filter", {})
     assert e.value.kind == code
 
 

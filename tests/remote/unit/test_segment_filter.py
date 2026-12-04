@@ -94,14 +94,6 @@ def test_client_filter_drops_only_the_unwanted_segments():
 
 
 @responses.activate
-def test_client_filter_keeps_everything_when_the_server_has_no_route():
-    service = make_service(None, status=404)
-    segment_filter = service.remote_segment_filter("t1")
-
-    assert segment_filter(SimpleNamespace(absolute_uri="https://cdn.test/hls/ad1.ts")) is False
-
-
-@responses.activate
 def test_a_filter_that_fails_on_the_server_stops_the_track_and_caches_nothing():
     error = {"status": "error", "error_code": "SERVICE_ERROR", "message": "Could not run the segment filter"}
     service = make_service(None, status=422, error=error)

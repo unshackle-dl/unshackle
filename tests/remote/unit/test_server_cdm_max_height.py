@@ -355,42 +355,6 @@ def test_a_client_device_session_builds_the_service_on_a_stub_of_that_device(mon
     assert built["cdm"].security_level == 3000
 
 
-def test_the_tracks_response_echoes_the_session_choice(monkeypatch):
-    import asyncio
-
-    from unshackle.core.api import session_store as store_mod
-    from unshackle.core.tracks import Tracks
-
-    monkeypatch.setattr(store_mod.bus, "publish", lambda topic, data: None)
-
-    class StubService:
-        session = SimpleNamespace(headers={}, cookies=[])
-
-        def fairplay_bridge(self):
-            return None
-
-        def get_tracks(self, title):
-            return Tracks()
-
-        def get_chapters(self, title):
-            raise NotImplementedError
-
-    async def run():
-        store = store_mod.get_session_store()
-        entry = await store.create(
-            service_tag="EXAMPLE1", service_instance=StubService(), session_id="capped", owner_key=None
-        )
-        entry.title_map = {"t1": "Title"}
-        entry.licensing = LicensingMode(Licensor.CLIENT_DEVICE)
-        try:
-            resp = await handlers.session_tracks_handler({"title_id": "t1"}, "capped")
-            return json.loads(resp.body)
-        finally:
-            await store.delete("capped")
-
-    assert asyncio.run(run())["server_cdm"] is False
-
-
 class _LocalWidevine(Widevine):
     """Stops at the licence call and reports the device dl handed it."""
 
@@ -576,7 +540,6 @@ def test_server_cdm_true_outranks_the_services_cdm_entry(caplog):
     with caplog.at_level(logging.WARNING):
         svc, data = sent_create(True, cdm_entry=True, cdm_map={"EXAMPLE1": "my_device"})
     assert "server_cdm" not in data
-    assert data["cdm_relay"] is True
     assert svc._server_cdm_request is True
     assert not caplog.text
 
@@ -638,9 +601,8 @@ def created(answer, monkeypatch):
     """Run ``authenticate()`` to its end for a device the service's cdm entry loaded."""
     svc, _ = sent_create(None, cdm_entry=True, cdm_map={"EXAMPLE1": "my_device"})
     svc._server_cdm_request = None
-    svc.client = SimpleNamespace(post=lambda path, data: {"session_id": "sess", **answer})
-    channel = SimpleNamespace(keep_alive=lambda: None, drain_logs=lambda: None, in_flight=None)
-    monkeypatch.setattr(remote_channel, "open_channel", lambda service: channel)
+    svc.client = SimpleNamespace(post=lambda path, data: {"session_id": data["session_id"], **answer})
+    monkeypatch.setattr(remote_channel, "open_channel", lambda service: SimpleNamespace())
     monkeypatch.setattr(remote_lifetime, "atexit", SimpleNamespace(register=id, unregister=atexit.unregister))
     svc.authenticate()
     return svc

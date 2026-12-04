@@ -16,7 +16,7 @@ from unshackle.core.remote_protocol import SESSION_ROUTE, APIErrorCode, SessionC
 from unshackle.core.remote_service import RemoteClient, RemoteError, quiet, require_run
 
 if TYPE_CHECKING:
-    from unshackle.core.remote_channel import Channel
+    from unshackle.core.remote_channel import WebSocketChannel
 
 log = logging.getLogger("remote_lifetime")
 
@@ -42,7 +42,7 @@ class RemoteSessionLifetime:
         self.client = client
         self.save_cache = save_cache
         self.session_id: str | None = None
-        self.channel: Channel | None = None
+        self.channel: WebSocketChannel | None = None
         self.ended = False
         self._held: set[str] = set()
         self._lock = RLock()
@@ -93,10 +93,9 @@ class RemoteSessionLifetime:
             self._held.add(named)
         return named
 
-    def adopt(self, named: str, session_id: str) -> None:
-        """Take the id of the create reply, which an older server picks itself."""
+    def adopt(self, session_id: str) -> None:
+        """Take the id of the remote session that the server made."""
         with self._lock:
-            self._held = (self._held - {named}) | {session_id}
             self.session_id = session_id
 
     def release(self, gone: bool = False) -> None:

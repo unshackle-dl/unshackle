@@ -1,9 +1,9 @@
 """Thread-safe bridge for the prompts and CDM calls that service code on the server sends to the remote client.
 
 When a service calls ``request_input()`` or its client-device CDM makes a call, the InputBridge blocks the
-service thread on an *ask* until the remote client answers it. The remote session channel carries an ask when one is
-attached; otherwise the prompt routes serve it, one at a time. Each ask belongs to the path that carried it
-first, and only that path can answer it.
+service thread on an *ask* until the remote client answers it. The remote session channel carries an ask, at once
+when one is attached, else when the client attaches it. A relay for a REST client serves its asks one at a time to
+the remote login routes instead.
 """
 
 from __future__ import annotations
@@ -22,15 +22,9 @@ if TYPE_CHECKING:
 # Seconds the server waits for a remote client to answer an input prompt before giving up.
 AUTH_INPUT_TIMEOUT = 600.0
 CDM_CALL_TIMEOUT = 60.0
-# A listening client polls every few seconds, so a CDM call nobody fetches in this time has no client behind it.
+# A client whose channel dropped tries to attach it again every few seconds, so a CDM call nobody takes in this time
+# has no client.
 CDM_PICKUP_TIMEOUT = 10.0
-
-CDM_CALL_FALLBACK_PROMPT = (
-    "This service needs your local CDM during login, and your unshackle cannot answer it. Update unshackle"
-)
-
-CHANNEL = "channel"
-POLL = "poll"
 
 
 @dataclass(eq=False)
@@ -41,7 +35,6 @@ class Ask:
     prompt: str
     cdm_call: dict[str, Any] | None = None
     qr: str | None = None
-    owner: str | None = None  # CHANNEL or POLL: the path that carried the ask, and the only one that answers it
     response: str | None = None
     error: str | None = None  # the client could not answer, and says why
     picked_up: threading.Event = field(default_factory=threading.Event)
@@ -53,7 +46,7 @@ class InputBridge:
     """Thread-safe bridge between the service threads and the async HTTP layer.
 
     A service thread calls :meth:`request_input` or :meth:`request_cdm`, which block until the remote client
-    answers through the remote session channel or the prompt routes. ``cut`` is True once a call failed because of
+    answers through the remote session channel or the remote login routes. ``cut`` is True once a call failed because of
     :meth:`cancel`: the service can go on after the error.
     """
 
@@ -75,7 +68,6 @@ class InputBridge:
         self._require_active()
         ask = Ask(uuid.uuid4().hex, prompt, cdm_call, qr)
         if self.channel is not None and self.channel.offer(ask):
-            ask.owner = CHANNEL
             ask.picked_up.set()
         self._asks[ask.id] = ask
         return ask
@@ -83,8 +75,7 @@ class InputBridge:
     def request_input(self, prompt: str, timeout: float = AUTH_INPUT_TIMEOUT, qr: str | None = None) -> str:
         """Block until the remote client submits a response for *prompt*.
 
-        After authentication only an attached session channel can carry a prompt, as a polling client stops
-        asking for prompts once it is logged in.
+        After authentication only an attached session channel can carry a prompt.
 
         Raises:
             TimeoutError: If the bridge gets no response within *timeout*.
@@ -118,7 +109,7 @@ class InputBridge:
         service thread for seconds, not for the full ``timeout``.
         """
         with self._lock:
-            ask = self._open(CDM_CALL_FALLBACK_PROMPT, call)
+            ask = self._open("", call)
         try:
             picked_up = ask.picked_up.wait(timeout=pickup)
             answered = picked_up and ask.answered.wait(timeout=timeout)
@@ -142,56 +133,37 @@ class InputBridge:
             raise RuntimeError(f"The client's CDM refused the call: {result['error']}")
         return result
 
-    def _pollable(self) -> list[Ask]:
-        """The asks the prompt routes can serve: unanswered, and not carried by the channel; call it under the lock.
+    def _waiting(self) -> list[Ask]:
+        """The unanswered asks, oldest first; call it under the lock.
 
         An answered ask stops being pending at once, before the waiting thread wakes, so a client that polls again
         straight away never sees it twice.
         """
-        return [a for a in self._asks.values() if not a.answered.is_set() and a.owner != CHANNEL]
-
-    def get_pending_cdm_call(self) -> dict[str, Any] | None:
-        """Return the CDM call that service code waits on, if any, and mark it as fetched by a client."""
-        with self._lock:
-            ask = next((a for a in self._pollable() if a.cdm_call is not None), None)
-            if ask is None:
-                return None
-            ask.owner = POLL
-            ask.picked_up.set()
-            return ask.cdm_call
-
-    def get_pending_prompt(self) -> str | None:
-        """Return the prompt of the first ask the prompt routes can serve, and keep that ask on them."""
-        ask = self.get_pending_ask()
-        return ask.prompt if ask else None
+        return [a for a in self._asks.values() if not a.answered.is_set()]
 
     def get_pending_ask(self) -> Ask | None:
-        """Return the first ask the prompt routes can serve, and keep that ask on them."""
+        """Return the oldest unanswered ask, for the remote login routes."""
         with self._lock:
-            ask = next(iter(self._pollable()), None)
-            if ask is not None:
-                ask.owner = POLL
-            return ask
+            return next(iter(self._waiting()), None)
 
     def submit_response(self, response: str) -> bool:
-        """Answer the oldest ask that the prompt routes served, else the oldest one they can serve.
+        """Answer the oldest unanswered ask, for the remote login routes.
 
         Returns:
             ``True`` if an ask was pending and the bridge accepted the response, ``False`` otherwise.
         """
         with self._lock:
-            pending = self._pollable()
-            ask = next((a for a in pending if a.owner == POLL), pending[0] if pending else None)
+            ask = next(iter(self._waiting()), None)
             if ask is None:
                 return False
             self._answer(ask, response)
         return True
 
     def answer(self, ask_id: str, response: str, error: str | None = None) -> bool:
-        """Answer the ask with this id that the remote session channel carried; False when no such ask waits."""
+        """Answer the ask with this id, for the remote session channel; False when no such ask waits."""
         with self._lock:
             ask = self._asks.get(ask_id)
-            if ask is None or ask.owner != CHANNEL or ask.answered.is_set():
+            if ask is None or ask.answered.is_set():
                 return False
             ask.error = error
             self._answer(ask, response)
@@ -204,24 +176,12 @@ class InputBridge:
         ask.answered.set()
 
     def claim_for_channel(self) -> list[Ask]:
-        """Give every unanswered ask that the prompt routes did not serve to a newly attached session channel."""
+        """Give every unanswered ask to a newly attached remote session channel."""
         with self._lock:
-            asks = [a for a in self._asks.values() if not a.answered.is_set() and a.owner != POLL]
+            asks = self._waiting()
             for ask in asks:
-                ask.owner = CHANNEL
                 ask.picked_up.set()
             return asks
-
-    def release_channel_asks(self) -> None:
-        """Hand the unanswered asks of a detached channel back to the prompt routes, so none waits on a dead socket.
-
-        A prompt after login stays with the channel, as a polling client asks for prompts only while it logs in.
-        """
-        with self._lock:
-            for ask in self._asks.values():
-                pollable = ask.cdm_call is not None or self._status != AuthStatus.AUTHENTICATED
-                if ask.owner == CHANNEL and pollable and not ask.answered.is_set():
-                    ask.owner = None
 
     def cancel(self) -> None:
         """Cancel the bridge, unblocking any waiting service thread."""
@@ -238,16 +198,8 @@ class InputBridge:
             self._require_active()
 
     @property
-    def status(self) -> AuthStatus:
-        """``pending_input`` while an ask waits for its answer, else the login state."""
-        with self._lock:
-            if self._status != AuthStatus.FAILED and any(not a.answered.is_set() for a in self._asks.values()):
-                return AuthStatus.PENDING_INPUT
-            return self._status
-
-    @property
     def login_status(self) -> AuthStatus:
-        """The login state alone: a waiting ask does not make it ``pending_input``."""
+        """The login state alone."""
         with self._lock:
             return self._status
 

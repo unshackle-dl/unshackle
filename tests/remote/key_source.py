@@ -82,7 +82,6 @@ def remote_session(local_cdm: Any, answer: dict) -> RemoteService:
     svc.log = logging.getLogger("test-remote-session")
     posts: list = []
     svc.client = SimpleNamespace(post=lambda endpoint, payload, expect=(): posts.append(payload) or answer)
-    svc.drain_server_logs = lambda: None
     svc.posts = posts
     return svc
 

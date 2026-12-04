@@ -2,8 +2,7 @@
 
 ``dl --remote`` (:mod:`unshackle.core.remote_service`) and the server (:mod:`unshackle.core.api`) both read this
 record. Titles, tracks and DRM keep the form of :mod:`unshackle.core.wire`, and ``dl_params`` that of
-:mod:`unshackle.core.dl_options`. Every name and value here is on the wire, so a change must stay readable by an
-older peer.
+:mod:`unshackle.core.dl_options`. Every name and value here is on the wire.
 """
 
 from __future__ import annotations
@@ -26,8 +25,6 @@ SAMPLES_ROUTE = SESSION_ROUTE + "/samples"
 LICENSE_ROUTE = SESSION_ROUTE + "/license"
 KEYS_ROUTE = SESSION_ROUTE + "/keys"
 BAD_KEY_ROUTE = SESSION_ROUTE + "/keys/bad"
-LOGS_ROUTE = SESSION_ROUTE + "/logs"
-PROMPT_ROUTE = SESSION_ROUTE + "/prompt"
 CHANNEL_ROUTE = SESSION_ROUTE + "/channel"
 
 CHANNEL_SESSION_GONE = 4404
@@ -35,10 +32,9 @@ CHANNEL_SESSION_GONE = 4404
 
 
 class AuthStatus(StrEnum):
-    """Authentication lifecycle states for a remote session, as the ``status`` of a prompt reply."""
+    """Authentication lifecycle states for a remote session, as the ``status`` of a session channel message."""
 
     AUTHENTICATING = "authenticating"
-    PENDING_INPUT = "pending_input"
     AUTHENTICATED = "authenticated"
     FAILED = "failed"
 
@@ -53,6 +49,7 @@ class APIErrorCode(str, Enum):
 
     AUTH_FAILED = "AUTH_FAILED"
     FORBIDDEN = "FORBIDDEN"
+    CLIENT_OUTDATED = "CLIENT_OUTDATED"
     SERVER_CDM_CAPPED = "SERVER_CDM_CAPPED"
     GEOFENCE = "GEOFENCE"
 
@@ -155,7 +152,6 @@ class SessionCreate(ClientLogin, total=False):
     server_cdm: bool
     cdm_type: str
     cdm_security_level: int
-    cdm_relay: bool
     cdm_system_id: int
     cdm_device_type: str
     service_config: dict[str, Any]
@@ -170,7 +166,7 @@ class SessionCreate(ClientLogin, total=False):
 
 
 class SessionCreated(TypedDict, total=False):
-    """The reply to a remote session creation. An older server leaves out the licensing fields."""
+    """The reply to a remote session creation."""
 
     session_id: str
     service: str
@@ -199,7 +195,7 @@ class Licensor(StrEnum):
 class LicensingMode:
     """Who licenses a remote session, its licence cap and its access to the server vault, fixed at session create.
 
-    Only a client-device session, lent or not, can read the server vault. The wire keeps the older fields
+    Only a client-device session, lent or not, can read the server vault. On the wire it is the fields
     ``server_cdm``, ``server_cdm_max_height``, ``server_vault`` and ``server_device``.
     """
 
@@ -292,7 +288,6 @@ class TracksReply(TypedDict, total=False):
     session_headers: dict[str, str]
     session_cookies: dict[str, str]
     session_cookie_jar: list[dict[str, Any]]
-    server_cdm: bool | None
     server_cdm_type: str
     sample_decrypt_tracks: list[str]
     fairplay_bridge: bool
@@ -356,20 +351,6 @@ class TrackKeys(TypedDict):
     keys: dict[str, str]
 
 
-class PromptReply(TypedDict, total=False):
-    """The login state of a remote session, and the prompt or CDM call that waits for the client."""
-
-    status: str
-    prompt: str | None
-    qr: str
-    cdm_call: dict[str, Any]
-    error: str
-
-
-class PromptAnswer(TypedDict):
-    response: str
-
-
 class LogRecord(TypedDict):
     """One service log record; ``qr`` is the text of a QR code the client draws below the message."""
 
@@ -378,12 +359,6 @@ class LogRecord(TypedDict):
     message: str
     ts: float
     qr: NotRequired[str]
-
-
-class LogsReply(TypedDict):
-    session_id: str
-    logs: list[LogRecord]
-    last_seq: int
 
 
 class TitlesReply(TypedDict):
@@ -422,7 +397,7 @@ class ChannelPrompt(TypedDict):
 
 
 class ChannelCdmCall(TypedDict):
-    """A call the service makes on the client's CDM, in the shape of the prompt route's ``cdm_call``."""
+    """A call the service makes on the client's CDM."""
 
     type: str
     id: str
@@ -430,7 +405,7 @@ class ChannelCdmCall(TypedDict):
 
 
 class ChannelLog(LogRecord):
-    """One service log record, as the logs route gives it."""
+    """One service log record."""
 
     type: str
 
@@ -466,7 +441,5 @@ class SessionInfo(TypedDict, total=False):
     session_id: str
     service: str
     valid: bool
-    expires_in: int
-    draining: bool
     track_count: int
     title_count: int

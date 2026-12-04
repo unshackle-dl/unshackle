@@ -4,7 +4,7 @@ A service running under ``serve`` logs to the server's console, so a remote
 client never sees why an auth or manifest step failed. Each remote session
 gets a bounded :class:`SessionLogBuffer`; the service instance's ``self.log``
 is wrapped in a :class:`SessionLogMirror` that copies every call into the
-buffer, and the client drains it through ``GET /api/session/{id}/logs``.
+buffer, and the remote session channel sends each record to the client.
 
 Only ``self.log`` calls are mirrored. Output from module-level loggers (the
 manifest parsers, the downloader) stays server-side.

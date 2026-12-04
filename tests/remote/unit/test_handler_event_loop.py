@@ -78,7 +78,8 @@ class BlockingTracks:
 async def test_session_titles_leaves_the_loop_free() -> None:
     handshake = Handshake()
     store = get_session_store()
-    await store.create("EXAMPLE", BlockingTitles(handshake), session_id="loop-test-titles")
+    session = await store.create("EXAMPLE", BlockingTitles(handshake), session_id="loop-test-titles")
+    session.presence.attached()
     try:
         response = await handshake.drive(lambda: handlers.session_titles_handler("loop-test-titles"))
     finally:

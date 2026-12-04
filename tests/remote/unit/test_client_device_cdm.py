@@ -15,6 +15,7 @@ from pywidevine import DeviceTypes
 from pywidevine.pssh import PSSH
 
 from tests.remote.sessions import hold_session, launch_session, session_entry
+from tests.remote.unit.test_tunnel import wait_until
 from unshackle.core.api import handlers, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.input_bridge import InputBridge
@@ -64,7 +65,7 @@ class FakeWidevineCdm:
 
 
 class DirectBridge:
-    """Answers each call at once on the client's CDM, as the client poller would."""
+    """Answers each call at once on the client's CDM, as the client's session channel would."""
 
     def __init__(self, cdm: Any) -> None:
         self.cdm = cdm
@@ -106,24 +107,34 @@ def test_the_client_refuses_a_challenge_for_the_other_drm_system() -> None:
     assert "not a playready device" in answer["error"]
 
 
+def attached_channel(bridge: InputBridge) -> list[Any]:
+    """Attach a session channel that takes every ask; the asks it took."""
+    offered: list[Any] = []
+    bridge.channel = SimpleNamespace(attached=True, offer=lambda ask: offered.append(ask) or True)  # type: ignore[assignment]
+    return offered
+
+
+def wait_offered(offered: list[Any]) -> Any:
+    assert wait_until(lambda: offered, 5), "the bridge offered no ask to the channel"
+    return offered[0]
+
+
 def test_a_cdm_call_after_authentication_leaves_the_status_alone() -> None:
     bridge = InputBridge()
     bridge.login_status = AuthStatus.AUTHENTICATED
+    offered = attached_channel(bridge)
     result: list[dict] = []
     worker = threading.Thread(target=lambda: result.append(bridge.request_cdm({"op": "challenge"}, timeout=5)))
     worker.start()
-    for _ in range(100):
-        if bridge.get_pending_cdm_call():
-            break
-        time.sleep(0.01)
-    assert bridge.get_pending_cdm_call() == {"op": "challenge"}
+    ask = wait_offered(offered)
+    assert ask.cdm_call == {"op": "challenge"}
 
-    assert bridge.submit_response(json.dumps({"session": "s", "challenge": "Yw=="}))
+    assert bridge.answer(ask.id, json.dumps({"session": "s", "challenge": "Yw=="}))
     worker.join(timeout=2)
 
     assert result == [{"session": "s", "challenge": "Yw=="}]
-    assert bridge.status is AuthStatus.AUTHENTICATED
-    assert bridge.get_pending_cdm_call() is None
+    assert bridge.login_status is AuthStatus.AUTHENTICATED
+    assert bridge.get_pending_ask() is None
 
 
 @pytest.mark.parametrize(
@@ -183,7 +194,6 @@ def test_a_relaying_client_gets_a_stand_in_with_its_device_facts(monkeypatch: py
     data = {
         "cdm_type": "widevine",
         "cdm_security_level": 1,
-        "cdm_relay": True,
         "cdm_system_id": 4464,
         "cdm_device_type": "ANDROID",
         "service_config": {"esn": "CLIENT"},
@@ -224,12 +234,12 @@ def test_an_answered_call_is_no_longer_pending_before_the_service_wakes(monkeypa
     worker = threading.Thread(target=lambda: bridge.request_cdm({"op": "challenge"}, timeout=5))
     worker.start()
     for _ in range(100):
-        if bridge.get_pending_cdm_call():
+        if bridge.get_pending_ask():
             break
         time.sleep(0.01)
 
     assert bridge.submit_response(json.dumps({"session": "s", "challenge": "Yw=="}))
-    assert bridge.get_pending_cdm_call() is None
+    assert bridge.get_pending_ask() is None
     assert bridge.submit_response("{}") is False
     release.set()
     worker.join(timeout=2)
@@ -341,7 +351,7 @@ def test_a_lent_device_gives_the_service_the_server_config_back(monkeypatch: pyt
     monkeypatch.setattr(handlers.Services, "load", lambda tag: Declares)
     monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: SimpleNamespace())
 
-    data = {"cdm_type": "widevine", "cdm_relay": True, "service_config": {"esn": "CLIENT", "esn_map": {"1": "c"}}}
+    data = {"cdm_type": "widevine", "service_config": {"esn": "CLIENT", "esn_map": {"1": "c"}}}
     launch_session("EXAMPLE1", "t", data, licensor=Licensor.CLIENT_DEVICE)
     service_config = built["config"]
     assert service_config["esn"] == "CLIENT"
@@ -382,7 +392,7 @@ def test_a_server_device_option_takes_the_first_listed_device_of_a_dual_entry(
     monkeypatch.setattr(handlers.Services, "load", lambda tag: ServerSideService)
     monkeypatch.setattr(handlers, "instantiate_service", lambda *a, **k: SimpleNamespace())
 
-    data = {"cdm_type": client_type, "cdm_relay": True, "service_params": {"server_side": server_side}}
+    data = {"cdm_type": client_type, "service_params": {"server_side": server_side}}
     launch_session("EXAMPLE1", "t", data, licensor=Licensor.CLIENT_DEVICE if client_device else Licensor.SERVER_CDM)
     if client_device:
         built["cdm"].lend_server_device()
@@ -444,7 +454,7 @@ def test_a_lent_device_session_returns_no_cache_at_the_end(monkeypatch: pytest.M
 
     session = lent_device_session()
 
-    async def validated(session_id: str, request: Any) -> Any:
+    async def validated(session_id: str, request: Any, needs_channel: bool = True) -> Any:
         return session
 
     monkeypatch.setattr(handlers, "get_validated_session", validated)
@@ -498,21 +508,19 @@ def test_a_call_no_client_fetches_fails_fast_and_restores_the_status() -> None:
     with pytest.raises(TimeoutError, match="none is listening"):
         bridge.request_cdm({"op": "challenge"}, timeout=30, pickup=0.2)
     assert time.monotonic() - started < 5
-    assert bridge.status is AuthStatus.AUTHENTICATED
-    assert bridge.get_pending_cdm_call() is None
+    assert bridge.login_status is AuthStatus.AUTHENTICATED
+    assert bridge.get_pending_ask() is None
 
 
-def test_a_fetched_call_gets_the_full_answer_window() -> None:
+def test_a_call_the_channel_took_gets_the_full_answer_window() -> None:
     bridge = InputBridge()
+    offered = attached_channel(bridge)
     result: list[dict] = []
     worker = threading.Thread(target=lambda: result.append(bridge.request_cdm({"op": "keys"}, timeout=5, pickup=0.3)))
     worker.start()
-    for _ in range(100):
-        if bridge.get_pending_cdm_call():
-            break
-        time.sleep(0.01)
-    time.sleep(0.6)  # past the pickup window: a fetched call must still wait for its answer
-    assert bridge.submit_response(json.dumps({"keys": []}))
+    ask = wait_offered(offered)
+    time.sleep(0.6)  # past the pickup window: a call the channel took must still wait for its answer
+    assert bridge.answer(ask.id, json.dumps({"keys": []}))
     worker.join(timeout=2)
     assert result == [{"keys": []}]
 

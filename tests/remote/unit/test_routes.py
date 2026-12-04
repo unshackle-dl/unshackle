@@ -80,9 +80,6 @@ def test_setup_routes_full_mode_wires_all_endpoints(make_app) -> None:
         ("POST", "/api/session/{session_id}/tracks"),
         ("POST", "/api/session/{session_id}/segments"),
         ("POST", "/api/session/{session_id}/license"),
-        ("GET", "/api/session/{session_id}/logs"),
-        ("GET", "/api/session/{session_id}/prompt"),
-        ("POST", "/api/session/{session_id}/prompt"),
         ("GET", "/api/session/{session_id}"),
         ("DELETE", "/api/session/{session_id}"),
     }
@@ -106,9 +103,6 @@ def test_setup_routes_remote_only_excludes_list_and_download(make_app) -> None:
         ("POST", "/api/session/{session_id}/tracks"),
         ("POST", "/api/session/{session_id}/segments"),
         ("POST", "/api/session/{session_id}/license"),
-        ("GET", "/api/session/{session_id}/logs"),
-        ("GET", "/api/session/{session_id}/prompt"),
-        ("POST", "/api/session/{session_id}/prompt"),
         ("GET", "/api/session/{session_id}"),
         ("DELETE", "/api/session/{session_id}"),
     }

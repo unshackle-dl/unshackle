@@ -1,15 +1,10 @@
 """A remote session's licensing mode: one value that the server decides at session create and the client adopts."""
 
-import logging
-from types import SimpleNamespace
-
 import pytest
 
-from tests.remote.sessions import hold_session
 from unshackle.core.api import handlers
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.remote_protocol import LicensingMode, Licensor
-from unshackle.core.remote_service import RemoteService
 
 pytestmark = pytest.mark.unit
 
@@ -79,50 +74,14 @@ def test_an_older_server_reply_with_vault_and_server_cdm_is_a_server_cdm_session
 @pytest.mark.parametrize(
     ("choice", "data", "policy", "mode"),
     [
-        ((True, 1080), {"cdm_type": "widevine", "cdm_relay": True}, {}, SERVER_CDM),
-        ((False, None), {"cdm_type": "widevine", "cdm_relay": True}, {"server_vault": True}, CLIENT_DEVICE),
-        ((False, None), {"cdm_type": "widevine", "cdm_relay": True}, {}, LicensingMode(Licensor.CLIENT_DEVICE)),
+        ((True, 1080), {"cdm_type": "widevine"}, {}, SERVER_CDM),
+        ((False, None), {"cdm_type": "widevine"}, {"server_vault": True}, CLIENT_DEVICE),
+        ((False, None), {"cdm_type": "widevine"}, {}, LicensingMode(Licensor.CLIENT_DEVICE)),
         ((False, 1080), {"cdm_type": "widevine"}, {}, LicensingMode(Licensor.CLIENT_DEVICE, 1080)),
-        ((False, None), {"cdm_type": "widevine"}, {"server_vault": True}, NO_DEVICE),
         ((False, None), {}, {"server_vault": True}, NO_DEVICE),
     ],
-    ids=["server-cdm", "relay-vault", "relay", "capped-old-client", "old-client", "no-device"],
+    ids=["server-cdm", "relay-vault", "relay", "capped", "no-device"],
 )
 def test_session_create_decides_one_mode(choice, data, policy, mode, monkeypatch):
     monkeypatch.setattr(handlers, "choose_session_cdm", lambda *args: choice)
     assert handlers.session_licensing(KeyPolicy(policy), "EXAMPLE", data) == mode
-
-
-@pytest.mark.parametrize(
-    ("held", "request_", "reply", "mode", "fallback"),
-    [
-        (None, None, True, LicensingMode(Licensor.SERVER_CDM), False),
-        (None, True, False, LicensingMode(Licensor.CLIENT_DEVICE), True),
-        (None, False, True, LicensingMode(Licensor.CLIENT_DEVICE), False),
-        (SERVER_CDM, None, False, LicensingMode(Licensor.CLIENT_DEVICE, 1080), True),
-        (LENT_DEVICE, None, False, LENT_DEVICE, False),
-        (SERVER_CDM, None, True, SERVER_CDM, False),
-    ],
-    ids=["older-server", "older-server-refuses", "declined", "reopen-on-older-server", "lent", "same"],
-)
-def test_the_tracks_reply_settles_the_mode_an_older_server_left_out(held, request_, reply, mode, fallback, caplog):
-    service = object.__new__(RemoteService)
-    service.__dict__.update(
-        licensing=held,
-        _server_cdm_request=request_,
-        _tracks_by_title={},
-        _chapters_by_title={},
-        _title_alias={},
-        _sample_decrypt_tracks=set(),
-        service_tag="EXAMPLE",
-        ctx=SimpleNamespace(obj=None),
-        log=logging.getLogger("test"),
-        client=SimpleNamespace(post=lambda path, body: {"server_cdm": reply}, probe=lambda endpoint: {}),
-        drain_server_logs=lambda: None,
-    )
-    service.session = SimpleNamespace(headers={})
-    hold_session(service)
-    with caplog.at_level(logging.INFO):
-        service.get_tracks(SimpleNamespace(id="t1"))
-    assert service.licensing == mode
-    assert ("falling back to the local CDM" in caplog.text) is fallback

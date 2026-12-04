@@ -213,6 +213,7 @@ def test_session_create_builds_service_off_the_event_loop(monkeypatch):
     import json
     import logging
     import threading
+    import uuid
 
     seen: dict = {}
 
@@ -233,7 +234,9 @@ def test_session_create_builds_service_off_the_event_loop(monkeypatch):
     monkeypatch.setattr(handlers, "SessionLogBuffer", RecordingBuffer)
     stub_service_build(monkeypatch, failed_check)
 
-    response = asyncio.run(handlers.session_create_handler({"service": "EXAMPLE", "title_id": "t"}))
+    response = asyncio.run(
+        handlers.session_create_handler({"service": "EXAMPLE", "title_id": "t", "session_id": str(uuid.uuid4())})
+    )
 
     assert seen["thread"] != threading.get_ident()
     assert [r["message"] for r in seen["buffer"].since(0)] == ["checking proxy"]

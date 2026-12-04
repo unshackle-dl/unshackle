@@ -184,7 +184,7 @@ def test_a_stub_of_a_plugin_system_is_that_system(example_plugins: None) -> None
 def test_a_client_with_a_plugin_cdm_is_a_stand_in_of_its_system(example_plugins: None) -> None:
     from unshackle.core.api.handlers import client_device_cdm
 
-    cdm = client_device_cdm({"cdm_type": "example", "cdm_relay": True}, input_bridge=SimpleNamespace())
+    cdm = client_device_cdm({"cdm_type": "example"}, input_bridge=SimpleNamespace())
     assert cdm_system(cdm) == "example"
 
 

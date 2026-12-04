@@ -281,6 +281,7 @@ def test_the_tracks_response_names_the_system_of_the_loaded_device(monkeypatch, 
         entry = await store.create(
             service_tag="EXAMPLE1", service_instance=StubService(), session_id="both", owner_key=None
         )
+        entry.presence.attached()
         entry.title_map = {"t1": "Title"}
         entry.licensing = LicensingMode(Licensor.SERVER_CDM)
         try:
@@ -339,6 +340,7 @@ def _reply_then_licence(monkeypatch, track, drm_type, loaded=None):
     async def run():
         store = store_mod.get_session_store()
         entry = await store.create(service_tag="EXAMPLE", service_instance=service, session_id="head", owner_key=None)
+        entry.presence.attached()
         entry.title_map = {"t1": "Title"}
         entry.licensing = LicensingMode(Licensor.SERVER_CDM)
         try:

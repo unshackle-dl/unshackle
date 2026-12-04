@@ -127,6 +127,7 @@ async def test_two_track_requests_never_share_the_service() -> None:
     overlap = Overlap()
     store = get_session_store()
     session = await store.create("EXAMPLE", ServiceProbe(overlap), session_id="lock-test-tracks")
+    session.presence.attached()
     seed_titles(session)
     try:
         responses = await two_track_calls(session.session_id)
@@ -142,6 +143,7 @@ async def test_the_track_lock_covers_the_chapters_call() -> None:
     overlap = Overlap()
     store = get_session_store()
     session = await store.create("EXAMPLE", ServiceProbe(overlap), session_id="lock-test-chapters")
+    session.presence.attached()
     seed_titles(session)
     try:
         responses = await two_track_calls(session.session_id)
@@ -161,6 +163,7 @@ async def test_titles_and_tracks_never_overlap() -> None:
     overlap = Overlap()
     store = get_session_store()
     session = await store.create("EXAMPLE", ServiceProbe(overlap), session_id="lock-test-mixed")
+    session.presence.attached()
     seed_titles(session)
     try:
         responses = list(
@@ -181,7 +184,9 @@ async def test_a_second_session_still_runs_in_parallel() -> None:
     overlap = Overlap()
     store = get_session_store()
     first = await store.create("EXAMPLE", ServiceProbe(overlap, "a"), session_id="lock-test-parallel-a")
+    first.presence.attached()
     second = await store.create("EXAMPLE", ServiceProbe(overlap, "b"), session_id="lock-test-parallel-b")
+    second.presence.attached()
     try:
         responses = list(
             await asyncio.gather(
@@ -221,6 +226,7 @@ async def test_the_loop_stays_free_while_the_lock_is_held() -> None:
     service = BlockingTracks()
     store = get_session_store()
     session = await store.create("EXAMPLE", service, session_id="lock-test-loop")
+    session.presence.attached()
     seed_titles(session)
     try:
         task = asyncio.create_task(handlers.session_tracks_handler({"title_id": "movie-0001"}, session.session_id))
@@ -275,6 +281,7 @@ async def test_two_segment_requests_never_share_the_service() -> None:
     overlap = Overlap()
     store = get_session_store()
     session = await store.create("EXAMPLE", ServiceProbe(overlap), session_id="lock-test-segments")
+    session.presence.attached()
     session.authenticated = True
     session.tracks = {tid: LookupTrack(tid, overlap) for tid in ("v-1", "a-1")}
     try:

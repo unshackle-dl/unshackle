@@ -2,8 +2,8 @@
 
 Service threads (prompts and CDM calls in the input bridge, the session log mirror), the drain and the session
 store hand each message to the remote session's :class:`SessionChannel`. While the client holds the channel's
-WebSocket open, the channel sends the message at once. Otherwise the message waits where the polling routes read
-it (the input bridge, the log buffer of the remote session, the drain flag), as for a client without the channel.
+WebSocket open, the channel sends the message at once. Otherwise the message waits (in the input bridge, the log
+buffer of the remote session, the drain flag) until the client attaches the channel again.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def drain_message(draining: bool) -> ChannelDrain:
 
 
 def status_message(session: SessionEntry) -> ChannelStatus:
-    """The login state of the remote session, with the same redacted error that the prompt route gives."""
+    """The login state of the remote session, with its redacted error."""
     message = ChannelStatus(type=ChannelMessage.STATUS, status=session.auth_status.value)
     if session.auth_error:
         message["error"] = session.auth_error
@@ -77,11 +77,11 @@ class SessionChannel:
         return True
 
     def offer(self, ask: Ask) -> bool:
-        """Send a prompt or CDM call that service code waits on; False when the polling routes must serve it."""
+        """Send a prompt or CDM call that service code waits on; False when no WebSocket is attached."""
         return self.send(ask_message(ask))
 
     def log(self, record: LogRecord) -> None:
-        """Send one record of the service log mirror; the buffer keeps it for the logs route too."""
+        """Send one record of the service log mirror; the buffer keeps it for the next attach too."""
         if self.queue is not None:
             self.send(log_message(record))
 
@@ -93,8 +93,8 @@ class SessionChannel:
     async def serve(self, ws: web.WebSocketResponse, session: SessionEntry, since: int, draining: bool) -> None:
         """Attach *ws* until the client or the server closes it.
 
-        The client first gets what it missed: the log records after *since*, a drain notice, the prompts and CDM
-        calls the polling routes did not serve, then the login state. A log record can come twice; its ``seq``
+        The client first gets what it missed: the log records after *since*, a drain notice, the waiting prompts
+        and CDM calls, then the login state. A log record can come twice; its ``seq``
         tells the client. A close frame comes to the read loop only when the client starts the close; the loop of
         a socket that the server closes, or that the network loses, ends with another message.
         """
@@ -127,8 +127,6 @@ class SessionChannel:
             if self.ws is ws:
                 self.ws = self.queue = None
                 session.presence.detached(left)
-                if bridge is not None:
-                    bridge.release_channel_asks()
             session.touch()
 
     @staticmethod

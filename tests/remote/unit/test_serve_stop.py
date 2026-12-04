@@ -272,6 +272,7 @@ def entry(
     assert create(server.url, session_id(), cache={"token": blob('"EXAMPLE"')}).status_code == 200
     (entry,) = sessions()
     assert logged_in(entry)
+    entry.presence.attached()
     return entry
 
 

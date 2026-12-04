@@ -32,8 +32,6 @@ from unshackle.core.remote_protocol import (
     BAD_KEY_ROUTE,
     KEYS_ROUTE,
     LICENSE_ROUTE,
-    LOGS_ROUTE,
-    PROMPT_ROUTE,
     SAMPLES_ROUTE,
     SEARCH_ROUTE,
     SEGMENT_FILTER_ROUTE,
@@ -55,6 +53,7 @@ KEY = "test-key"
 OTHER_KEY = "other-key"
 DASHBOARD_KEY = "dash-key"
 SESSION = "pinned-session"
+CLIENT_SESSION = "00000000-0000-4000-8000-000000000001"
 RELEASE = threading.Event()
 
 SEEN: list[dict[str, Any]] = []
@@ -83,8 +82,6 @@ class Faulty:
         raise_fault(self.kind)
 
     get_titles = get_tracks = get_chapters = get_widevine_license = decrypts_samples = fail
-    get_pending_cdm_call = submit_response = since = fail
-    last_seq = 0
 
     def cancel(self) -> None:
         """End of the session: nothing to unblock."""
@@ -108,14 +105,13 @@ def fill(route: str) -> str:
 
 BODIES: dict[str, Any] = {
     SEARCH_ROUTE: {"service": "EXAMPLE", "query": "film"},
-    SESSION_CREATE_ROUTE: {"service": "EXAMPLE", "title_id": "title-0001"},
+    SESSION_CREATE_ROUTE: {"service": "EXAMPLE", "title_id": "title-0001", "session_id": CLIENT_SESSION},
     TRACKS_ROUTE: {"title_id": "title-0001"},
     SEGMENTS_ROUTE: {"track_ids": ["v1"]},
     SEGMENT_FILTER_ROUTE: {"track_id": "v1"},
     LICENSE_ROUTE: {"track_id": "v1", "challenge": "AAAA"},
     BAD_KEY_ROUTE: {"kid": "00" * 16, "key": "11" * 16},
     KEYS_ROUTE: {"track_id": "v1", "keys": {"22" * 16: "33" * 16}},
-    PROMPT_ROUTE: {"response": "1234"},
     "/api/list-titles": {"service": "EXAMPLE", "title_id": "title-0001"},
     "/api/list-tracks": {"service": "EXAMPLE", "title_id": "title-0001"},
     "/api/download": {"service": "EXAMPLE", "title_id": "title-0001"},
@@ -144,6 +140,7 @@ class Case:
     session: Faulty | None = None
     owner: str = KEY
     status: AuthStatus = AuthStatus.AUTHENTICATED
+    attached: bool = True
     patch: dict[str, Any] = field(default_factory=dict)
     key: str | None = KEY
 
@@ -226,14 +223,6 @@ def fault_cases() -> dict[str, Case]:
             session=Faulty(),
             patch={"server_keys.load_server_vaults": Faulty(kind).fail},
         )
-        cases[f"prompt get {kind}"] = Case("GET", fill(PROMPT_ROUTE), session=Faulty(input_bridge=Faulty(kind)))
-        cases[f"prompt submit {kind}"] = Case(
-            "POST",
-            fill(PROMPT_ROUTE),
-            BODIES[PROMPT_ROUTE],
-            session=Faulty(input_bridge=Faulty(kind, status=AuthStatus.PENDING_INPUT)),
-        )
-        cases[f"logs {kind}"] = Case("GET", fill(LOGS_ROUTE), session=Faulty(log_buffer=Faulty(kind)))
         cases[f"search {kind}"] = Case(
             "POST", SEARCH_ROUTE, BODIES[SEARCH_ROUTE], patch={"run_service_search": Faulty(kind).fail}
         )
@@ -263,9 +252,15 @@ def fault_cases() -> dict[str, Case]:
     cases["search unknown service"] = Case("POST", SEARCH_ROUTE, {"service": "NOPE", "query": "film"})
     cases["search no query"] = Case("POST", SEARCH_ROUTE, {"service": "EXAMPLE"})
     cases["session create unknown service"] = Case(
-        "POST", SESSION_CREATE_ROUTE, {"service": "NOPE", "title_id": "title-0001"}
+        "POST", SESSION_CREATE_ROUTE, {**BODIES[SESSION_CREATE_ROUTE], "service": "NOPE"}
     )
-    cases["session create no title"] = Case("POST", SESSION_CREATE_ROUTE, {"service": "EXAMPLE"})
+    cases["session create no title"] = Case(
+        "POST", SESSION_CREATE_ROUTE, {"service": "EXAMPLE", "session_id": CLIENT_SESSION}
+    )
+    cases["session create no session id"] = Case(
+        "POST", SESSION_CREATE_ROUTE, {"service": "EXAMPLE", "title_id": "title-0001"}
+    )
+    cases["titles no channel"] = Case("GET", fill(TITLES_ROUTE), session=Faulty(), attached=False)
     cases["session create proxy refused"] = Case(
         "POST", SESSION_CREATE_ROUTE, BODIES[SESSION_CREATE_ROUTE], patch={"resolve_handler_proxy": Faulty("api").fail}
     )
@@ -275,8 +270,8 @@ def fault_cases() -> dict[str, Case]:
     return cases
 
 
-async def open_session(stand_in: Faulty, owner: str, status: AuthStatus) -> None:
-    bridge = getattr(stand_in, "input_bridge", None) or InputBridge()
+async def open_session(stand_in: Faulty, owner: str, status: AuthStatus, attached: bool) -> None:
+    bridge = InputBridge()
     bridge.login_status = status
     session = await get_session_store().create(
         "EXAMPLE",
@@ -285,8 +280,9 @@ async def open_session(stand_in: Faulty, owner: str, status: AuthStatus) -> None
         owner_key=owner,
         licensing=LicensingMode(Licensor.SERVER_CDM),
         input_bridge=bridge,
-        log_buffer=getattr(stand_in, "log_buffer", None),
     )
+    if attached:
+        session.presence.attached()
     session.title_map["title-0001"] = Movie(id_="title-0001", service=object, name="Film", year=2024, language=None)
     track = SimpleNamespace(
         id="v1",
@@ -392,7 +388,7 @@ async def test_error_replies_match_the_snapshot(
                 module, _, attr = target.rpartition(".")
                 mp.setattr({"routes": routes, "server_keys": server_keys}.get(module, handlers), attr, value)
             if item.session is not None:
-                await open_session(item.session, item.owner, item.status)
+                await open_session(item.session, item.owner, item.status, item.attached)
             try:
                 replies[name] = await send(client, item, caplog)
             finally:
