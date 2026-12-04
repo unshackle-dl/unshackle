@@ -406,7 +406,7 @@ class ContentKeyResolver:
                 if track_id in batch.unanswered:
                     from unshackle.core.api.progress import track_log_label
 
-                    self.log.warning(f"Server CDM returned no content keys for track {track_log_label(track)}")
+                    self.log.debug("Server CDM returned no content keys for track %s", track_log_label(track))
                 continue
             drm: Any
             if entry.own_drm and track.drm:
@@ -700,7 +700,7 @@ class ContentKeyResolver:
                 except DownloadCancelled:
                     raise
                 except Exception as e:
-                    if drm.content_keys and (not track_kid or track_kid in drm.content_keys):
+                    if drm.content_keys and (track_kid in drm.content_keys if track_kid else self.source is None):
                         self.log.warning(
                             f"Licence failed, using the {len(drm.content_keys)} known key(s): {redact_secrets(str(e))}"
                         )
@@ -949,19 +949,6 @@ class ContentKeyResolver:
                     self.vaults.licensed(new_keys)
 
         if server_cdm and not licensed_locally:
-            if not drm.content_keys:
-                if isinstance(drm, CustomDRM):
-                    raise coded(
-                        click.ClickException(f"The server sent no {drm.label} content key for track {track.id}"),
-                        APIErrorCode.DRM_ERROR,
-                    )
-                self.log.warning("Server CDM did not resolve any keys for this track")
-                return
-            if track_kid and track_kid not in drm.content_keys:
-                msg = f"No Content Key for KID {track_kid.hex} was returned by the server CDM"
-                if isinstance(drm, PlayReady):
-                    raise PlayReady.Exceptions.CEKNotFound(msg)
-                raise Widevine.Exceptions.CEKNotFound(msg)
             assert remote is not None
             server_drm_type = remote.server_cdm_type
             drm_name = (
@@ -969,6 +956,16 @@ class ContentKeyResolver:
                 if isinstance(drm, CustomDRM)
                 else {"widevine": "Widevine", "playready": "PlayReady"}.get(server_drm_type, drm.__class__.__name__)
             )
+            if not drm.content_keys:
+                raise coded(
+                    click.ClickException(f"The server sent no {drm_name} content key for track {track.id}"),
+                    APIErrorCode.DRM_ERROR,
+                )
+            if track_kid and track_kid not in drm.content_keys:
+                msg = f"No Content Key for KID {track_kid.hex} was returned by the server CDM"
+                if isinstance(drm, PlayReady):
+                    raise PlayReady.Exceptions.CEKNotFound(msg)
+                raise Widevine.Exceptions.CEKNotFound(msg)
             log_event(
                 "drm_content_keys",
                 level="INFO",

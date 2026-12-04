@@ -22,7 +22,8 @@ licenses the remote session.
 On a server, an API key can replace the entry for a service with its own (see
 [`serve`](services.md#serve)).
 With only the top-level `default` entry, the server CDM licenses when the API key has it. Set
-`server_cdm: true` on the server entry to keep a per-service entry for local runs only. See
+`server_cdm: true` on the server entry to keep a per-service entry for local runs only. Its device
+then licenses only a track that the server refuses or fails to license. See
 [`remote_services`](services.md#remote_services).
 
 ```yaml

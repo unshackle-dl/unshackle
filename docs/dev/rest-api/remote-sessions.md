@@ -326,6 +326,11 @@ There are two ways DRM keys get resolved, chosen by the client's `server_cdm` fl
     - A content key in the client's own vaults goes first, even when the server
       already answered. The client proves it, and a server key waits as the next
       candidate.
+    - When the server licence fails, or the server gives a track no content key, your
+      own device licenses the track only when the `cdm` entry for the service names the
+      loaded device (see [`remote_services`](../../reference/configuration/services.md#remote_services)).
+      Otherwise, or when that device also fails, the run stops at the licence step of
+      that track with one `DRM_ERROR` line.
 
 !!! note "A DRM type that the client does not know"
     The client rebuilds the DRM of each track from the track list of the server. When the server

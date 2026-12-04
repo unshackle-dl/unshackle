@@ -1671,9 +1671,9 @@ class RemoteService(TitleSource):
         return batch
 
     def license_locally(
-        self, track: AnyTrack, refusal: dict[str, Any], drm: Any = None, kid: UUID | None = None
+        self, track: AnyTrack, refusal: dict[str, Any], drm: Any = None, kid: UUID | None = None, why: str = ""
     ) -> None:
-        """Hand a track the server CDM refused to license live to this machine's own device.
+        """Hand a track the server CDM refused to license live, or failed to license (``why``), to this machine's device.
 
         dl then licenses it through the challenge relay. An HLS track with no DRM yet passes, as its
         media playlist names the DRM and the downloader honours ``drm_preference``. On the server's device
@@ -1702,12 +1702,13 @@ class RemoteService(TitleSource):
                 APIErrorCode.DRM_ERROR,
             )
         cap = refusal.get("max_height")
-        if cap:
-            why = cap_note(cap)
-        elif self.licensing and self.licensing.vault_first:
-            why = "The server vault holds no content key for this track"
-        else:
-            why = "The server CDM refused this track"
+        why = why or (
+            cap_note(cap)
+            if cap
+            else "The server vault holds no content key for this track"
+            if self.licensing and self.licensing.vault_first
+            else "The server CDM refused this track"
+        )
         height = getattr(track, "height", None)
         if (custom := custom_drm(track)) is not None:
             drm_class = custom.label
@@ -1734,8 +1735,11 @@ class RemoteService(TitleSource):
                     label = f"the {height}p track" if height else str(track)
                     hint = f"; pass -q {height} to start the session on your device" if cap and height else ""
                     have = " and ".join(sorted(systems))
-                    raise click.ClickException(
-                        f"{why}, and {label} has only {have} DRM, which your local {drm_class} CDM cannot license{hint}"
+                    raise coded(
+                        click.ClickException(
+                            f"{why}, and {label} has only {have} DRM, which your local {drm_class} CDM cannot license{hint}"
+                        ),
+                        APIErrorCode.DRM_ERROR,
                     )
                 drm_class = other
             track.drm_preference = drm_class.lower()
@@ -1843,7 +1847,8 @@ class RemoteService(TitleSource):
         The request sends the header of ``drm`` when it is of a system the server licenses, as a playlist can name a
         KID that ``track.drm`` does not hold; a plugin DRM request sends no header, as the server holds the DRM its
         service built. ``kid`` is the KID the server CDM must answer; a content key for it
-        from a server vault stands in for the licence. A failed request logs one warning and returns no keys.
+        from a server vault stands in for the licence. A track with no header raises a DRM_ERROR ClickException;
+        a failed request or an answer without the content key goes to :meth:`after_server_failure`.
         """
         if self.local_vaults_only:
             self.license_locally(track, {"reason": "server_device"}, drm, kid)
@@ -1858,11 +1863,14 @@ class RemoteService(TitleSource):
             if not pssh_b64:
                 drm_type, pssh_b64 = other_type, track_pssh(track, other_type, drm)
             if not pssh_b64:
-                self.log.warning(f"Track {track.id} has no PSSH to send to the server CDM")
-                return HeldKeys()
+                raise coded(
+                    click.ClickException(f"Track {track.id} has no PSSH to send to the server CDM"),
+                    APIErrorCode.DRM_ERROR,
+                )
             request = LicenseRequest(drm_type=drm_type, mode="server_cdm", pssh=pssh_b64)
         if kid:
             request["kid"] = kid.hex
+        licence = None
         try:
             with quiet():
                 resp = self.track_call(
@@ -1876,14 +1884,35 @@ class RemoteService(TitleSource):
                 self.server_cdm_type = resp.get("drm_type", server_type)
                 licence = held_keys(resp.get("keys", {}), set(resp.get("vault_keys", [])))
                 self.served_keys.update(licence.keys.items())
-                return licence
         except DownloadCancelled:
             raise
         except (Exception, RemoteError) as e:
-            self.log.warning("server_cdm license failed: %s", e)
-            return HeldKeys()
-        self.license_locally(track, resp.get("details") or {}, drm, kid)
-        return None
+            self.log.debug("Server CDM licence failed for track %s", track.id, exc_info=True)
+            failure = (
+                f"The server CDM licence for track {track.id} failed: {redact_secrets(str(e) or type(e).__name__)}"
+            )
+            self.after_server_failure(track, failure, drm, kid, isinstance(e, RemoteError) and e.session_broke)
+            return None
+        if licence is None:
+            self.license_locally(track, resp.get("details") or {}, drm, kid)
+            return None
+        if not licence.keys or (kid and kid not in licence.keys):
+            self.after_server_failure(track, f"The server sent no content key for track {track.id}", drm, kid)
+            return None
+        return licence
+
+    def after_server_failure(
+        self, track: AnyTrack, failure: str, drm: Any, kid: UUID | None, session_lost: bool = False
+    ) -> None:
+        """Hand ``track`` to this machine's device after a failed server licence, else raise ``failure`` as a DRM_ERROR.
+
+        Only a device that the service's own ``cdm`` entry named takes the track, never the ``default`` entry's:
+        that entry is the fallback the user configured for this service. A lost remote session also takes the
+        challenge relay of that device, so it raises.
+        """
+        if session_lost or not getattr(self.ctx.obj, "cdm_entry", False):
+            raise coded(click.ClickException(failure), APIErrorCode.DRM_ERROR)
+        self.license_locally(track, {}, drm, kid, failure)
 
     def license_file(self, track: AnyTrack) -> str:
         """The content key the server licenses for the whole-file cipher of ``track``, or raise ClickException."""

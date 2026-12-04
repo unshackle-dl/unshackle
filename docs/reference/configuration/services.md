@@ -135,6 +135,13 @@ remote_services:
 When the server refuses the server CDM for a service whose `cdm` entry loaded the device,
 unshackle logs the fallback to that device as info, not as a warning.
 
+The same device licenses a track when the server licence for that track fails, for example with a
+server error or an answer with no content key for the track. unshackle logs one info line that
+gives the server failure and the device. Without a `cdm` entry for the service that names the
+loaded device, a failed server licence stops the run with one `DRM_ERROR` line: unshackle never
+falls back to the device of the `default` entry. When the fallback device also fails, the run
+stops at the licence step of that track.
+
 The server has the last word. When it keeps the server CDM for a remote session that your
 device was to license, unshackle shows a warning. This occurs with a server that does not read
 your choice, and with a service option that runs the remote session on the server's device.
