@@ -15,7 +15,6 @@ from unshackle.core.downloaders.requests import (
     TAIL_BOOST_MIN_SEGMENT_SIZE,
     TAIL_BOOST_PART_SIZE,
     AdaptiveWorkerController,
-    has_range_header,
     plan_tail_parts,
     requests,
     split_ranges,
@@ -312,15 +311,6 @@ def test_tail_boost_does_not_engage_early_or_saturated() -> None:
     assert not tail_boost_engages(remaining=1, pending=8, target=8)  # saturated: spare 0
     assert not tail_boost_engages(remaining=0, pending=2, target=8)  # nothing left
     assert not tail_boost_engages(remaining=5, pending=10, target=8)  # over-subscribed: spare < 0
-
-
-def test_has_range_header_detects_byte_range_slices() -> None:
-    # items carrying a Range header are byte-range slices; ranged-parallel must skip them
-    assert has_range_header({"url": "u", "headers": {"Range": "bytes=0-99"}})
-    assert has_range_header({"url": "u", "headers": {"range": "bytes=0-99"}})  # case-insensitive
-    assert not has_range_header({"url": "u", "headers": {"Authorization": "Bearer x"}})
-    assert not has_range_header({"url": "u", "headers": {}})
-    assert not has_range_header({"url": "u"})
 
 
 def test_download_context_adaptive_default_false() -> None:

@@ -33,6 +33,7 @@ from rich import filesize
 
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
+from unshackle.core.downloaders.ranges import Mode, Verdict, has_range_header, range_answer
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utilities import get_debug_logger, get_extension, log_event
 from unshackle.core.utils import run_proxy
@@ -627,91 +628,6 @@ def probe_ranged(url: str, session: Any, **kwargs: Any) -> tuple[int, bool]:
             pass
 
 
-def has_range_header(item: dict[str, Any]) -> bool:
-    """True when a URL item's per-request headers already carry a Range.
-
-    Such an item is itself a byte-range slice of a larger resource (DASH SegmentBase,
-    HLS EXT-X-BYTERANGE). Probing or part-mode would clobber that Range and fetch the
-    wrong bytes, so ranged-parallel strategies must skip these items entirely.
-    """
-    return any(k.lower() == "range" for k in (item.get("headers") or {}))
-
-
-def range_covers_full_body(headers: MutableMapping[str, Any], content_length: int) -> bool:
-    """True when a 200 body is exactly the bytes the item's Range slice asked for.
-
-    A server may ignore Range and answer 200 with the whole resource (RFC 9110
-    permits this). That body is only the right bytes when the slice starts at byte 0
-    and spans exactly the full body. Anything else (open-ended, multi-range, nonzero
-    start, span mismatch) stays fail-closed.
-    """
-    value = str(next((v for k, v in headers.items() if k.lower() == "range"), ""))
-    match = re.fullmatch(r"bytes=(\d+)-(\d+)", value.strip())
-    if not match or content_length <= 0:
-        return False
-    start, end = int(match.group(1)), int(match.group(2))
-    return start == 0 and content_length == end + 1
-
-
-def parse_content_range(value: Any) -> tuple[int, int, int | None] | None:
-    """Parse a 206's ``Content-Range`` into ``(start, end, total)``. Gives None when absent or unparseable.
-
-    ``total`` is None for an unknown complete length (``*``). None fails closed: a caller
-    must not place bytes at an offset it cannot prove the server agreed to.
-    """
-    if isinstance(value, bytes):
-        value = value.decode("latin1", "replace")
-    match = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", str(value or "").strip(), re.IGNORECASE)
-    if not match:
-        return None
-    return int(match.group(1)), int(match.group(2)), None if match.group(3) == "*" else int(match.group(3))
-
-
-def parse_content_range_unsatisfied(value: Any) -> int | None:
-    """Parse a 416's ``Content-Range`` into the complete length. Gives None when absent or unknown.
-
-    A 416 answers with ``bytes */N`` (or ``bytes */*``), which the 206 form does not cover.
-    """
-    if isinstance(value, bytes):
-        value = value.decode("latin1", "replace")
-    match = re.fullmatch(r"bytes\s+\*/(\d+)", str(value or "").strip(), re.IGNORECASE)
-    return int(match.group(1)) if match else None
-
-
-def range_clamped_to_end(content_range: tuple[int, int, int | None], slice_end: int) -> bool:
-    """Whether a 206 stops early only because the requested range ends past the resource.
-
-    RFC 9110 clamps a range end at or beyond the complete length to the last byte, so the
-    response still carries the whole slice. Some manifests author such ranges.
-    """
-    _, end, total = content_range
-    return total is not None and end == total - 1 and slice_end >= total
-
-
-def range_answers(content_range: tuple[int, int, int | None] | None, slice_range: tuple[int, int | None]) -> bool:
-    """Whether a 206's parsed ``Content-Range`` carries the requested ``(start, end)`` slice."""
-    start, end = slice_range
-    return (
-        content_range is not None
-        and content_range[0] == start
-        and (end is None or content_range[1] == end or range_clamped_to_end(content_range, end))
-    )
-
-
-def request_range(headers: MutableMapping[str, Any]) -> tuple[int, int | None] | None:
-    """
-    The request's ``Range`` as ``(start, end)``. Gives None when absent or not ``bytes=start-...``.
-
-    ``end`` is None for an open-ended ``bytes=start-``, which the caller cannot hold a
-    response to.
-    """
-    value = str(next((v for k, v in headers.items() if str(k).lower() == "range"), ""))
-    match = re.match(r"bytes=(\d+)-(\d+)?", value.strip())
-    if not match:
-        return None
-    return int(match.group(1)), int(match.group(2)) if match.group(2) else None
-
-
 def split_ranges(size: int, max_parts: int | None, part_target: int) -> list[tuple[int, int]]:
     """Split ``[0, size)`` into inclusive ``[start, end]`` byte ranges with no gaps or overlaps.
 
@@ -963,6 +879,8 @@ def download(
 
     _time = time.monotonic
     item_range = has_range_header(kwargs)
+    mode = Mode.PART if part_mode else Mode.ITEM if item_range else Mode.RESUME
+    part = (part_offset, part_end) if part_offset is not None and part_end is not None else None
 
     attempts = 1
     outages = 0
@@ -1016,104 +934,43 @@ def download(
 
             stream = transport.get(url, **request_kwargs)
 
-            if (not part_mode) and (not item_range) and resume_offset > 0 and stream.status_code == 416:
-                complete = parse_content_range_unsatisfied(stream.header("Content-Range"))
+            answer = range_answer(
+                mode,
+                req_headers,
+                stream.status_code,
+                stream.header("Content-Range"),
+                length=stream.content_length,
+                encoded=stream.content_encoded,
+                total=known_total,
+                part=part,
+            )
+            known_total = answer.total
+            if answer.verdict is Verdict.FINISHED:
                 try:
                     stream.close()
                 except Exception:
                     pass
-                if complete == resume_offset and known_total in (None, resume_offset):
-                    if not segmented and not progress_seeded:
-                        # nothing is read on this path, so the bar has to be seeded here
-                        progress_seeded = True
-                        yield dict(total=resume_offset)
-                        yield dict(advance=resume_offset)
-                    os.replace(tmp_file, save_path)
-                    yield dict(file_downloaded=save_path, written=resume_offset)
-                    if segmented:
-                        yield dict(advance=1)
-                    break
+                if not segmented and not progress_seeded:
+                    # nothing is read on this path, so the bar has to be seeded here
+                    progress_seeded = True
+                    yield dict(total=resume_offset)
+                    yield dict(advance=resume_offset)
+                os.replace(tmp_file, save_path)
+                yield dict(file_downloaded=save_path, written=resume_offset)
+                if segmented:
+                    yield dict(advance=1)
+                break
+            if answer.verdict is Verdict.RESTART:
                 tmp_file.unlink(missing_ok=True)
-                raise OSError(f"resume from byte {resume_offset} got a 416, complete length {complete}")
+                raise OSError(answer.reason)
 
             stream.raise_for_status()
-
-            # item_range 206s reflect the slice's own Range, not a resume; those retries rewrite in "wb"
-            resumed = (not part_mode) and (not item_range) and resume_offset > 0 and stream.status_code == 206
-            if resumed:
-                content_range = parse_content_range(stream.header("Content-Range"))
-                if content_range is None or content_range[0] != resume_offset:
-                    # some servers answer `bytes=X-` with a 206 for the whole resource;
-                    # appending that body would misplace every byte after the partial. A
-                    # proven full-resource-from-zero body is byte-identical to a 200, so
-                    # keep the response and rewrite from scratch; anything else (alien
-                    # start, prefix slice, no provable placement) restarts clean like a 416
-                    start, end, total = content_range or (None, None, None)
-                    if start == 0 and total is not None and end == total - 1:
-                        resumed = False
-                        resume_offset = 0
-                    else:
-                        tmp_file.unlink(missing_ok=True)
-                        raise OSError(f"resume from byte {resume_offset} got Content-Range {content_range!r}")
-                elif content_range[2] is not None:
-                    known_total = content_range[2]
-            if (not part_mode) and resume_offset > 0 and not resumed:
+            if answer.verdict is Verdict.REJECT:
+                raise OSError(answer.reason)
+            resumed = answer.verdict is Verdict.APPEND
+            if not part_mode and not resumed:
                 resume_offset = 0
-            if part_mode and part_offset is not None and part_end is not None:  # spelled so mypy narrows
-                if stream.status_code != 206:
-                    raise OSError(f"expected 206 for ranged part, got {stream.status_code}")
-                content_range = parse_content_range(stream.header("Content-Range"))
-                if (
-                    content_range is None
-                    or content_range[0] != part_offset + written
-                    or (chunk_end is not None and content_range[1] > chunk_end)
-                    or (content_range[2] is not None and content_range[2] <= part_end)
-                ):
-                    # a wrong start would land bytes at the wrong offset in the shared file,
-                    # an end past what this request asked for would spill into a sibling
-                    # part's region, and a total at or below part_end means the resource
-                    # changed under the part plan; fail the attempt before any byte is written
-                    raise OSError(f"part {part_offset}-{part_end} got Content-Range {content_range!r}")
-            content_length = stream.content_length
-
-            if known_total is None and not part_mode and not item_range and stream.status_code == 200:
-                # a 200 carries the whole resource, so its length is the complete length
-                known_total = content_length or None
-
-            if known_total is None and not part_mode and not item_range and stream.status_code == 206:
-                fresh_range = parse_content_range(stream.header("Content-Range"))
-                if fresh_range is not None:
-                    if fresh_range[0] != resume_offset:
-                        raise OSError(f"206 body starts at byte {fresh_range[0]}, expected {resume_offset}")
-                    known_total = fresh_range[2]
-
-            if item_range and not part_mode and stream.status_code != 206:
-                # server ignored the slice's Range and sent the whole parent (RFC 9110 allows
-                # a 200 here); writing that as the segment would silently corrupt the merge, so
-                # fail the attempt unless the slice spans the whole resource, in which case the
-                # 200 body is byte-identical to the 206 and safe to keep
-                if not (stream.status_code == 200 and range_covers_full_body(req_headers, content_length)):
-                    raise OSError(f"expected 206 for byte-range segment, got {stream.status_code}")
-
-            if item_range and not part_mode and stream.status_code == 206:
-                # a 206 for a different range than the slice asked for (e.g. the whole parent,
-                # or the short range a size-capping CDN chose to serve) would be written as the
-                # whole segment and silently corrupt the merge
-                slice_range = request_range(req_headers)
-                if slice_range is not None:
-                    slice_start, slice_end = slice_range
-                    content_range = parse_content_range(stream.header("Content-Range"))
-                    if content_range is None or not range_answers(content_range, slice_range):
-                        raise OSError(
-                            f"byte-range segment got Content-Range {content_range!r}, "
-                            f"expected {slice_start}-{slice_end if slice_end is not None else ''}"
-                        )
-                    if not stream.content_encoded:
-                        content_length = content_range[1] - content_range[0] + 1
-
-            if resumed and stream.content_encoded:
-                tmp_file.unlink(missing_ok=True)
-                raise OSError(f"resume from byte {resume_offset} came back content-encoded")
+            content_length = answer.length
 
             limiter = speed_limiter
             chunk_size = adaptive_chunk_size(content_length)

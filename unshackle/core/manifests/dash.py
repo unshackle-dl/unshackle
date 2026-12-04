@@ -28,7 +28,7 @@ from requests import Session
 from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
-from unshackle.core.downloaders.requests import parse_content_range, range_answers, request_range
+from unshackle.core.downloaders.ranges import Mode, range_answer
 from unshackle.core.drm import DRM_T, ClearKeyCENC, PlayReady, Widevine
 from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, common_pssh_kids
 from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
@@ -1199,19 +1199,20 @@ class DASH:
             init_url = urljoin(rep_base_url, init_attrs.get("sourceURL") or "")
             same_file = init_url == rep_base_url
             init_range_header = {"Range": f"bytes={init_range}"} if init_range else None
-            slice_range = request_range(init_range_header) if init_range_header else None
             if (same_file and init_range) or (not same_file and probe_kid):
                 res = unrecorded(session, "get", init_url, headers=init_range_header, stream=True)
                 res.raise_for_status()
-                content_range = parse_content_range(res.headers.get("Content-Range"))
-                if init_range_header and not (
-                    res.status_code == 206 and slice_range and range_answers(content_range, slice_range)
-                ):
-                    res.close()
-                    raise click.ClickException(
-                        f"Init range {init_range} of {safe_display_url(init_url)} got {res.status_code} "
-                        f"with Content-Range {res.headers.get('Content-Range')!r}"
-                    )
+                content_range = None
+                if init_range_header:
+                    content_range = range_answer(
+                        Mode.ITEM, init_range_header, res.status_code, res.headers.get("Content-Range")
+                    ).content_range
+                    if content_range is None:
+                        res.close()
+                        raise click.ClickException(
+                            f"Init range {init_range} of {safe_display_url(init_url)} got {res.status_code} "
+                            f"with Content-Range {res.headers.get('Content-Range')!r}"
+                        )
                 init_data = res.content
                 if probe_kid:
                     track_kid = track.get_key_id(init_data)
