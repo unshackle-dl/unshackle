@@ -23,8 +23,7 @@ class FakeSession:
 
 
 @pytest.fixture
-def session(monkeypatch):
-    monkeypatch.setattr(dl, "is_rnet_session", lambda s: isinstance(s, FakeSession))
+def session():
     return FakeSession()
 
 
@@ -41,11 +40,12 @@ def test_segment_request_read_timeout(tmp_path, session, monkeypatch, network, m
     monkeypatch.setattr(config, "network", network)
     if module_default is not None:
         monkeypatch.setattr(dl, "READ_TIMEOUT", module_default)
-    list(dl.download(url="http://127.0.0.1:1/a", save_path=tmp_path / "a.bin", session=session, **kwargs))
+    transport = dl.RnetTransport(session)
+    list(dl.download(url="http://127.0.0.1:1/a", save_path=tmp_path / "a.bin", session=transport, **kwargs))
     assert session.calls[0]["read_timeout"] == expected
 
 
 def test_probe_uses_the_configured_read_timeout(session, monkeypatch):
     monkeypatch.setattr(config, "network", {"read_timeout": 7})
-    dl.probe_ranged("http://127.0.0.1:1/a", session)
+    dl.probe_ranged("http://127.0.0.1:1/a", dl.RnetTransport(session))
     assert session.calls[0]["read_timeout"] == 7

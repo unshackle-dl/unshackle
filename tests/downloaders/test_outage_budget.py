@@ -170,12 +170,11 @@ class _RecoveringSession:
 
 
 def test_outage_does_not_spend_the_status_budget(tmp_path, monkeypatch):
-    monkeypatch.setattr(dl, "is_rnet_session", lambda s: isinstance(s, _RecoveringSession))
     monkeypatch.setattr(dl, "retry_sleep", lambda exc, attempts: 0)
     session = _RecoveringSession()
     save_path = tmp_path / "a.bin"
 
-    list(dl.download(url="http://127.0.0.1:1/a", save_path=save_path, session=session))
+    list(dl.download(url="http://127.0.0.1:1/a", save_path=save_path, session=dl.RnetTransport(session)))
 
     assert save_path.read_bytes() == b"body-bytes"
     assert session.calls == 8
