@@ -3970,6 +3970,12 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td>Only the N newest episodes. A positive integer. When set, it overrides <code>latest_episode</code>.</td>
 </tr>
 <tr>
+<td><code>max_downloads</code></td>
+<td>integer</td>
+<td><code>null</code></td>
+<td>Stop the job after N titles have downloaded. A positive integer. A title in <code>skipped_titles</code> or <code>already_present</code> does not count.</td>
+</tr>
+<tr>
 <td><code>lang</code> / <code>v_lang</code> / <code>a_lang</code> / <code>s_lang</code></td>
 <td>string[]</td>
 <td><code>["orig"]</code> / <code>[]</code> / <code>[]</code> / <code>["all"]</code></td>

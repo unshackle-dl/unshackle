@@ -2569,6 +2569,9 @@ or update the archive. Unknown video metadata, non-string/non-integer IDs, music
 and generated/hybrid video outputs also fall back to normal downloading. So does
 <code>--skip-subtitle-errors</code>, which can publish incomplete output. <code>--include-sample</code> still records
 the complete output, not the sample.</p>
+<p>With <code>--max-downloads N</code>, a run downloads the next N titles that have no receipt. A title
+that the archive skips does not count. A mode above that does not update the archive writes no
+receipt, so each run downloads the same first N titles again.</p>
 <p>This is a completion log, not a media inventory: deleting or moving an output does not remove
 its receipt. It does not compare audio or subtitle choices or inspect existing files. Use
 <code>--force</code> when an archived variant needs to be downloaded again. It does not import job history,
