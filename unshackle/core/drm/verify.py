@@ -153,8 +153,8 @@ def read_top_level_box(path: Path, box_type: bytes) -> bytes | None:
     """Read a single top-level box from an MP4 file.
 
     This function walks only the box headers, so the wanted box is the only payload it reads into memory.
-    Returns None if the file has no such top-level box, or if a box header is truncated or declares an
-    impossible size.
+    Returns None if the file has no such top-level box, or if a box header is truncated or declares a size
+    below 8 or past the end of the file.
     """
     file_size = path.stat().st_size
     with path.open("rb") as f:
@@ -171,7 +171,7 @@ def read_top_level_box(path: Path, box_type: bytes) -> bytes | None:
                 size = int.from_bytes(large, "big")
             elif size == 0:
                 size = file_size - start
-            if size < 8:
+            if size < 8 or start + size > file_size:
                 return None
             if header[4:8] == box_type:
                 f.seek(start)
@@ -244,14 +244,30 @@ def has_second_view(path: Path) -> bool:
         return False
 
 
+def offsets_not_moof_relative(path: Path) -> bool:
+    """True if the MP4's first moof has a tfhd base data offset, or a trun with no data offset."""
+    try:
+        moof = read_top_level_box(path, b"moof") or b""
+        flags = {(kind, moof[body + 3] & 0x01) for kind, body, end in walk(moof) if end - body >= 4}
+    except (OSError, struct.error, RecursionError):
+        return False
+    return (b"tfhd", 1) in flags or (b"trun", 0) in flags
+
+
 def decrypter_for(path: Path) -> str:
-    """The configured decrypter, or mp4decrypt for a multi-layer (MV-HEVC) track.
+    """The configured decrypter, or mp4decrypt for a track that shaka-packager misreads.
 
     shaka-packager refuses a version 3 dvvC (Dolby Vision profile 20) and, before v3.5.0, drops lhvC and vexu.
+    shaka-packager also ignores the tfhd base data offset and reads a trun with no data offset as offset 0 of the moof.
     """
     configured = str(getattr(config, "decryption", "")).lower()
-    if configured != "mp4decrypt" and has_second_view(path):
+    if configured == "mp4decrypt":
+        return configured
+    if has_second_view(path):
         log.debug(f"Decrypting {path.name} with mp4decrypt: it holds a second video layer (lhvC)")
+        return "mp4decrypt"
+    if offsets_not_moof_relative(path):
+        log.debug(f"Decrypting {path.name} with mp4decrypt: its sample offsets are not relative to the moof")
         return "mp4decrypt"
     return configured
 
