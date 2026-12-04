@@ -96,7 +96,6 @@ def load_cdm(
     cdm_name: str,
     *,
     service_name: str = "",
-    vaults: Any | None = None,
 ) -> Any:
     """Build the CDM a device name names: a remote CDM for a ``remote_cdm`` entry, else the local device.
 
@@ -106,11 +105,11 @@ def load_cdm(
     if device is None:
         raise ValueError(f"{cdm_name} does not exist or is not a file")
     if isinstance(device.source, dict):
-        return load_remote_cdm(cdm_name, device.source, device.system, service_name, vaults)
+        return load_remote_cdm(cdm_name, device.source, device.system, service_name)
     return load_local_cdm(cdm_name, device.system, device.source)
 
 
-def load_remote_cdm(name: str, entry: dict[str, Any], system: str, service_name: str, vaults: Any | None) -> Any:
+def load_remote_cdm(name: str, entry: dict[str, Any], system: str, service_name: str) -> Any:
     """Build a remote CDM from its ``remote_cdm`` entry."""
     from unshackle.core.config import config
 
@@ -128,12 +127,12 @@ def load_remote_cdm(name: str, entry: dict[str, Any], system: str, service_name:
                 raise ValueError(
                     f"No secret provided for DecryptLabs CDM '{name}' and no global decrypt_labs_api_key configured"
                 )
-        return DecryptLabsRemoteCDM(service_name=service_name, vaults=vaults, **cdm_api)
+        return DecryptLabsRemoteCDM(service_name=service_name, **cdm_api)
 
     if cdm_type == "custom_api":
         from unshackle.core.cdm.custom_remote_cdm import CustomRemoteCDM
 
-        return CustomRemoteCDM(service_name=service_name, vaults=vaults, **cdm_api)
+        return CustomRemoteCDM(service_name=service_name, **cdm_api)
 
     from unshackle.core.cdm.unprobed_remote_cdm import UnprobedPlayReadyRemoteCdm, UnprobedWidevineRemoteCdm
 

@@ -7,7 +7,6 @@ import requests
 
 from unshackle.core import __version__
 from unshackle.core.cdm.http_cdm import HttpCdm, HttpCdmExceptions
-from unshackle.core.vaults import Vaults
 
 DecryptLabsRemoteCDMExceptions = HttpCdmExceptions
 
@@ -24,7 +23,6 @@ class DecryptLabsRemoteCDM(HttpCdm):
         host: str = "https://keyxtractor.decryptlabs.com",
         device_name: str = "ChromeCDM",
         service_name: str | None = None,
-        vaults: Vaults | None = None,
         device_type: str | None = None,
         system_id: int | None = None,
         security_level: int | None = None,
@@ -37,8 +35,7 @@ class DecryptLabsRemoteCDM(HttpCdm):
             secret: Decrypt Labs API key (matches config format)
             host: Decrypt Labs API host URL (matches config format)
             device_name: DRM system device name. Widevine takes ChromeCDM, L1, L2 or L3, and PlayReady takes SL2 or SL3
-            service_name: Service tag for content key caching and vault operations
-            vaults: Vaults instance for local content key caching
+            service_name: Service tag that each challenge request sends to the API
             device_type: Device type (CHROME, ANDROID, PLAYREADY) - for compatibility
             system_id: System ID - for compatibility
             security_level: Security level - for compatibility
@@ -50,7 +47,6 @@ class DecryptLabsRemoteCDM(HttpCdm):
             device_name,
             device_type,
             service_name,
-            vaults,
             {"decrypt-labs-api-key": secret, "User-Agent": f"unshackle-decrypt-labs-cdm/{__version__}"},
         )
         if self._is_playready:
@@ -103,7 +99,7 @@ class DecryptLabsRemoteCDM(HttpCdm):
                 if data.get("message") == "success" and "challenge" in data:
                     return self._keep_challenge(session, base64.b64decode(data["challenge"]), data["session_id"])
 
-            session["keys"] = cached_keys + session.get("vault_keys", [])
+            session["keys"] = cached_keys
             return b""
 
         if message_type == "license-request" or "challenge" in data:

@@ -3038,7 +3038,7 @@ class dl:
         if not isinstance(cdm_name, str):
             from unshackle.core.cdm import load_cdm
 
-            return load_cdm(cdm_name, service_name=service, vaults=self.vaults)
+            return load_cdm(cdm_name, service_name=service)
         return self.load_named_cdm(service, profile, cdm_name)
 
     def load_named_cdm(self, service: str, profile: str | None, cdm_name: str) -> Any:
@@ -3050,5 +3050,5 @@ class dl:
 
         cache_key = (service, profile, cdm_name)
         if cache_key not in cdm_cache:
-            cdm_cache[cache_key] = load_cdm(cdm_name, service_name=service, vaults=self.vaults)
+            cdm_cache[cache_key] = load_cdm(cdm_name, service_name=service)
         return cdm_cache[cache_key]

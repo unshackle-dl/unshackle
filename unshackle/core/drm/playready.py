@@ -254,7 +254,8 @@ class PlayReady(CencDrm):
             if isinstance(cdm, HttpCdm):
                 if pssh_b64:
                     cdm.set_pssh_b64(pssh_b64, session_id=session_id)
-                cdm.set_required_kids(required_kids, session_id=session_id)
+                missing = [kid for kid in required_kids if kid not in self.content_keys] or required_kids
+                cdm.set_required_kids(missing, session_id=session_id)
 
             challenge = cdm.get_license_challenge(session_id, header)
 

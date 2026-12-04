@@ -107,7 +107,8 @@ class Widevine(CencDrm):
                     cdm.set_service_certificate(session_id, cert)
 
                 if isinstance(cdm, HttpCdm):
-                    cdm.set_required_kids(self.kids, session_id=session_id)
+                    missing = [k for k in self.kids if k not in self.content_keys]
+                    cdm.set_required_kids(missing, session_id=session_id)
 
                 challenge = cdm.get_license_challenge(session_id, self.pssh)
 
@@ -143,20 +144,21 @@ class Widevine(CencDrm):
                         response_size=len(license_res) if license_res else 0,
                     )
 
-                self.content_keys = {key.kid: key.key.hex() for key in cdm.get_keys(session_id, "CONTENT")}
+                keys = {key.kid: key.key.hex() for key in cdm.get_keys(session_id, "CONTENT")}
+                self.content_keys.update(keys)
 
-                if self.content_keys:
+                if keys:
                     log_event(
                         "drm_content_keys",
                         level="INFO",
-                        message=f"Recovered {len(self.content_keys)} Widevine content key(s)",
+                        message=f"Recovered {len(keys)} Widevine content key(s)",
                         drm_type="Widevine",
                         kid=kid.hex,
-                        key_count=len(self.content_keys),
-                        keys=[{"kid": k.hex, "key": v} for k, v in self.content_keys.items()],
+                        key_count=len(keys),
+                        keys=[{"kid": k.hex, "key": v} for k, v in keys.items()],
                     )
 
-                if not self.content_keys:
+                if not keys:
                     raise Widevine.Exceptions.EmptyLicense("No Content Keys were within the License")
 
                 if kid not in self.content_keys:

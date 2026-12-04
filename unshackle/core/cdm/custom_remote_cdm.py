@@ -8,7 +8,6 @@ from requests import Session
 
 from unshackle.core import __version__
 from unshackle.core.cdm.http_cdm import HttpCdm, HttpCdmExceptions, b64_or_utf8
-from unshackle.core.vaults import Vaults
 
 CustomRemoteCDMExceptions = HttpCdmExceptions
 
@@ -30,7 +29,6 @@ class CustomRemoteCDM(HttpCdm):
     - Transform engine (base64, hex, JSON, custom content key formats)
     - Condition evaluation (response type detection, success validation)
     - Compatible with both Widevine and PlayReady DRM schemes
-    - Vault integration for intelligent content key caching
 
     Configuration Philosophy:
     - 90% of new CDM providers: YAML config only
@@ -54,13 +52,11 @@ class CustomRemoteCDM(HttpCdm):
         self,
         host: str,
         service_name: str | None = None,
-        vaults: Vaults | None = None,
         device: dict[str, Any] | None = None,
         auth: dict[str, Any] | None = None,
         endpoints: dict[str, Any] | None = None,
         request_mapping: dict[str, Any] | None = None,
         response_mapping: dict[str, Any] | None = None,
-        caching: dict[str, Any] | None = None,
         legacy: dict[str, Any] | None = None,
         timeout: int = 30,
         **kwargs: Any,
@@ -70,14 +66,12 @@ class CustomRemoteCDM(HttpCdm):
 
         Args:
             host: Base URL for the CDM API
-            service_name: Service tag for content key caching and vault operations
-            vaults: Vaults instance for local content key caching
+            service_name: Service tag that each challenge request sends to the API
             device: Device configuration (name, type, system_id, security_level)
             auth: Authentication configuration (type, credentials, headers)
             endpoints: Endpoint configuration (paths, methods, timeouts)
             request_mapping: Request transformation rules (param names, static params, transforms)
             response_mapping: Response parsing rules (field locations, type detection, success conditions)
-            caching: Caching configuration (enabled, use_vaults, and the other caching keys)
             legacy: Legacy mode configuration
             timeout: Default request timeout in seconds
             **kwargs: Additional configuration options for future extensibility
@@ -90,7 +84,6 @@ class CustomRemoteCDM(HttpCdm):
             device.get("name", "ChromeCDM"),
             self.device_type_str,
             service_name,
-            vaults,
             {"User-Agent": f"unshackle-custom-cdm/{__version__}", **self.auth_config.get("custom_headers", {})},
         )
         self.timeout = timeout
@@ -135,8 +128,6 @@ class CustomRemoteCDM(HttpCdm):
 
         self.response_mapping = response_mapping or {}
 
-        caching = caching or {}
-        self.use_vaults = caching.get("use_vaults", True) and self.vaults is not None
         self.apply_authentication(self._http_session)
 
     def get_nested_field(self, data: dict[str, Any], field_path: str, default: Any = None) -> Any:

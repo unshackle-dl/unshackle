@@ -1,8 +1,9 @@
 """The shared part of the CDMs that drive a device behind an HTTP API.
 
 ``HttpCdm`` keeps the CDM sessions, the PSSH and required KIDs of each CDM session, the content keys from
-the vaults and from the API cache, and the merge of those content keys with the licence keys. An adapter sends
-its own API's requests in ``_request_challenge`` and ``_request_keys``.
+the API cache, and the merge of those content keys with the licence keys. An adapter sends its own API's
+requests in ``_request_challenge`` and ``_request_keys``. The key vaults are not read or written here:
+content-key resolution does that.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import base64
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 
 from pyplayready.system.wrmheader import WRMHeader
@@ -21,10 +22,6 @@ from pywidevine.key import Key
 from requests import RequestException, Session
 
 from unshackle.core.cdm.loader import system_of
-from unshackle.core.vault import is_null_key
-
-if TYPE_CHECKING:
-    from unshackle.core.vaults import Vaults
 
 
 def kid_uuid(kid: str | UUID) -> UUID:
@@ -87,7 +84,7 @@ class HttpCdm(ABC):
     """A Widevine or PlayReady CDM whose device sits behind an HTTP API.
 
     The DRM classes give each CDM session its PSSH (``set_pssh_b64``) and the KIDs they need
-    (``set_required_kids``). A challenge is empty when the vaults or the API cache already hold
+    (``set_required_kids``). A challenge is empty when the API cache already holds
     every required key, and ``has_cached_keys`` then says so.
     """
 
@@ -103,14 +100,11 @@ class HttpCdm(ABC):
         device_name: str,
         device_type: str | None,
         service_name: str | None,
-        vaults: Vaults | None,
         headers: dict[str, str],
     ) -> None:
         self.host = host.rstrip("/")
         self.device_name = device_name
         self.service_name = service_name or ""
-        self.vaults = vaults
-        self.use_vaults = True
         self._is_playready = system_of(device_type, device_name) == "playready"
         if device_type:
             self.device_type = self.get_device_type_enum(device_type)
@@ -137,7 +131,7 @@ class HttpCdm(ABC):
         self._session(session_id)["pssh_b64"] = pssh_b64
 
     def set_required_kids(self, kids: Sequence[str | UUID], session_id: bytes) -> None:
-        """Store the KIDs a CDM session needs, so that content keys from the vaults or the API cache can skip the licence."""
+        """Store the KIDs a CDM session needs, so that content keys from the API cache can skip the licence."""
         self._session(session_id)["required_kids"] = [kid_hex(kid) for kid in kids]
 
     def generate_session_id(self) -> bytes:
@@ -238,15 +232,12 @@ class HttpCdm(ABC):
     def get_license_challenge(
         self, session_id: bytes, pssh_or_wrm: Any, license_type: str = "STREAMING", privacy_mode: bool = True
     ) -> bytes:
-        """Make a licence challenge, or return empty bytes when the vaults or the API cache hold every required key.
+        """Make a licence challenge, or return empty bytes when the API cache holds every required key.
 
         Raises InvalidSession for an unknown ID, and ``requests.RequestException`` when the API fails.
         """
         session = self._session(session_id)
         session["init_data"] = self.get_init_data_from_pssh(pssh_or_wrm, session.get("pssh_b64"))
-        required = session.get("required_kids")
-        if self._keys_from_vaults(session, required):
-            return b""
         body: dict[str, Any] = {"scheme": self.device_name, "init_data": session["init_data"]}
         if self.service_name:
             body["service"] = self.service_name
@@ -254,38 +245,17 @@ class HttpCdm(ABC):
             body["service_certificate"] = base64.b64encode(session["service_certificate"]).decode("utf-8")
         return self._request_challenge(session, body, license_type, privacy_mode)
 
-    def _keys_from_vaults(self, session: dict[str, Any], required: list[str] | None) -> bool:
-        """Look up the required KIDs in the vaults; True when they hold every one."""
-        if not (self.use_vaults and self.vaults and required):
-            return False
-        vault_keys = []
-        for kid in required:
-            try:
-                key, _ = self.vaults.get_key(kid_uuid(kid))
-            except (ValueError, TypeError):
-                continue
-            if not is_null_key(key):
-                vault_keys.append({"kid": kid, "key": key, "type": "CONTENT"})
-        if not vault_keys:
-            return False
-        if set(required) <= {k["kid"] for k in vault_keys}:
-            session["keys"] = vault_keys
-            return True
-        session["vault_keys"] = vault_keys
-        return False
-
     def _take_cached_keys(self, session: dict[str, Any], cached_keys: list[dict[str, Any]]) -> bool:
-        """Keep the keys the API cache returned; True when they and the vault keys cover every required KID.
+        """Keep the keys the API cache returned; True when they cover every required KID.
 
         Otherwise the cached keys wait in the CDM session for ``parse_license`` to merge with the licence keys.
         """
         required = session.get("required_kids")
-        available = [*cached_keys, *session.get("vault_keys", [])]
-        have = {kid_hex(k["kid"]) for k in available}
+        have = {kid_hex(k["kid"]) for k in cached_keys}
         if required and set(required) - have:
             session["cached_keys"] = cached_keys
             return False
-        session["keys"] = available
+        session["keys"] = cached_keys
         return True
 
     def _keep_challenge(self, session: dict[str, Any], challenge: bytes, remote_session_id: Any) -> bytes:
@@ -318,9 +288,9 @@ class HttpCdm(ABC):
         """Send the licence to the API and return the keys it holds; the adapter's wire form."""
 
     def parse_license(self, session_id: bytes, license_message: bytes | str) -> None:
-        """Have the API read a licence, then merge its keys with the vault and cached keys of the CDM session.
+        """Have the API read a licence, then merge its keys with the cached keys of the CDM session.
 
-        A content key from the vaults or the API cache wins over a licence key with the same KID. A CDM session
+        A content key from the API cache wins over a licence key with the same KID. A CDM session
         that already holds its final keys and has no cached keys left to merge makes this a no-op.
         """
         session = self._session(session_id)
@@ -348,7 +318,7 @@ class HttpCdm(ABC):
             },
         )
 
-        all_keys = [*session.get("vault_keys", []), *(session.get("cached_keys") or [])]
+        all_keys = list(session.get("cached_keys") or [])
         have = {kid_hex(k["kid"]) for k in all_keys}
         for key in license_keys:
             kid = kid_hex(key["kid"])
@@ -358,18 +328,6 @@ class HttpCdm(ABC):
 
         session["keys"] = all_keys
         session.pop("cached_keys", None)
-        session.pop("vault_keys", None)
-
-        if self.use_vaults and self.vaults and all_keys:
-            key_dict: dict[UUID | str, str] = {}
-            for key in all_keys:
-                if key["type"] == "CONTENT":
-                    try:
-                        key_dict[kid_uuid(key["kid"])] = key["key"]
-                    except (ValueError, TypeError):
-                        continue
-            if key_dict:
-                self.vaults.add_keys(key_dict)
 
     def get_keys(self, session_id: bytes, type_: str | None = None) -> list[Key]:
         """The keys of a CDM session; only the keys of type ``type_`` when it is set."""

@@ -421,7 +421,7 @@ remote_cdm:
 
 The `custom_api` type supports much more: request/response field remapping,
 transforms (base64/hex/JSON encoding, `kid:key` parsing), conditional parameters,
-success/error detection, and vault-backed caching. Its full schema is for developers
+and success/error detection. Its full schema is for developers
 who integrate a bespoke CDM API. See the developer note below.
 
 !!! note "Developer: full `custom_api` schema"
@@ -435,7 +435,6 @@ who integrate a bespoke CDM API. See the developer note below.
       `conditional_params`, `transforms`, `nested_params`, `exclude_params`) and
       `response_mapping` (`fields`, `transforms`, `response_types`,
       `success_conditions`, `error_fields`, `key_fields`)
-    - `caching` (`enabled`, `use_vaults`, `check_cached_first`)
     - `legacy` and `timeout`
 
     unshackle infers PlayReady mode when `device.type == PLAYREADY` or the device name
