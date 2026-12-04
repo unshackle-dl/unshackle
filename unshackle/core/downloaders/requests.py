@@ -174,7 +174,7 @@ def parse_speed_limit(value: str | int | float | None) -> float | None:
 
 def format_speed(bytes_per_sec: float) -> str:
     """Format a byte rate in the same decimal units the progress bars show."""
-    return f"{filesize.decimal(int(bytes_per_sec))}/s"
+    return f"{filesize.decimal(math.ceil(bytes_per_sec))}/s"
 
 
 def set_speed_limit(bytes_per_sec: float | None) -> None:
@@ -807,7 +807,7 @@ def dispatch_parts(
             if now - last_report > 0.5 and total_bytes > 0:
                 rate = speed_window.rate(now, total_bytes)
                 if rate:
-                    yield {"downloaded": f"{filesize.decimal(math.ceil(rate))}/s"}
+                    yield {"downloaded": format_speed(rate)}
                 last_report = now
 
             done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
@@ -1096,8 +1096,7 @@ def download(
                                 yield dict(advance=_bytes_since_yield)
                                 _bytes_since_yield = 0
                                 if not part_mode:
-                                    download_speed = math.ceil(_data_accumulated / (time_since or 1))
-                                    yield dict(downloaded=f"{filesize.decimal(download_speed)}/s")
+                                    yield dict(downloaded=format_speed(_data_accumulated / (time_since or 1)))
                                 last_speed_refresh = now
                                 _data_accumulated = 0
 
@@ -1489,7 +1488,7 @@ def download_multiprocess(
             if now - last_speed_report > 0.5 and total_bytes > 0:
                 rate = speed_window.rate(now, total_bytes)
                 if rate:
-                    yield dict(downloaded=f"{filesize.decimal(math.ceil(rate))}/s")
+                    yield dict(downloaded=format_speed(rate))
                 last_speed_report = now
     except KeyboardInterrupt:
         DOWNLOAD_CANCELLED.set()
@@ -2089,12 +2088,12 @@ def requests(
                     if controller:
                         rolling = controller.speed(now)
                         if rolling > 0:
-                            yield dict(downloaded=f"{filesize.decimal(math.ceil(rolling))}/s")
+                            yield dict(downloaded=format_speed(rolling))
                             last_speed_report = now
                     elif total_bytes > 0:
                         rate = speed_window.rate(now, total_bytes)
                         if rate:
-                            yield dict(downloaded=f"{filesize.decimal(math.ceil(rate))}/s")
+                            yield dict(downloaded=format_speed(rate))
                         last_speed_report = now
 
                 # hedge stuck segments once spare workers exist within the active target;
@@ -2201,8 +2200,7 @@ def requests(
             yield dict(advance=pending_advance)
         elapsed = time.monotonic() - start_time
         if elapsed > 0 and total_bytes > 0:
-            download_speed = math.ceil(total_bytes / elapsed)
-            yield dict(downloaded=f"{filesize.decimal(download_speed)}/s")
+            yield dict(downloaded=format_speed(total_bytes / elapsed))
 
     if DOWNLOAD_CANCELLED.is_set():
         raise DownloadCancelled()

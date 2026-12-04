@@ -56,6 +56,7 @@ def test_parse_speed_limit_rejects(value):
     ("rate", "expected"),
     [
         (500, "500 bytes/s"),
+        (999.2, "1.0 kB/s"),
         (512_000, "512.0 kB/s"),
         (39 * 1024**2, "40.9 MB/s"),
         (1.5 * 1024**3, "1.6 GB/s"),
