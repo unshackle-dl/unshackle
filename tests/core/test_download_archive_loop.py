@@ -19,6 +19,7 @@ from unshackle.core.download_archive import DownloadArchive
 from unshackle.core.title_source import TitleSource
 from unshackle.core.titles import Episode, Series
 from unshackle.core.tracks import Audio, Tracks, Video
+from unshackle.core.vaults import Vaults
 
 
 class EXAMPLE(TitleSource):
@@ -75,6 +76,8 @@ class EXAMPLE(TitleSource):
 
 
 class Harness(dl):
+    vaults = Vaults()
+
     def __getattr__(self, name):
         return None
 

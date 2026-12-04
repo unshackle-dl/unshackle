@@ -115,7 +115,7 @@ def titles(sid):
 
 def push():
     track = SimpleNamespace(id="example-1-login1")
-    return keys.VAULT_WRITER.submit(service.server_vault.add_keys, "EXAMPLE", {UUID(int=1): "ab" * 16}, track)
+    keys.vaults.licensed({UUID(int=1): "ab" * 16}, track, service.server_vault)
 
 calls = {
     "url": service.track_url,

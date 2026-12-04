@@ -6,13 +6,11 @@ import logging
 import os
 from collections import defaultdict
 from collections.abc import Callable
-from concurrent import futures
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 import click
@@ -89,14 +87,13 @@ class ContentKeyResolver:
 
     The order of key sources is: the keys a server key source gave, the keys this run already
     holds, the key vaults, then a licence from the CDM. The interface is ``take_server_keys``,
-    ``licence_for``, ``decrypt_verified`` and ``wait_vault_writes``. The locks, the key
-    cache and the vault writer are class-level, so every run in one process shares them.
+    ``licence_for``, ``decrypt_verified`` and ``wait_vault_writes``. The locks and LICENSE_KEY_CACHE are
+    class-level, so every run in one process shares them; the ledger in ``Vaults`` does every vault write.
     """
 
     DRM_LOCKS: dict[str, Lock] = {}
     DRM_LOCKS_GUARD = Lock()
     LICENCE_LOCK = Lock()
-    VAULT_WRITER = ThreadPoolExecutor(1, thread_name_prefix="vault-writer")
     LICENSE_KEY_CACHE: dict[UUID, str] = {}
     ALL_DRM_LOCK = Lock()
 
@@ -124,9 +121,13 @@ class ContentKeyResolver:
         self.best_available = best_available
         self.export = export
         self.debug_logger = debug_logger
-        self.vault_cache_tally: tuple[set[UUID], int] | None = None
         self.all_drm_attempted: defaultdict[type, set[UUID]] = defaultdict(set)
         self.all_drm_warned: set[str] = set()
+
+    @property
+    def server_vault(self) -> ServerVault | None:
+        """The server key source's vault, which gets the proven content keys over --remote."""
+        return self.source.server_vault if self.source else None
 
     def licence_for(self, track: AnyTrack, title: Title_T, table: Table, all_drm: bool = False) -> partial:
         """The licence callback for ``track``: call it as ``fn(drm, track_kid=None)``.
@@ -169,9 +170,8 @@ class ContentKeyResolver:
         With ``decrypt=False`` the downloader already decrypted the segments in place, so a
         failure can only flag and raise; the next run skips the flagged pair. A locally licensed plugin track also loses its output.
 
-        After a decrypt that passes, the server key source's vault gets the proven content keys of
-        ``track``: each licence key, and each vault key the decode check passed. A bridged track sends only
-        the licence keys that the decode check decoded.
+        After a decrypt that passes, the ledger gets the proven KIDs of ``track``: each licence key, and each
+        vault key the decode check passed. A bridged track gives only the licence keys that the decode check decoded.
 
         Before the decrypt, each KID the DRM names without a content key is licensed when the file
         uses it, or when the file cannot be mapped, because ``_prepare_drm`` licensed only for the track's KID.
@@ -193,12 +193,11 @@ class ContentKeyResolver:
             return key
 
         def relicense(bad: dict[UUID, str], kids: dict[UUID, KeySource]) -> None:
-            """Licence again for each dropped KID, then settle each dropped pair against the new key.
+            """Licence again for each dropped KID, then let the ledger settle each dropped pair against the new key.
 
             _prepare_drm licenses only for a KID it is told to need, so without the second call a
             track that still holds other content keys would decrypt without the dropped one. A
             licence can replace the DRM's dict, so ``keys`` is read from the DRM again afterwards.
-            A licence key equal to the dropped one proves the decode check wrong and clears its flag.
             """
             nonlocal keys
             if not licence:
@@ -208,20 +207,7 @@ class ContentKeyResolver:
                 if kid != track_kid and kid not in getattr(drm, "content_keys", {}):
                     licence(drm, track_kid=kid)
             keys = getattr(drm, "content_keys", keys)
-            for kid, key in bad.items():
-                new = keys.get(kid)
-                if new is None:
-                    continue
-                source = self.vaults.source_of(kid, new)
-                if source is None:
-                    if new == key:
-                        if self.vaults.first(("licence", kid, key), self.vaults.warned):
-                            self.log.warning(f"Licence returned the same content key for KID {kid.hex}, keeping it")
-                        self.vaults.unflag_bad_key(kid, key)
-                    if new == key or not self.vaults.held_locally(kid, new):
-                        self._flush_vault_writes([partial(self._cache_keys_to_vaults, {kid: new})])
-                elif new == key and source is kids.get(kid):
-                    raise ValueError(f"{key} from {kids[kid].name} was bad and no other source has the key")
+            self.vaults.relicensed(bad, keys, kids)
 
         known_bad = flagged_kids()
         if known_bad and licence:
@@ -255,17 +241,14 @@ class ContentKeyResolver:
         windows = kid_map.windows if kid_map else {}
         video = kid_map.video if kid_map else None
 
-        def proven(passed: dict[UUID, KeySource], decoded: set[UUID]) -> dict[UUID | str, str]:
-            """The licence keys and the vault keys in ``passed``, without null keys; a flagged pair never gets here.
+        def proven_kids(passed: dict[UUID, KeySource], decoded: set[UUID]) -> dict[UUID, KeySource | None]:
+            """The vault KIDs in ``passed`` with their vault, and the licence KIDs with None; a flagged pair never gets here.
 
             A bridged DRM's licence key counts only when its KID is in ``decoded``.
             """
             sourced = vault_kids()
-            return {
-                kid: key
-                for kid, key in keys.items()
-                if (kid in passed or (kid in decoded if bridged else kid not in sourced)) and not is_null_key(key)
-            }
+            licence_kids = (kid for kid in keys if (kid in decoded if bridged else kid not in sourced))
+            return {**dict.fromkeys(licence_kids), **passed}
 
         def window_decodes(start: float, end: float) -> bool:
             return ffmpeg_decodes(path, start=start, seconds=end - start if end > start else 0.5, video=video)
@@ -292,15 +275,15 @@ class ContentKeyResolver:
             """Stop a bridged or locally licensed plugin track whose licence key does not decode; flag the pair.
 
             A multi-DRM licence server can issue a PlayReady or Widevine content key that is not the FairPlay one,
-            and a plugin decrypter can report no error for a wrong key. The flag goes through the vault writer, after the
-            licence's own write of the pair. Returns the KIDs that the check decoded.
+            and a plugin decrypter can report no error for a wrong key. Returns the KIDs that the check decoded.
             """
             if not (bridged and binaries.FFMPEG and path.exists()):
                 return set()
             sourced = vault_kids()
             licensed = judged_kids({kid: None for kid in real_kids(drm) if kid in keys and kid not in sourced})
             if bad := failed_kids(licensed):
-                self._flush_vault_writes([partial(self.vaults.flag_bad_key, kid, drop(kid)) for kid in bad])
+                for kid in bad:
+                    self.vaults.flag_bad_key(kid, drop(kid), licence=True)
                 refuse(next(kid for kid in licensed if kid in bad))
             return set(licensed)
 
@@ -343,10 +326,7 @@ class ContentKeyResolver:
                     if not failed:
                         decoded = refuse_bad_licence_keys()
                         passed = kids if checked else {}
-                        self._flush_vault_writes([partial(self.vaults.proven, dict(keys), passed)])
-                        server_vault = self.source.server_vault if self.source and track is not None else None
-                        if server_vault is not None and (sent := proven(passed, decoded)):
-                            self._flush_vault_writes([partial(server_vault.add_keys, self.tag, sent, track)])
+                        self.vaults.proven(keys, proven_kids(passed, decoded), track, self.server_vault)
                         return
                 bad = {kid: drop(kid) for kid in {*failed, *stale}}
                 retry = backup.exists() and licence
@@ -369,26 +349,9 @@ class ContentKeyResolver:
         finally:
             backup.unlink(missing_ok=True)
 
-    def _flush_vault_writes(self, pending: list[Callable[[], Any]]) -> None:
-        """Hand the queued vault writes to the background writer so the track does not wait on them."""
-        for write in pending:
-            self.VAULT_WRITER.submit(write).add_done_callback(self._report_vault_write)
-        pending.clear()
-
-    def _report_vault_write(self, future: futures.Future[Any]) -> None:
-        if exc := future.exception():
-            self.log.error(f"Vault write failed: {exc!r}")
-
     def wait_vault_writes(self) -> None:
-        """Block until every queued vault write has run, then log the total once."""
-        self.VAULT_WRITER.submit(lambda: None).result()
-        if not (self.vault_cache_tally and self.vault_cache_tally[0]):
-            self.vault_cache_tally = None
-            return
-        kids, successful_caches = self.vault_cache_tally
-        keys = len(kids)
-        self.vault_cache_tally = None
-        self.log.info(f"Cached {keys} Key{'' if keys == 1 else 's'} to {successful_caches}/{len(self.vaults)} Vaults")
+        """Block until every queued vault write has run, then log the stored tally once."""
+        self.vaults.wait_writes()
 
     def take_server_keys(self, title: Title_T) -> None:
         """Put the KeyBatch of the server key source on the tracks of ``title``, drop the null keys, then cache the rest."""
@@ -487,7 +450,7 @@ class ContentKeyResolver:
                         self.vaults.offer(kid, server_key, server_vault)
                     elif kid not in self.LICENSE_KEY_CACHE:
                         self.LICENSE_KEY_CACHE[kid] = server_key
-                        self._flush_vault_writes([partial(self._cache_keys_to_vaults, {kid: server_key})])
+                        self.vaults.licensed({kid: server_key})
 
     def _cache_resolved_keys(self, title: Title_T, vault_keys: set[tuple[UUID, str]]) -> None:
         """Cache the keys a batch licence or an import put on the tracks.
@@ -507,16 +470,7 @@ class ContentKeyResolver:
         keys = {kid: key for kid, key in resolved.items() if not self.vaults.held_locally(kid, key)}
         if keys:
             self.LICENSE_KEY_CACHE.update(keys)
-            self._flush_vault_writes([partial(self._cache_keys_to_vaults, keys)])
-
-    def _cache_keys_to_vaults(self, content_keys: dict[UUID, str]) -> None:
-        """Store licence keys in every vault. A licence key clears a flag on its pair first: the
-        flag came from a decode check that was wrong, and a local vault refuses a flagged pair."""
-        if not content_keys or not self.vaults:
-            return
-        successful_caches = self.vaults.licensed(content_keys)
-        kids, caches = self.vault_cache_tally or (set(), successful_caches)
-        self.vault_cache_tally = (kids | content_keys.keys(), min(caches, successful_caches))
+            self.vaults.licensed(keys)
 
     @classmethod
     def drm_lock(cls, drm: DRM_T) -> Lock:
@@ -691,7 +645,6 @@ class ContentKeyResolver:
                     "track_kid": track_kid.hex if track_kid else None,
                 },
             )
-        pending_vault_writes: list[Callable[[], Any]] = []
         with self.drm_lock(drm), ExitStack() as licence_turn:
             label = [(f"({truncate_pssh_for_display(pssh, name)})", "text")] if pssh is not None else []
             cek_tree = Tree(Text.assemble((name, "cyan"), *label, overflow="fold"))
@@ -705,7 +658,6 @@ class ContentKeyResolver:
                 cek_tree.add(f"[logging.level.error]{msg}")
                 if not pre_existing_tree:
                     table.add_row(cek_tree)
-                self._flush_vault_writes(pending_vault_writes)
 
             all_kids = self._with_track_kid(drm, track_kid)
             stop_at_miss = self.vaults_only and not cdm_only
@@ -791,12 +743,8 @@ class ContentKeyResolver:
                 drm.content_keys.update(from_vaults)
                 self.LICENSE_KEY_CACHE.update(drm.content_keys)
                 licensed = {k: v for k, v in drm.content_keys.items() if k not in from_vaults}
-                pending_vault_writes.append(partial(self._cache_keys_to_vaults, licensed))
-                server_vault = self.source.server_vault if self.source else None
-                if server_vault is not None and not (getattr(drm, "bridged", False) or device_licensed(drm)):
-                    pending_vault_writes.append(
-                        partial(server_vault.add_keys, self.tag, cast(dict[UUID | str, str], licensed), track)
-                    )
+                checked_later = getattr(drm, "bridged", False) or device_licensed(drm)
+                self.vaults.licensed(licensed, track, None if checked_later else self.server_vault)
 
             if track_kid and track_kid not in drm.content_keys:
                 msg = f"No Content Key for KID {track_kid.hex} was returned in the License"
@@ -806,8 +754,6 @@ class ContentKeyResolver:
             if cek_tree.children and not pre_existing_tree:
                 table.add_row()
                 table.add_row(cek_tree)
-
-        self._flush_vault_writes(pending_vault_writes)
 
     @staticmethod
     def _add_key_label(tree: Tree, kid: UUID, key: str, track_kid: UUID | None = None, source: str = "") -> None:
@@ -966,7 +912,6 @@ class ContentKeyResolver:
         if server_cdm and not licensed_locally:
             assert remote is not None
             with self.drm_lock(drm), ExitStack() as licence_turn:
-                pending_vault_writes: list[Callable[[], Any]] = []
                 vault_kids = self._with_track_kid(drm, track_kid)
                 self._take_known_keys(drm, vault_kids, track, track_kid, None, use_vaults=not cdm_only)
 
@@ -1001,8 +946,7 @@ class ContentKeyResolver:
                         new_keys[kid] = key
                 if new_keys:
                     self.LICENSE_KEY_CACHE.update(new_keys)
-                    pending_vault_writes.append(partial(self._cache_keys_to_vaults, new_keys))
-                self._flush_vault_writes(pending_vault_writes)
+                    self.vaults.licensed(new_keys)
 
         if server_cdm and not licensed_locally:
             if not drm.content_keys:
