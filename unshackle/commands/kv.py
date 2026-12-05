@@ -288,37 +288,59 @@ def sync(
         )
 
 
+def parse_kid_key(text: str) -> tuple[str, str] | None:
+    """Return the lowercase (kid, key) of a KID:KEY, with dashes removed from the KID, or None."""
+    kid, _, key = text.strip().partition(":")
+    kid, key = kid.replace("-", "").lower(), key.lower()
+    if re.fullmatch(r"[0-9a-f]{32}", kid) and re.fullmatch(r"[0-9a-f]{32}", key):
+        return kid, key
+    return None
+
+
 @kv.command()
-@click.argument("file", type=Path)
-@click.argument("service", type=str)
-@click.argument("vaults", nargs=-1, type=click.UNPROCESSED)
-def add(file: Path, service: str, vaults: list[str]) -> None:
+@click.argument("keys", metavar="KEY...", nargs=-1, required=True)
+@click.option(
+    "-s", "--service", type=str, default=None, help="Service to add the content keys to. Default: the generic table."
+)
+@click.option(
+    "-v",
+    "--vault",
+    "vault_names",
+    type=str,
+    multiple=True,
+    help="Vault name from the config or path to an SQLite vault file. Repeat for more vaults. Default: every configured vault without no_push.",
+)
+def add(keys: tuple[str, ...], service: str | None, vault_names: tuple[str, ...]) -> None:
     """
-    Add new Content Keys to Key Vault(s) by service.
+    Add content keys to Key Vaults, for a service or in the generic table.
 
-    File should contain one content key per line in the format KID:KEY (HEX:HEX).
-    Each line should have nothing else within it except for the KID:KEY.
-    unshackle reads the file as UTF8.
+    Each KEY is a KID:KEY (32 hex : 32 hex; unshackle removes dashes from the KID),
+    or the path of a UTF-8 file with one KID:KEY per line.
+    unshackle skips every file line that is not a KID:KEY.
     """
-    if not file.exists():
-        raise click.ClickException(f"File provided ({file}) does not exist.")
-    if not file.is_file():
-        raise click.ClickException(f"File provided ({file}) is not a file.")
-    if not service or not isinstance(service, str):
-        raise click.ClickException(f"Service provided ({service}) is invalid.")
-    if len(vaults) < 1:
-        raise click.ClickException("You must provide at least one Vault.")
-
     log = logging.getLogger("kv")
-    service = Services.get_vault_tag(service)
 
-    vaults_ = load_vaults(list(vaults))
+    pairs: list[tuple[str, str]] = []
+    for arg in keys:
+        if pair := parse_kid_key(arg):
+            pairs.append(pair)
+            continue
+        path = Path(arg).expanduser()
+        if not path.is_file():
+            raise click.ClickException(f"Argument ({arg}) is not a KID:KEY or an existing file.")
+        try:
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            raise click.ClickException(f"Could not read {arg} ({brief(e)})") from None
+        pairs.extend(p for line in lines if (p := parse_kid_key(line)))
+    kid_keys = without_null_keys(pairs, log)
 
-    data = file.read_text(encoding="utf8")
-    matches = (
-        re.search(r"^(?P<kid>[0-9a-fA-F]{32}):(?P<key>[0-9a-fA-F]{32})$", line.strip()) for line in data.splitlines()
-    )
-    kid_keys = without_null_keys(((m["kid"].lower(), m["key"].lower()) for m in matches if m), log)
+    names = list(vault_names) or [v["name"] for v in config.key_vaults if not v.get("no_push")]
+    if not names:
+        raise click.ClickException("No Key Vaults without no_push are configured.")
+
+    service = Services.get_vault_tag(service) if service else "generic"
+    vaults_ = [v for v in load_vaults(names) if vault_names or not v.no_push]
 
     total_count = len(kid_keys)
 
