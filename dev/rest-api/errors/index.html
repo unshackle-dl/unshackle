@@ -2661,7 +2661,7 @@ the window is fixed, so an early retry only spends the next window. See
 <tr>
 <td><code>NETWORK_ERROR</code></td>
 <td>424</td>
-<td>A network connectivity problem (connection, timeout, DNS, TLS). Retryable.</td>
+<td>A network connectivity problem (connection, timeout, DNS, TLS, or a response body that ended early). Retryable.</td>
 </tr>
 <tr>
 <td><code>SERVICE_UNAVAILABLE</code></td>
@@ -2687,7 +2687,9 @@ exception that is not an <code>APIError</code> bubbles up, the server gives it a
 <ol>
 <li><strong>The code the failure names.</strong> An unshackle core failure states its own code: a region
    check gives <code>GEOFENCE</code>, a proxy that fails gives <code>INVALID_PROXY</code>, a login that needs
-   an absent user gives <code>AUTH_FAILED</code>, and a DRM failure gives <code>DRM_ERROR</code>. The server
+   an absent user gives <code>AUTH_FAILED</code>, and a DRM failure gives <code>DRM_ERROR</code>. A request that
+   fails on each retry gives <code>NETWORK_ERROR</code> for a connection fault or a body that ended early,
+   <code>RATE_LIMITED</code> for a <code>429</code> and <code>SERVICE_UNAVAILABLE</code> for a <code>503</code>. The server
    reads this code first, so the wording of the message does not change it.</li>
 <li><strong>The keywords of the message.</strong> A failure that names no code, such as the plain text
    that a service raises, gets a code from the words in its message, checked in order:</li>
@@ -2717,7 +2719,7 @@ exception that is not an <code>APIError</code> bubbles up, the server gives it a
 <td>no</td>
 </tr>
 <tr>
-<td><code>connection</code>, <code>timeout</code>, <code>network</code>, <code>unreachable</code>, <code>socket</code>, <code>dns</code>, <code>resolve</code> (or <code>ConnectionError</code>, <code>TimeoutError</code>, <code>URLError</code>, <code>SSLError</code>)</td>
+<td><code>connection</code>, <code>timeout</code>, <code>network</code>, <code>unreachable</code>, <code>socket</code>, <code>dns</code>, <code>resolve</code>, <code>incompletebody</code>, <code>unexpectedeof</code> (or <code>ConnectionError</code>, <code>TimeoutError</code>, <code>URLError</code>, <code>SSLError</code>, <code>BodyError</code>)</td>
 <td><code>NETWORK_ERROR</code> (424)</td>
 <td>yes</td>
 </tr>
