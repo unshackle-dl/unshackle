@@ -2750,7 +2750,7 @@ in the wire form of <code>unshackle/core/wire.py</code>. To set up <code>dl --re
 <li><strong>Body size.</strong> The create request and <code>POST /api/search</code> take a body of up to 8 MiB, the
   <code>samples</code> route up to 16 MiB, and every other route up to 1 MiB.</li>
 <li><strong>Older clients.</strong> The server accepts only the current client flow. A create without
-  <code>session_id</code>, and a service route of a remote session whose client never opened the remote session
+  <code>session_id</code> or with <code>cdm_relay</code>, and a service route of a remote session whose client never opened the remote session
   channel, get <code>426 CLIENT_OUTDATED</code>.</li>
 </ul>
 <h3 id="slow-responses">Slow responses<a class="headerlink" href="#slow-responses" title="Permanent link">&para;</a></h3>
@@ -2995,7 +2995,7 @@ the background, and answers at once with the login state <code>authenticating</c
 </tr>
 <tr>
 <td><code>session_id</code></td>
-<td>Required. The ID that the client gives the remote session: the canonical text of a version 4 UUID. Without it, the create gets <code>426 CLIENT_OUTDATED</code>.</td>
+<td>Required. The ID that the client gives the remote session: the canonical text of a version 4 UUID. Without it, the create gets <code>426 CLIENT_OUTDATED</code>. A create that has <code>cdm_relay</code> gets the same error.</td>
 </tr>
 <tr>
 <td><code>credentials</code></td>
@@ -3174,7 +3174,7 @@ keys from track data, and keeps the cache on the server.</p>
 <tr>
 <td><code>426</code></td>
 <td><code>CLIENT_OUTDATED</code></td>
-<td>No <code>session_id</code>: the client is older than the server accepts.</td>
+<td>No <code>session_id</code>, or a <code>cdm_relay</code> field: the client is older than the server accepts.</td>
 </tr>
 <tr>
 <td><code>409</code></td>
