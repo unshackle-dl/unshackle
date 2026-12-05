@@ -2222,9 +2222,10 @@ class dl:
                     exact_match=exact_lang,
                 )
 
+            music = isinstance(title, Song)
             if list_:
                 redraw_header([audio for audio in title.tracks.audio if not acodec or audio.codec in acodec])
-                available_tracks, _ = title.tracks.tree()
+                available_tracks, _ = title.tracks.tree(music=music)
                 print_listing(listing_panel(available_tracks, "Available Tracks"))
                 continue
 
@@ -2260,7 +2261,7 @@ class dl:
                 settle_post_script_group(title)
                 continue
 
-            selected_tracks, tracks_progress_callables = title.tracks.tree(add_progress=True)
+            selected_tracks, tracks_progress_callables = title.tracks.tree(add_progress=True, music=music)
 
             log_event(
                 "track_select",
