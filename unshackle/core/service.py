@@ -118,6 +118,9 @@ class TrackRequest:
     Attributes:
         codecs: Requested codecs from CLI. Empty list means no filter (accept any).
         ranges: Requested ranges from CLI. Defaults to [SDR].
+        best_available: `--best-available`: take the best variant when a requested one is missing.
+        generate_dv: `--generate-dv`: make Dolby Vision when a title has no DV track, or for an HDR10 or HDR10P
+            base alone.
     """
 
     codecs: list[Video.Codec] = field(default_factory=list)
@@ -136,26 +139,51 @@ class Service(TitleSource):
     implementation when a Service does not define them. The main flow operates the HTTP session and
     authentication methods first, then titles, then tracks and chapters. The license callbacks operate later
     still, during track download.
+
+    Attributes:
+        ALIASES: Other tags of the service, matched without case.
+        GEOFENCE: Region codes the service needs; empty means any region. With no `--proxy` and this machine
+            outside them, the service fetches a proxy to the first one that `GEOBLOCK` allows.
+        GEOBLOCK: Region codes where the service refuses to work; it works in every other region.
+        ANONYMOUS_SEARCH: `search()` needs no login, so a search skips the cookies and `authenticate()`.
+        VAULT_TAG: The key vault namespace, when it is not the tag of the service, such as to share one vault.
+        AUTH_METHODS: The accepted logins (`"cookies"`, `"credentials"`); when None, the REST `/services`
+            endpoint reads them from `authenticate()`.
+        CLIENT_CONFIG: Config keys of a device identity that a remote client gives when its own device licenses;
+            the server does not give its own values of these keys to that remote session.
+        SERVER_DEVICE_OPTIONS: Service options that make the service call `cdm.lend_server_device()`. With one
+            set, a remote session keeps the server CDM and the first device of the server's `cdm` entry.
+        IDENTITY_CACHE: Cache key prefixes of state built from the device identity, never login state. When the
+            server's device licenses, a remote session keeps them on the server, per API key.
+        NO_SUBTITLES: The service has no subtitles; dl drops its subtitle tracks and skips the caption extraction.
+            `get_tracks()` can set it for one title.
+        ANIME: The catalogue is anime, so metadata lookups try AniList before the configured order.
+            `Title.anime` overrides it.
+        METADATA_PROVIDER: The metadata provider that lookups try first, such as `"tmdb"`. It never adds a
+            provider that `metadata_providers` leaves out. `Title.metadata_provider` overrides it.
+        DAILY: The catalogue is date-based, so dl names episodes by air date. `Title.daily` overrides it.
+        config (dict): The `config.yaml` of the service with the `services.<TAG>` block of `unshackle.yaml`
+            merged over it.
+        log (logging.Logger): A logger named after the service class.
+        session (requests.Session): The HTTP session from `get_session()`, with the proxy of the run.
+            Send every request through it.
+        cache (Cacher): A key/value `Cacher` for the service, such as for login tokens.
+        title_cache: The `TitleCacher` that `get_titles_cached` uses, per region and account.
+        cache_dir (Path): `config.directories.cache / <class name>`.
+        ctx (click.Context): The Click context of the run.
+        credential: The `Credential` that `authenticate()` gets, else None.
+        current_region (str | None): The two-letter region of the proxy exit or of this machine, else None.
+        track_request (TrackRequest): The `TrackRequest` from the CLI. A service can change it in its `__init__`.
     """
 
-    ALIASES: tuple[str, ...] = ()  # alternative tags for the service, matched without case.
-    GEOFENCE: tuple[str, ...] = ()  # list of ip regions required to use the service. empty list == no specific region.
-    GEOBLOCK: tuple[str, ...] = ()  # ip regions where the service refuses to work; everything else is allowed.
-    ANONYMOUS_SEARCH: bool = False  # search() needs no login; a search then skips cookies and authenticate().
-    # vault namespace override; when set, key vault read/write uses this tag instead of the service's own.
+    ALIASES: tuple[str, ...] = ()
+    GEOFENCE: tuple[str, ...] = ()
+    GEOBLOCK: tuple[str, ...] = ()
+    ANONYMOUS_SEARCH: bool = False
     VAULT_TAG: str | None = None
-    # Auth methods the service accepts ("cookies"/"credentials"); when None the REST /services
-    # endpoint infers them from authenticate().
     AUTH_METHODS: tuple[str, ...] | None = None
-    # Config keys a remote client may supply for a session its own device licenses (a device identity
-    # such as an ESN); the server's own values for these keys are withheld from that session.
     CLIENT_CONFIG: tuple[str, ...] = ()
-    # Every service option that makes the service call ``cdm.lend_server_device()``. A remote session with
-    # one of them set keeps the server CDM even when the remote client picked its own device, and the server
-    # loads the first-listed device of its cdm entry, whatever system the client's device is.
     SERVER_DEVICE_OPTIONS: tuple[str, ...] = ()
-    # Cache key prefixes that hold state built from the device identity (a device ID, device session keys), never
-    # login state. A remote session on the server's device keeps them on the server, per API key.
     IDENTITY_CACHE: tuple[str, ...] = ()
 
     def __init__(self, ctx: click.Context) -> None:
@@ -172,11 +200,10 @@ class Service(TitleSource):
         self.cache_dir = config.directories.cache / self.__class__.__name__
 
         self.ctx = ctx
-        self.credential: Credential | None = None  # Will be set in authenticate()
-        self.current_region = None  # Will be set based on proxy/geolocation
+        self.credential: Credential | None = None
+        self.current_region = None
         self._input_bridge: InputBridge | None = None
 
-        # Set track request from CLI params - services can read/override in their __init__
         vcodec = ctx.parent.params.get("vcodec") if ctx.parent else None
         range_ = ctx.parent.params.get("range_") if ctx.parent else None
         best_available = ctx.parent.params.get("best_available", False) if ctx.parent else False
