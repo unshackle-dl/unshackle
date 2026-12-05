@@ -2627,29 +2627,8 @@
 </span></code></pre></div>
 The folder name comes from the <code>series</code> folder template and the file from the <code>series</code> output template.</p>
 </div>
-<p>Two command-line flags change this layout for a single run:</p>
-<table>
-<thead>
-<tr>
-<th>Flag</th>
-<th>Effect</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>-o</code>, <code>--output</code></td>
-<td>Use this directory instead of <code>directories.downloads</code>.</td>
-</tr>
-<tr>
-<td><code>--no-folder</code></td>
-<td>Skip the per-title subfolder; write the file directly into the output directory.</td>
-</tr>
-<tr>
-<td><code>--no-source</code></td>
-<td>Omit the service source tag from both the filename and folder (the <code>{source}</code> variable resolves to empty).</td>
-</tr>
-</tbody>
-</table>
+<p>The <a href="../cli-reference/#output-muxing-files"><code>-o</code>/<code>--output</code>, <code>--no-folder</code> and <code>--no-source</code> flags</a>
+change this layout for a single run.</p>
 <h2 id="output-templates">Output templates<a class="headerlink" href="#output-templates" title="Permanent link">&para;</a></h2>
 <p>Filename templates live under the <code>output_template</code> config key, keyed by title kind. Each value is a format string built from <code>{variable}</code> placeholders.</p>
 <div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">output_template</span><span class="p">:</span>

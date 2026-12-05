@@ -2682,61 +2682,10 @@ format-appropriate clean-up to make a single, valid file:</p>
 </ul>
 <p>You normally do not need to think about any of this. It gives a clean file.</p>
 <h2 id="selecting-and-filtering-subtitles">Selecting and filtering subtitles<a class="headerlink" href="#selecting-and-filtering-subtitles" title="Permanent link">&para;</a></h2>
-<p>Subtitle selection happens through <code>dl</code> flags. The most important is language selection.</p>
-<table>
-<thead>
-<tr>
-<th>Flag</th>
-<th>Purpose</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>-sl</code>, <code>--s-lang</code></td>
-<td>Language(s) wanted for subtitles. Defaults to <code>all</code>. A <code>-</code> prefix excludes, e.g. <code>all,-es</code>.</td>
-</tr>
-<tr>
-<td><code>--require-subs</code></td>
-<td>Require these languages to exist. The title fails if one is missing. <code>--s-lang</code> still decides what to keep.</td>
-</tr>
-<tr>
-<td><code>-fs</code>, <code>--forced-subs</code></td>
-<td>Include forced subtitle tracks (excluded by default).</td>
-</tr>
-<tr>
-<td><code>-fso</code>, <code>--forced-subs-only</code></td>
-<td>Keep only forced subtitle tracks and drop the other subtitles; implies <code>-fs</code>.</td>
-</tr>
-<tr>
-<td><code>-fsl</code>, <code>--forced-s-lang</code></td>
-<td>Language(s) wanted for forced subtitles; implies <code>-fs</code>. A <code>-</code> prefix excludes.</td>
-</tr>
-<tr>
-<td><code>--exact-lang</code></td>
-<td>A tag without a region never falls back to another variant: <code>es</code> does not match <code>es-419</code>.</td>
-</tr>
-<tr>
-<td><code>-S</code>, <code>--subs-only</code></td>
-<td>Download only subtitle tracks.</td>
-</tr>
-<tr>
-<td><code>-ns</code>, <code>--no-subs</code></td>
-<td>Do not download subtitle tracks at all.</td>
-</tr>
-<tr>
-<td><code>--sub-format</code></td>
-<td>Output subtitle format / conversion target (see <a href="#converting-subtitle-formats">conversion</a>).</td>
-</tr>
-<tr>
-<td><code>--sub-font</code></td>
-<td>Font for subtitles converted to ASS; implies <code>--sub-format ass</code> (see <a href="#custom-font-and-style">custom font and style</a>).</td>
-</tr>
-<tr>
-<td><code>--skip-subtitle-errors</code></td>
-<td>Skip a subtitle that fails to download instead of aborting the whole title.</td>
-</tr>
-</tbody>
-</table>
+<p>Subtitle selection happens through <code>dl</code> flags. The most important is language selection.
+The <a href="../cli-reference/#language-subtitles">language and subtitle flags</a> give the meaning and
+default of each one. <code>--subs-only</code>, <code>--no-subs</code> and <code>--skip-subtitle-errors</code> are with the
+<a href="../cli-reference/#track-type-inclusion-exclusion">track-type flags</a>.</p>
 <h3 id="choosing-languages">Choosing languages<a class="headerlink" href="#choosing-languages" title="Permanent link">&para;</a></h3>
 <p>By default (<code>--s-lang all</code>) unshackle keeps every subtitle language the service offers.
 To narrow it down, pass a comma-separated list of language tags:</p>

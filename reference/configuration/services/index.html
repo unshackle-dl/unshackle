@@ -2316,8 +2316,7 @@ does not answer, <code>dl --remote</code> keeps a service command with no servic
 works.</p>
 <p><code>timeout</code> is the time in seconds that the client waits for data from the server. The
 default is <code>120</code>. The server sends a heartbeat every 30 seconds while it gets titles, tracks
-or licences, so a slow service does not cause a timeout. Increase <code>timeout</code> only when the
-server runs an older version that sends no heartbeat. Give a number of seconds. With a
+or licences, so a slow service does not cause a timeout. Give a number of seconds. With a
 value below 30 the client can time out before the first heartbeat. <code>0</code> means the default.</p>
 <p>In <code>--remote</code> mode unshackle turns the server's service list into synthetic CLI
 commands that operate against it, falling back to the tags in that <code>services</code> sub-dict when
@@ -2389,7 +2388,7 @@ is the <a href="../../../dev/rest-api/">Server</a> section of the user guide. Th
 <td><code>max_sessions</code></td>
 <td>int or null</td>
 <td><code>100</code></td>
-<td>Maximum concurrent remote sessions; at the cap the server evicts the least recently used remote session of the API key that holds the most, and a remote session that a request works on goes last. Set it to <code>null</code> or <code>0</code> for no limit, which is also what <code>/api/dashboard/status</code> then reports, so a dashboard can tell "no cap" from a cap that happens to sit at the default.</td>
+<td>Maximum concurrent remote sessions. At the cap, a new remote session ends one: the server picks first among the remote sessions that no request works on, then among those of the API key that holds the most, and takes the least recently used. Set it to <code>null</code> or <code>0</code> for no limit, which is also what <code>/api/dashboard/status</code> then reports, so a dashboard can tell "no cap" from a cap that happens to sit at the default.</td>
 </tr>
 <tr>
 <td><code>history_limit</code></td>

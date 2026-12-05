@@ -2720,9 +2720,9 @@
 
 
 <h1 id="remote-session-protocol">Remote Session Protocol<a class="headerlink" href="#remote-session-protocol" title="Permanent link">&para;</a></h1>
-<p>The remote session protocol is the one record of the routes, login states, error codes and message
-shapes that a <code>--remote</code> client and the server share. A remote session keeps an authenticated
-service on the server between requests. The client logs in one time, then asks for titles, tracks,
+<p>This page lists the routes, login states, error codes and message shapes that a <code>--remote</code> client
+and the server share. A remote session keeps an authenticated service on the server between
+requests. The client logs in one time, then asks for titles, tracks,
 segments and licences in the same remote session. The client downloads, decrypts and muxes.</p>
 <p>The record is <code>unshackle/core/remote_protocol.py</code>: both the client (<code>unshackle/core/remote_service.py</code>,
 the reference client) and the server (<code>unshackle/core/api/</code>) read it. Titles, tracks and DRM cross
@@ -3076,7 +3076,7 @@ limit, the server ends the remote session.</p>
 </tr>
 <tr>
 <td>Remote sessions at the same time</td>
-<td><code>serve.max_sessions</code>. A create at the limit ends the least recently used remote session of the API key that holds the most. A remote session that a request works on goes last.</td>
+<td><code>serve.max_sessions</code>. A create at the limit ends one remote session: <a href="../../../reference/configuration/services/#serve"><code>max_sessions</code></a> gives which one.</td>
 </tr>
 <tr>
 <td>Sweep</td>

@@ -2443,48 +2443,14 @@ and note the <code>id</code> it prints, because that is what you feed to <code>d
 the content keys through your CDM (and any key vaults). It then decrypts, muxes, and
 tags the result.</p>
 <h3 id="handy-first-flags">Handy first flags<a class="headerlink" href="#handy-first-flags" title="Permanent link">&para;</a></h3>
-<table>
-<thead>
-<tr>
-<th>Flag</th>
-<th>Meaning</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>-q</code>, <code>--quality</code></td>
-<td>Target resolution(s), e.g. <code>-q 1080</code> or <code>-q 1080,720</code>. Defaults to best available.</td>
-</tr>
-<tr>
-<td><code>-l</code>, <code>--lang</code></td>
-<td>Language(s) for video and audio, e.g. <code>-l en</code> or <code>-l orig,en</code>. <code>orig</code> = the title's original language. Defaults to <code>orig</code>.</td>
-</tr>
-<tr>
-<td><code>-sl</code>, <code>--s-lang</code></td>
-<td>Subtitle language(s); defaults to <code>all</code>.</td>
-</tr>
-<tr>
-<td><code>-v</code>, <code>--vcodec</code></td>
-<td>Video codec, e.g. <code>-v H.265</code>. Defaults to any.</td>
-</tr>
-<tr>
-<td><code>-r</code>, <code>--range</code></td>
-<td>Dynamic range, e.g. <code>-r HDR10</code> or <code>-r DV</code>. Defaults to <code>SDR</code>.</td>
-</tr>
-<tr>
-<td><code>-w</code>, <code>--wanted</code></td>
-<td>Which episodes, e.g. <code>-w S01</code> or <code>-w S01E01-S01E03</code>. For music, which tracks, e.g. <code>-w 1-5</code> or <code>-w 2x3</code> for disc 2 track 3.</td>
-</tr>
-<tr>
-<td><code>-o</code>, <code>--output</code></td>
-<td>Override the output directory for this run.</td>
-</tr>
-<tr>
-<td><code>--list</code></td>
-<td>List every track of each title, then stop before track selection.</td>
-</tr>
-</tbody>
-</table>
+<p>These flags shape a first download. The CLI reference gives what each one does:</p>
+<ul>
+<li><a href="../../guide/cli-reference/#quality-codec-bitrate-range"><code>-q</code>/<code>--quality</code>, <code>-v</code>/<code>--vcodec</code>, <code>-r</code>/<code>--range</code></a></li>
+<li><a href="../../guide/cli-reference/#language-subtitles"><code>-l</code>/<code>--lang</code>, <code>-sl</code>/<code>--s-lang</code></a></li>
+<li><a href="../../guide/cli-reference/#title-episode-selection"><code>-w</code>/<code>--wanted</code></a></li>
+<li><a href="../../guide/cli-reference/#output-muxing-files"><code>-o</code>/<code>--output</code></a></li>
+<li><a href="../../guide/cli-reference/#concurrency-caching-listing"><code>--list</code></a></li>
+</ul>
 <div class="admonition example">
 <p class="admonition-title">A few realistic variations</p>
 <div class="language-shell highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="c1"># A whole first season in the best available quality</span>

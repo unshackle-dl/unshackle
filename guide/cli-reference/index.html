@@ -3457,41 +3457,47 @@ configuration file.</p>
 <table>
 <thead>
 <tr>
-<th>Include-only</th>
-<th>Skip</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>-V</code>, <code>--video-only</code></td>
-<td><code>-nv</code>, <code>--no-video</code></td>
-</tr>
-<tr>
-<td><code>-A</code>, <code>--audio-only</code></td>
-<td><code>-na</code>, <code>--no-audio</code></td>
-</tr>
-<tr>
-<td><code>-S</code>, <code>--subs-only</code></td>
-<td><code>-ns</code>, <code>--no-subs</code></td>
-</tr>
-<tr>
-<td><code>-C</code>, <code>--chapters-only</code></td>
-<td><code>-nc</code>, <code>--no-chapters</code></td>
-</tr>
-<tr>
-<td></td>
-<td><code>-nt</code>, <code>--no-attachments</code> (cover art, subtitle fonts, and files the service attaches)</td>
-</tr>
-</tbody>
-</table>
-<table>
-<thead>
-<tr>
 <th>Flag</th>
 <th>Description</th>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>-V</code>, <code>--video-only</code></td>
+<td>Keep only the video tracks.</td>
+</tr>
+<tr>
+<td><code>-A</code>, <code>--audio-only</code></td>
+<td>Keep only the audio tracks.</td>
+</tr>
+<tr>
+<td><code>-S</code>, <code>--subs-only</code></td>
+<td>Keep only the subtitle tracks.</td>
+</tr>
+<tr>
+<td><code>-C</code>, <code>--chapters-only</code></td>
+<td>Keep only the chapters.</td>
+</tr>
+<tr>
+<td><code>-nv</code>, <code>--no-video</code></td>
+<td>Skip the video tracks.</td>
+</tr>
+<tr>
+<td><code>-na</code>, <code>--no-audio</code></td>
+<td>Skip the audio tracks.</td>
+</tr>
+<tr>
+<td><code>-ns</code>, <code>--no-subs</code></td>
+<td>Skip the subtitle tracks.</td>
+</tr>
+<tr>
+<td><code>-nc</code>, <code>--no-chapters</code></td>
+<td>Skip the chapters.</td>
+</tr>
+<tr>
+<td><code>-nt</code>, <code>--no-attachments</code></td>
+<td>Skip the attachments: cover art, subtitle fonts, and files the service attaches.</td>
+</tr>
 <tr>
 <td><code>-ad</code>, <code>--audio-description</code></td>
 <td>Include descriptive (audio-description) tracks. Without it, unshackle drops them.</td>
@@ -4209,7 +4215,7 @@ through the tunnel. It stops at the first step that fails.</p>
 <tr>
 <td><code>-h</code>, <code>--host</code></td>
 <td><code>127.0.0.1</code></td>
-<td>Host to serve from.</td>
+<td>Host to serve from. <code>0.0.0.0</code> accepts connections from other machines.</td>
 </tr>
 <tr>
 <td><code>-p</code>, <code>--port</code></td>
@@ -4219,12 +4225,17 @@ through the tunnel. It stops at the first step that fails.</p>
 <tr>
 <td><code>--caddy</code></td>
 <td>off</td>
-<td>Also serve through Caddy (requires the <code>caddy</code> binary and a <code>Caddyfile</code>).</td>
+<td>Also serve through Caddy as a reverse proxy, with the <code>Caddyfile</code> in your user config directory. Needs the <code>caddy</code> binary.</td>
 </tr>
 <tr>
 <td><code>--api-only</code></td>
 <td>off</td>
 <td>Serve only the REST API, not the CDM endpoints. Incompatible with <code>--no-widevine</code>/<code>--no-playready</code>.</td>
+</tr>
+<tr>
+<td><code>--cdm-only</code></td>
+<td>off</td>
+<td>Serve only the Widevine/PlayReady CDM endpoints, plus <code>/api/health</code> and the dashboard: no REST API, no remote sessions and no Swagger UI. Incompatible with <code>--api-only</code> and <code>--remote-only</code>.</td>
 </tr>
 <tr>
 <td><code>--no-widevine</code></td>
@@ -4254,7 +4265,12 @@ through the tunnel. It stops at the first step that fails.</p>
 <tr>
 <td><code>--remote-only</code></td>
 <td>off</td>
-<td>Expose only the remote session routes: <code>/api/health</code>, <code>/api/services</code>, <code>/api/search</code>, <code>/api/session/*</code>, <code>/api/tunnel</code> and <code>/api/tunnel/check</code>, and the dashboard routes when <code>serve.dashboard.key</code> is set. Implies <code>--api-only</code>.</td>
+<td>Expose only the <a href="../../dev/rest-api/remote-sessions/#routes">remote session routes</a> and the dashboard routes when <code>serve.dashboard.key</code> is set. Implies <code>--api-only</code>.</td>
+</tr>
+<tr>
+<td><code>-q</code>, <code>--quiet</code></td>
+<td>off</td>
+<td>Headless mode: no banner and no Rich output, plain log lines on stderr. With <code>--debug</code>, also writes the log to a file in <code>directories.logs</code>.</td>
 </tr>
 </tbody>
 </table>
