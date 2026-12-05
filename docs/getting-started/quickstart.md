@@ -247,7 +247,7 @@ directories:
 - **[Configuration](configuration-file.md)**. Where `unshackle.yaml` lives and what a first
   config holds. The [Configuration Reference](../reference/configuration/index.md) lists every
   config key.
-- **[REST API](../dev/rest-api/index.md)**. Operate the `serve` server to drive downloads
+- **[Server Overview](../dev/rest-api/index.md)**. Operate the `serve` server to drive downloads
   over HTTP.
 
 !!! tip "You are never far from help"

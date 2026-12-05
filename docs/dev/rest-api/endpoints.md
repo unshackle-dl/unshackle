@@ -2,7 +2,7 @@
 
 This is the full endpoint reference for the unshackle REST API. It covers every route: its method and path, the request body it accepts, the response shape it returns, and the status codes it can give. This page groups the routes into general, download jobs, server management, remote sessions, and the remote services relay.
 
-Start the server with [`unshackle serve`](../../guide/cli-reference.md). By default it binds to `127.0.0.1:8786`, and every route lives under the `/api/` prefix. The [Authentication](authentication.md) page gives authentication, server modes, and the `X-Secret-Key` header in detail. Read that first if you have not already. For an end-to-end walkthrough, see the [Quickstart](quickstart.md).
+Start the server with [`unshackle serve`](../../guide/cli-reference.md). By default it binds to `127.0.0.1:8786`, and every route lives under the `/api/` prefix. The [Authentication](authentication.md) page gives authentication, server modes, and the `X-Secret-Key` header in detail. Read that first if you have not already. For an end-to-end walkthrough, see the [REST API Quick Start](quickstart.md).
 
 !!! note "Base URL"
     All examples below assume a base URL of `http://127.0.0.1:8786`. Replace the host and port so that they match your own `unshackle serve -h <host> -p <port>` invocation.
@@ -1016,7 +1016,7 @@ When a generic (uncategorized) exception reaches a handler, unshackle inspects i
 
 ## See also
 
-- [REST API overview](index.md). What the server is and when to use it.
+- [Server Overview](index.md). What the server is and when to use it.
 - [Authentication](authentication.md). Keys, server modes, and the `X-Secret-Key` header.
-- [Quickstart](quickstart.md). A first end-to-end request walkthrough.
+- [REST API Quick Start](quickstart.md). A first end-to-end request walkthrough.
 - [CLI reference: `dl`](../../guide/cli-reference.md#dl). The `dl` flags mirrored by `POST /api/download`.

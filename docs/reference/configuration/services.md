@@ -179,7 +179,7 @@ full setup.
 - **Type:** `dict` &nbsp;·&nbsp; **Default:** `{}`
 
 Configuration for the `serve` command (the built-in REST API server). The full server guide
-is the [REST API](../../dev/rest-api/index.md) section. These are the config keys.
+is the [Server](../../dev/rest-api/index.md) section of the user guide. These are the config keys.
 
 | Sub-key | Type | Default | Description |
 |---------|------|---------|-------------|

@@ -8,8 +8,11 @@ extra_css:
   - assets/extra.css
 
 exclude_docs: |
-  reference/configuration.md
   hooks/
+
+validation:
+  links:
+    anchors: warn
 
 hooks:
   - docs/hooks/download_fields.py
@@ -126,17 +129,21 @@ nav:
       - Key Vaults: guide/vaults.md
       - Output & Naming: guide/output-and-naming.md
       - Subtitles: guide/subtitles.md
-      - Remote Sessions: guide/remote-sessions.md
       - Troubleshooting: guide/troubleshooting.md
+      - Server:
+          - dev/rest-api/index.md
+          - Authentication: dev/rest-api/authentication.md
+          - Dashboard: dev/rest-api/dashboard.md
+          - Remote Sessions: guide/remote-sessions.md
   - Configuration:
       - Overview: reference/configuration/index.md
       - Directories: reference/configuration/directories.md
       - Services & Authentication: reference/configuration/services.md
       - Download & Processing: reference/configuration/download.md
-      - Output & Naming: reference/configuration/output.md
+      - Output & Naming Options: reference/configuration/output.md
       - DRM & CDM: reference/configuration/drm.md
       - Network & Proxy: reference/configuration/network.md
-      - Key Vaults: reference/configuration/vaults.md
+      - Key Vault Options: reference/configuration/vaults.md
       - Post-Scripts: reference/configuration/post-scripts.md
       - Other Settings: reference/configuration/misc.md
       - Annotated Example: reference/configuration/example.md
@@ -144,17 +151,14 @@ nav:
       - Creating a Service: dev/creating-a-service.md
       - Service Architecture: dev/service-architecture.md
       - REST API:
-          - Overview: dev/rest-api/index.md
-          - Quick Start: dev/rest-api/quickstart.md
-          - Authentication: dev/rest-api/authentication.md
+          - REST API Quick Start: dev/rest-api/quickstart.md
           - Endpoints: dev/rest-api/endpoints.md
           - Job Lifecycle: dev/rest-api/job-lifecycle.md
-          - Dashboard: dev/rest-api/dashboard.md
-          - Remote Session Protocol: dev/rest-api/remote-sessions.md
           - Error Responses: dev/rest-api/errors.md
-  - API Reference:
-      - Service: reference/api/service.md
-      - Config: reference/api/config.md
-      - Tracks: reference/api/tracks.md
-      - Titles: reference/api/titles.md
-      - DRM: reference/api/drm.md
+          - Remote Session Protocol: dev/rest-api/remote-sessions.md
+      - Python API:
+          - Service: reference/api/service.md
+          - Config: reference/api/config.md
+          - Tracks: reference/api/tracks.md
+          - Titles: reference/api/titles.md
+          - DRM: reference/api/drm.md

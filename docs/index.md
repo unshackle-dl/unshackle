@@ -99,16 +99,16 @@ unshackle dl -q 1080 -l en EXAMPLE 81234567
 
 The `dl` command carries all the quality, language, and output flags. The service
 tag (`EXAMPLE` above) selects which streaming service to talk to, and unshackle passes
-the value after it to that service. See the [Quickstart](getting-started/quickstart.md)
+the value after it to that service. See the [Quick Start](getting-started/quickstart.md)
 to go from a fresh install to your first file.
 
 ## Where to go next
 
 - **[Installation](getting-started/installation.md)**. Install unshackle and the external tools it depends on.
-- **[Quickstart](getting-started/quickstart.md)**. Configure `unshackle.yaml` and do your first download.
+- **[Quick Start](getting-started/quickstart.md)**. Configure `unshackle.yaml` and do your first download.
 - **[Downloading](guide/downloading.md)**. The full `dl` command guide: quality, codecs, languages, track selection, and output.
 - **[Configuration](getting-started/configuration-file.md)**. Where `unshackle.yaml` lives, the directory layout, and how to edit values. Full config key list in the [Configuration Reference](reference/configuration/index.md).
-- **[REST API](dev/rest-api/index.md)**. Operate the `serve` HTTP server and drive downloads programmatically.
+- **[Server Overview](dev/rest-api/index.md)**. Operate the `serve` HTTP server and drive downloads programmatically.
 
 !!! tip "Getting help"
     Operate `unshackle --help` or `unshackle dl --help` at any time. The community

@@ -680,5 +680,5 @@ unshackle util test video.mkv -m 0:v:0
 ## See also
 
 - [Installation](../getting-started/installation.md): install unshackle and its dependencies.
-- [Quickstart](../getting-started/quickstart.md): your first download.
+- [Quick Start](../getting-started/quickstart.md): your first download.
 - [Configuration file](../getting-started/configuration-file.md): set defaults for any `dl` flag and configure vaults, proxies, and directories.
