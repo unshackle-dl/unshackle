@@ -344,7 +344,7 @@ Each command reports how many files it removed and how much space it freed, then
 !!! example "The wrong titles/metadata keep coming back"
     **Symptom:** a service returns outdated titles even after the source changed.
 
-    **Inspect:** the title cache is likely serving stale data. Clear it with `unshackle env clear cache <SERVICE>`, or bypass it for one run using the `dl` no-cache / reset-cache options (see [Downloading](downloading.md) and the [CLI Reference](cli-reference.md#dl)).
+    **Inspect:** the title cache is likely serving stale data. Clear it with `unshackle env clear cache <SERVICE>`, or bypass it for one run using the `dl` no-cache / reset-cache options (see the [CLI Reference](cli-reference.md#concurrency-caching-listing)).
 
 !!! example "A config value doesn't seem to apply"
     **Symptom:** a setting you edited has no effect.

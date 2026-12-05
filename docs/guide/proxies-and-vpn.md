@@ -46,7 +46,7 @@ unshackle dl --proxy nordvpn:us EXAMPLE 81234567
 !!! tip "Set a default proxy in config"
     Like every `dl` flag, you can give `--proxy` a default in your configuration, so you
     do not have to pass it on every command. See
-    [Downloading](downloading.md) for how `dl` options and config defaults interact.
+    the [`dl`](../reference/configuration/download.md#dl) block for how `dl` options and config defaults interact.
 
 ### `--no-proxy-download`
 

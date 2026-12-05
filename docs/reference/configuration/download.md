@@ -5,8 +5,8 @@
 - **Type:** `dict` &nbsp;·&nbsp; **Default:** `{}`
 
 Persistent defaults for the `dl` command. unshackle uses the block as Click's `default_map`,
-so you can give any `dl` flag a default here. See [Downloading](../../guide/downloading.md) and the
-[CLI Reference](../../guide/cli-reference.md) for what each flag does.
+so you can give any `dl` flag a default here. See the
+[CLI Reference](../../guide/cli-reference.md#dl) for what each flag does.
 
 **Config key naming.** A config key is the flag's long name with dashes replaced by
 underscores (`--best-available` → `best_available`, `--sub-format` → `sub_format`). A few

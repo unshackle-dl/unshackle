@@ -377,7 +377,7 @@ def search(kid: str, service: str | None, vault_name: str | None) -> None:
     """
     Examine configured Key Vault(s) for a KID and report the content key it finds.
 
-    KID must be 32 hex characters (no dashes). If you do not give --service,
+    KID must be 32 hex characters; unshackle removes dashes. If you do not give --service,
     unshackle scans every service table in each vault. For a vault that cannot
     show its tables, unshackle probes every locally installed service tag
     instead, so --service is much faster. If you do not give --vault, unshackle

@@ -1307,7 +1307,8 @@ async def download(request: web.Request) -> web.Response:
                 type: boolean
                 default: false
                 description: >-
-                  Make no folder for a series.
+                  Write the files directly in the output directory, with no folder for the title, for every kind of
+                  title.
               no_source:
                 type: boolean
                 default: false

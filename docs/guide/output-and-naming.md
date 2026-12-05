@@ -662,4 +662,4 @@ how the optional (`?`) variables appear and disappear.
 ## See also
 
 - [Configuration File](../getting-started/configuration-file.md): the full `unshackle.yaml` structure.
-- [Downloading](downloading.md): the `dl` command and per-run flags like `-o`, `--no-folder`, `--tag`, and `--repack`.
+- [CLI reference](cli-reference.md#output-muxing-files): the per-run flags like `-o`, `--no-folder`, `--tag`, and `--repack`.

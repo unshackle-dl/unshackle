@@ -198,7 +198,7 @@ tags the result.
 | `-r`, `--range` | Dynamic range, e.g. `-r HDR10` or `-r DV`. Defaults to `SDR`. |
 | `-w`, `--wanted` | Which episodes, e.g. `-w S01` or `-w S01E01-S01E03`. For music, which tracks, e.g. `-w 1-5` or `-w 2x3` for disc 2 track 3. |
 | `-o`, `--output` | Override the output directory for this run. |
-| `--list` | List the tracks that would be downloaded, then stop. |
+| `--list` | List every track of each title, then stop before track selection. |
 
 !!! example "A few realistic variations"
     ```shell
@@ -212,8 +212,8 @@ tags the result.
     unshackle dl --latest-episode EXAMPLE 81234567
     ```
 
-See [Downloading](../guide/downloading.md) for the complete flag reference, including
-codec, bitrate, channel-layout, and track-type selection.
+See the [CLI reference](../guide/cli-reference.md#dl) for every flag, and
+[Downloading](../guide/downloading.md) for codec, bitrate, channel-layout, and track-type selection.
 
 ## 8. Where the output lands
 
@@ -229,7 +229,7 @@ unshackle dl -q 1080 -o /mnt/media/incoming EXAMPLE 81234567
 
 - unshackle writes **movies** as a single `.mkv` file named from your `movies` template.
 - unshackle groups **TV episodes** into a per-show / per-season folder (from your
-  `series` template) unless you pass `--no-folder`.
+  `series` template). `--no-folder` writes every title directly in the output directory.
 - unshackle builds the filename from your `output_template` and adds IMDb/TMDB/TVDB IDs to
   the file's metadata tags when available.
 

@@ -1013,20 +1013,20 @@ class dl:
         default=None,
         help="Add a delay between each Title download to act more like a real device. "
         "Use --slow for a 60-120s delay, or --slow MIN-MAX (e.g., --slow 20-40) for a custom range. "
-        "Minimum delay is 20 seconds.",
+        "MIN must be at least 5 seconds.",
     )
     @click.option(
         "--list",
         "list_",
         is_flag=True,
         default=False,
-        help="Skip downloading and list available tracks and what tracks would have been downloaded.",
+        help="List every track of each title, then stop before track selection.",
     )
     @click.option(
         "--list-titles",
         is_flag=True,
         default=False,
-        help="Skip downloading, only list available titles that would have been downloaded.",
+        help="List every title the service returned, then stop. -w and --latest-episode(s) do not apply.",
     )
     @click.option(
         "--skip-dl", is_flag=True, default=False, help="Skip downloading while still retrieving the decryption keys."
@@ -1077,7 +1077,12 @@ class dl:
         default=None,
         help="Proxy for the downloads only, in the same form as --proxy. Manifest, license, and auth use --proxy.",
     )
-    @click.option("--no-folder", is_flag=True, default=False, help="Disable folder creation for TV Shows.")
+    @click.option(
+        "--no-folder",
+        is_flag=True,
+        default=False,
+        help="Write the files directly in the output directory, with no title folder.",
+    )
     @click.option(
         "--no-source", is_flag=True, default=False, help="Disable the source tag from the output file name and path."
     )
