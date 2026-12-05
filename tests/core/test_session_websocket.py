@@ -110,5 +110,5 @@ async def test_each_handshake_writes_one_debug_entry(debug_log: Path) -> None:
         (entry["request"]["method"], entry["response"]["status"], entry["failure"]) for entry in records(debug_log)
     ] == [
         ("GET", 101, None),
-        ("GET", None, "ConnectionError"),
+        ("GET", None, "ConnectionError (Connection refused)"),
     ]

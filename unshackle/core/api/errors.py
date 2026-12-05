@@ -12,9 +12,11 @@ import traceback
 from datetime import UTC, datetime
 from typing import Any
 
+import rnet.exceptions
 from aiohttp import web
 
 from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.session import failure_reason
 from unshackle.core.utils.redact import redact_secrets
 
 
@@ -161,6 +163,8 @@ CATEGORIES: dict[APIErrorCode, tuple[str, str]] = {
 
 RETRYABLE = {APIErrorCode.NETWORK_ERROR, APIErrorCode.RATE_LIMITED, APIErrorCode.SERVICE_UNAVAILABLE}
 
+RNET_ERRORS = tuple(v for v in vars(rnet.exceptions).values() if isinstance(v, type) and issubclass(v, Exception))
+
 
 def categorized(code: APIErrorCode, text: str, context: dict[str, Any]) -> APIError:
     """The APIError of ``code`` for an exception with message ``text``."""
@@ -253,6 +257,8 @@ def categorize_exception(
         if isinstance(code := getattr(carrier, "error_code", None), APIErrorCode):
             return categorized(code, str(carrier), context)
     code = keyword_code(f"{exc} {root}".lower(), root)
+    if isinstance(exc, RNET_ERRORS):
+        return categorized(code, failure_reason(exc), context)
     return categorized(code, str(root if code == APIErrorCode.INVALID_PROXY else exc), context)
 
 
