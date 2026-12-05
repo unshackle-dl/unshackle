@@ -199,8 +199,10 @@ def keyword_code(exc_str: str, root: BaseException) -> APIErrorCode:
             "socket",
             "dns",
             "resolve",
+            "incompletebody",
+            "unexpectedeof",
         ]
-    ) or exc_type in ["ConnectionError", "TimeoutError", "URLError", "SSLError"]:
+    ) or exc_type in ["ConnectionError", "TimeoutError", "URLError", "SSLError", "BodyError"]:
         return APIErrorCode.NETWORK_ERROR
     if any(keyword in exc_str for keyword in ["not found", "404", "does not exist", "invalid id"]):
         return APIErrorCode.NOT_FOUND
