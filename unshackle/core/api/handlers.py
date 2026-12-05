@@ -2922,12 +2922,15 @@ def client_device_cdm(
     )
 
 
-CLIENT_OUTDATED_MESSAGE = "This client is older than the server accepts: update unshackle to the current dev build"
+CLIENT_OUTDATED_MESSAGE = "This client is older than the server accepts: update unshackle to the latest dev build"
 
 
 def new_session_id(data: dict[str, Any]) -> str:
-    """The id of the remote session to make, which its client names as a canonical UUID version 4."""
-    if "session_id" not in data:
+    """The id of the remote session to make, which its client names as a canonical UUID version 4.
+
+    A client that sends no id, or the ``cdm_relay`` flag of the polling flow, is older than the server accepts.
+    """
+    if "session_id" not in data or "cdm_relay" in data:
         raise APIError(APIErrorCode.CLIENT_OUTDATED, CLIENT_OUTDATED_MESSAGE)
     named = data["session_id"]
     with suppress(ValueError):

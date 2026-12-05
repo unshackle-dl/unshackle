@@ -11,7 +11,7 @@ _patch_click_help()
 # The patch also rebinds these, which makes Context.invoke refuse a command that another package built.
 click.core.Command, click.core.Group = _CLICK_CLASSES  # type: ignore[misc]
 
-__version__ = "7.0.0"
+__version__ = "7.1.0"
 
 PKG = Path(__file__).parent.parent
 # Framework code only. Services are user-swappable, so they are not part of the identity.

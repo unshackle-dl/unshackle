@@ -562,6 +562,9 @@ def test_the_server_takes_the_id_that_the_client_names() -> None:
     with pytest.raises(APIError) as e:
         handlers.new_session_id({})
     assert e.value.error_code == APIErrorCode.CLIENT_OUTDATED
+    with pytest.raises(APIError) as e:
+        handlers.new_session_id({"session_id": named, "cdm_relay": True})
+    assert e.value.error_code == APIErrorCode.CLIENT_OUTDATED
 
 
 def test_a_create_that_times_out_is_deleted(build: SimpleNamespace) -> None:
