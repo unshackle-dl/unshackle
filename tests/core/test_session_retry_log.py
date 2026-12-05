@@ -15,7 +15,9 @@ def rate_limited(monkeypatch):
     monkeypatch.setattr(s, "ensure_client", lambda: SimpleNamespace(request=lambda *a, **k: None))
     monkeypatch.setattr(s, "get_sleep_time", lambda *a: 0)
     monkeypatch.setattr(
-        session_module, "RnetResponse", lambda raw: SimpleNamespace(status_code=429, reason="Too Many Requests")
+        session_module,
+        "RnetResponse",
+        lambda raw: SimpleNamespace(status_code=429, reason="Too Many Requests", ok=False),
     )
     return s
 

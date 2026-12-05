@@ -121,7 +121,7 @@ class RnetResponseHeaders(MutableMapping):
 class RnetResponse:
     """Wraps rnet.BlockingResponse with a requests-compatible API.
 
-    A ``with`` block gives this response and closes it at the end. Read the body inside the block:
+    A ``with`` block gives this response and closes it at the end. Read a ``stream=True`` body inside the block:
     a body left unread cannot be read after it.
     """
 
@@ -840,6 +840,8 @@ class RnetSession:
             rnet.ConnectionResetError,  # sibling of ConnectionError; mid-request resets are retryable
             rnet.TimeoutError,
             rnet.RequestError,
+            rnet.BodyError,
+            rnet.DecodingError,
         )
         self.log = logging.getLogger(self.__class__.__name__)
 
@@ -1080,17 +1082,22 @@ class RnetSession:
         url: str,
         attempt: int,
         record: bool,
-        body: bool,
+        read: bool,
         sent: tuple[str, Any] | None,
         kwargs: dict[str, Any],
     ) -> RnetResponse:
         """Send one HTTP attempt. With debug_requests on, log it, and when ``record`` is set write its debug-log entry.
 
-        ``body`` writes the response body to a body file, and ``sent`` the request body.
+        ``read`` reads the whole body of a 2xx response in the attempt, so a body cut short fails the attempt, and
+        writes the body to a body file. Any other response keeps its status and a lazy body. ``sent`` writes the
+        request body.
         """
         started = time.monotonic()
         try:
             response = self.absorb_cookies(RnetResponse(client.request(rnet_method, url, **kwargs)))
+            headers_at = time.monotonic()
+            if read and response.ok:
+                _ = response.content
         except Exception as e:
             if record:
                 record_request(method, url, attempt, duration=time.monotonic() - started, error=e, sent=sent)
@@ -1111,9 +1118,7 @@ class RnetSession:
             )
             self.log.debug(log_msg)
         if record:
-            record_request(
-                method, url, attempt, duration=time.monotonic() - started, response=response, body=body, sent=sent
-            )
+            record_request(method, url, attempt, duration=headers_at - started, response=response, body=read, sent=sent)
         return response
 
     def request(self, method: str, url: str, **kwargs: Any) -> RnetResponse:
@@ -1146,7 +1151,7 @@ class RnetSession:
         kwargs.setdefault("allow_redirects", True)
 
         # Remove kwargs rnet doesn't understand
-        stream = kwargs.pop("stream", None)  # rnet responses are always lazy
+        read = not kwargs.pop("stream", None)
 
         data = kwargs.pop("data", None)
         if data is not None:
@@ -1166,11 +1171,10 @@ class RnetSession:
             kwargs["headers"] = dict(kwargs["headers"])
 
         record = kwargs.pop("record_request", True) and config.debug_requests
-        body = record and not stream
         sent = rnet_sent(kwargs, self.headers) if record else None
 
         if method_upper not in self.allowed_methods:
-            return self.send_attempt(client, rnet_method, method_upper, url, 1, record, body, sent, kwargs)
+            return self.send_attempt(client, rnet_method, method_upper, url, 1, record, read, sent, kwargs)
 
         last_exception: Exception | None = None
         response: RnetResponse | None = None
@@ -1178,7 +1182,7 @@ class RnetSession:
         for attempt in range(max_retries + 1):
             try:
                 response = self.send_attempt(
-                    client, rnet_method, method_upper, url, attempt + 1, record, body, sent, kwargs
+                    client, rnet_method, method_upper, url, attempt + 1, record, read, sent, kwargs
                 )
 
                 if response.status_code not in self.status_forcelist:

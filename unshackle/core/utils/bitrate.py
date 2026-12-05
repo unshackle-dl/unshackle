@@ -228,13 +228,15 @@ def probe_size(segment: Segment, session: Session | RnetSession) -> int | None:
     # Require a 206 so a server that ignores Range (returning the whole 200 body)
     # is not mistaken for a valid size or downloaded wholesale.
     try:
-        res = unrecorded(session, "get", segment.url, headers={"Range": "bytes=0-0"}, timeout=PROBE_TIMEOUT)
-        if getattr(res, "status_code", 0) == 206:
-            content_range = res.headers.get("Content-Range")
-            if content_range and "/" in content_range:
-                total = content_range.rsplit("/", 1)[-1].strip()
-                if total.isdigit():
-                    return int(total)
+        with unrecorded(
+            session, "get", segment.url, headers={"Range": "bytes=0-0"}, timeout=PROBE_TIMEOUT, stream=True
+        ) as res:
+            if getattr(res, "status_code", 0) == 206:
+                content_range = res.headers.get("Content-Range")
+                if content_range and "/" in content_range:
+                    total = content_range.rsplit("/", 1)[-1].strip()
+                    if total.isdigit():
+                        return int(total)
     except Exception:
         pass
 
@@ -434,19 +436,11 @@ def ffprobe_duration(url: str, session: Session | RnetSession, *, log: logging.L
 def ranged_get(url: str, session: Session | RnetSession, byte_range: str, accept_200: bool = False) -> bytes | None:
     """Fetch a byte range, only accepting a real 206 partial response.
 
-    With ``accept_200``, a 200 answer to a range from byte 0 gives the start of its body up to the range end. The
-    read streams the body and closes the response at that point.
+    With ``accept_200``, a 200 answer to a range from byte 0 gives the start of its body up to the range end. Each
+    read streams the response and closes it at the end.
     """
     try:
-        res = unrecorded(
-            session,
-            "get",
-            url,
-            headers={"Range": byte_range},
-            timeout=PROBE_TIMEOUT,
-            stream=accept_200,
-        )
-        try:
+        with unrecorded(session, "get", url, headers={"Range": byte_range}, timeout=PROBE_TIMEOUT, stream=True) as res:
             status = getattr(res, "status_code", 0)
             if accept_200 and status == 200 and byte_range.startswith("bytes=0-"):
                 size = int(byte_range.partition("-")[2]) + 1
@@ -460,9 +454,6 @@ def ranged_get(url: str, session: Session | RnetSession, byte_range: str, accept
                 return None
             content = getattr(res, "content", None)
             return content if content else None
-        finally:
-            if accept_200:
-                res.close()
     except Exception:
         return None
 

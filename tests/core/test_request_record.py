@@ -83,6 +83,13 @@ class Handler(BaseHTTPRequestHandler):
         ranged = bool(self.headers.get("Range")) and not path.startswith("/plain")
         body = self.server.docs.get(path, BODY[:1] if ranged else BODY)
         body = body.encode() if isinstance(body, str) else body
+        if path == "/cut":
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body) + 100))
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+            return
         if path.startswith("/chunked"):
             self.send_response(200)
             self.send_header("Content-Type", self.server.types.get(path, "text/plain"))
@@ -181,6 +188,13 @@ def test_a_retried_request_writes_one_entry_per_attempt(server, debug_log, make_
 
     entries = records(debug_log)
     assert [(e["request"]["attempt"], e["response"]["status"]) for e in entries] == [(1, 503), (2, 200)]
+
+
+def test_each_rnet_attempt_with_a_cut_body_names_its_failure(server, debug_log):
+    with pytest.raises(MaxRetriesError):
+        rnet_session().get(f"{server.url}/cut", max_retries=1)
+
+    assert [(e["request"]["attempt"], bool(e["failure"])) for e in records(debug_log)] == [(1, True), (2, True)]
 
 
 @pytest.mark.parametrize(
