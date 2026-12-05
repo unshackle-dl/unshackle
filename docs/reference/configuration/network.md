@@ -1,5 +1,8 @@
 # Network & Proxy { #network-proxy }
 
+Keys that control the HTTP client, the headers that it sends and the proxy providers. For how
+`--proxy` picks a proxy, see the [Proxies & VPN guide](../../guide/proxies-and-vpn.md).
+
 ## `network`
 
 - **Type:** `dict` &nbsp;·&nbsp; **Default:** `{}`

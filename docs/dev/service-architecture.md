@@ -99,10 +99,10 @@ The attributes table of [`Service`][unshackle.core.service.Service] lists each o
 [Request and HTTP session objects](#request-and-http-session-objects) explains the main ones.
 
 The constructor also resolves proxies: it reads `--proxy`, which `dl` and `search` have already
-resolved through the per-service `proxy_map`, and, if `GEOFENCE` is set and you did not give an explicit proxy, does a live
-IP check and auto-fetches a proxy to `GEOFENCE[0]` when it detects a geoblock. A
-`GEOBLOCK` hit with no `GEOFENCE` stops the run with a "not available in your region"
-error, because there is no main region to fetch a proxy for; pass `--proxy` yourself.
+resolved through the per-service `proxy_map`. Without an explicit proxy, it does a live IP check
+and, when it detects a geoblock, fetches a proxy to the first `GEOFENCE` region that `GEOBLOCK`
+allows, as the attributes of [`Service`][unshackle.core.service.Service] give. When no such region
+is left, the run stops with a "not available in your region" error; pass `--proxy` yourself.
 A proxy whose exit is in a `GEOBLOCK` region stops the run the same way. A proxy whose exit is
 outside `GEOFENCE` logs a warning and the run continues.
 See [Proxies and VPN](../guide/proxies-and-vpn.md).

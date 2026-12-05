@@ -189,16 +189,13 @@ tags the result.
 
 ### Handy first flags
 
-| Flag | Meaning |
-|---|---|
-| `-q`, `--quality` | Target resolution(s), e.g. `-q 1080` or `-q 1080,720`. Defaults to best available. |
-| `-l`, `--lang` | Language(s) for video and audio, e.g. `-l en` or `-l orig,en`. `orig` = the title's original language. Defaults to `orig`. |
-| `-sl`, `--s-lang` | Subtitle language(s); defaults to `all`. |
-| `-v`, `--vcodec` | Video codec, e.g. `-v H.265`. Defaults to any. |
-| `-r`, `--range` | Dynamic range, e.g. `-r HDR10` or `-r DV`. Defaults to `SDR`. |
-| `-w`, `--wanted` | Which episodes, e.g. `-w S01` or `-w S01E01-S01E03`. For music, which tracks, e.g. `-w 1-5` or `-w 2x3` for disc 2 track 3. |
-| `-o`, `--output` | Override the output directory for this run. |
-| `--list` | List every track of each title, then stop before track selection. |
+These flags shape a first download. The CLI reference gives what each one does:
+
+- [`-q`/`--quality`, `-v`/`--vcodec`, `-r`/`--range`](../guide/cli-reference.md#quality-codec-bitrate-range)
+- [`-l`/`--lang`, `-sl`/`--s-lang`](../guide/cli-reference.md#language-subtitles)
+- [`-w`/`--wanted`](../guide/cli-reference.md#title-episode-selection)
+- [`-o`/`--output`](../guide/cli-reference.md#output-muxing-files)
+- [`--list`](../guide/cli-reference.md#concurrency-caching-listing)
 
 !!! example "A few realistic variations"
     ```shell

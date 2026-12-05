@@ -25,13 +25,8 @@ When a download finishes, unshackle builds the final path from three pieces:
     ```
     The folder name comes from the `series` folder template and the file from the `series` output template.
 
-Two command-line flags change this layout for a single run:
-
-| Flag | Effect |
-|---|---|
-| `-o`, `--output` | Use this directory instead of `directories.downloads`. |
-| `--no-folder` | Skip the per-title subfolder; write the file directly into the output directory. |
-| `--no-source` | Omit the service source tag from both the filename and folder (the `{source}` variable resolves to empty). |
+The [`-o`/`--output`, `--no-folder` and `--no-source` flags](cli-reference.md#output-muxing-files)
+change this layout for a single run.
 
 ## Output templates
 
