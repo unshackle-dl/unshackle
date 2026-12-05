@@ -1,4 +1,4 @@
-# Network & proxy { #network-proxy }
+# Network & Proxy { #network-proxy }
 
 ## `network`
 

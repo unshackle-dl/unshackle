@@ -473,7 +473,7 @@ class Service(TitleSource):
         """Request interactive input from the user.
 
         Locally, prompts through the shared rich console so the prompt renders alongside
-        Live progress. A remote-dl session relays it through its :class:`InputBridge`, and a
+        Live progress. A remote session relays it through its :class:`InputBridge`, and a
         REST download job relays it through ``prompt_user`` to the job's ``input_prompt``.
         *qr* is the text of a QR code for the user to scan; the terminal that asks the user draws it.
         """

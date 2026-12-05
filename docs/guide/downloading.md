@@ -535,7 +535,7 @@ select the tracks of a music release. By default, unshackle downloads **all** ep
 
 `-w` / `--wanted` accepts season and episode ranges, comma-separated. Prefix a token
 with `-` to exclude it. For a music release, the same option takes track numbers. Read
-[music tracks](#music-tracks) below.
+[songs](#songs) below.
 
 === "Whole seasons"
 
@@ -586,7 +586,7 @@ with `-` to exclude it. For a music release, the same option takes track numbers
     unshackle dl -w 2026-08-01:2026-08-31,-2026-08-15 EXAMPLE 81234567
     ```
 
-### Music tracks
+### Songs
 
 `-w` selects the tracks of an album, EP, single, or playlist. Give a track by its number.
 A release with more than one disc uses the `{disc}x{track}` form. A number on its own is a

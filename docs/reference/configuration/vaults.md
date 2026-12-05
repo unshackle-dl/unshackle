@@ -1,4 +1,4 @@
-# Key vaults { #key-vaults }
+# Key Vaults { #key-vaults }
 
 Two config keys configure the key vaults. What a vault does during a download, the decode
 check and the `kv` commands are in the [Vaults](../../guide/vaults.md) guide.

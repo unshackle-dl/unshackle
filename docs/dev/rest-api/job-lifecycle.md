@@ -421,10 +421,10 @@ Each job carries a cancellation event. When you `DELETE` a live job:
   [remote session](../../guide/remote-sessions.md#when-the-client-ends-a-remote-session), in at most 4
   seconds, and runs no post-script after the cancel.
 
-### Secret handling in serialized jobs
+### Secret handling in serialised jobs
 
 Job parameters may carry secrets: a raw `user:pass` credential, or a proxy URL with
-embedded userinfo. Whenever the manager serializes a job (for an API response or the
+embedded userinfo. Whenever the manager serialises a job (for an API response or the
 history file), it masks the sensitive keys (`credential`, `credentials`, `password`,
 `token`, `api_key`) and strips userinfo from proxy URLs. The manager also scrubs
 free-text fields that a service might have leaked a secret into (`error_message`,

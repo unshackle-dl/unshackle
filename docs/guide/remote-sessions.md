@@ -1,4 +1,4 @@
-# Remote sessions
+# Remote Sessions
 
 A remote session runs a service on a remote unshackle server and the download on your machine.
 The server logs in to the service, lists the titles, gets the tracks and their manifests, and can
@@ -359,7 +359,7 @@ job that uses a remote server sends the end request for at most 4s, then its wor
 !!! example "`403 FORBIDDEN` during a download"
     The request came from a different IP address than the one that created the remote session.
     Remote sessions are bound to that address. Do not move between networks (or NAT egress
-    addresses) during a remote download.
+    addresses) during a remote session.
 
 !!! example "The login times out or the prompt never resolves"
     An interactive login has a time limit (see

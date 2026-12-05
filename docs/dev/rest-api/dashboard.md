@@ -1,4 +1,4 @@
-# Developer Dashboard
+# Server Dashboard
 
 The dashboard endpoints show the operator of a `serve` instance what the server is doing:
 version and uptime, request counts, live remote sessions, download jobs, and the recent

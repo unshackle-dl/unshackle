@@ -15,8 +15,8 @@ class WindscribeVPN(Proxy):
         """
         Proxy provider that uses WindscribeVPN Service Credentials.
 
-        You must give a username and password. These are Service Credentials, not your Login Credentials.
-        The Service Credentials can be found here: https://windscribe.com/getconfig/openvpn
+        Give the username and password of the proxy pair from Windscribe's ServerCredentials API.
+        The OpenVPN and IKEv2 pairs from its config pages answer 407 on the proxy gateway.
 
         server_map pins a query to a hostname. Its keys are either a country code ("ca") or a country
         code with a city ("ca:toronto"), and unshackle uses a pinned hostname before any server lookup.

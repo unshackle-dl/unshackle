@@ -364,7 +364,7 @@ def _install_config_reload(app: web.Application, *, no_key: bool, serve_widevine
     "--remote-only",
     is_flag=True,
     default=False,
-    help="Only expose remote service session endpoints (health, services, search, session).",
+    help="Only expose the remote session routes (health, services, search, session, tunnel).",
 )
 @click.option(
     "-q",
@@ -491,9 +491,9 @@ def serve(
         stats.mode = "remote_only" if remote_only else "api_only" if api_only else "cdm_only" if cdm_only else "full"
         dashboard = bool(dashboard_key())
         if dashboard:
-            log.info(f"Developer dashboard endpoints available at http://{host}:{port}/api/dashboard/")
+            log.info(f"Server dashboard endpoints available at http://{host}:{port}/api/dashboard/")
         elif quiet:
-            log.info("Developer dashboard disabled: set serve.dashboard.key in unshackle.yaml to enable it")
+            log.info("Server dashboard disabled: set serve.dashboard.key in unshackle.yaml to enable it")
 
         if not cdm_only:
             global_speed_limit = parse_speed_limit(config.serve.get("global_speed_limit"))

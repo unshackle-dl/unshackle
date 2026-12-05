@@ -66,7 +66,7 @@ The `serve` command accepts the following flags:
 | `--no-widevine` | off | Disable the Widevine CDM endpoints. Cannot be combined with `--api-only`. |
 | `--no-playready` | off | Disable the PlayReady CDM endpoints. Cannot be combined with `--api-only`. |
 | `--no-key` | off | Disable API-key authentication entirely; every request is allowed. |
-| `--remote-only` | off | Expose only the remote-session subset of routes. Implies `--api-only`. |
+| `--remote-only` | off | Expose only the [remote session routes](remote-sessions.md#routes). Implies `--api-only`. |
 | `--debug-api` | off | Include tracebacks and worker stderr in error responses. |
 | `--debug` | off | Enable debug-level logging. |
 | `--caddy` | off | Also launch [Caddy](https://caddyserver.com/) as a reverse proxy, using the `Caddyfile` in your user-config directory. |
@@ -97,8 +97,7 @@ The routes the server mounts depend on how you start the server:
 
 === "`--remote-only`"
 
-    The server mounts only the remote-session subset of routes (health, services, search,
-    and everything under `/api/session/*`). This mode implies `--api-only`, and the
+    The server mounts only the [remote session routes](remote-sessions.md#routes). This mode implies `--api-only`, and the
     interactive Swagger UI is **not** mounted.
 
 === "`--cdm-only`"
@@ -227,7 +226,7 @@ the full model, including per-key service allowlists.
 
 <div class="grid cards" markdown>
 
-- **[Quick Start](quickstart.md)**: start the server, set an API key, and operate your
+- **[REST API Quick Start](quickstart.md)**: start the server, set an API key, and operate your
   first end-to-end download over the API.
 - **[Authentication](authentication.md)**: the `X-Secret-Key` header, `--no-key`,
   per-key service allowlists, and CORS.

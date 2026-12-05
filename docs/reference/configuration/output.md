@@ -1,4 +1,4 @@
-# Output & naming { #output-naming }
+# Output & Naming { #output-naming }
 
 Keys that control the output filename, the per-title subfolder, release-group tagging, and
 filename character handling. For how unshackle builds a path, and for worked naming examples, see

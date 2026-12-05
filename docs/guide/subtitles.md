@@ -4,7 +4,7 @@ Subtitles are first-class tracks in unshackle. When you download a title, unshac
 parses the subtitle tracks from the manifest alongside video and audio. It downloads
 them, cleans them up, and optionally converts them to the format you want. It then muxes
 them into the final Matroska file, or writes them out as sidecar files next to it. The
-sections below cover the supported formats, how unshackle normalizes tracks after
+sections below cover the supported formats, how unshackle normalises tracks after
 download, how to select and filter subtitles, and every subtitle-related configuration
 option.
 
@@ -54,7 +54,7 @@ format-appropriate clean-up to make a single, valid file:
 - **Segment merging**: when a WebVTT or boxed subtitle arrives as many DASH/HLS
   segments, unshackle merges the segments back into one continuous document with
   correct timing. A cue that a segment boundary cuts in two comes out as one cue.
-- **WebVTT sanitization**: merged WebVTT runs through a repair pipeline that clamps
+- **WebVTT sanitisation**: merged WebVTT runs through a repair pipeline that clamps
   negative timestamps to `00:00:00.000`, removes stray cue identifiers (like `Q0`, `Q1`)
   that confuse downstream parsers, and merges multi-line cues that a service split into
   separate overlapping cues. By default unshackle keeps the original styling and layout
@@ -435,7 +435,7 @@ an anchor, and an unquoted number is not read as a colour.
 
 !!! note "Player settings"
     A player draws an ASS subtitle with its own style, so player options for text subtitles,
-    such as the mpv options `sub-font` and `sub-font-size`, no longer apply. The text size
+    such as the mpv options `sub-font` and `sub-font-size`, do not apply. The text size
     follows the height of the video, so on a wide video such as 1920x800 the text is smaller
     than on a 1920x1080 video.
 

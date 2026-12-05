@@ -43,7 +43,7 @@ at a title and it will:
 | Key vaults | SQLite, MySQL, and HTTP/API vaults to store and share content keys |
 | Proxies | Basic proxies plus Control D, NordVPN, ProtonVPN, Surfshark, Windscribe, ExpressVPN, Gluetun, and Hola providers |
 | Services | A plugin API for the service modules you write. unshackle includes none |
-| Automation | A REST API with a job queue, live progress, history, and remote-download sessions |
+| Automation | A REST API with a job queue, live progress, history, and [remote sessions](guide/remote-sessions.md) |
 
 ## Installation at a glance
 

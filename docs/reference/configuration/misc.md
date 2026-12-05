@@ -84,9 +84,7 @@ each metadata provider can answer with, see
     did not ask for.
 
 !!! note "The `imdb` provider needs no key"
-    It replaces the earlier `imdbapi` metadata provider, which read a third-party mirror
-    (api.tiffara.com) and needed the `imdb_api_enabled` switch. That option is gone: delete it
-    from your config, where it is now ignored.
+    It needs no `imdb_api_enabled` switch either.
 
 !!! tip "A different order per title kind"
     Give a map instead of one list when the best source differs by kind. TVDB is strongest on
@@ -164,7 +162,7 @@ calls.
 |-----|------|---------|-------------|
 | `redact_paths` | bool | `true` | Mask install-root / venv / home prefixes in logged paths (`<unshackle>`, `<venv>`, `~`). Set `false` to show full paths. |
 | `debug` | bool | `false` | Global debug mode. |
-| `debug_keys` | bool | `false` | Log decryption keys. |
+| `debug_keys` | bool | `false` | Log content keys. |
 | `debug_requests` | bool | `false` | The one switch that writes an `http_request` entry for each HTTP attempt to the JSON debug log, and the request and response bodies as files in a folder beside it; `-d` and `debug` alone write neither. With `-d` it also keeps the HTTP library logs in the console. See [Debugging HTTP traffic](../../guide/troubleshooting.md#debug-requests). |
 | `debug_requests_body_limit` | int | `0` | The maximum number of bytes of a body file of `debug_requests`. `0` or unset records the full body. unshackle cuts a longer body and records its full size. |
 | `set_terminal_bg` | bool | `false` | Append the theme's background colour to output styling. |
@@ -198,4 +196,4 @@ calls.
 | `curl_impersonate` | **Deprecated** → use [`network`](network.md) | Emits a `DeprecationWarning`; still honoured only if `network` is absent. |
 | `downloader` | **Deprecated** | Any value other than `"requests"` emits a `DeprecationWarning`; the value is otherwise ignored (the unified requests downloader is always used). |
 | `scene_naming` | **Removed** | If set to any non-null value, unshackle exits with an error directing you to configure [`output_template`](output.md) instead. |
-| `imdb_api_enabled` | **Removed** | Ignored. It gated the old `imdbapi` provider, which the keyless [`imdb`](#external-api-keys) provider replaces. Safe to delete from your config. |
+| `imdb_api_enabled` | **Removed** | Ignored. Safe to delete from your config. |

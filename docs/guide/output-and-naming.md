@@ -115,7 +115,7 @@ For custom templates there is also a standalone [`{part}`](../reference/configur
 
 ### Sports events {#sports-events}
 
-A service can mark an episode as a sports event. That episode then uses the `sports` output template and the `sports` folder template, if you set them. Without them it uses the `series` templates, as before.
+A service can mark an episode as a sports event. That episode then uses the `sports` output template and the `sports` folder template, if you set them. Without them it uses the `series` templates.
 
 ```yaml title="unshackle.yaml"
 output_template:
@@ -237,7 +237,7 @@ warning. An MKA file gets no cover art.
 
 unshackle writes lyrics when the service supplies them: a `LYRICS` Vorbis comment for FLAC, a
 `USLT` frame for MP3, and a `©lyr` atom for M4A. Ogg uses the same `LYRICS` field as
-FLAC. unshackle does not write synchronized lyrics (`SYLT`).
+FLAC. unshackle does not write synchronised lyrics (`SYLT`).
 
 The embedded lyrics are plain text. A service can also save timed lyrics in a file beside
 the audio, for example `08.Get.Lucky.lrc` next to `08.Get.Lucky.m4a`. A music player reads
@@ -500,11 +500,6 @@ When a title has chapters, unshackle writes them to an OGM chapters file (`filen
 ```yaml title="unshackle.yaml"
 chapter_fallback_name: "Chapter {i:02}"
 ```
-
-## Removed & migrated options
-
-!!! warning "`scene_naming` was removed"
-    The old `scene_naming` option no longer exists. If it is present in your config, unshackle exits immediately with an error asking you to configure `output_template` instead. Migrate any scene-naming setup to the templates described on this page.
 
 ## Worked examples
 

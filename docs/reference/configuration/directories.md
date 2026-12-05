@@ -22,8 +22,8 @@ directories:
 | `cookies` | path | `<data>/cookies` | Yes | Per-service cookie files (and VPN cookie files). |
 | `logs` | path | `<data>/logs` | Yes | Log files. |
 | `exports` | path | `<data>/exports` | Yes | Export JSON files. |
-| `wvds` | path | `<data>/WVDs` | Yes | Widevine device files (`.wvd`). |
-| `prds` | path | `<data>/PRDs` | Yes | PlayReady device files (`.prd`). |
+| `wvds` | path | `<data>/WVDs` | Yes | WVD files (Widevine devices, `.wvd`). |
+| `prds` | path | `<data>/PRDs` | Yes | PRD files (PlayReady devices, `.prd`). |
 | `plugins` | path | `unshackle/plugins` | Yes | DRM plugins: zip files or folders (see [DRM plugins](../../guide/drm-and-cdm.md#drm-plugins)). |
 | `dcsl` | path | `<data>/DCSL` | Yes | DCSL data. |
 | `commands` | path | `unshackle/commands` | Yes | CLI command modules. |

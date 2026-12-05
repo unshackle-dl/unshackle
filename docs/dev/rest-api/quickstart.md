@@ -4,7 +4,7 @@ Unshackle ships with a built-in REST API that exposes the same download engine y
 
 The full loop runs end to end: start the server, authenticate, submit a download job, and poll it to completion. The `curl` commands here come directly from the API routes.
 
-!!! note "Who this page is for"
+!!! info "Who this page is for"
     This is a **developer** guide. It assumes you are comfortable with HTTP, JSON, and a tool like `curl`. If you only want to download something, the [command line](../../index.md) is simpler. The REST API is meant for building tools, UIs, and automation on top of unshackle.
 
 ---
@@ -82,7 +82,7 @@ Common options:
 | `--no-key` | off | Disable API-key authentication (allow all requests) |
 | `--debug-api` | off | Include tracebacks and stderr in error responses |
 | `--debug` | off | Enable DEBUG-level logging |
-| `--remote-only` | off | Expose only the remote-session subset of routes |
+| `--remote-only` | off | Expose only the remote session routes: `/api/health`, `/api/services`, `/api/search`, `/api/session/*`, `/api/tunnel` and `/api/tunnel/check`, and the dashboard routes when `serve.dashboard.key` is set |
 | `--caddy` | off | Also launch Caddy as a reverse proxy (for HTTPS) |
 
 Once it is up you will see the API mounted under `/api/` and, unless you started in remote-only mode, an interactive Swagger UI:
@@ -386,13 +386,13 @@ A retry reuses the original job's service, title, and parameters to enqueue a br
 
 ## Beyond a single download
 
-The download loop above is the core of the API, but the same server exposes more:
+The download flow above is the core of the API, but the same server exposes more:
 
 - **Discovery**: `POST /api/search` finds titles by query, and `POST /api/list-titles` / `POST /api/list-tracks` inspect what a title offers before you commit to downloading it. See [titles and tracks](endpoints.md).
 - **History**: `GET /api/history` reads a persisted log of jobs that reached a terminal state (newest first), and `DELETE /api/history/{job_id}` removes a single entry. See [history](endpoints.md).
 - **Introspection**: `GET /api/profiles` lists configured credential profiles per service, `GET /api/config` returns a redacted view of the effective server config, and `GET /api/env/check` reports which external binaries the machine has.
 - **Maintenance**: `POST /api/maintenance/clear-cache`, `.../clear-temp`, and `.../refresh-services` do housekeeping (the server blocks the cache and temp clears with `409` while a download is active).
-- **Remote sessions**: the `/api/session/*` endpoints drive the thin-client "remote download" flow, where the server authenticates and licenses on behalf of a local client. See [remote sessions](remote-sessions.md).
+- **Remote sessions**: the routes that carry the remote sessions of `dl --remote`, where the server authenticates and licenses on behalf of a local client. See [remote sessions](remote-sessions.md).
 
 The interactive **Swagger UI at `/api/docs/`** documents every route and lets you try them in the browser (send your `X-Secret-Key` there too).
 

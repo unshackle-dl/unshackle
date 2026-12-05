@@ -1,4 +1,4 @@
-# Download & processing { #download-processing }
+# Download & Processing { #download-processing }
 
 ## `dl`
 
@@ -453,7 +453,7 @@ boolean condition. It logs a warning in each of these cases and tries the next r
 `dual`, `multi` and `dubbed` carry the same meaning as the
 [filename variables of those names](#dual_multi_mode). Pair one with a language to name a
 release yourself, in place of the fixed `DUAL`, `MULTi` and `DUBBED` text. A rule that names
-`dubbed: true` and a language tags a localized dub without tagging a native release the same way.
+`dubbed: true` and a language tags a localised dub without tagging a native release the same way.
 
 ```yaml
 language_tags:
@@ -569,7 +569,7 @@ hdr10plus_probe: true
 ```
 
 A remote server probes its tracks before it sends them, so the setting on the server applies to
-remote downloads and to the REST API.
+remote sessions and to the REST API.
 
 ## `generate_dv_mode`
 
@@ -592,5 +592,5 @@ generate_dv_mode: v29
 Dolby Vision that unshackle measures from the decoded video uses its measured average in all modes.
 `v40` raises the lowest average to about 10 nits, and `legacy` is the same as `v29`.
 
-The setting applies on the machine that runs the hybrid step: the client for a remote download, the
+The setting applies on the machine that runs the hybrid step: the client for a remote session, the
 server for a REST API job.

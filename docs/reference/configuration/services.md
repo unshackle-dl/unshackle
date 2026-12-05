@@ -1,4 +1,4 @@
-# Services & authentication { #services-auth }
+# Services & Authentication { #services-auth }
 
 ## `services`
 
@@ -150,7 +150,7 @@ your choice, and with a service option that runs the remote session on the serve
 `X-Secret-Key` and `X-Api-Key`, which unshackle always appends as fallbacks. It sends the
 first name. If the server answers `401`, it retries the same request with the next name, and
 keeps the one that works for the rest of the HTTP session. After a request succeeds, a `401`
-no longer moves the API key to another name. Names you give keep your spelling and
+does not move the API key to another name. Names you give keep your spelling and
 are not repeated in the fallbacks, so unshackle tries
 `auth_headers: ["Authorization", "x-secret-key"]` as `Authorization`, `x-secret-key`, `X-Api-Key`.
 
@@ -169,7 +169,7 @@ In `--remote` mode unshackle turns the server's service list into synthetic CLI
 commands that operate against it, falling back to the tags in that `services` sub-dict when
 unshackle cannot fetch the list. Each synthetic command carries the server-side service's options and
 documentation, so `unshackle dl --remote <TAG> -h` shows the same help text as it does on the
-server. Service names resolve against the server's tags and aliases, not your local services.
+server. unshackle resolves a service tag against the server's tags and aliases, not your local services.
 If the server does not offer a name to your API key, unshackle rejects the name and lists the
 tags it does offer. See [remote sessions](../../guide/remote-sessions.md) for the
 full setup.
@@ -188,7 +188,7 @@ is the [Server](../../dev/rest-api/index.md) section of the user guide. These ar
 | `tiers` | dict | `{}` | Named settings that `users` entries reference by name (see below). |
 | `services` | list | *(unset)* | Global service allowlist. Omit to allow all. |
 | `remote_only` | bool | `false` | Expose only the [remote session routes](../../dev/rest-api/remote-sessions.md#routes) and disable the rest of the REST API. |
-| `dashboard` | dict | *(unset)* | Developer dashboard: `key` is the API key for the read-only `/api/dashboard/` endpoints (status, remote sessions, remote session logs, jobs, keys, services, health, logs, SSE events). Unset leaves those routes unregistered, and a reload that removes the key makes them answer `404`. See [dashboard endpoints](../../dev/rest-api/dashboard.md). |
+| `dashboard` | dict | *(unset)* | Server dashboard: `key` is the API key for the read-only `/api/dashboard/` endpoints (status, remote sessions, remote session logs, jobs, keys, services, health, logs, SSE events). Unset leaves those routes unregistered, and a reload that removes the key makes them answer `404`. See [dashboard endpoints](../../dev/rest-api/dashboard.md). |
 | `session_ttl` | int (s) | `300` | Seconds a remote session can stay idle before it expires. An open session channel, or a request that works on the remote session, keeps it from expiring, so it does not expire during a long download. A remote session that still logs in can stay idle for the larger of this value and 600 seconds. A client that closes or loses its channel and does not come back loses its remote session sooner: see [Client presence](../../dev/rest-api/remote-sessions.md#client-presence). |
 | `max_sessions` | int or null | `100` | Maximum concurrent remote sessions; at the cap the server evicts the least recently used remote session of the API key that holds the most, and a remote session that a request works on goes last. Set it to `null` or `0` for no limit, which is also what `/api/dashboard/status` then reports, so a dashboard can tell "no cap" from a cap that happens to sit at the default. |
 | `history_limit` | int | `100` | How many finished jobs to retain in history. |
@@ -351,7 +351,7 @@ serve:
     EXAMPLE2: true            # every profile (or the single credential), any region
 ```
 
-Each entry under a service names a profile from `credentials`, or a cookie file
+Each entry under a service is the name of a profile from `credentials`, or of a cookie file
 `cookies/<TAG>/<profile>.txt` for a service that has no credentials. Its value is the region or
 regions that account works in: a two-letter country code, a list of them, or `global`. Quote
 `no` (Norway), because YAML reads the bare word as `false`.

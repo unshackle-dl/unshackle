@@ -1,4 +1,4 @@
-# Remote session protocol
+# Remote Session Protocol
 
 The remote session protocol is the one record of the routes, login states, error codes and message
 shapes that a `--remote` client and the server share. A remote session keeps an authenticated
@@ -13,7 +13,7 @@ in the wire form of `unshackle/core/wire.py`. To set up `dl --remote`, read
 ## Routes
 
 `unshackle serve` mounts these routes in every mode except `--cdm-only`, which keeps only
-`/api/health`. `--remote-only` keeps only these routes (and the dashboard routes). Paths use the `session_id` of the create request.
+`/api/health`. `--remote-only` keeps only these routes (and the dashboard routes when `serve.dashboard.key` is set). Paths use the `session_id` of the create request.
 
 | Method | Path | Purpose |
 |---|---|---|
