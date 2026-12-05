@@ -118,14 +118,14 @@ overwrites an existing config.
 On Windows, CCExtractor and its libraries go into their own `ccextractor`
 subfolder of the tools folder.
 
-On Linux, the user data directory is usually `~/.local/share/unshackle` and the
-user config directory is usually `~/.config/unshackle`. On Windows, both are
-`%LOCALAPPDATA%\unshackle`. Run `uv run unshackle env info` to see the paths that
+On Linux, the user data directory is usually `~/.local/share/unshackle`, and on
+Windows `%LOCALAPPDATA%\unshackle`. [Where the config file lives](configuration-file.md#where-the-config-file-lives)
+gives the user config directory of each system. Run `uv run unshackle env info` to see the paths that
 unshackle uses. Its `User_Binaries` row shows the `binaries` folder in the user
 data directory.
 
 Setup writes a new config only when it finds no `unshackle.yaml` in any of the
-[config locations](configuration-file.md). It keeps an existing config where it
+[config locations](configuration-file.md#where-the-config-file-lives). It keeps an existing config where it
 is. In a clone, the new config sets only `directories.downloads`, so the data
 folders stay at their defaults in the clone.
 

@@ -10,16 +10,14 @@
 tag: "NOGRP"
 
 # Conditionally swap the tag above based on filename variables (first match wins).
-# See docs/reference/configuration.md#tag_rules for conditions and semantics.
+# See docs/reference/configuration/output.md#tag_rules for conditions and semantics.
 # tag_rules:
 #   - when: {lang_tag: SUBBED}
 #     tag: SUBGRP
 
-# --- Output filename & folder templates --- docs/guide/output-and-naming.md
-# The full variable list and all naming options are documented there.
-# movies/series have no built-in fallback (define them to download those kinds);
-# songs falls back to "{track_number}. {title}". Conditional variables take a
-# ? suffix, e.g. {year?}.
+# --- Output filename & folder templates --- docs/reference/configuration/output.md
+# The full variable list and every kind and its fallback are documented there.
+# dl needs this key. Conditional variables take a ? suffix, e.g. {year?}.
 output_template:
   # Scene-style naming (dot-separated)
   movies: "{title}.{year?}.{repack?}.{edition?}.{lang_tag?}.{3d?}.{quality}.{source}.WEB-DL.{dual?}.{multi?}.{dubbed?}.{audio_full}.{atmos?}.{hdr?}.{hfr?}.{video}-{tag}"
@@ -37,7 +35,7 @@ output_template:
   # songs: '{track_number}. {title}'
   #
   # Folder naming (optional). One template for all, or a per-kind map.
-  # Valid kinds: movies, series, songs, albums (album vars: see docs).
+  # Valid kinds: movies, series, sports, songs, albums (album vars: see docs).
   # folder: '{title} ({year?})'
   # folder:
   #   movies: '{title} ({year})'

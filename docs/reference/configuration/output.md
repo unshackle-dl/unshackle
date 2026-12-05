@@ -1,17 +1,25 @@
 # Output & naming { #output-naming }
 
 Keys that control the output filename, the per-title subfolder, release-group tagging, and
-filename character handling. For template cookbook material and worked naming examples, see
+filename character handling. For how unshackle builds a path, and for worked naming examples, see
 the [Output & naming guide](../../guide/output-and-naming.md).
 
 ## `output_template`
 
 - **Type:** `dict` &nbsp;·&nbsp; **Required** (no usable default; `dl` exits with an error if this is missing)
 
-Filename templates keyed by media kind, using `{variable}` placeholders. Recognised kinds are
-`movies`, `series`, `sports`, and `songs` (and `albums` for folder templates). A trailing `?` on a
-variable (e.g. `{quality?}`) marks it optional: if empty, it and one adjacent separator are
+Filename templates keyed by media kind, using `{variable}` placeholders. `dl` stops with
+`No 'output_template' in your unshackle.yaml` when the config key is missing or empty. A trailing `?` on
+a variable (e.g. `{quality?}`) marks it optional: if empty, it and one adjacent separator are
 dropped.
+
+| Kind | Applies to | When unset |
+|---|---|---|
+| `movies` | Movies | The title name and year, with spaces: `The Movie (2024)`. |
+| `series` | TV episodes | The show, year, episode number and name, with spaces: `The Show 2024 S01E05 Pilot`. |
+| `sports` | Episodes that the service marks as a sports event | The `series` template. |
+| `songs` | Songs | `"{track_number}. {title}"` |
+| `albums` | Album folders, in `folder` only | The `songs` folder template, then a single-string `folder`, then `"{artist} - {album} ({year})"`, or `"{artist} - {album}"` with no year. |
 
 ```yaml title="unshackle.yaml"
 output_template:
@@ -35,13 +43,92 @@ unshackle validates templates on load and emits warnings for unknown variables, 
 values, filesystem-unsafe characters (`< > : " / \ | ? *`), empty templates, and unknown
 folder-kind keys.
 
-??? example "All valid template variables"
-    `title`, `year`, `season`, `episode`, `season_episode`, `episode_name`, `part`,
-    `absolute`, `date`, `quality`, `resolution`, `source`, `tag`, `track_number`, `artist`,
-    `album_artist`, `album`, `disc`, `track_total`, `disc_total`, `release_type`, `genre`,
-    `explicit`, `isrc`, `upc`, `label`, `audio`, `audio_channels`, `audio_full`, `atmos`,
-    `dual`, `multi`, `dubbed`, `video`, `hdr`, `hfr`, `3d`, `edition`, `repack`, `lang_tag`,
-    `title_type`.
+### Template variables { #template-variables }
+
+unshackle takes the values from the downloaded media (through MediaInfo), from the title
+metadata, or from your config. A variable that does not apply to a title becomes an empty
+string. The common and audio variables work in every template. The episode variables belong to
+the `series` and `sports` templates, and the music variables to the `songs` and `albums`
+templates. unshackle warns at startup about such a variable in another template, also in a
+single-string `folder` template, which still fills it in for the titles that have it.
+
+**Common and video**
+
+| Variable | Meaning | Example |
+|---|---|---|
+| `title` | Title name (movie/show/song name; `$` is rendered as `S`) | `The Show` |
+| `title_type` | Media kind of the title | `movie`, `series`, `music` |
+| `year` | Release year | `2024` |
+| `source` | Service tag / class name (empty with `--no-source`) | `EXAMPLE` |
+| `quality` | Standard resolution with scan suffix | `1080p`, `2160p`, `576i` |
+| `resolution` | Standard resolution number only | `1080` |
+| `video` | Video codec; rename it with [`codec_names`](#codec_names) | `H.264`, `H.265` |
+| `hdr` | Dynamic-range label | `HDR`, `HDR10P`, `DV`, `DV.HDR`, `DV.HDR10P`, `DV.HDRVivid`, `HDRVivid`, `HLG` |
+| `hfr` | High frame rate marker (frame rate > 30) | `HFR` |
+| `3d` | Stereoscopic 3D marker (MV-HEVC video) | `3D` |
+| `edition` | Edition label from the track, if any | `Directors Cut` |
+| `tag` | Release-group tag (from [`tag`](#tagging-naming-keys), [`tag_rules`](#tag_rules) or `--tag`) | `TAG` |
+| `repack` | `REPACK` when the `--repack` flag is used | `REPACK` |
+| `lang_tag` | Result of your [`language_tags`](download.md#language_tags) rules, if configured | `MULTi` |
+
+**Audio**
+
+| Variable | Meaning | Example |
+|---|---|---|
+| `audio` | Audio codec; rename it with [`codec_names`](#codec_names) | `DDP`, `DD`, `AAC`, `DTS-X` |
+| `audio_channels` | Channel layout; bed.LFE.heights when the track has height channels | `5.1`, `2.0`, `5.1.4` |
+| `audio_full` | Codec + channels combined; a name that ends in a digit gets a separator | `DDP5.1`, `DTS-X.5.1.4`, `AC4.2.0` |
+| `atmos` | `Atmos` when an audio track in the file carries JOC or is marked Atmos, as in the `--list` row (MediaInfo shows no JOC for AC-4) | `Atmos` |
+| `dual` | `DUAL` for two audio languages (see [`dual_multi_mode`](download.md#dual_multi_mode)) | `DUAL` |
+| `multi` | `MULTi` for more than two audio languages | `MULTi` |
+| `dubbed` | `DUBBED` for a single audio language that is not the original (strict mode only) | `DUBBED` |
+
+**Episode** (`series` and `sports` templates)
+
+| Variable | Meaning | Example |
+|---|---|---|
+| `season` | Zero-padded season (`S%02d`) | `S01` |
+| `episode` | Zero-padded episode (`E%02d`) | `E05` |
+| `season_episode` | Combined | `S01E05` |
+| `episode_name` | Episode title | `Pilot` |
+| `part` | Part index of a [split episode](../../guide/output-and-naming.md#split-episodes), empty otherwise | `2` |
+| `absolute` | Absolute episode number, zero-padded to 3 digits, empty when unknown | `007` |
+| `date` | ISO air date, empty when the episode has none | `2024-06-01` |
+
+When an episode has an air date, `season` and `season_episode` become the formatted air date,
+unshackle clears `episode` and `year`, and `{date}` holds the ISO date. The separator inside
+the date follows the style of the template. A `sports` template differs: `{date}` holds the
+air date in the separator style of the template (`2026.11.01`), and `{year}` is empty when the
+event has an air date. See [Sports events](../../guide/output-and-naming.md#sports-events).
+
+**Music** (`songs` and `albums` templates)
+
+| Variable | Meaning |
+|---|---|
+| `track_number` | Zero-padded track number |
+| `artist` / `album_artist` | Artist / album artist (falls back to artist) |
+| `album` | Album name |
+| `disc` | Disc number (only shown when greater than 1) |
+| `track_total` / `disc_total` | Totals |
+| `release_type` | `album`, `single`, `ep`, or another type the service supplies |
+| `genre` | Genre |
+| `explicit` | `Explicit` when flagged |
+| `isrc` / `upc` / `label` | ISRC, UPC and record label |
+
+!!! note "`quality` and `resolution` use the standard height"
+    unshackle names a video by the nearest standard height (4320, 2160, 1440, 1080, 720, 576, 540,
+    480, 360 or 240) when it is within 10%. It measures the short side and the height that a 16:9
+    picture of the same width has, and uses the larger one. So a cropped 1920x800, a padded
+    1920x1088 and a 1080x1920 portrait video are all `1080p`. A short side within 16 lines of
+    2160, 1440 or 1080 gives that height, so an ultrawide 2560x1080 is `1080p`. A size with no
+    standard height near it, such as 1600x900, keeps its own height. `dl -q` and the
+    `dl --export` file name use the same rule.
+
+!!! warning "An unknown variable stops the naming"
+    unshackle warns at startup about a variable that is not in the tables above, and continues.
+    When it names a file, a required variable (no `?`) that the title does not have, such as a
+    typo like `{quailty}` or `{season}` in a `movies` template, stops the title with
+    `Missing required template variables`. An optional `{quailty?}` is removed.
 
 !!! warning "`{part?}` is already inside `{season_episode}`"
     `part` holds the bare part index of a
@@ -75,8 +162,8 @@ folder-kind keys.
 | `tag` | str | `""` | Release-group tag. Fills the `{tag}` template variable and is written into MKV/audio tags. |
 | `tag_group_name` | bool | `true` | Include the group name (`tag`) in the MKV `Group` tag. |
 | `tag_imdb_tmdb` | bool | `true` | Write IMDb/TMDB/TVDB external-ID tags into the MKV (needs metadata providers). |
-| `chapter_fallback_name` | str | `""` | Fallback template for chapter names, e.g. `"Chapter {i:02}"`. |
-| `unicode_filenames` | bool | `false` | Allow Unicode in filenames; when `false`, names are ASCII-sanitised. |
+| `chapter_fallback_name` | str | `""` | The name of a chapter that has no name, as a template, e.g. `"Chapter {i:02}"`. `{i}` is the chapter number, from 1; `{j}` counts only the chapters without a name. Format directives such as `{i:02}` work. |
+| `unicode_filenames` | bool | `false` | `false` transliterates non-ASCII characters to ASCII and removes accents. `true` keeps the native characters in file and folder names, with the vowel and tone marks of languages such as Thai, Hindi and Bengali. With each value, unshackle first normalises the name to Unicode NFC. |
 | [`filename_replacements`](#filename_replacements) | dict | `{}` | Replace text in file and folder names, e.g. `&` with `and`. |
 
 ## `codec_names`
@@ -85,7 +172,7 @@ folder-kind keys.
 
 Renames the codec and HDR names in the filename. Each map key is a name that unshackle writes by
 default, and its value is the name to write instead. The map applies to the `video`, `audio`,
-and `hdr` [template variables](../../guide/output-and-naming.md#template-variables), and so
+and `hdr` [template variables](#template-variables), and so
 also to `audio_full`. A name that is not in the map stays as it is, and an empty value removes
 the name. You can also set `codec_names` for one service under `services`.
 
@@ -175,7 +262,7 @@ Put the more specific rules first, because unshackle stops at the first match.
     also that HDR10 gives `HDR`, not `HDR10`, and so does a PQ video track with no HDR10
     metadata. The full set of values is `HDR`, `HDR10P`, `DV`, `DV.HDR`, `DV.HDR10P`,
     `DV.HDRVivid`, `HDRVivid`, and `HLG`, as listed in the
-    [variable table](../../guide/output-and-naming.md#template-variables).
+    [variable table](#template-variables).
 
 ### Operators
 

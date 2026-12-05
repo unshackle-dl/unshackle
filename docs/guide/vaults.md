@@ -1,11 +1,11 @@
 # Key Vaults
 
-A **key vault** is a store of DRM **content keys** that unshackle remembers between downloads. Once unshackle has recovered a title's keys, it saves them to your configured vaults. The next time you download something that reuses those same keys, unshackle finds them in a vault instead of performing another license exchange. The download starts faster and puts less load on the service.
+A **key vault** is a store of DRM **content keys** that unshackle remembers between downloads. Once unshackle has recovered a title's keys, it saves them to your configured vaults. The next time you download something that reuses those same keys, unshackle finds them in a vault instead of performing another licence exchange. The download starts faster and puts less load on the service.
 
 Vaults are entirely optional, but if you download regularly they are one of the biggest quality-of-life improvements you can configure.
 
-!!! tip "Vaults save license calls even on the very first download"
-    The benefit is not limited to repeat downloads. Within a single run, a service often issues the *same* Key ID and content key for both the video and audio tracks. The same pair frequently covers several resolutions or bitrates of the same title. Once unshackle has recovered a key it writes it to your vaults immediately. The moment the next track presents a KID it has already seen, the key comes from the vault instead of another license exchange. A single fetched key can therefore satisfy many tracks in one run.
+!!! tip "Vaults save licence calls even on the very first download"
+    The benefit is not limited to repeat downloads. Within a single run, a service often issues the *same* Key ID and content key for both the video and audio tracks. The same pair frequently covers several resolutions or bitrates of the same title. Once unshackle has recovered a key it writes it to your vaults immediately. The moment the next track presents a KID it has already seen, the key comes from the vault instead of another licence exchange. A single fetched key can therefore satisfy many tracks in one run.
 
 ## What a vault stores
 
@@ -18,33 +18,40 @@ A vault stores every content key as a **KID → KEY** pair, grouped by **service
 !!! note "Why keys are matched by KID"
     Vaults match keys by KID, never by PSSH/CENC header. A KID does not change unless the underlying video file itself changes, whereas the PSSH box can vary between requests for the very same content. That makes the KID a far more reliable match key.
 
-!!! info "Null keys are ignored everywhere"
-    A content key made entirely of zeroes (`00000000000000000000000000000000`) is treated as "no key". Vault lookups skip it, and every backend raises an error if you try to add one. This prevents a placeholder key from masking a real one.
+A null content key (empty or all zeroes) means "no key": a lookup skips it and no vault stores it.
 
 ## How lookups and caching work
 
-When unshackle needs a content key during a download it asks your vaults **in the order they appear in your config**. It returns the first non-null key it finds and stops searching. If a vault raises a permission error or is unreachable, unshackle skips it and continues the search with the next one. unshackle does not ask a remote vault again for the rest of the run when it is unreachable or answers with a body that is not a JSON object. It always asks a local SQLite vault. Each failure of a vault shows one warning with the host and the reason; the same failure again goes to the debug log.
+When unshackle needs a content key during a download, it asks each local SQLite vault first, one at a time in the order of your config. Then it asks the other vaults at the same time, and the first content key that a vault returns wins. unshackle skips a vault that raises a permission error or is unreachable. unshackle does not ask a remote vault again for the rest of the run when it is unreachable or answers with a body that is not a JSON object. It always asks a local SQLite vault. Each failure of a vault shows one warning with the host and the reason; the same failure again goes to the debug log.
 
 A track needs no licence when a vault holds the content key of the KID that encrypts it. The DRM header of the track can name more KIDs, for example those of other tracks. Before the decrypt, unshackle reads the downloaded file, and licenses each of those KIDs that the file uses and no vault holds. When unshackle cannot read which KIDs the file uses, it licenses all of them.
 
-When unshackle recovers new keys from a license, it pushes them to **all** configured vaults, so every vault gradually converges on the same set of keys. Two rules apply to pushing:
+When unshackle recovers new keys from a licence, it pushes them to **all** configured vaults, so every vault gradually converges on the same set of keys. Two rules apply to pushing:
 
-- unshackle skips keys that already exist in a vault (it never overwrites or deletes existing data).
+- unshackle skips keys that already exist in a vault, and never overwrites them. Only a failed decode check removes a pair (see below).
 - A vault marked `no_push: true` receives lookups, but unshackle never writes to it. This is useful for read-only or shared upstream vaults you do not own.
 
 unshackle pushes keys from every source, not only a local CDM. A run against a remote server that licenses with its own CDM (`--remote`) writes the keys the server returns, and `unshackle import` writes the keys it reads from an export file.
 
 ### Wrong keys from a poisoned vault
 
-A public vault can return the right KID with a wrong content key. The decrypters accept a wrong content key and write noise. unshackle therefore trusts a content key from a vault only after FFmpeg decodes the decrypted track with strict error detection. For a fragmented MP4, unshackle reads from the encrypted file which fragments each KID encrypts, and FFmpeg decodes up to three windows of each KID: from its first, middle and last fragment on through the next fragments of that KID, for up to 4 seconds. A window never runs into a fragment of another KID or a clear fragment. A clear lead or a lead under another KID therefore cannot hide a wrong content key, and only the KID that fails is flagged. When every KID in the map has a content key, the map is complete, and a KID that is not in it does not encrypt this file. This file does not judge that KID; the file of its own track judges it. A file with no encrypted sample entry and no encrypted fragment, for example a clear audio track, judges no KID, so it neither flags nor copies a content key. A KID that is not in an incomplete map, for example one with an all-zero KID, and every KID of any other file, gets one check of the whole file. FFmpeg decodes the first seconds and the last seconds. A failure there flags each of those KIDs. When a mapped KID fails, the KIDs that are not in the map get no verdict from that pass; the retry with the replaced key judges them. Content keys from a licence skip this check, with two exceptions: a FairPlay-only track that the FairPlay bridge licensed, and a track of a DRM plugin that licenses locally. A plugin track gets the check of the whole file after the merge of its decrypted segments. An import also checks these content keys when it reads them from an export file. When one of these fails, unshackle flags the pair, stops the track and keeps no output file. A file this FFmpeg build cannot judge counts as a pass, never as a wrong content key: a codec it has no decoder for, or a header it cannot read. A plugin that decrypts each segment can fix the merged file before the check. A pass is not proof. A wrong content key for HEVC video can decode without an error for some seconds, most often at a low resolution, and that content key passes the check. Damage to a small part of the slice data, such as one corrupt NAL unit, also often decodes without an error. Without FFmpeg there is no check at all.
+A public vault can return the right KID with a wrong content key. The decrypters accept a wrong content key and write noise. unshackle therefore trusts a content key from a vault only after FFmpeg decodes the decrypted track with strict error detection.
+
+For a fragmented MP4, unshackle reads from the encrypted file which fragments each KID encrypts. FFmpeg then decodes up to three windows of each KID: from its first, middle and last fragment on through the next fragments of that KID, for up to 4 seconds. A window never runs into a fragment of another KID or a clear fragment. A clear lead or a lead under another KID therefore cannot hide a wrong content key, and only the KID that fails is flagged.
+
+When every KID in the map has a content key, the map is complete, and a KID that is not in it does not encrypt this file: the file of its own track judges it. A file with no encrypted sample entry and no encrypted fragment, for example a clear audio track, judges no KID, so it neither flags nor copies a content key. A KID that is not in an incomplete map, for example one with an all-zero KID, and every KID of any other file, gets one check of the whole file: FFmpeg decodes the first seconds and the last seconds, and a failure there flags each of those KIDs. When a mapped KID fails, the KIDs that are not in the map get no verdict from that pass; the retry with the replaced key judges them.
+
+Content keys from a licence skip this check, with two exceptions: a FairPlay-only track that the FairPlay bridge licensed, and a track of a DRM plugin that licenses locally. A plugin track gets the check of the whole file after the merge of its decrypted segments. An import also checks these content keys when it reads them from an export file. When one of these fails, unshackle flags the pair, stops the track and keeps no output file.
+
+A file this FFmpeg build cannot judge counts as a pass, never as a wrong content key: a codec it has no decoder for, or a header it cannot read. A plugin that decrypts each segment can fix the merged file before the check. A pass is not proof. A wrong content key for HEVC video can decode without an error for some seconds, most often at a low resolution, and that content key passes the check. Damage to a small part of the slice data, such as one corrupt NAL unit, also often decodes without an error. Without FFmpeg there is no check at all.
 
 When the decode fails, unshackle:
 
-1. Flags the KID:KEY in the `bad_keys` table of every local SQLite vault, with the service and the name of the vault it came from. The pair also goes out of the service table, except in a vault marked `no_push`, where only the flag is written. A flagged pair cannot go back into a local vault from another vault, a later run, or `kv copy`. A licence that returns the pair clears the flag and stores it. An `API` vault that served the pair gets a report only when a different content key for that KID is accepted. When the CDM returns the same content key, that vault gets no report. `HTTP` and `MySQL` vaults have no report route. A pair from a local vault goes to no remote vault, even when a remote vault holds the same pair.
+1. Flags the KID:KEY in the `bad_keys` table of every local SQLite vault, with the service and the name of the vault it came from. The pair also goes out of the service table, except in a vault marked `no_push`, where only the flag is written. A flagged pair cannot go back into a local vault from another vault, a later run, or `kv copy`. A licence that returns the pair clears the flag and stores it. An `API` vault that served the pair gets a report only when a different content key for that KID is accepted. When the CDM returns the same content key, that vault gets no report, and an `API` vault with `no_push` gets none. `HTTP` and `MySQL` vaults have no report route. A pair from a local vault goes to no remote vault, even when a remote vault holds the same pair.
 2. Restores the ciphertext from a hard link it made before decryption, then asks for the content key again. Every vault lookup skips a flagged pair, so the request reaches the remaining vaults and then the CDM. A remote answer that arrived after the winning one is reused instead of queried again.
 3. Removes the flag when the CDM returns the same content key, because then the decode check was wrong, not the content key. A content key from another vault is checked in its turn, and flagged as well if it also fails.
 
-The download stops with an error instead of writing noise when no ciphertext is left to retry with, or when every vault and the CDM are used up. Without a local SQLite vault nothing remembers a flag, so the same vault serves the same pair again and the download stops there.
+The download stops with an error instead of writing noise when no ciphertext is left to retry with, or when every vault and the CDM are used up. Without a local SQLite vault nothing remembers a flag, so the same vault serves the same pair again and the download stops there. A `serve` instance with `server_cdm` flags a pair the same way when a remote client reports it, so a server needs a SQLite vault in its `key_vaults` to remember a bad content key.
 
 Per-segment decryption gives up the retry. With `decrypt_segments` on, and always with a plugin that decrypts each segment, the plaintext replaces each segment as it arrives, so no ciphertext is left. A failed decode then flags the pair and stops the download. The next run skips the flagged pair.
 
@@ -55,7 +62,7 @@ unshackle copies a content key from one vault to the others only after this chec
 
 ## Configuring vaults
 
-Declare vaults under the `key_vaults` list in your unshackle config file. Each entry is a mapping with two required fields, `type` (which backend to use) and `name` (a label you choose), plus whatever settings that backend needs.
+Declare vaults under the `key_vaults` list in your unshackle config file. Each entry needs a `type` (which backend to use) and a `name` (a label you choose), plus the settings of that backend. The fields of each backend, their defaults and `vault_timeout` are in the [key vault reference](../reference/configuration/vaults.md).
 
 ```yaml title="unshackle.yaml"
 key_vaults:
@@ -70,28 +77,13 @@ key_vaults:
     password: "s3cret"
 ```
 
-The `type` value is matched to a vault backend by name. The four backends that ship with unshackle are `SQLite`, `MySQL`, `HTTP`, and `API`, described below.
-
-!!! warning "SQLite vaults are loaded critically"
-    During a download, a **SQLite** vault that fails to load will **abort the run**. The assumption is that a local database you configured should always be available. `MySQL`, `HTTP`, and `API` vaults are loaded leniently: if one fails to load it is logged and skipped, and the download continues with the remaining vaults.
-
-### `vault_timeout`
-
-Network-backed vaults (`HTTP` and `API`) accept an optional per-vault `timeout` in seconds. If you omit it, unshackle injects the global default:
-
-```yaml title="unshackle.yaml"
-vault_timeout: 10.0   # default, in seconds
-```
-
-A `timeout` set inline on an individual vault always wins over this global value. The `SQLite` and `MySQL` backends do not take a `timeout` field. `MySQL` uses `vault_timeout` as its `connect_timeout`, `read_timeout` and `write_timeout` instead, and falls back to 10 seconds when `vault_timeout` is `0`. To use a different value, set that field on the vault.
-
-unshackle pushes content keys to all vaults at the same time, so one slow or unreachable vault costs only its own timeout and does not delay the others.
+The four backends that ship with unshackle are `SQLite`, `MySQL`, `HTTP`, and `API`. Write the `type` with this exact casing. The [backend table](../reference/configuration/vaults.md#key_vaults) also gives what a vault that fails to load does to a download.
 
 ---
 
 ## SQLite backend
 
-A locally-accessed SQLite database file. This is the simplest and fastest option and needs no server.
+A local SQLite database file. This is the simplest and fastest option and needs no server. See the [`SQLite` fields](../reference/configuration/vaults.md#sqlite).
 
 ```yaml title="unshackle.yaml"
 key_vaults:
@@ -99,17 +91,6 @@ key_vaults:
     name: local
     path: ~/.local/share/unshackle/vaults/local.db
 ```
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `type` | yes | Must be `SQLite`. |
-| `name` | yes | A label for this vault. |
-| `path` | yes | Path to the database file. `~` is expanded. The file (and its tables) are created automatically on first use. |
-| `no_push` | no | If `true`, keys are read but never written. Defaults to `false`. |
-
-Each service gets its own table (named after the service tag), created on demand with `kid` and `key_` columns. Connections use WAL journaling with a 30-second busy timeout, so multiple threads can safely use the same database file.
-
-One more table, `bad_keys`, is created on demand and holds every KID:KEY that failed the decode check described in [Wrong keys from a poisoned vault](#wrong-keys-from-a-poisoned-vault), with the service, the vault it came from, and the time it was flagged. It is not a service table, and every command that walks the service tables skips it.
 
 !!! warning "Moving the .db file silently forks your vault"
     Because the file is created on demand, if you relocate an existing `.db` without updating `path` to match, unshackle will create a fresh empty database at the old location. That leaves you with two divergent vaults and no error to warn you. Always update the config path whenever you move the file.
@@ -121,7 +102,7 @@ One more table, `bad_keys`, is created on demand and holds every KID:KEY that fa
 
 ## MySQL backend
 
-A remotely-accessed MySQL/MariaDB database, ideal for sharing keys across several machines. It connects via `pymysql`. Prefer MariaDB over MySQL where you have the choice.
+A MySQL or MariaDB database on a server, to share keys across several machines. It connects through `pymysql`. Prefer MariaDB over MySQL where you have the choice. See the [`MySQL` fields](../reference/configuration/vaults.md#mysql).
 
 !!! warning "The vault connects directly to the database server"
     A `MySQL` vault (like `SQLite`) speaks the database wire protocol directly to the host or IP you configure. It cannot sit behind a PHP API or any other application layer. A common real-world snag: many hosting providers firewall their MySQL server to their own internal network. A database on shared hosting is therefore frequently unreachable from the outside world even when your credentials are perfectly correct. If connections time out, confirm the server accepts remote connections from your address before suspecting the config.
@@ -137,36 +118,14 @@ key_vaults:
     port: 3306
 ```
 
-| Field | Required | Description |
-|-------|----------|-------------|
-| `type` | yes | Must be `MySQL`. |
-| `name` | yes | A label for this vault. |
-| `host` | yes | Database server hostname or IP. |
-| `database` | yes | Database (schema) name. |
-| `username` | yes | Login user. |
-| `no_push` | no | If `true`, keys are read but never written. |
-
-Any additional fields you provide (such as `password`, `port`, or `ssl`) are passed straight through to `pymysql.connect`, so you can use the full range of its connection options. The one exception is `autocommit`, which is always on.
-
-Each `MySQL` vault keeps one connection open for the whole run and shares it between threads. If the server is down, unshackle skips the vault for the rest of the run.
-
 !!! warning "Account security is on you, not on unshackle"
     unshackle enforces none of this. It is operational policy for a database that may be shared with a group. Never connect with the `root` account, not even for yourself. Give every account a password, and never let two users share a username/password. Restrict each account's access to only the `unshackle` database, and grant normal users only `SELECT` and `INSERT`. Reserve the `CREATE` grant for a single trusted user who bootstraps the service tables (see [`kv prepare`](#kv-prepare-pre-create-service-tables)); everyone else can insert new keys but should not be creating tables.
-
-!!! note "Grants determine what the vault can do"
-    On connection the backend reads its own `SHOW GRANTS`. It requires at least `SELECT` to load at all (a missing `SELECT` grant makes the vault fail to load). Writing keys additionally needs `INSERT`, and creating a new service table needs `CREATE`. A read-only account still works fine as a lookup source. It cannot push new keys. Because `MySQL` is loaded leniently during downloads, a permission problem will not abort the run.
 
 ---
 
 ## HTTP backend
 
-A flexible HTTP vault that speaks one of three wire protocols, selected with `api_mode`. Use this to integrate with a community or self-hosted vault service.
-
-| `api_mode` | Transport | Authentication | Notes |
-|------------|-----------|----------------|-------|
-| `query` (default) | `GET` with query parameters | `username` + `password` | Full read and write. |
-| `json` | `POST` with a JSON payload | `password` used as a token | Read and write per content key; cannot bulk-enumerate keys. |
-| `decrypt_labs` | `POST` in DecryptLabs format | `api_key` sent as a header | **Read-only**. `no_push` is forced on. |
+An HTTP vault that speaks one of three protocols, selected with `api_mode`. Use this to connect a community or self-hosted vault service. The fields and the three protocols are in the [`HTTP` reference](../reference/configuration/vaults.md#http).
 
 === "query mode"
 
@@ -180,8 +139,6 @@ A flexible HTTP vault that speaks one of three wire protocols, selected with `ap
         password: "your-password"
     ```
 
-    Query mode requires `username`. Both the username and password are sent as query parameters on each request.
-
 === "json mode"
 
     ```yaml title="unshackle.yaml"
@@ -192,8 +149,6 @@ A flexible HTTP vault that speaks one of three wire protocols, selected with `ap
         api_mode: json
         password: "your-api-token"
     ```
-
-    Requests are `POST`ed as `{"method": ..., "params": ..., "token": ...}` using methods like `GetKey`, `InsertKey`, and `GetServices`. Bulk writes (`kv copy`, `kv add`) first try `InsertKeys` with `params: {"keys": {kid: key, ...}, "service": ..., "title": ...}` (up to 500 content keys per call) and expect `{"inserted": <count>}` back. A server that answers HTTP 404 or `Unknown JSON-RPC method` to `InsertKeys` gets one `InsertKey` call per content key for the rest of the run instead. This mode cannot list all keys in bulk, so a `kv copy` from a json vault relies on the remote server's own duplicate handling.
 
 === "decrypt_labs mode"
 
@@ -206,29 +161,11 @@ A flexible HTTP vault that speaks one of three wire protocols, selected with `ap
         api_key: "your-decrypt-labs-key"
     ```
 
-    A read-only lookup source. The API key is sent in a `decrypt-labs-api-key` header and the vault refuses all writes.
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `type` | yes | Must be `HTTP`. |
-| `name` | yes | A label for this vault. |
-| `host` | yes | Base URL of the vault API. |
-| `api_mode` | no | `query` (default), `json`, or `decrypt_labs`. |
-| `username` | for `query` | Required in query mode; ignored otherwise. |
-| `password` | one of these | Password (query mode) or token (json mode). |
-| `api_key` | one of these | Alternative to `password`; used for `decrypt_labs`. If you give both, `api_key` wins. |
-| `no_push` | no | Read-only when `true` (always `true` for `decrypt_labs`). |
-| `timeout` | no | Request timeout in seconds; defaults to `vault_timeout`. |
-
-You must supply either `password` or `api_key`, or the vault will fail to load.
-
-A host that answers with a body that is not a JSON object, for example a parked domain or a login page, is unreachable. unshackle logs one warning, skips the vault for the rest of the run, and the `serve` health check reports the vault as failed. In json mode, HTTP 404 to a lookup is the exception: it means that the vault has no entry. In decrypt_labs mode, an error status other than 429 is a miss.
-
 ---
 
 ## API backend
 
-A simple RESTful HTTP vault with a fixed, well-defined protocol. Authentication is a bearer token.
+An HTTP vault with unshackle's own protocol and a bearer token. An API of another vault project does not work with it. See the [`API` reference](../reference/configuration/vaults.md#api).
 
 ```yaml title="unshackle.yaml"
 key_vaults:
@@ -240,24 +177,6 @@ key_vaults:
       CF-Access-Client-Id: "CLIENT_ID_HERE"
       CF-Access-Client-Secret: "CLIENT_SECRET_HERE"
 ```
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `type` | yes | Must be `API`. |
-| `name` | yes | A label for this vault. |
-| `uri` | yes | Base URI of the vault API (a trailing slash is trimmed). |
-| `token` | yes | Bearer token, sent as `Authorization: Bearer <token>`. |
-| `no_push` | no | If `true`, keys are read but never written. |
-| `timeout` | no | Request timeout in seconds; defaults to `vault_timeout`. |
-| `headers` | no | Extra HTTP `headers` sent with every request, for example the Cloudflare Access service-token headers `CF-Access-Client-Id` and `CF-Access-Client-Secret`. |
-
-The backend talks to endpoints under `uri` (for example `GET {uri}/{service}/{kid}` to look up a single key). It interprets a numeric `code` field in each JSON response to detect errors such as an invalid token, rate limiting, or an invalid service tag.
-
-!!! warning "This is unshackle's own protocol, not a generic vault client"
-    The `API` backend expects unshackle's specific HTTP request and response shape. An API or HTTP key-vault endpoint built for a different project or service will generally *not* be compatible. You cannot point this at an arbitrary third-party vault API and expect it to work. To bridge another service, put an adapter in front of it that speaks this format, or use the `HTTP` backend if one of its wire protocols matches. When pushing many keys at once it batches requests and automatically shrinks the batch size if the server rejects an over-large request. After a push that succeeds at a smaller size, later pushes to that vault start at that size.
-
-!!! tip "DecryptLabs shortcut"
-    An `API` vault whose `name` contains `decrypt_labs` will have its `token` filled in automatically from a global `decrypt_labs_api_key` in your config if you leave `token` unset. This lets you keep the API key in one place.
 
 ---
 

@@ -244,8 +244,9 @@ directories:
 
 - **[Downloading](../guide/downloading.md)**. The full `dl` command: quality, codecs,
   languages, track selection, hybrid Dolby Vision, and output control.
-- **[Configuration](configuration-file.md)**. Every `unshackle.yaml` config key, plus
-  directories, key vaults, proxies, and naming templates.
+- **[Configuration](configuration-file.md)**. Where `unshackle.yaml` lives and what a first
+  config holds. The [Configuration Reference](../reference/configuration/index.md) lists every
+  config key.
 - **[REST API](../dev/rest-api/index.md)**. Operate the `serve` server to drive downloads
   over HTTP.
 
