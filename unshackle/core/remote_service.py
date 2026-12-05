@@ -354,6 +354,7 @@ class RemoteClient:
         """Send one request and return its JSON body; an error outside ``expect`` exits, one inside it returns.
 
         A raw ``body`` goes as ``application/octet-stream``, and a binary answer comes back under ``"body"``.
+        A 401, or a JSON 403, with no error code is a rejected API key; a 403 page is a gateway block, such as a WAF.
         """
         payload: dict[str, Any] = (
             {"json": data} if body is None else {"data": body, "headers": {"Content-Type": "application/octet-stream"}}
@@ -391,6 +392,12 @@ class RemoteClient:
             )
         late_error = detail.get("status") == "error" and "error_code" in detail
         if resp.status_code >= 400 or late_error:
+            if "error_code" not in detail and (resp.status_code == 401 or (resp.status_code == 403 and detail)):
+                server_url = safe_display_url(self.server_url)
+                raise RemoteError(
+                    f"Remote server {server_url} rejected the API key (HTTP {resp.status_code})",
+                    APIErrorCode.AUTH_FAILED,
+                )
             page_title = re.search(r"<title>(.*?)</title>", resp.text, re.S) if not detail else None
             fallback = f"HTTP {resp.status_code}: {page_title.group(1).strip()}" if page_title else resp.text
             error_msg = redact_secrets(str(detail.get("message", fallback)), data)
@@ -576,7 +583,7 @@ def resolve_server(server_name: str | None) -> tuple[str, str, dict]:
 
 REMOTE_LIST_TTL = 300.0
 REMOTE_LIST_FAILURE_TTL = 30.0
-_remote_lists: dict[str | None, tuple[float, list[dict] | None]] = {}
+_remote_lists: dict[str | None, tuple[float, list[dict] | str | None]] = {}
 _remote_list_locks: dict[str | None, Lock] = {}
 
 
@@ -589,28 +596,37 @@ def remote_client(server_name: str | None) -> RemoteClient:
 def remote_service_list(server_name: str | None) -> list[dict] | None:
     """The services a ``remote_services`` server offers, cached for ``REMOTE_LIST_TTL``; None when it is unreachable.
 
-    A failure is cached for ``REMOTE_LIST_FAILURE_TTL``, so a server that is down does not stall every caller
-    for its timeout, and a blip does not hide its services for long. One caller fetches; the rest wait for it.
+    A server that rejects the API key raises a ClickException coded AUTH_FAILED. A failure is cached for
+    ``REMOTE_LIST_FAILURE_TTL``, so a server that is down does not stall every caller for its timeout, and a blip
+    does not hide its services for long. One caller fetches; the rest wait for it.
     """
 
-    def cached() -> tuple[float, list[dict] | None] | None:
+    def cached() -> tuple[float, list[dict] | str | None] | None:
         hit = _remote_lists.get(server_name)
-        ttl = REMOTE_LIST_FAILURE_TTL if hit and hit[1] is None else REMOTE_LIST_TTL
+        ttl = REMOTE_LIST_FAILURE_TTL if hit and not isinstance(hit[1], list) else REMOTE_LIST_TTL
         return hit if hit and time.monotonic() - hit[0] < ttl else None
 
+    def answer(listed: list[dict] | str | None) -> list[dict] | None:
+        if isinstance(listed, str):
+            raise coded(click.ClickException(listed), APIErrorCode.AUTH_FAILED)
+        return listed
+
     if hit := cached():
-        return hit[1]
+        return answer(hit[1])
     with _remote_list_locks.setdefault(server_name, Lock()):
         if hit := cached():
-            return hit[1]
-        services: list[dict] | None = None
+            return answer(hit[1])
+        services: list[dict] | str | None = None
         try:
             with quiet():
                 services = remote_client(server_name).get(SERVICES_ROUTE).get("services") or []
         except (Exception, SystemExit) as e:
-            log.warning(f"Could not list the services of remote server '{server_name}': {e}")
+            if isinstance(e, RemoteError) and e.kind == APIErrorCode.AUTH_FAILED:
+                services = e.message
+            else:
+                log.warning(f"Could not list the services of remote server '{server_name}': {e}")
         _remote_lists[server_name] = (time.monotonic(), services)
-        return services
+        return answer(services)
 
 
 def reset_remote_lists() -> None:

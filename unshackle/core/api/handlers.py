@@ -419,7 +419,10 @@ class RequestCache:
 
 
 def remote_list(name: Any) -> list[dict]:
-    """The services of a configured ``remote_services`` server; an APIError for an unknown or unreachable one."""
+    """The services of a configured ``remote_services`` server; an APIError for an unknown or unreachable one.
+
+    A server that rejects this server's API key is a 424 AUTH_FAILED, not a 401: the caller's own key is valid.
+    """
     from unshackle.core.api.stats import stats
     from unshackle.core.remote_service import remote_service_list
 
@@ -427,7 +430,10 @@ def remote_list(name: Any) -> list[dict]:
         raise APIError(APIErrorCode.INVALID_PARAMETERS, "A remote-only server does not relay to other servers")
     if not isinstance(name, str) or name not in (config.remote_services or {}):
         raise APIError(APIErrorCode.INVALID_PARAMETERS, f"Unknown remote server: {sanitize_log(str(name))}")
-    services = remote_service_list(name)
+    try:
+        services = remote_service_list(name)
+    except click.ClickException as e:
+        raise APIError(getattr(e, "error_code", APIErrorCode.AUTH_FAILED), e.message, http_status=424) from None
     if services is None:
         raise APIError(APIErrorCode.SERVICE_UNAVAILABLE, f"Remote server '{name}' is unreachable")
     return services
