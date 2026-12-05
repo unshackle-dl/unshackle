@@ -418,7 +418,7 @@ Each job carries a cancellation event. When you `DELETE` a live job:
   subprocess (escalating to `kill()` if it does not exit within 5 seconds), and raises
   a cancellation so the task unwinds. The subprocess model is what makes this a clean,
   immediate stop rather than a cooperative one. A job with the `remote` parameter first ends its
-  [remote session](remote-sessions.md#when-the-client-ends-a-remote-session), in at most 4
+  [remote session](../../guide/remote-sessions.md#when-the-client-ends-a-remote-session), in at most 4
   seconds, and runs no post-script after the cancel.
 
 ### Secret handling in serialized jobs
@@ -437,4 +437,4 @@ or logs them.
 - [Endpoints](endpoints.md): the full request/response reference for every job endpoint.
 - [Error Responses](errors.md): the error envelope, codes, and HTTP statuses a failed job reports.
 - [Authentication](authentication.md): the `X-Secret-Key` header and per-key service allowlists that gate job creation and retry.
-- [Downloading](../../guide/downloading.md): the equivalent options on the `dl` command line.
+- [CLI reference: `dl`](../../guide/cli-reference.md#dl): the equivalent options on the `dl` command line.

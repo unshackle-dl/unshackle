@@ -126,6 +126,7 @@ nav:
       - Key Vaults: guide/vaults.md
       - Output & Naming: guide/output-and-naming.md
       - Subtitles: guide/subtitles.md
+      - Remote Sessions: guide/remote-sessions.md
       - Troubleshooting: guide/troubleshooting.md
   - Configuration:
       - Overview: reference/configuration/index.md
@@ -149,7 +150,7 @@ nav:
           - Endpoints: dev/rest-api/endpoints.md
           - Job Lifecycle: dev/rest-api/job-lifecycle.md
           - Dashboard: dev/rest-api/dashboard.md
-          - Remote Sessions: dev/rest-api/remote-sessions.md
+          - Remote Session Protocol: dev/rest-api/remote-sessions.md
           - Error Responses: dev/rest-api/errors.md
   - API Reference:
       - Service: reference/api/service.md

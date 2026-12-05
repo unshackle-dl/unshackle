@@ -73,7 +73,7 @@ unshackle dl EX 20914          # via an ALIAS
     `preferences` in `config.yaml`, and read it from `self.config["preferences"]`.
     Over `--remote`, the client's own `services.<TAG>.preferences` values reach
     that block on the server with no extra code. See
-    [Your preferences](rest-api/remote-sessions.md#your-preferences).
+    [Your preferences](../guide/remote-sessions.md#your-preferences).
 
 !!! warning "Split across files? Use relative imports"
     If your service grows beyond a single `__init__.py`, import your own

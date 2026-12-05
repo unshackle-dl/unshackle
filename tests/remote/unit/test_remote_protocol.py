@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import re
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ CLIENT_METHODS = {
     "ws_connect": "GET",
 }
 SERVED = {(method, path): handler for method, path, handler, _ in routes.ROUTES}
+ROOT = Path(__file__).parents[3]
 
 
 @functools.cache
@@ -101,6 +103,22 @@ def test_the_server_takes_its_remote_session_routes_from_the_protocol():
     served_paths = {path for _, path in SERVED}
     assert protocol_paths <= served_paths
     assert {path for path in served_paths if path.startswith("/api/session")} <= protocol_paths
+
+
+def test_the_protocol_page_lists_each_remote_route():
+    """The route table of the protocol page holds the routes that a remote-only server mounts, and no other.
+
+    Each route of the table that the page itself documents has a section of its own.
+    """
+    page = (ROOT / "docs" / "dev" / "rest-api" / "remote-sessions.md").read_text(encoding="utf-8")
+    listed = set(re.findall(r"^\| `(GET|POST|DELETE)` \| `([^`]+)` \|", page, re.MULTILINE))
+    sections = set(re.findall(r"^### `(GET|POST|DELETE) ([^`]+)`$", page, re.MULTILINE))
+    assert listed == {(method, path) for method, path, _, remote in routes.ROUTES if remote}
+    assert sections == listed - {
+        ("GET", protocol.HEALTH_ROUTE),
+        ("GET", protocol.SERVICES_ROUTE),
+        ("POST", protocol.SEARCH_ROUTE),
+    }
 
 
 def test_the_wire_values_stay_what_older_peers_send():
