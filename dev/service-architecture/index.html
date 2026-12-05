@@ -2970,8 +2970,8 @@ bitrate it offers for a <code>Song</code></strong>. The framework then selects o
 options, <code>-a</code>/<code>--acodec</code> and <code>--abitrate</code>, and its usual audio sorting. A movie or an
 episode uses the same options. <code>-q</code>/<code>--quality</code> sets the video height only and does not
 apply to music. The audio sort ranks a hi-res FLAC above a CD FLAC by <code>bitrate</code>. Set
-<code>bit_depth</code> and <code>sample_rate</code> (Hz) on each <code>Audio</code> track, and <code>--list</code> shows them as
-"24-bit / 96 kHz", so do not write that text into <code>name</code>. The same two keys in
+<code>bit_depth</code> and <code>sample_rate</code> (Hz) on each <code>Audio</code> track, and <code>--list</code> shows them for a
+<code>Song</code> as "24-bit / 96 kHz", so do not write that text into <code>name</code>. The same two keys in
 <code>Song.data</code> give the Hi-Res badge in the release listing.</p>
 <p>When the first song's <code>Song.data</code> has no bit depth or sample rate, or a lower one, <code>dl</code>
 copies them from the best selected lossless track (FLAC, ALAC or PCM) of the first song.

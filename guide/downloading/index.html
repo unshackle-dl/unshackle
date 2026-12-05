@@ -3528,7 +3528,7 @@ picks the bitrate. If you set neither, unshackle takes the best track.</p>
 <p>A service can offer both a CD FLAC and a hi-res FLAC. The two have the same codec, so
 the bitrate is what separates them. Use <code>--list</code> to read the bitrates, then give <code>-ab</code>
 the one you want. When the service gives them, <code>--list</code> also shows the bit depth and
-sample rate, such as "24-bit / 96 kHz".</p>
+sample rate of a song, such as "24-bit / 96 kHz". A movie or an episode does not show them.</p>
 </div>
 <h2 id="languages">Languages<a class="headerlink" href="#languages" title="Permanent link">&para;</a></h2>
 <h3 id="video-and-audio-language">Video and audio language<a class="headerlink" href="#video-and-audio-language" title="Permanent link">&para;</a></h3>
@@ -4027,9 +4027,9 @@ An export with no manifest, for example a unidl export of whole media files, get
 tracks from those URLs. If such an export does not give the title a language, <code>orig</code> has no
 value: select the languages with <code>-l</code> and <code>-vl</code>.</p>
 <p>Each exported track keeps the values that the service set on it, also when the import parses
-the manifest again: for example Atmos, the bit depth, the sample rate and the note at the end of
-its <code>--list</code> line. A track that the export does not hold shows only what the manifest gives. A
-song imports as a song, with its artist, album and track number. An export that an older
+the manifest again: for example Atmos, the note at the end of its <code>--list</code> line, and the bit
+depth and sample rate of a song. A track that the export does not hold shows only what the
+manifest gives. A song imports as a song, with its artist, album and track number. An export that an older
 unshackle wrote records a song as a movie. Its import then stops at the video selection, because
 a song has no video track. Export the song again.</p>
 <p>An import uses only the content keys in the file and in your vaults. It never gets a licence
