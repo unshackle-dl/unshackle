@@ -7,12 +7,14 @@ on:
       - "docs/**"
       - "overrides/**"
       - "mkdocs.yml"
+      - "unshackle/core/api/routes.py"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "docs/**"
       - "overrides/**"
       - "mkdocs.yml"
+      - "unshackle/core/api/routes.py"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 

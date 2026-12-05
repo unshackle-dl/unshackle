@@ -9,6 +9,12 @@ extra_css:
 
 exclude_docs: |
   reference/configuration.md
+  hooks/
+
+hooks:
+  - docs/hooks/download_fields.py
+watch:
+  - unshackle/core/api/routes.py
 
 theme:
   name: material

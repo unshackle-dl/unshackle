@@ -969,319 +969,503 @@ async def download(request: web.Request) -> web.Response:
               - service
               - title_id
             properties:
-              remote:
-                type: string
-                description: >
-                  A remote_services server name from GET /api/config. The service runs through that
-                  server (login, titles, tracks, licences); a download still runs on this server.
-              client_name:
-                type: string
-                description: Names this client on the remote server's dashboard, as serve (client_name)
               service:
                 type: string
-                description: Service tag
+                description: >-
+                  Service tag.
               title_id:
                 type: string
-                description: Title identifier
+                description: >-
+                  Title identifier.
               profile:
                 type: string
-                description: Profile to use for credentials and cookies (default - None)
+                description: >-
+                  Profile for credentials and cookies.
               quality:
                 type: array
                 items:
                   type: integer
+                default: []
                 description: >-
-                  Download resolution(s) (default - best available; lowest with worst). An API key with a
-                  server_cdm_max_height for the service must pass a quality at or under that height.
+                  Resolution(s) to download, such as `[1080]`. An empty list takes the best available, or the lowest
+                  with `worst`. An API key with a `server_cdm_max_height` for the service must send a quality at or
+                  under that height.
               vcodec:
                 oneOf:
                   - type: string
                   - type: array
                     items:
                       type: string
-                description: Video codec(s) to download (e.g., "HEVC" or ["AVC", "HEVC"]) - accepts AVC, H.264, H264, HEVC, H.265, H265, VVC, H.266, H266, VC1, VC-1, VP8, VP9, AV1, LCEVC (default - [])
+                default: []
+                description: >-
+                  Video codec(s) to download, such as `"HEVC"` or `["AVC", "HEVC"]`. Takes AVC, H.264, H264, HEVC,
+                  H.265, H265, VVC, H.266, H266, VC1, VC-1, VP8, VP9, AV1 and LCEVC.
               acodec:
                 oneOf:
                   - type: string
                   - type: array
                     items:
                       type: string
-                description: Audio codec(s) to download (e.g., "AAC" or ["AAC", "EC3"]) - accepts AAC, AC3, DD, EC3, DD+, EAC3, DDP, AC4, AC-4, OPUS, OGG, VORB, VORBIS, DTS, DTSX, DTS-X, DTSHD, DTS-HD, MPEGH, MPEG-H, AV3A, Audio Vivid, ALAC, FLAC, MP3 (default - [])
+                default: []
+                description: >-
+                  Audio codec(s) to download, such as `"AAC"` or `["AAC", "EC3"]`. Takes AAC, AC3, DD, EC3, DD+, EAC3,
+                  DDP, AC4, AC-4, OPUS, OGG, VORB, VORBIS, DTS, DTSX, DTS-X, DTSHD, DTS-HD, MPEGH, MPEG-H, AV3A, Audio
+                  Vivid, ALAC, FLAC and MP3.
               vbitrate:
                 type: integer
-                description: Video bitrate in kbps (default - None)
+                minimum: 1
+                description: >-
+                  Video bitrate in kbps.
               abitrate:
                 type: integer
-                description: Audio bitrate in kbps (default - None)
+                minimum: 1
+                description: >-
+                  Audio bitrate in kbps.
               vbitrate_range:
                 type: string
                 description: >-
-                  Video bitrate range in kbps as "MIN-MAX" (e.g., "6000-7000"). Selects the highest bitrate in the
-                  range. Cannot be used with vbitrate (default - None)
+                  Video bitrate window in kbps as `"MIN-MAX"`, such as `"6000-7000"`. Selects the highest bitrate in
+                  the window. Not valid with `vbitrate`.
               abitrate_range:
                 type: string
                 description: >-
-                  Audio bitrate range in kbps as "MIN-MAX" (e.g., "128-256"). Selects the highest bitrate in the
-                  range. Cannot be used with abitrate (default - None)
+                  Audio bitrate window in kbps as `"MIN-MAX"`, such as `"128-256"`. Selects the highest bitrate in the
+                  window. Not valid with `abitrate`.
               range:
                 type: array
                 items:
                   type: string
+                default: ["SDR"]
                 description: >-
-                  Video colour range (SDR, HDR10, HDR10+, VIVID, HLG, DV, HYBRID) (default - ["SDR"]).
-                  An API key with a server_cdm_max_height for the service cannot set HYBRID.
+                  Dynamic range(s) to download: SDR, HLG, HDR10, HDR10P, VIVID, DV or HYBRID, in any case. `HDR10+`
+                  and `HDR Vivid` are also valid. An API key with a `server_cdm_max_height` for the service cannot
+                  send HYBRID.
               channels:
                 type: number
-                description: Audio channels (e.g., 2.0, 5.1, 7.1) (default - None)
+                description: >-
+                  Audio channels, a positive number such as 2.0, 5.1 or 7.1. 5.1 also matches a 6.0 layout.
               no_atmos:
                 type: boolean
-                description: Exclude Atmos audio tracks (default - false)
+                default: false
+                description: >-
+                  Exclude Atmos audio tracks.
               wanted:
-                type: array
-                items:
-                  type: string
-                description: Wanted episodes (e.g., ["S01E01", "S01E02"]) or music tracks by their number in the track list (e.g., ["1-5"], ["2x3"] for disc 2 track 3) (default - all)
+                oneOf:
+                  - type: string
+                  - type: array
+                    items:
+                      type: string
+                default: []
+                description: >-
+                  Episodes or seasons to download, as a list or as one comma-separated string, such as `["S01E01",
+                  "S01E02"]`. Takes the part form `"S01E01.2"` and the air-date forms `"2026-08-11"` and
+                  `"2026-08-01:2026-08-31"`. For a music release, a selector is a number in the track list, `"1-5"` or
+                  `"1,3,7"`, or `"{disc}x{track}"` such as `"2x3"`. An empty list downloads all titles.
               latest_episode:
                 type: boolean
-                description: Download only the single most recent episode (default - false)
+                default: false
+                description: >-
+                  Download only the most recent episode.
               latest_episodes:
                 type: integer
                 minimum: 1
-                description: Download only the N most recent episodes; overrides latest_episode (default - null)
+                description: >-
+                  Download only the N most recent episodes. It overrides `latest_episode`.
               max_downloads:
                 type: integer
                 minimum: 1
                 description: >-
-                  Stop after N titles have downloaded. A skipped title, or a title already in the completion archive,
-                  does not count (default - null)
+                  Stop the job after N titles have downloaded. A title in `skipped_titles` or `already_present` does
+                  not count.
               lang:
                 type: array
                 items:
                   type: string
-                description: Language for video and audio (use 'orig' for original; a '-' prefix excludes, e.g. ["all", "-es"]) (default - ["orig"])
+                default: ["orig"]
+                description: >-
+                  Languages for video and audio. `orig` is the original language, and a `-` prefix excludes a
+                  language, as in `["all", "-es"]`.
               v_lang:
                 type: array
                 items:
                   type: string
-                description: Language for video tracks only (a '-' prefix excludes) (default - [])
+                default: []
+                description: >-
+                  Languages for video tracks only. A `-` prefix excludes a language.
               a_lang:
                 type: array
                 items:
                   type: string
-                description: Language for audio tracks only (a '-' prefix excludes) (default - [])
+                default: []
+                description: >-
+                  Languages for audio tracks only. A `-` prefix excludes a language.
               s_lang:
                 type: array
                 items:
                   type: string
-                description: Language for subtitle tracks (a '-' prefix excludes, e.g. ["all", "-es"]); a missing one is skipped with a warning (default - ["all"])
+                default: ["all"]
+                description: >-
+                  Languages for subtitle tracks. A `-` prefix excludes a language, as in `["all", "-es"]`. A missing
+                  language gives a warning and the job continues.
               require_audio:
                 type: array
                 items:
                   type: string
-                description: Audio languages that must exist, else the job fails or, with skip_missing, skips the title (default - [])
+                default: []
+                description: >-
+                  Audio languages that must exist. When one is missing, the job fails, also with `best_available`, or
+                  skips the title with `skip_missing`.
               require_video:
                 type: array
                 items:
                   type: string
-                description: Video languages that must exist, else the job fails or, with skip_missing, skips the title (default - [])
+                default: []
+                description: >-
+                  Video languages that must exist. When one is missing, the job fails, also with `best_available`, or
+                  skips the title with `skip_missing`.
               require_subs:
                 type: array
                 items:
                   type: string
-                description: Subtitle languages that must exist, else the job fails or, with skip_missing, skips the title (default - [])
+                default: []
+                description: >-
+                  Subtitle languages that must exist. When one is missing, the job fails, or skips the title with
+                  `skip_missing`. `s_lang` still selects the subtitles to keep.
               skip_missing:
                 type: boolean
-                description: Skip a title that misses a required language or track and continue with the next title; the job fails when it skips every title (default - false)
+                default: false
+                description: >-
+                  Skip a title that misses a required language or track, and continue with the next title. The
+                  `skipped_titles` of the job lists each skip. The job fails when it has one title or skips all
+                  titles.
+              skip_existing:
+                type: boolean
+                default: false
+                description: >-
+                  Skip a variant that the completion archive of this API key records as complete, matched after track
+                  selection by service, title ID, quality, range and codec. It does not read the files on disk or
+                  compare the audio and subtitle choices.
+              force:
+                type: boolean
+                default: false
+                description: >-
+                  Ignore the completion archive for this job. The overwrite behaviour does not change.
               forced_subs:
                 type: boolean
-                description: Include forced subtitle tracks (default - false)
+                default: false
+                description: >-
+                  Include forced subtitle tracks.
               forced_subs_only:
                 type: boolean
-                description: Download forced subtitle tracks and no other subtitle tracks, implies forced_subs (default - false)
+                default: false
+                description: >-
+                  Download forced subtitle tracks and no other subtitle tracks. Implies `forced_subs`. Not valid with
+                  `no_subs`, `video_only`, `audio_only` or `chapters_only`.
               forced_s_lang:
                 type: array
                 items:
                   type: string
-                description: Languages wanted for forced subtitles, implies forced_subs (a '-' prefix excludes) (default - [])
+                default: []
+                description: >-
+                  Languages for forced subtitles. Implies `forced_subs`. A `-` prefix excludes a language.
               exact_lang:
                 type: boolean
-                description: A language tag without a region never falls back to another variant; a tag with a region is always exact (default - false)
+                default: false
+                description: >-
+                  A language tag without a region never falls back to another variant. A tag with a region is always
+                  exact.
               sub_format:
                 type: string
-                description: Output subtitle format such as SRT or VTT, or "original" to keep the source format (default - None)
+                description: >-
+                  Output subtitle format, such as SRT or VTT, or `original` to keep the source format.
               sub_font:
                 type: string
-                description: Font for subtitles converted to ASS, implies sub_format ASS (default - None)
+                description: >-
+                  Font for subtitles converted to ASS. Implies `sub_format` ASS. With another `sub_format`, the
+                  request returns `400`.
               video_only:
                 type: boolean
-                description: Only download video tracks (default - false)
+                default: false
+                description: >-
+                  Download only video tracks. Two or more of `video_only`, `audio_only`, `subs_only` and `chapters_only` combine, as on the CLI.
               audio_only:
                 type: boolean
-                description: Only download audio tracks (default - false)
+                default: false
+                description: >-
+                  Download only audio tracks. Two or more of `video_only`, `audio_only`, `subs_only` and `chapters_only` combine, as on the CLI.
               subs_only:
                 type: boolean
-                description: Only download subtitle tracks (default - false)
+                default: false
+                description: >-
+                  Download only subtitle tracks. Two or more of `video_only`, `audio_only`, `subs_only` and `chapters_only` combine, as on the CLI.
               chapters_only:
                 type: boolean
-                description: Only download chapters (default - false)
+                default: false
+                description: >-
+                  Download only chapters. Two or more of `video_only`, `audio_only`, `subs_only` and `chapters_only` combine, as on the CLI.
               no_subs:
                 type: boolean
-                description: Do not download subtitle tracks (default - false)
+                default: false
+                description: >-
+                  Do not download subtitle tracks.
               skip_subtitle_errors:
                 type: boolean
-                description: Skip a subtitle that fails to download and keep the other tracks (default - false)
+                default: false
+                description: >-
+                  Skip a subtitle that fails to download and keep the other tracks.
               no_audio:
                 type: boolean
-                description: Do not download audio tracks (default - false)
+                default: false
+                description: >-
+                  Do not download audio tracks.
               no_chapters:
                 type: boolean
-                description: Do not download chapters (default - false)
+                default: false
+                description: >-
+                  Do not download chapters.
               no_video:
                 type: boolean
-                description: Do not download video tracks (default - false)
+                default: false
+                description: >-
+                  Do not download video tracks.
               no_attachments:
                 type: boolean
-                description: Do not download or mux attachments such as cover art or subtitle fonts (default - false)
+                default: false
+                description: >-
+                  Do not download or mux attachments, such as cover art or subtitle fonts.
               audio_description:
                 type: boolean
-                description: Download audio description tracks (default - false)
+                default: false
+                description: >-
+                  Download audio description tracks.
               audio_description_only:
                 type: boolean
-                description: Download audio description tracks and no standard audio tracks (default - false)
+                default: false
+                description: >-
+                  Download audio description tracks and no standard audio tracks. Not valid with `no_audio`,
+                  `video_only`, `subs_only` or `chapters_only`.
               slow:
                 oneOf:
                   - type: boolean
                   - type: string
-                description: Add randomized delay between downloads. `true` for default 60-120s, or `"MIN-MAX"` string (e.g., `"20-40"`). Min must be >= 20 (default - null)
+                  - type: array
+                    items:
+                      type: integer
+                description: >-
+                  Add a random delay between title downloads. `true` is 60-120 seconds. `"MIN-MAX"` or `[MIN, MAX]`
+                  sets the window in seconds, such as `"20-40"`. MIN must be 5 or more and not more than MAX.
               split_audio:
                 type: boolean
-                description: Make separate output files per audio codec instead of merging all audio (default - null)
-              skip_existing:
-                type: boolean
-                description: Skip resolved variants in the caller completion archive without checking files on disk (default - false)
-              force:
-                type: boolean
-                description: Bypass the completion archive check without changing overwrite behaviour (default - false)
+                description: >-
+                  Make one output file for each audio codec, instead of one file with all audio.
               skip_dl:
                 type: boolean
-                description: Skip downloading, only retrieve decryption keys (default - false)
+                default: false
+                description: >-
+                  Skip the download and get only the content keys.
               all_drm:
                 type: boolean
-                description: License each track with both Widevine and PlayReady. A DRM system sends a challenge only for a KID that no vault has, unless `cdm_only` is true. Needs a CDM for each DRM system and cannot be used with `cdm` (default - false)
+                default: false
+                description: >-
+                  License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. A DRM system
+                  sends a challenge only for a KID that no key vault has, unless `cdm_only` is true. Not valid with
+                  `cdm`, which selects one device.
               export:
                 type: boolean
-                description: Export manifest, DRM init data, keys, and track info to a JSON file in the exports directory (default - false)
+                default: false
+                description: >-
+                  Export the manifest, DRM init data, keys and track information to a JSON file in the exports
+                  directory.
               cdm_only:
                 type: boolean
-                description: Only use CDM for content key retrieval (true) or only vaults (false). With `remote`, true licenses every track with the CDM of this server and uses no CDM or vault of the remote server (default - None)
-              cdm:
-                type: string
-                description: CDM device name on the server to license with, overriding the cdm config mapping. Requires serve.cdm_overrides to allow it (default - None)
+                description: >-
+                  Get content keys only from the CDM (`true`) or only from key vaults (`false`). With `remote`, `true`
+                  licenses each track with the CDM of this server and uses no CDM or key vault of the remote server.
               proxy:
                 type: string
-                description: Full proxy URI on a public host, a Control D resolver as controld://<resolver>@dns.controld.com, or a country code when the API key has server_proxy (default - None)
+                description: >-
+                  Proxy for all requests. Without `server_proxy` on the API key, it must be a full proxy URI on a
+                  public host. With `server_proxy`, it can also be a country code, which the proxy providers of the
+                  server resolve. A Control D resolver, `controld://<resolver>@dns.controld.com`, is a full proxy URI:
+                  the server runs a forwarder for it.
               no_proxy:
                 type: boolean
-                description: Force disable all proxy use (default - false)
+                default: false
+                description: >-
+                  Use no proxy.
               no_proxy_download:
                 type: boolean
-                description: Bypass proxy for all downloads. Manifest, license, and auth still use proxy (default - false)
+                default: false
+                description: >-
+                  Use no proxy for the downloads. Manifest, licence and authentication requests still use `proxy`.
               proxy_download:
                 type: string
-                description: Proxy for the downloads only, in the same form as proxy. Manifest, license, and auth use proxy (default - None)
-              tag:
-                type: string
-                description: Set the group tag (default - None)
-              tmdb_id:
-                type: integer
-                description: Use this TMDB ID for tagging instead of a title search. Set enrich to also take its title, year and original language. Mutually exclusive with imdb_id and tvdb_id. Needs tmdb_api_key (default - None)
-              anilist_id:
-                oneOf:
-                  - type: integer
-                  - type: string
-                description: AniList ID for tagging instead of a title search, or a MyAnimeList ID as the string mal:21. Combines with one of tmdb_id, imdb_id and tvdb_id, which wins over the IDs mapped from AniList (default - None)
-              enrich:
-                type: boolean
-                description: Overwrite show title, year and original language with the external source's. Requires one of tmdb_id, imdb_id, tvdb_id or anilist_id (default - false)
-              daily:
-                type: boolean
-                description: Treat the title as daily content and fill missing air dates from TVDB. Needs enrich (default - false)
+                description: >-
+                  Proxy for the downloads only, in the same form as `proxy`. Manifest, licence and authentication
+                  requests use `proxy`.
               no_folder:
                 type: boolean
-                description: Disable folder creation for TV shows (default - false)
+                default: false
+                description: >-
+                  Make no folder for a series.
               no_source:
                 type: boolean
-                description: Disable source tag from output file name (default - false)
+                default: false
+                description: >-
+                  Leave the source tag out of the output file name.
               no_mux:
                 type: boolean
-                description: Do not mux tracks into a container file (default - false)
-              include_sample:
-                type: boolean
-                description: Also cut a 60 second sample from each muxed file into a Sample folder next to it (default - false)
+                default: false
+                description: >-
+                  Do not mux the tracks into a container file.
               sample:
                 oneOf:
                   - type: boolean
                   - type: string
-                description: Download a short sample and write it to a Sample folder. `true` for 60 seconds from 2 minutes in, or a `"START-END"` string in seconds (e.g., `"0-60"`) (default - null)
+                description: >-
+                  Download a short sample and write it, with a `SAMPLE` tag in the file name, to a `Sample` folder in
+                  the output folder. `true` is 60 seconds from 2 minutes in. `"START-END"` is a window in seconds,
+                  such as `"0-60"`.
+              include_sample:
+                type: boolean
+                default: false
+                description: >-
+                  Download the full title, then also cut a 60 second sample from each muxed file into a `Sample`
+                  folder next to it.
               workers:
                 type: integer
-                description: Max workers/threads per track download (default - None)
+                minimum: 1
+                description: >-
+                  Maximum threads for each track download.
               adaptive_workers:
                 type: boolean
-                description: Scale per-track segment workers to measured CDN throughput, up to the workers cap (default - false)
+                default: false
+                description: >-
+                  Scale the segment workers of each track to the measured CDN throughput, up to the `workers` limit.
               download_processes:
                 type: integer
-                description: Split a track's segments across this many processes. Only engages for large batches (default - 1)
+                minimum: 1
+                default: 1
+                description: >-
+                  Split the segments of a track across this number of processes. Only a large batch uses them.
               continue_downloads:
                 type: boolean
-                description: Keep completed segment files across runs and resume a previously failed download (default - false)
+                default: false
+                description: >-
+                  Keep the completed segment files across runs and continue a download that failed before.
               downloads:
                 type: integer
-                description: Amount of tracks to download concurrently (default - 1)
-              best_available:
-                type: boolean
+                minimum: 1
+                default: 1
                 description: >-
-                  Continue with best available if requested quality unavailable (default - false).
-                  An API key with a server_cdm_max_height for the service cannot set it.
-              generate_dv:
-                type: boolean
-                description: >-
-                  With HYBRID in range, make Dolby Vision from the HDR10+ metadata or the decoded video
-                  when a title has no Dolby Vision track (default - false). With HDR10 or HDR10P in range
-                  and no HYBRID, make it for that base and ignore a Dolby Vision track. With none of the
-                  three in range, the field has no effect.
+                  Number of tracks to download at the same time.
               worst:
                 type: boolean
+                default: false
                 description: >-
-                  Select the lowest bitrate track within the specified quality, or at the lowest resolution if no
-                  quality is set (default - false)
+                  Select the lowest-bitrate video at each resolution in `quality`, or at the lowest resolution when
+                  `quality` is empty.
+              best_available:
+                type: boolean
+                default: false
+                description: >-
+                  Continue with the best available quality when the requested quality is not available. With
+                  `all_drm`, a DRM system that does not license is a warning. An API key with a
+                  `server_cdm_max_height` for the service cannot set it.
+              generate_dv:
+                type: boolean
+                default: false
+                description: >-
+                  With HYBRID in `range`, make Dolby Vision from the HDR10+ metadata or the decoded video when a title
+                  has no Dolby Vision track. With HDR10 or HDR10P in `range` and no HYBRID, make it for that base and
+                  ignore a Dolby Vision track. With none of the three in `range`, the field has no effect.
               repack:
                 type: boolean
-                description: Add REPACK tag to the output filename (default - false)
+                default: false
+                description: >-
+                  Add a REPACK tag to the output file name.
+              tag:
+                type: string
+                description: >-
+                  Release group tag.
+              tmdb_id:
+                type: integer
+                minimum: 1
+                description: >-
+                  Use this TMDB ID for tagging instead of a title search. Set `enrich` to also take its title, year
+                  and original language. Not valid with `imdb_id` or `tvdb_id`. Needs `tmdb_api_key` on the server.
               imdb_id:
                 type: string
-                description: Use this IMDB ID (e.g. tt1375666) for tagging instead of a title search. Set enrich to also take its title, year and original language. Mutually exclusive with tmdb_id and tvdb_id (default - None)
+                description: >-
+                  Use this IMDB ID for tagging instead of a title search. It must look like `tt1375666`. Set `enrich` to also
+                  take its title, year and original language. Not valid with `tmdb_id` or `tvdb_id`.
               tvdb_id:
                 type: integer
-                description: Use this TVDB ID for tagging and episode ordering instead of a series lookup. Set enrich to also take its title, year and original language. Mutually exclusive with tmdb_id and imdb_id. Needs tvdb_api_key (default - None)
+                minimum: 1
+                description: >-
+                  Use this TVDB ID for tagging and episode order instead of a series lookup. Set `enrich` to also take
+                  its title, year and original language. Not valid with `tmdb_id` or `imdb_id`. Needs `tvdb_api_key`
+                  on the server.
               tvdb_order:
                 type: string
                 enum: [official, dvd, absolute, alternate, regional]
-                description: Renumber episodes to a TVDB season order (default - the tvdb_order config option)
+                description: >-
+                  Renumber the episodes to a TVDB season order. Without a value, the `tvdb_order` config option sets
+                  the order.
               continuous_episodes:
                 type: boolean
-                description: Number each season on from the season before it, e.g. S02E05 after a four-episode season one (default - false)
+                default: false
+                description: >-
+                  Number each season on from the season before it, so season two starts at episode 5 after four
+                  episodes. Season 0 and episode 0 keep their numbers. `wanted` selects by the new numbers, but the
+                  list endpoints show the numbers of the service.
+              anilist_id:
+                oneOf:
+                  - type: integer
+                  - type: string
+                description: >-
+                  Use this AniList ID, a positive integer, for tagging instead of a title search, or a MyAnimeList ID as a string such as `mal:21`. Combines with one of `tmdb_id`, `imdb_id` and `tvdb_id`, which wins over the IDs that
+                  AniList maps. Needs no API key.
+              enrich:
+                type: boolean
+                default: false
+                description: >-
+                  Overwrite the show title, year and original language with those of the external source. Needs one of
+                  `tmdb_id`, `imdb_id`, `tvdb_id` or `anilist_id`.
+              daily:
+                type: boolean
+                default: false
+                description: >-
+                  Treat the title as daily content and fill missing episode air dates from TVDB. The fill needs
+                  `enrich` and a TVDB ID. An air date that the service sets stays.
               output_dir:
                 type: string
-                description: >
-                  Output directory for this download, relative to the server's downloads
-                  directory. A path resolving outside it is rejected (default - None).
+                description: >-
+                  Output directory for this download, relative to the downloads directory of the server. The server refuses a path that resolves outside it with `400`.
               no_cache:
                 type: boolean
-                description: Bypass title cache for this download (default - false)
+                default: false
+                description: >-
+                  Bypass the title cache for this download.
               reset_cache:
                 type: boolean
-                description: Clear title cache before fetching (default - false)
+                default: false
+                description: >-
+                  Clear the title cache before the title lookup.
+              remote:
+                type: string
+                description: >-
+                  A `remote_services` server name from `GET /api/config`. The service runs through that server (login,
+                  titles, tracks, licences); the download still runs on this server.
+              client_name:
+                type: string
+                description: >-
+                  Names this client on the dashboard of the remote server, as `serve (<client_name>)`.
+              cdm:
+                type: string
+                description: >-
+                  CDM device name on the server to license with, in place of the `cdm` config mapping. Needs
+                  `serve.cdm_overrides` to allow it.
     responses:
       '202':
         description: Download job created
