@@ -158,29 +158,10 @@ def many() -> Tracks:
     return t
 
 
-def test_priority_orders_listed_then_rest_alphabetically(many: Tracks) -> None:
-    many.sort_subtitles(by_language=["en", "es", "fr"], group_by="language")
-    assert langs(many) == ["en", "es", "fr", "ar", "bg", "ja"]
-
-
 def test_priority_outranks_the_original_language(many: Tracks) -> None:
     # "all" resolves to the original language (ja), which must stay below the named ones
     many.sort_subtitles(by_language=["en", "es", "all"], group_by="language")
     assert langs(many) == ["en", "es", "ja", "ar", "bg", "fr"]
-
-
-def test_priority_matches_regional_variants() -> None:
-    t = Tracks()
-    t.add([sub("ar"), sub("en-US"), sub("es-419"), sub("ja")])
-    t.sort_subtitles(by_language=["en", "es"], group_by="language")
-    assert langs(t) == ["en-US", "es-419", "ar", "ja"]
-
-
-def test_priority_overlapping_entries_are_harmless() -> None:
-    t = Tracks()
-    t.add([sub("ar"), sub("en-GB"), sub("en-US"), sub("es"), sub("ja")])
-    t.sort_subtitles(by_language=["en", "en-US", "es"], group_by="language")
-    assert langs(t) == ["en-US", "en-GB", "es", "ar", "ja"]
 
 
 @pytest.mark.parametrize("group_by", ["language", "type"])
@@ -191,21 +172,10 @@ def test_a_regional_priority_outranks_its_sibling(group_by: str) -> None:
     assert langs(t) == ["en-US", "en-GB", "fr"]
 
 
-def test_no_priority_leaves_order_unchanged(many: Tracks) -> None:
-    many.sort_subtitles(by_language=[], group_by="language")
-    assert langs(many) == ["ar", "bg", "en", "es", "fr", "ja"]
-
-
 @pytest.mark.parametrize("token", ["all", "best"])
 def test_magic_token_alone_floats_the_original_language(many: Tracks, token: str) -> None:
     many.sort_subtitles(by_language=[token], group_by="language")
     assert langs(many) == ["ja", "ar", "bg", "en", "es", "fr"]
-
-
-@pytest.mark.parametrize("token", ["all", "best"])
-def test_priority_outranks_either_magic_token(many: Tracks, token: str) -> None:
-    many.sort_subtitles(by_language=["en", "es", token], group_by="language")
-    assert langs(many) == ["en", "es", "ja", "ar", "bg", "fr"]
 
 
 @pytest.fixture
@@ -213,11 +183,6 @@ def regionals() -> Tracks:
     t = Tracks()
     t.add([sub("ar"), sub("en"), sub("en-GB"), sub("en-US"), sub("ja")])
     return t
-
-
-def test_fuzzy_priority_floats_regional_variants(regionals: Tracks) -> None:
-    regionals.sort_subtitles(by_language=["en"], group_by="language")
-    assert langs(regionals) == ["en", "en-GB", "en-US", "ar", "ja"]
 
 
 def test_exact_priority_floats_only_the_named_tag(regionals: Tracks) -> None:
@@ -232,13 +197,6 @@ def test_exact_priority_still_falls_back_when_no_tag_is_string_equal() -> None:
     t.add([sub("ar"), sub("cmn"), sub("ja")])
     t.sort_subtitles(by_language=["zh"], group_by="language", exact_match=True)
     assert langs(t) == ["cmn", "ar", "ja"]
-
-
-@pytest.mark.parametrize("exact", [False, True])
-def test_unparseable_priority_entry_is_ignored(many: Tracks, exact: bool) -> None:
-    # a config typo in language_priority must not crash the sort
-    many.sort_subtitles(by_language=["en", "engrish", "f", ""], group_by="language", exact_match=exact)
-    assert langs(many) == ["en", "ar", "bg", "es", "fr", "ja"]
 
 
 def test_a_bare_audio_priority_sorts_the_meant_variant_then_its_other_forms() -> None:

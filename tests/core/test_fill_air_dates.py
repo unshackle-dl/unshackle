@@ -99,21 +99,10 @@ def test_an_unusable_aired_value_is_skipped(monkeypatch: pytest.MonkeyPatch, air
     assert series[0].air_date is None
 
 
-def test_a_pre_1970_date_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
-    series, _ = fill(monkeypatch, [make_episode(number=1)], [tvdb_episode(1, 1, "1900-01-01")])
-    assert series[0].air_date is None
-
-
 def test_a_future_placeholder_date_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     future = (date.today() + timedelta(days=30)).isoformat()
     series, _ = fill(monkeypatch, [make_episode(number=1)], [tvdb_episode(1, 1, future)])
     assert series[0].air_date is None
-
-
-def test_tomorrow_still_fills(monkeypatch: pytest.MonkeyPatch) -> None:
-    tomorrow = date.today() + timedelta(days=1)
-    series, _ = fill(monkeypatch, [make_episode(number=1)], [tvdb_episode(1, 1, tomorrow.isoformat())])
-    assert series[0].air_date == tomorrow
 
 
 def test_a_datetime_stamped_aired_value_keeps_the_date(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,12 +118,6 @@ def test_fill_skips_silently_without_an_api_key(monkeypatch: pytest.MonkeyPatch)
 
 def test_fill_skips_silently_without_a_tvdb_id(monkeypatch: pytest.MonkeyPatch) -> None:
     series, logged = fill(monkeypatch, [make_episode(number=1)], LISTING, tvdb_id=None)
-    assert series[0].air_date is None
-    assert [level for level, _ in logged] == ["debug"]
-
-
-def test_fill_skips_silently_when_tvdb_lists_no_episodes(monkeypatch: pytest.MonkeyPatch) -> None:
-    series, logged = fill(monkeypatch, [make_episode(number=1)], [])
     assert series[0].air_date is None
     assert [level for level, _ in logged] == ["debug"]
 

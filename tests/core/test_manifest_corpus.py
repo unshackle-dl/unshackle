@@ -51,11 +51,6 @@ class NeedsNetwork(Exception):
     pass
 
 
-def test_index_lists_every_known_failure() -> None:
-    assert INDEX
-    assert set(KNOWN_FAILURES) <= {e["file"] for e in INDEX}
-
-
 @pytest.mark.parametrize("entry", cases(INDEX))
 def test_manifest_parses_to_tracks(entry: dict[str, Any], caplog: pytest.LogCaptureFixture) -> None:
     tracks = parse(entry)

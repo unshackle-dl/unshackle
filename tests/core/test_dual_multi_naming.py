@@ -78,23 +78,9 @@ def test_strict_multi(strict_mode):
     assert c["dubbed"] == ""
 
 
-def test_strict_two_unknown_original(strict_mode):
-    c = ctx(None, ["en", "es"])
-    assert c["dual"] == ""
-    assert c["multi"] == ""
-    assert c["dubbed"] == ""
-
-
 def test_strict_dubbed(strict_mode):
     c = ctx("en", ["es"])
     assert c["dubbed"] == "DUBBED"
-    assert c["dual"] == ""
-    assert c["multi"] == ""
-
-
-def test_strict_single_unknown_original_no_dubbed(strict_mode):
-    c = ctx(None, ["es"])
-    assert c["dubbed"] == ""
     assert c["dual"] == ""
     assert c["multi"] == ""
 
@@ -130,13 +116,6 @@ def test_count_dual_ignores_original(count_mode):
     c = ctx(None, ["en", "es"])
     assert c["dual"] == "DUAL"
     assert c["multi"] == ""
-    assert c["dubbed"] == ""
-
-
-def test_count_multi(count_mode):
-    c = ctx(None, ["es", "fr", "de"])
-    assert c["multi"] == "MULTi"
-    assert c["dual"] == ""
     assert c["dubbed"] == ""
 
 

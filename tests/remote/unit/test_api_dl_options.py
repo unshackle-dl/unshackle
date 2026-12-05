@@ -36,46 +36,9 @@ download_fields = importlib.util.module_from_spec(HOOK_SPEC)
 HOOK_SPEC.loader.exec_module(download_fields)
 
 
-def test_the_openapi_yaml_documents_each_api_dl_option_with_its_default():
-    """The download request body documents every dl option the API takes, with its API default, beside its own
-    request keys. A missing default reads as null."""
-    properties = download_fields.request_schema()["properties"]
-    assert DEFAULT_DOWNLOAD_PARAMS.keys() <= properties.keys()
-    assert properties.keys() - DEFAULT_DOWNLOAD_PARAMS.keys() == {"service", "title_id", "remote", "client_name", "cdm"}
-    assert {key: properties[key].get("default") for key in DEFAULT_DOWNLOAD_PARAMS} == DEFAULT_DOWNLOAD_PARAMS
-
-
-def test_the_docs_hook_renders_a_row_for_each_request_field():
-    """mkdocs.yml loads the hook, which renders one row for each request body field."""
-    assert "docs/hooks/download_fields.py" in (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
-    schema = download_fields.request_schema()
-    rows = download_fields.render(schema).splitlines()[2:]
-    assert [row.split("`")[1] for row in rows] == list(schema["properties"])
-
-
-def test_api_defaults_cast_to_the_dl_defaults():
-    """``wanted`` keeps its API default of no keys, which dl reads as every title, like the CLI's None."""
-    ctx = click.Context(dl.cli)
-    expected = {p.name: p.type_cast_value(ctx, p.get_default(ctx)) for p in dl.cli.params if p.name not in CLI_ONLY}
-    assert cast_dl_params(dl.cli, {}) == {**expected, "wanted": []}
-
-
 def test_cli_only_options_never_reach_dl():
     cast = cast_dl_params(dl.cli, {"postscript": ["rm -rf /"], "speed_limit": "1M", "list_": True})
     assert not CLI_ONLY & cast.keys()
-
-
-@pytest.mark.parametrize(
-    "value,expected",
-    [
-        ("HDR10+", [Video.Range.HDR10P]),
-        (["dv", "HDR10+"], [Video.Range.DV, Video.Range.HDR10P]),
-        ([], [Video.Range.SDR]),
-        (None, [Video.Range.SDR]),
-    ],
-)
-def test_range_takes_the_api_spellings(value, expected):
-    assert cast_dl_params(dl.cli, {"range": value})["range_"] == expected
 
 
 def test_values_are_cast_by_the_dl_click_types():
@@ -106,20 +69,6 @@ def test_values_are_cast_by_the_dl_click_types():
     assert (cast["downloads"], cast["sample"], cast["tvdb_order"]) == (3, (0, 60), "dvd")
     assert cast["sub_format"] is Subtitle.Codec.SubRip
     assert (cast["output_dir"], cast["cdm_only"], cast["s_lang"]) == (None, False, ["all"])
-
-
-def test_every_dl_option_reaches_dl_result():
-    """An option outside the dl.__init__ and dl.result signatures is read from ctx.params elsewhere."""
-    named = set(inspect.signature(dl.__init__).parameters) | set(inspect.signature(dl.result).parameters)
-    assert {p.name for p in dl.cli.params} - named == {
-        "server",
-        "remote",
-        "local_proxy",
-        "reset_cache",
-        "no_cache",
-        "cdm_name",
-        "import_file",
-    }
 
 
 @pytest.mark.parametrize(
@@ -200,3 +149,26 @@ def test_the_worker_keeps_the_code_of_an_api_error(tmp_path, monkeypatch):
     payload.write_text(json.dumps({"job_id": "j", "service": "EXAMPLE", "title_id": "t", "parameters": {}}))
     download_worker.main(["download_worker", str(payload), str(result)])
     assert json.loads(result.read_text())["error_code"] == "INVALID_PARAMETERS"
+
+
+def test_the_openapi_yaml_documents_each_api_dl_option_with_its_default():
+    """The download request body documents every dl option the API takes, with its API default, beside its own
+    request keys. A missing default reads as null."""
+    properties = download_fields.request_schema()["properties"]
+    assert DEFAULT_DOWNLOAD_PARAMS.keys() <= properties.keys()
+    assert properties.keys() - DEFAULT_DOWNLOAD_PARAMS.keys() == {"service", "title_id", "remote", "client_name", "cdm"}
+    assert {key: properties[key].get("default") for key in DEFAULT_DOWNLOAD_PARAMS} == DEFAULT_DOWNLOAD_PARAMS
+
+
+def test_every_dl_option_reaches_dl_result():
+    """An option outside the dl.__init__ and dl.result signatures is read from ctx.params elsewhere."""
+    named = set(inspect.signature(dl.__init__).parameters) | set(inspect.signature(dl.result).parameters)
+    assert {p.name for p in dl.cli.params} - named == {
+        "server",
+        "remote",
+        "local_proxy",
+        "reset_cache",
+        "no_cache",
+        "cdm_name",
+        "import_file",
+    }

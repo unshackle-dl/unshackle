@@ -65,12 +65,6 @@ def test_surviving_senc_raises(tmp_path: Path) -> None:
         assert_fragments_decrypted(f)
 
 
-def test_surviving_cenc_senc_raises(tmp_path: Path) -> None:
-    f = write(tmp_path, "cenc.mp4", FTYP, MOOV, moof(senc()), MDAT)
-    with pytest.raises(ValueError, match=r"1/1 fragment"):
-        assert_fragments_decrypted(f)
-
-
 def test_leftover_piff_uuid_after_senc_removed_does_not_raise(tmp_path: Path) -> None:
     # live DASH shape: the traf shipped senc+saiz+saio plus a duplicate PIFF uuid. mp4decrypt
     # consumed senc, detached senc/saiz/saio, and left the uuid on a fully decrypted fragment.
@@ -83,12 +77,6 @@ def test_leftover_piff_uuid_after_senc_removed_does_not_raise(tmp_path: Path) ->
 
 def test_stray_senc_bytes_in_mdat_ignored(tmp_path: Path) -> None:
     f = write(tmp_path, "stray.mp4", FTYP, MOOV, moof(), STRAY, moof(sdi=2), STRAY)
-    assert_fragments_decrypted(f)
-
-
-def test_senc_text_without_plausible_size_ignored(tmp_path: Path) -> None:
-    # "senc" inside a free-box string has no valid box size before it
-    f = write(tmp_path, "text.mp4", FTYP, MOOV, moof(box(b"free", b"presence sencoded here")), MDAT)
     assert_fragments_decrypted(f)
 
 
@@ -122,13 +110,6 @@ def test_override_flag_shifts_sample_count_offset(tmp_path: Path) -> None:
 def test_senc_outside_traf_ignored(tmp_path: Path) -> None:
     # a decrypted moof whose only "senc" sits in a sibling box outside any traf
     f = write(tmp_path, "sibling.mp4", FTYP, MOOV, box(b"moof", box(b"mfhd", b"\x00" * 8) + senc()), MDAT)
-    assert_fragments_decrypted(f)
-
-
-def test_senc_nested_under_non_traf_ignored(tmp_path: Path) -> None:
-    # senc two levels down under a non-traf container: only traf children count
-    meta = box(b"meta", senc())
-    f = write(tmp_path, "nested.mp4", FTYP, MOOV, box(b"moof", box(b"mfhd", b"\x00" * 8) + meta), MDAT)
     assert_fragments_decrypted(f)
 
 

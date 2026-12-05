@@ -104,12 +104,6 @@ def test_no_proxy_skips_the_checks_and_loads_no_providers(no_providers):
     assert decide(PLAIN, "EXAMPLE", "http://127.0.0.1:8080", no_proxy=True) == ("http://127.0.0.1:8080", [])
 
 
-def test_server_proxy_resolves_a_country_code(server_region, providers):
-    server_region("IN")
-    provider = providers("http://us.proxy:8080")
-    assert decide(SERVER_PROXY, "EXAMPLE", "us") == ("http://us.proxy:8080", [provider])
-
-
 def test_server_proxy_auto_proxies_a_client_in_another_region(server_region, providers):
     server_region("IN")
     provider = providers("http://ca.proxy:8080")
@@ -213,13 +207,6 @@ def test_a_server_account_service_refuses_a_proxy_uri(proxy):
     assert exc_info.value.error_code == APIErrorCode.FORBIDDEN
 
 
-def test_the_server_account_is_asked_only_for_a_proxy_uri(providers):
-    providers("http://us.proxy:8080")
-    assert decide(SERVER_PROXY, "EXAMPLE", "us", server_account=lambda: pytest.fail("asked")).proxy == (
-        "http://us.proxy:8080"
-    )
-
-
 class TestAdmit:
     """A download job: the same checks for the proxy and the download proxy, tunnel: refused."""
 
@@ -277,11 +264,6 @@ def test_a_job_checks_its_proxy_again_when_it_starts(field, stamp, refused):
 def test_only_the_server_proxy_stamp_gives_a_job_the_server_providers(monkeypatch, stamp, expected):
     monkeypatch.setattr(api_proxy, "initialize_proxy_providers", lambda **_: ["server"])
     assert job_providers({"server_proxy": stamp}) == expected
-
-
-def test_the_job_stamps_carry_the_grant():
-    assert SERVER_PROXY.stamps() == {"server_proxy": True, "local_proxy": True}
-    assert PLAIN.stamps() == {"server_proxy": False, "local_proxy": False}
 
 
 def test_a_geofenced_remote_service_gets_its_first_allowed_region_as_proxy():

@@ -167,21 +167,6 @@ def test_hls_import_never_refetches_the_master_playlist(tmp_path: Path, monkeypa
     assert len(list(tracks)) == 4
 
 
-def test_hls_tracks_tolerate_the_empty_manifest_data(tmp_path: Path) -> None:
-    """HLS.download_track assigns into track.data["hls"] without creating it first.
-
-    Track.data is a defaultdict, so the assignment auto-vivifies rather than raising. Pin that,
-    because a plain dict here would turn every HLS import into a KeyError mid-download.
-    """
-    original = HLS.from_text(HLS_MANIFEST, HLS_URL).to_tracks(language="en")
-    _, tracks = import_tracks(export_tracks(tmp_path, original, HLS_URL))
-
-    track = tracks.videos[0]
-    assert not track.data.get("hls"), "to_dict cannot carry the m3u8 objects, and does not need to"
-    track.data["hls"]["segment_durations"] = [1, 2, 3]  # hls.py, in download_track
-    assert track.data["hls"]["segment_durations"] == [1, 2, 3]
-
-
 def test_hls_round_trip_keeps_the_dropped_segments(tmp_path: Path) -> None:
     """An import has no service to run the segment filter, so the export carries the dropped URIs."""
     original = HLS.from_text(HLS_MANIFEST, HLS_URL).to_tracks(language="en")

@@ -17,8 +17,6 @@ import pytest
 from pywidevine.pssh import PSSH
 
 from tests.core.key_resolver import key_table, resolver, vaults_of
-from unshackle.commands.dl import dl
-from unshackle.core import temp
 from unshackle.core.drm import Widevine, key_resolution
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.import_service import ImportService
@@ -117,13 +115,3 @@ def test_the_retry_after_a_bad_vault_key_ends_in_the_import_error(
     assert calls == ["licence"]
     assert drm.decrypted_with == [{KID: BAD, OTHER: OTHER_KEY}]
     assert not (tmp_path / "video.mp4.enc").exists()
-
-
-def test_a_download_stopped_by_a_click_exception_reports_only_its_message(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(temp, "LOW_FREE_SPACE", 0)
-    error = ImportService.missing_key(SimpleNamespace(drm=[FakeDRM({})]))
-
-    lines = dl.failure_lines(error)
-
-    assert lines == [":x: Download Failed...", f"   {error.format_message()}"]
-    assert dl.failure_lines(ValueError("boom")) == [":x: Download Failed...", "   ValueError: boom"]

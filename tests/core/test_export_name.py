@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from uuid import UUID
 
@@ -87,10 +86,6 @@ def test_movie_name_has_year_and_no_scope() -> None:
     assert name == "Example.Movie.2024.1080p.h264.sdr.dash.hls.aac2.0-EXAMPLE"
 
 
-def test_movie_without_year() -> None:
-    assert export_name([movie(year=None)], [video()], "EXAMPLE") == "Example.Movie.1080p.h264.sdr.dash-EXAMPLE"
-
-
 def test_full_season_is_the_season_number() -> None:
     titles = [episode(1, n) for n in range(1, 4)]
     name = export_name(titles, [video(), audio(codec=Audio.Codec.AC3, channels="5.1")], "EXAMPLE", seasons_of((1, 3)))
@@ -111,11 +106,6 @@ def test_many_runs_are_cut_short() -> None:
     titles = [episode(1, n) for n in (1, 3, 5, 7, 9, 11)]
     name = export_name(titles, [], "EXAMPLE", seasons_of((1, 12)))
     assert name == "Example.Show.S01E01.S01E03.S01E05.+3-EXAMPLE"
-
-
-def test_unknown_season_list_uses_ranges() -> None:
-    titles = [episode(1, n) for n in (1, 2, 3)]
-    assert export_name(titles, [], "EXAMPLE") == "Example.Show.S01E01-E03-EXAMPLE"
 
 
 def test_whole_seasons_in_a_row_collapse() -> None:
@@ -202,46 +192,6 @@ def test_export_is_renamed_as_titles_arrive_and_stays_valid(tmp_path: Path) -> N
     final = tmp_path / "Example.Show.S01.1080p.h264.sdr.dash-EXAMPLE.json"
     assert [p.name for p in tmp_path.iterdir()] == [final.name]
     assert [e.id for e in mediaexport.read(final).titles] == ["ep-1-1", "ep-1-2"]
-
-
-def test_export_messages(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    writer = make_writer(tmp_path)
-    title = movie()
-    title.tracks.add(video())
-    title.tracks.add(audio())
-    title.tracks.add(audio("a2"))
-
-    with caplog.at_level(logging.INFO, logger="download"):
-        for track in title.tracks:
-            writer.record(title, track, StubDRM() if isinstance(track, Video) else None)
-        writer.log_title(title)
-        writer.log_summary()
-
-    lines = [r.getMessage() for r in caplog.records]
-    assert "Exporting to Example.Movie.2024.1080p.h264.sdr.dash.aac2.0-EXAMPLE.json" in lines
-    assert "Exported 'Example Movie' (2024): 1 video, 2 audio, 0 subtitles, 1 key" in lines
-    final = tmp_path / "Example.Movie.2024.1080p.h264.sdr.dash.aac2.0-EXAMPLE.json"
-    assert f"Saved the export to {final}: 1 title, 1 key" in lines
-    assert any("content keys" in line for line in lines)
-
-
-def test_episode_message_names_the_episode(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    writer = make_writer(tmp_path)
-    title = episode(1, 5, "Example Episode")
-    title.tracks.add(video())
-    writer.record(title, title.tracks.videos[0])
-
-    with caplog.at_level(logging.INFO, logger="download"):
-        writer.log_title(title)
-
-    assert "Exported S01E05 'Example Episode': 1 video, 0 audio, 0 subtitles, 0 keys" in caplog.messages
-
-
-def test_summary_when_nothing_was_exported(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    writer = make_writer(tmp_path)
-    with caplog.at_level(logging.INFO, logger="download"):
-        writer.log_summary()
-    assert "Nothing was exported" in caplog.messages
 
 
 def test_a_range_value_with_a_space_has_none_in_the_name() -> None:

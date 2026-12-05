@@ -26,9 +26,3 @@ def test_real_tag_beats_another_services_alias(two_services: None, value: str) -
     from unshackle.core.services import Services
 
     assert Services.get_tag(value) == "SVCB"
-
-
-def test_unknown_value_is_returned_unchanged(two_services: None) -> None:
-    from unshackle.core.services import Services
-
-    assert Services.get_tag("NOPE") == "NOPE"

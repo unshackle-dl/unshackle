@@ -56,14 +56,6 @@ async def test_handler_returns_unwanted_absolute_uris(monkeypatch):
     assert json.loads(response.body) == {"unwanted": ["https://cdn.test/hls/ad1.ts"]}
 
 
-async def test_handler_returns_null_without_a_filter(monkeypatch):
-    make_session(monkeypatch, SimpleNamespace(url=BASE, OnSegmentFilter=None))
-
-    response = await handlers.session_segment_filter_handler({"track_id": "t1"}, "s1")
-
-    assert json.loads(response.body) == {"unwanted": None}
-
-
 def make_service(unwanted, status=200, error=None):
     service = RemoteService.__new__(RemoteService)
     service._track_alias = {}

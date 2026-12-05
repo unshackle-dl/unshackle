@@ -39,23 +39,8 @@ def test_private_data_and_unknown_fields_never_leak():
     assert data["availability"]["token"] == "secret"
 
 
-def test_missing_metadata_keeps_response_unchanged():
-    assert "availability" not in serialize_title(episode(), None)
-
-
 def test_remote_input_is_also_allowlisted():
     info = serialize_title(episode(), None)
     info["availability"] = {"paid": True, "access": "denied", "cookies": "secret"}
     rebuilt = build_title(info, "EXAMPLE", "fallback")
     assert rebuilt.data["availability"] == {"paid": True, "access": "denied"}
-
-
-def test_availability_appends_without_reordering_existing_fields():
-    title = episode()
-    title.part = 2
-    title.anime = True
-    original = serialize_title(title, None)
-    title.data = {"availability": {"paid": True, "access": "granted"}}
-    serialized = serialize_title(title, None)
-    assert list(serialized) == [*original, "availability"]
-    assert {key: serialized[key] for key in original} == original

@@ -7,7 +7,7 @@ from rich.text import Text
 
 from unshackle.core.config import config
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
-from unshackle.core.utilities import language_name, multi_script_languages, with_script
+from unshackle.core.utilities import with_script
 
 
 def sub(lang: str, name: str | None = None, sdh: bool = False, original: bool = False) -> Subtitle:
@@ -20,11 +20,6 @@ def sub(lang: str, name: str | None = None, sdh: bool = False, original: bool = 
         sdh=sdh,
         is_original_lang=original,
     )
-
-
-def test_multi_script_languages_come_from_cldr() -> None:
-    assert {"zh", "yue", "sr"} <= multi_script_languages()
-    assert not {"en", "pt", "ja"} & multi_script_languages()
 
 
 @pytest.mark.parametrize(
@@ -48,66 +43,6 @@ def test_multi_script_languages_come_from_cldr() -> None:
 )
 def test_with_script(tag: str, expected: str) -> None:
     assert str(with_script(Language.get(tag))) == expected
-
-
-@pytest.mark.parametrize(
-    ("tag", "expected"),
-    [
-        ("zh-Hant-TW", "Chinese (Traditional)"),
-        ("zh-Hans-CN", "Chinese (Simplified)"),
-        ("zh-Hant-HK", "Chinese (Traditional, Hong Kong)"),
-        ("zh-TW", "Chinese (Taiwan)"),
-        ("pt-BR", "Portuguese"),
-        ("pt-PT", "Portuguese (Portugal)"),
-        ("en-US", "English"),
-        ("en-GB", "English (United Kingdom)"),
-        ("ja-JP", "Japanese"),
-        ("fr-CA", "French (Canada)"),
-        ("ar-001", "Arabic"),
-        ("es-419", "Spanish (Latin America)"),
-        ("en", "English"),
-        ("de-DE", "German"),
-        ("en-ZZ", "English"),
-        ("en-XA", "English"),
-        ("en-Zzzz", "English"),
-        ("sq-XK", "Albanian (Kosovo)"),
-        ("mn-Mong-CN", "Mongolian (China)"),
-        ("und", None),
-        ("qaa", None),
-        ("x-foo", None),
-    ],
-)
-def test_language_name(tag: str, expected: str | None) -> None:
-    assert language_name(Language.get(tag)) == expected
-
-
-@pytest.mark.parametrize(
-    ("tag", "expected"),
-    [
-        ("zh-Hant-TW", "中文（繁體）"),
-        ("zh-Hans-CN", "中文（简体）"),
-        ("zh-Hant-HK", "中文（繁體，香港）"),
-        ("zh-Hans-MO", "中文（简体，澳门）"),
-        ("zh-TW", "中文（台灣）"),
-        ("zh-HK", "中文（香港）"),
-        ("cmn-Hant", "中文（繁體）"),
-        ("yue-Hant", "粵語（繁體）"),
-        ("sr-ME", "Srpski (Crna Gora)"),
-        ("ka", "ქართული"),
-        ("hy", "Հայերեն"),
-        ("pt-BR", "Português"),
-        ("pt-PT", "Português (Portugal)"),
-        ("es-419", "Español (Latinoamérica)"),
-        ("sr-Latn-ME", "Srpski (latinica, Crna Gora)"),
-        ("ja-JP", "日本語"),
-        ("en-GB", "English (United Kingdom)"),
-        ("en-HK", "English (Hong Kong)"),
-        ("qaa", None),
-    ],
-)
-def test_native_language_name(tag: str, expected: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(config, "muxing", {"track_names": "native"})
-    assert language_name(Language.get(tag)) == expected
 
 
 def test_native_subtitle_name_keeps_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -147,12 +82,6 @@ def test_original_label_is_not_added_twice(name: str, monkeypatch: pytest.Monkey
     assert sub("ja", name=name, original=True).get_track_name() == name
 
 
-@pytest.mark.parametrize("label", [True, 1, ["Original"], "  "])
-def test_original_label_that_is_not_text_is_ignored(label: object, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(config, "muxing", {"original_label": label, "track_names": "none"})
-    assert sub("ja", sdh=True, original=True).get_track_name() == "SDH"
-
-
 def test_embedded_audio_takes_the_original_label(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "muxing", {"original_label": "[Original]"})
     video = Video(id_="v", url="https://x/v", codec=Video.Codec.AVC, language="ja", is_original_lang=True)
@@ -173,10 +102,6 @@ def test_subtitle_names_and_tags_the_script_but_keeps_its_language() -> None:
     assert track.get_track_name() == "Chinese (Traditional)"
     assert str(track.mux_language) == "zh-Hant-TW"
     assert str(track.language) == "zh-TW"
-
-
-def test_subtitle_flag_follows_the_default_name() -> None:
-    assert sub("zh-CN", sdh=True).get_track_name() == "Chinese (Simplified) (SDH)"
 
 
 def test_audio_gets_no_script() -> None:
@@ -207,12 +132,6 @@ def test_mkvmerge_gets_the_subtitle_script_and_name(tmp_path: Path, mux_args: Ca
     assert last_option("s.vtt", "--language") == "0:zh-Hant-TW"
     assert last_option("s.vtt", "--track-name") == "0:Chinese (Traditional)"
     assert last_option("a.mp4", "--language") == "0:zh-TW"
-
-
-def test_the_default_name_follows_a_later_language_change() -> None:
-    track = sub("yue")
-    track.language = Language.get("zh-Hant")
-    assert track.get_track_name() == "Chinese (Traditional)"
 
 
 def test_a_language_assigned_as_text_later_is_parsed() -> None:

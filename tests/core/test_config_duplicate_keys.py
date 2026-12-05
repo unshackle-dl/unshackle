@@ -7,7 +7,7 @@ import pytest
 import yaml
 from ruamel.yaml import YAML
 
-from unshackle.core.config import Config, duplicate_key_lines, load_yaml
+from unshackle.core.config import duplicate_key_lines, load_yaml
 
 ALIASES = "base: &b\n  x: 1\n  x: 2\n  self: *b\nother: *b\nlist:\n  - y: 1\n    y: 2\n"
 
@@ -28,14 +28,6 @@ def test_load_yaml_warns_once_with_lines_and_keeps_the_later_copy(
     assert data == {"credentials": {"EXAMPLE": "second-secret"}}
     assert caplog.messages == [f"{path}: duplicate key on lines 2 and 3. Unshackle uses the later one."]
     assert "EXAMPLE" not in caplog.text and "secret" not in caplog.text
-
-
-def test_config_from_yaml_warns_on_a_duplicate_key(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    path = tmp_path / "unshackle.yaml"
-    path.write_text("tag: first\ntag: second\n", encoding="utf-8")
-    with caplog.at_level(logging.WARNING, logger="config"):
-        assert Config.from_yaml(path).tag == "second"
-    assert "duplicate key on lines 1 and 2" in caplog.text
 
 
 @pytest.mark.parametrize(

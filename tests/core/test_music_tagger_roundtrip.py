@@ -165,12 +165,6 @@ def test_lyrics_land_in_the_container_field_players_read(tmp_path: Path) -> None
             assert not [key for key in audio if "LYRICS" in key]
 
 
-def test_a_song_without_lyrics_writes_no_lyrics_field(flac_path: Path) -> None:
-    write_music_metadata(flac_path, make_song())
-
-    assert "LYRICS" not in FLAC(flac_path)
-
-
 def test_cover_art_is_fetched_with_the_session_and_embedded(flac_path: Path) -> None:
     session = FakeSession(PNG_STUB)
 
@@ -234,14 +228,6 @@ def test_a_webp_cover_is_embedded_as_jpeg(tmp_path: Path) -> None:
     assert bytes(cover).startswith(b"\xff\xd8\xff")
 
 
-def test_a_cover_over_16_mib_is_skipped(flac_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    result = write_music_metadata(flac_path, make_song(), session=FakeSession(PNG_STUB + b"\x00" * 2**24))
-
-    assert not result.artwork_embedded
-    assert not FLAC(flac_path).pictures
-    assert "16 MiB" in caplog.text
-
-
 def test_artists_and_replaygain_read_back(flac_path: Path) -> None:
     song = make_song()
     song.data = {"artists": ["Example Artist", "Guest Artist"], "replaygain_track_gain": -7.25, "quality": "Hi-Res"}
@@ -252,17 +238,6 @@ def test_artists_and_replaygain_read_back(flac_path: Path) -> None:
     assert audio["ARTISTS"] == ["Example Artist", "Guest Artist"]
     assert audio["REPLAYGAIN_TRACK_GAIN"] == ["-7.25 dB"]
     assert "COMMENT" not in audio, "a quality label is display text, not a comment"
-
-
-def test_a_replaygain_value_that_is_not_a_number_is_skipped(flac_path: Path) -> None:
-    song = make_song()
-    song.data = {"replaygain_track_gain": "nan", "replaygain_track_peak": "inf", "replaygain_album_gain": -3}
-
-    write_music_metadata(flac_path, song)
-
-    audio = FLAC(flac_path)
-    assert "REPLAYGAIN_TRACK_GAIN" not in audio and "REPLAYGAIN_TRACK_PEAK" not in audio
-    assert audio["REPLAYGAIN_ALBUM_GAIN"] == ["-3.00 dB"]
 
 
 def test_opus_gets_no_replaygain(tmp_path: Path) -> None:

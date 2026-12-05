@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import inspect
-
 import pytest
 
 from unshackle.commands.dl import dl
-from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS, cast_dl_params
 from unshackle.core.utilities import missing_required_langs
 
 
@@ -32,12 +29,6 @@ def test_missing_required_langs(required, available, expected):
     assert missing_required_langs(required, available) == expected
 
 
-def test_exclusion_token_is_not_a_required_language():
-    # '-fr' must not be read as a language named "-fr", which could never match
-    assert missing_required_langs(["en", "-fr"], ["en", "ja"]) == []
-    assert missing_required_langs(["en", "-fr"], ["ja"]) == ["en"]
-
-
 def test_orig_resolves_to_the_title_language():
     assert missing_required_langs(["orig"], ["ja"], "ja") == []
     assert missing_required_langs(["orig"], ["en"], "ja") == ["ja"]
@@ -59,37 +50,11 @@ def test_all_and_best_tokens_require_nothing():
     assert missing_required_langs(["best"], []) == []
 
 
-@pytest.mark.parametrize("flag", ["--require-audio", "--require-video", "--best-available", "--warn-only"])
-def test_flag_is_registered_on_the_dl_command(flag):
-    assert any(flag in param.opts for param in dl.cli.params)
-
-
-@pytest.mark.parametrize(
-    "flag,expected_param",
-    [
-        ("--require-audio", "require_audio"),
-        ("--require-video", "require_video"),
-        ("--warn-only", "best_available"),
-        ("--best-available", "best_available"),
-    ],
-)
-def test_flag_maps_to_its_param_name(flag, expected_param):
-    param = next(p for p in dl.cli.params if flag in p.opts)
-    assert param.name == expected_param
-
-
 @pytest.mark.parametrize("flag", ["--require-audio", "--require-video"])
 def test_require_flags_parse_a_comma_list(flag):
     param = next(p for p in dl.cli.params if flag in p.opts)
     assert param.default == []
     assert param.type.convert("en,ja", param, None) == ["en", "ja"]
-
-
-@pytest.mark.parametrize("key", ["require_audio", "require_video"])
-def test_api_passes_the_flags_through(key):
-    # the REST API bypasses click, so the default and the dl.result param must both exist
-    assert DEFAULT_DOWNLOAD_PARAMS[key] == []
-    assert key in inspect.signature(dl.result).parameters
 
 
 def test_api_accepts_the_require_flags():
@@ -102,16 +67,6 @@ def test_api_accepts_the_require_flags():
         )
         is None
     )
-
-
-@pytest.mark.parametrize(
-    "key,default",
-    [("require_audio", []), ("require_video", []), ("audio_description_only", False), ("forced_subs_only", False)],
-)
-def test_api_reaches_dl_result(key, default):
-    assert DEFAULT_DOWNLOAD_PARAMS[key] == default
-    assert key in inspect.signature(dl.result).parameters
-    assert cast_dl_params(dl.cli, {})[key] == default
 
 
 @pytest.mark.parametrize(

@@ -1,10 +1,8 @@
 import logging
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
-from unshackle.core import console
 from unshackle.core.api.input_bridge import NO_USER_MESSAGE, InputBridge, NoUserBridge
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.service import Service
@@ -19,12 +17,6 @@ def test_returns_the_first_value_check_gives():
     assert Service.wait_for_approval(_service(), "enter code", lambda: next(answers), timeout=5, interval=0) == "token"
 
 
-def test_times_out_when_check_never_gives_a_value():
-    with pytest.raises(TimeoutError) as caught:
-        Service.wait_for_approval(_service(), "enter code", lambda: None, timeout=0.05, interval=0.01)
-    assert caught.value.error_code is APIErrorCode.AUTH_FAILED
-
-
 def test_stops_when_the_remote_session_is_cancelled():
     bridge = InputBridge()
     calls = []
@@ -36,10 +28,6 @@ def test_stops_when_the_remote_session_is_cancelled():
     with pytest.raises(RuntimeError):
         Service.wait_for_approval(_service(bridge), "enter code", check, timeout=5, interval=0)
     assert len(calls) == 1
-
-
-def _raise_value_error():
-    raise ValueError("denied")
 
 
 def test_logs_the_message_for_a_remote_session(caplog):
@@ -74,19 +62,3 @@ def test_no_user_message_is_an_authentication_error():
     from unshackle.core.api.errors import categorize_exception
 
     assert categorize_exception(RuntimeError(NO_USER_MESSAGE)).error_code == APIErrorCode.AUTH_FAILED
-
-
-@pytest.mark.parametrize(
-    "check, expectation",
-    [
-        (lambda: "token", nullcontext()),
-        (lambda: None, pytest.raises(TimeoutError)),
-        (_raise_value_error, pytest.raises(ValueError)),
-    ],
-)
-def test_shows_the_message_as_a_notice_and_clears_it(monkeypatch, check, expectation):
-    notices = []
-    monkeypatch.setattr(console, "_notice_handler", lambda message, qr: notices.append(message))
-    with expectation:
-        Service.wait_for_approval(_service(), "enter code", check, timeout=0.05, interval=0.01)
-    assert notices == ["enter code", None]

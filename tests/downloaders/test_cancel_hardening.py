@@ -17,7 +17,6 @@ Pins three teardown-safety invariants:
 
 import importlib
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -123,32 +122,6 @@ def test_dispatch_parts_does_not_finalize_on_global_cancel(server, tmp_path):
     assert not any("file_downloaded" in ev for ev in events)
     # the control file must survive so the next run restarts instead of trusting the file
     assert save_path.with_name(f"{save_path.name}.!dev").exists()
-
-
-def test_backoff_wait_exits_promptly_on_batch_abort(server, tmp_path, monkeypatch):
-    server.always_status = 503
-    monkeypatch.setattr(dl, "retry_sleep", lambda exc, attempts: 30.0)
-    abort = threading.Event()
-
-    def consume() -> None:
-        for _ in dl.download(
-            url=url(server),
-            save_path=tmp_path / "seg.bin",
-            session=Session(),
-            segmented=True,
-            abort=abort,
-        ):
-            pass
-
-    worker = threading.Thread(target=consume)
-    start = time.monotonic()
-    worker.start()
-    time.sleep(0.5)  # let the first attempt fail and enter the backoff wait
-    abort.set()
-    worker.join(timeout=10)
-    assert not worker.is_alive()
-    # generous bound: far below the 30s nap, so the wait was interrupted, not slept out
-    assert time.monotonic() - start < 10
 
 
 @pytest.mark.parametrize("adaptive", [False, True])

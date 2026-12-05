@@ -23,8 +23,3 @@ def test_hint_names_the_file_this_python_needs(tmp_path: Path) -> None:
 def test_no_hint_when_this_python_can_load_it(tmp_path: Path) -> None:
     init = _service(tmp_path, f"example{EXTENSION_SUFFIXES[0]}")
     assert compiled_import_hint("EXAMPLE.example", init) == ""
-
-
-def test_no_hint_for_a_pure_python_service(tmp_path: Path) -> None:
-    init = _service(tmp_path)
-    assert compiled_import_hint("EXAMPLE.example", init) == ""

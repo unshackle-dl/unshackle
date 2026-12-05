@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import click
 import pytest
 from click.core import ParameterSource
 
@@ -69,11 +68,6 @@ def test_hybrid_needs_dovi_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(PlanError, match="dovi_tool"):
         check_options({"range_": [Video.Range.HDR10], "generate_dv": True})
     check_options({"range_": [Video.Range.HDR10]})
-
-
-def test_a_plan_error_exits_1_without_a_usage_block() -> None:
-    assert PlanError("x").exit_code == 1
-    assert not isinstance(PlanError("x"), click.UsageError)
 
 
 def test_a_plan_error_is_an_invalid_parameters_api_error() -> None:

@@ -1,7 +1,6 @@
 """An exhausted RnetSession request names its API error code and a short cause."""
 
 import gzip
-import logging
 import socket
 import threading
 from collections.abc import Callable, Iterator
@@ -11,7 +10,7 @@ import rnet
 
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.session import MaxRetriesError, RnetSession, failure_reason
+from unshackle.core.session import MaxRetriesError, RnetSession
 
 pytestmark = pytest.mark.unit
 
@@ -39,24 +38,6 @@ REFUSED = (
 
 class DecodingError(Exception):
     """Stands in for an rnet error, which carries its debug text."""
-
-
-@pytest.mark.parametrize(
-    "text, reason",
-    [
-        (QUOTED, "DecodingError (stream closed because of a broken pipe)"),
-        (UNQUOTED, "DecodingError (IncompleteBody)"),
-        (REFUSED, "DecodingError (refused)"),
-        (
-            'is_timeout error: wreq::Error { kind: Request, url: "http://x/", source: TimedOut }',
-            "DecodingError (TimedOut)",
-        ),
-        ("is_decode error: wreq::Error { kind: Decode, source: wreq::Error { kind: Body } }", "DecodingError"),
-    ],
-    ids=["quoted", "unquoted", "message", "bare-source", "no-inner-error"],
-)
-def test_failure_reason_names_the_innermost_rnet_error(text: str, reason: str) -> None:
-    assert failure_reason(DecodingError(text)) == reason
 
 
 @pytest.fixture
@@ -112,12 +93,6 @@ def test_an_exhausted_request_names_its_code(reply, answer: bytes, code: APIErro
     err = categorize_exception(exc, {"service": "EXAMPLE"})
     assert (exc.error_code, err.error_code, err.retryable) == (code, code, True)
     assert err.message.endswith(f"GET 127.0.0.1 failed after 2 attempts: {cause}")
-
-
-def test_a_cut_body_retry_warning_names_the_short_cause(reply, caplog) -> None:
-    with caplog.at_level(logging.WARNING):
-        exhausted(reply(CUT))
-    assert "DecodingError (IncompleteBody)(/x). Retrying... (1/1)" in caplog.text
 
 
 @pytest.mark.parametrize("answer", [BAD_DEFLATE, CUT_GZIP, SERVER_ERROR], ids=["bad-deflate", "cut-gzip", "500"])

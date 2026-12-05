@@ -80,14 +80,6 @@ def test_remote_sends_a_surfshark_selector_unresolved() -> None:
 
 
 @pytest.mark.parametrize(
-    ("query", "expected"),
-    [("fr", ("fr", None)), ("fr:paris@-datacamp", ("fr:paris", "-datacamp")), ("fr@", ("fr", None))],
-)
-def test_split_selector(query: str, expected: tuple) -> None:
-    assert asn.split_selector(query) == expected
-
-
-@pytest.mark.parametrize(
     ("selector", "expected"),
     [("datacamp", ["a"]), ("Data-Camp", ["a"]), ("host royale", ["b", "c"]), ("-datacamp", ["b", "c"])],
 )
@@ -107,11 +99,6 @@ def test_select_by_ip_needs_no_network_lookup(
 def test_select_drops_a_server_whose_network_is_unknown_even_when_excluding(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asn, "lookup", lambda ips: {k: v for k, v in NETWORKS.items() if k in set(ips)})
     assert asn.select({"a": "10.0.0.1", "x": "10.9.9.9"}, "-hostroyale") == ["a"]
-
-
-def test_select_needs_a_name() -> None:
-    with pytest.raises(ValueError, match="needs a network name"):
-        asn.select({"a": "10.0.0.1"}, "-")
 
 
 def test_lookup_parses_cymru_bulk_whois(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,10 +133,6 @@ def test_lookup_failure_raises_connection_error(monkeypatch: pytest.MonkeyPatch)
     assert asn.lookup(["10.0.0.1"]) == {"10.0.0.1": DATACAMP}
 
 
-def test_describe_names_the_network() -> None:
-    assert asn.describe("fr-028.example", "10.0.0.1") == "fr-028.example (10.0.0.1, Datacamp Limited)"
-
-
 def test_describe_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     def unresolvable(host: str) -> str:
         raise socket.gaierror("no such host")
@@ -180,13 +163,6 @@ def test_nordvpn_network_selector_skips_the_server_map(nordvpn: NordVPN, query: 
     uri = nordvpn.get_proxy(query)
     assert uri is not None and uri.endswith(f"@{host}.proxy.nordvpn.com:89")
     assert nordvpn.last_hostname == f"{host}.proxy.nordvpn.com"
-
-
-@pytest.mark.parametrize(("value", "host"), [("-datacamp", "ca2"), ("ca@10.0.0.9", "ca3")])
-def test_nordvpn_server_map_takes_a_selector(nordvpn: NordVPN, value: str, host: str) -> None:
-    nordvpn.server_map = {"ca": value}
-    uri = nordvpn.get_proxy("ca")
-    assert uri is not None and uri.endswith(f"@{host}.proxy.nordvpn.com:89")
 
 
 def test_nordvpn_selector_with_no_match_raises(nordvpn: NordVPN) -> None:

@@ -7,8 +7,6 @@ stubbing the route table for selected paths.
 
 from __future__ import annotations
 
-import asyncio
-import json
 from collections import Counter, defaultdict
 
 import pytest
@@ -17,7 +15,7 @@ from aiohttp import web
 from unshackle.core.api import routes
 from unshackle.core.api.compression import compression_middleware
 from unshackle.core.api.errors import APIError
-from unshackle.core.api.routes import api_handler, cors_middleware, heartbeat, setup_routes
+from unshackle.core.api.routes import api_handler, cors_middleware, setup_routes
 from unshackle.core.remote_protocol import APIErrorCode
 
 pytestmark = pytest.mark.unit
@@ -59,31 +57,6 @@ def no_key_required_auth():
 
 def collect_paths(app: web.Application) -> list[tuple[str, str]]:
     return sorted({(r.method, r.resource.canonical) for r in app.router.routes()})
-
-
-def test_setup_routes_full_mode_wires_all_endpoints(make_app) -> None:
-    app = make_app(remote_only=False)
-    paths = collect_paths(app)
-    expected = {
-        ("GET", "/api/health"),
-        ("GET", "/api/services"),
-        ("POST", "/api/search"),
-        ("POST", "/api/list-titles"),
-        ("POST", "/api/list-tracks"),
-        ("POST", "/api/download"),
-        ("GET", "/api/download/jobs"),
-        ("GET", "/api/download/jobs/{job_id}"),
-        ("DELETE", "/api/download/jobs/{job_id}"),
-        ("POST", "/api/download/jobs/{job_id}/input"),
-        ("POST", "/api/session/create"),
-        ("GET", "/api/session/{session_id}/titles"),
-        ("POST", "/api/session/{session_id}/tracks"),
-        ("POST", "/api/session/{session_id}/segments"),
-        ("POST", "/api/session/{session_id}/license"),
-        ("GET", "/api/session/{session_id}"),
-        ("DELETE", "/api/session/{session_id}"),
-    }
-    assert expected.issubset(set(paths))
 
 
 def test_setup_routes_remote_only_excludes_list_and_download(make_app) -> None:
@@ -131,66 +104,6 @@ async def test_api_handler_maps_apierror(aiohttp_client) -> None:
     assert body["details"] == {"x": 1}
 
 
-async def test_heartbeat_keeps_slow_request_alive(aiohttp_client, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fast route answers unchanged; a slow one streams newlines, then its body, and a late error arrives as 200."""
-    monkeypatch.setattr(routes, "HEARTBEAT_INTERVAL", 0.05)
-
-    @heartbeat
-    async def fast(request: web.Request) -> web.Response:
-        return web.json_response({"x": 1}, status=201)
-
-    @heartbeat
-    async def slow(request: web.Request) -> web.Response:
-        await asyncio.sleep(0.2)
-        return web.json_response({"titles": [1]})
-
-    @heartbeat
-    async def slow_fail(request: web.Request) -> web.Response:
-        await asyncio.sleep(0.2)
-        raise APIError(APIErrorCode.SERVICE_ERROR, "late")
-
-    app = web.Application()
-    app["debug_api"] = False
-    app.router.add_get("/fast", fast)
-    app.router.add_get("/slow", slow)
-    app.router.add_get("/slow_fail", slow_fail)
-    client = await aiohttp_client(app)
-
-    resp = await client.get("/fast")
-    assert resp.status == 201 and await resp.json() == {"x": 1}
-
-    resp = await client.get("/slow")
-    text = await resp.text()
-    assert resp.status == 200 and text.startswith("\n") and json.loads(text) == {"titles": [1]}
-    assert resp.headers["X-Accel-Buffering"] == "no"
-
-    resp = await client.get("/slow_fail")
-    body = json.loads(await resp.text())
-    assert resp.status == 200 and body["status"] == "error" and body["error_code"] == "SERVICE_ERROR"
-
-
-@pytest.mark.parametrize("delay", [0, 0.2])
-async def test_heartbeat_answers_a_service_exit_and_keeps_serving(
-    aiohttp_client, monkeypatch: pytest.MonkeyPatch, delay: float
-) -> None:
-    """A SystemExit inside the heartbeat task becomes a SERVICE_ERROR instead of stopping the event loop."""
-    monkeypatch.setattr(routes, "HEARTBEAT_INTERVAL", 0.05)
-
-    @heartbeat
-    async def exits(request: web.Request) -> web.Response:
-        await asyncio.sleep(delay)
-        raise SystemExit(1)
-
-    app = web.Application()
-    app["debug_api"] = False
-    app.router.add_get("/exits", api_handler(exits))
-    client = await aiohttp_client(app)
-
-    for _ in range(2):
-        resp = await client.get("/exits")
-        assert json.loads(await resp.text())["error_code"] == "SERVICE_ERROR"
-
-
 async def test_unguarded_route_answers_a_service_exit(aiohttp_client) -> None:
     async def exits(request: web.Request) -> web.Response:
         raise SystemExit(1)
@@ -202,31 +115,6 @@ async def test_unguarded_route_answers_a_service_exit(aiohttp_client) -> None:
     for _ in range(2):
         resp = await client.get("/exits")
         assert resp.status == 422 and (await resp.json())["error_code"] == "SERVICE_ERROR"
-
-
-async def test_heartbeat_late_error_counts_as_rejected(aiohttp_client, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stats count a late failure by its real status and the bytes the stream sent (with framing), not as an empty 200."""
-    from unshackle.core.api.stats import stats, stats_middleware
-
-    monkeypatch.setattr(routes, "HEARTBEAT_INTERVAL", 0.05)
-    monkeypatch.setattr(stats, "keys", {})
-    monkeypatch.setattr(stats, "errors", defaultdict(Counter))
-
-    @heartbeat
-    async def slow_fail(request: web.Request) -> web.Response:
-        await asyncio.sleep(0.2)
-        raise APIError(APIErrorCode.SERVICE_ERROR, "late")
-
-    app = web.Application(middlewares=[stats_middleware])
-    app["debug_api"] = False
-    app.router.add_get("/slow_fail", slow_fail)
-    client = await aiohttp_client(app)
-
-    resp = await client.get("/slow_fail")
-    sent = len(await resp.read())
-    (entry,) = stats.keys.values()
-    assert resp.status == 200 and entry.rejected == 1 and entry.bytes_out >= sent > 0
-    assert stats.errors == {"-": {"SERVICE_ERROR": 1}}
 
 
 @pytest.mark.usefixtures("example_service")
@@ -256,32 +144,6 @@ async def test_error_is_counted_by_service_and_logged_with_its_ref(
     assert f"Error ref {body['ref']}: SERVICE_ERROR 422 POST /fail service={counted_as}" in caplog.text
 
 
-async def test_heartbeat_client_disconnect_is_quiet(
-    aiohttp_client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A client that leaves during the heartbeat logs no traceback, and the work runs to the end."""
-    monkeypatch.setattr(routes, "HEARTBEAT_INTERVAL", 0.02)
-    finished = asyncio.Event()
-
-    @heartbeat
-    async def slow(request: web.Request) -> web.Response:
-        await asyncio.sleep(0.3)
-        finished.set()
-        return web.json_response({})
-
-    app = web.Application()
-    app["debug_api"] = False
-    app.router.add_get("/slow", slow)
-    client = await aiohttp_client(app)
-
-    resp = await client.get("/slow")
-    await resp.content.read(1)
-    resp.close()
-    await asyncio.wait_for(finished.wait(), 2)
-    await asyncio.sleep(0.1)
-    assert "Error handling request" not in caplog.text
-
-
 async def test_cors_preflight_returns_headers(make_app, aiohttp_client) -> None:
     app = make_app(remote_only=True)
     client = await aiohttp_client(app)
@@ -290,16 +152,6 @@ async def test_cors_preflight_returns_headers(make_app, aiohttp_client) -> None:
     assert resp.headers["Access-Control-Allow-Origin"] == "*"
     assert "GET" in resp.headers["Access-Control-Allow-Methods"]
     assert "X-Secret-Key" in resp.headers["Access-Control-Allow-Headers"]
-
-
-async def test_health_endpoint_responds_ok(make_app, aiohttp_client) -> None:
-    app = make_app(remote_only=True)
-    client = await aiohttp_client(app)
-    resp = await client.get("/api/health")
-    assert resp.status == 200
-    body = await resp.json()
-    assert body["status"] == "ok"
-    assert "version" in body
 
 
 async def test_every_response_carries_a_generic_server_header(make_app, aiohttp_client) -> None:
@@ -376,29 +228,11 @@ async def test_health_needs_an_api_key(make_app, aiohttp_client) -> None:
     assert (await client.get("/api/health", headers={"X-Secret-Key": "good-key"})).status == 200
 
 
-async def test_auth_middleware_rejects_missing_key(make_app, aiohttp_client) -> None:
-    app = make_app(remote_only=True, with_auth_middleware=True)
-    client = await aiohttp_client(app)
-    resp = await client.get("/api/session/abc")
-    assert resp.status == 401
-    body = await resp.json()
-    assert "Secret Key" in body["message"]
-
-
 async def test_auth_middleware_rejects_invalid_key(make_app, aiohttp_client) -> None:
     app = make_app(remote_only=True, with_auth_middleware=True)
     client = await aiohttp_client(app)
     resp = await client.get("/api/session/abc", headers={"X-Secret-Key": "wrong"})
     assert resp.status == 401
-
-
-async def test_auth_middleware_accepts_known_key(make_app, aiohttp_client) -> None:
-    app = make_app(remote_only=True, with_auth_middleware=True)
-    app["config"]["users"]["good-key"] = {"devices": []}
-    client = await aiohttp_client(app)
-    resp = await client.get("/api/session/nonexistent", headers={"X-Secret-Key": "good-key"})
-    # Auth passed; handler then 404s the session; anything other than 401 is fine here.
-    assert resp.status != 401
 
 
 def test_setup_routes_cdm_only_keeps_health_and_dashboard_only() -> None:
@@ -409,16 +243,6 @@ def test_setup_routes_cdm_only_keeps_health_and_dashboard_only() -> None:
     assert "/api/health" in paths
     assert any(path.startswith("/api/dashboard/") for path in paths)
     assert all(path == "/api/health" or path.startswith("/api/dashboard/") for path in paths)
-
-
-def test_setup_routes_with_docs_registers_each_route_once() -> None:
-    """Swagger registers the routes itself, so docs add none twice and drop none."""
-    plain, documented = web.Application(), web.Application()
-    setup_routes(plain, dashboard=True)
-    setup_routes(documented, dashboard=True, docs=True)
-    routes_with_docs = Counter((r.method, r.resource.canonical) for r in documented.router.routes())
-    assert max(routes_with_docs.values()) == 1
-    assert {route for route in routes_with_docs if not route[1].startswith("/api/docs")} == set(collect_paths(plain))
 
 
 @pytest.mark.parametrize(

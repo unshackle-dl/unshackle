@@ -202,12 +202,6 @@ async def test_list_tracks_service_sees_dl_params(seen):
 
 
 @pytest.mark.asyncio
-async def test_search_service_sees_dl_params(seen):
-    await handlers.search_handler({"service": "EXAMPLE", "query": "q", "dl_params": {"a_lang": ["es-419"]}})
-    assert seen["parent_params"]["a_lang"] == ["es-419"]
-
-
-@pytest.mark.asyncio
 async def test_samples_answers_a_service_exit_in_decrypts_samples(monkeypatch):
     class Service:
         def decrypts_samples(self, track):

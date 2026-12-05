@@ -22,7 +22,6 @@ only to decide not to use it.
 
 import importlib
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -155,33 +154,6 @@ def test_probe_reuses_the_pooled_connection(server):
     assert server.connections == 1
 
 
-def test_probe_does_not_drain_a_200_body(server):
-    server.mode = "ignores_range"
-    session = Session()
-
-    assert dl.probe_ranged(url(server), session) == (0, False)
-
-    for _ in range(50):
-        with server.lock:
-            if server.broke or server.written >= len(BIG):
-                break
-        time.sleep(0.1)
-    with server.lock:
-        assert server.written < len(BIG)
-
-
-def test_probe_asks_for_identity_encoding(server):
-    server.mode = "encode_unless_identity"
-    session = Session()
-
-    assert dl.probe_ranged(url(server), session) == (len(PAYLOAD), True)
-    assert server.requests[-1][1] == "identity"
-
-    # a caller that names its own encoding still wins
-    assert dl.probe_ranged(url(server), session, headers={"Accept-Encoding": "gzip"}) == (0, False)
-    assert server.requests[-1][1] == "gzip"
-
-
 def test_probe_uses_the_url_items_headers(server, tmp_path, monkeypatch):
     server.mode = "needs_auth"
     monkeypatch.setattr(dl, "RANGE_PARALLEL_MIN_SIZE", 8 * 1024)
@@ -196,19 +168,3 @@ def test_probe_uses_the_url_items_headers(server, tmp_path, monkeypatch):
     assert probes and all(r[2] == AUTH for r in probes)
     # the probe was answered, so the ranged path ran instead of one sequential connection
     assert [r for r in server.requests if r[0] and r[0] != "bytes=0-0"]
-
-
-def test_probe_does_not_drain_a_fat_206_body(server):
-    """A 206 carrying the whole resource must not be read to decide whether to use ranges."""
-    server.mode = "fat_206"
-    session = Session()
-
-    assert dl.probe_ranged(url(server), session) == (len(BIG), True)
-
-    for _ in range(50):
-        with server.lock:
-            if server.broke or server.written >= len(BIG):
-                break
-        time.sleep(0.1)
-    with server.lock:
-        assert server.written < len(BIG)

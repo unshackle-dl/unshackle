@@ -105,13 +105,6 @@ def _cert(**_: Any) -> None:
     return None
 
 
-def test_kids_are_collected_from_every_header() -> None:
-    drm = _drm(_wrm_header(KID_A), _wrm_header(KID_B))
-
-    assert len(drm.pssh.wrm_headers) == 2
-    assert drm.kids == [KID_A, KID_B]
-
-
 def test_single_header_sends_one_challenge_with_the_original_pssh() -> None:
     drm = _drm(_wrm_header(KID_A, KID_B))
     cdm = FakeCdm({KID_A: KEY_A, KID_B: KEY_B})
@@ -333,21 +326,6 @@ def _b64le(kid: UUID) -> str:
 )
 def test_kids_are_read_from_every_header_version(version: str, body: str, expected: list[UUID]) -> None:
     assert PlayReady(pssh=PSSH(_pro(_xml_header(version, body)))).kids == expected
-
-
-def test_customattributes_kids_follow_the_header_kids() -> None:
-    kid_c = UUID("11111111-2222-3333-4444-555555555555")
-    header = _xml_header(
-        "4.1.0.0",
-        f'<PROTECTINFO><KID ALGID="AESCTR" VALUE="{_b64le(KID_A)}"></KID></PROTECTINFO>'
-        f'<CUSTOMATTRIBUTES><KIDS><KID VALUE="{_b64le(KID_B)}"/><KID VALUE="{_b64le(kid_c)}"/></KIDS></CUSTOMATTRIBUTES>',
-    )
-
-    drm = PlayReady(pssh=PSSH(_pro(header)))
-
-    # the header KID leads (it is what the licence server acts on); CUSTOMATTRIBUTES KIDs stay reachable
-    assert drm.kids == [KID_A, KID_B, kid_c]
-    assert drm.kid == KID_A
 
 
 def test_kids_of_every_header_lead_then_customattributes_then_the_given_kid() -> None:

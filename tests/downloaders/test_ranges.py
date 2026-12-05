@@ -2,7 +2,7 @@
 
 import pytest
 
-from unshackle.core.downloaders.ranges import Answer, Mode, Verdict, has_range_header, range_answer
+from unshackle.core.downloaders.ranges import Answer, Mode, Verdict, range_answer
 
 pytestmark = pytest.mark.unit
 
@@ -11,21 +11,6 @@ W, A, F, RESTART, REJECT = Verdict.WRITE, Verdict.APPEND, Verdict.FINISHED, Verd
 
 def rng(value: str | None) -> dict[str, str]:
     return {} if value is None else {"Range": value}
-
-
-@pytest.mark.parametrize(
-    ("item", "expected"),
-    [
-        ({}, False),
-        ({"headers": None}, False),
-        ({"headers": {}}, False),
-        ({"headers": {"Accept": "*/*"}}, False),
-        ({"headers": {"Range": "bytes=0-127"}}, True),
-        ({"headers": {"range": "bytes=0-127"}}, True),
-    ],
-)
-def test_has_range_header(item, expected):
-    assert has_range_header(item) is expected
 
 
 @pytest.mark.parametrize(

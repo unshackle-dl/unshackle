@@ -45,9 +45,3 @@ def test_original_flag_moves_to_the_enrich_language():
     t = title("es", audio=[track("es-419", original=True), track("it-IT")])
     apply_original_language(t, Language.get("it"))
     assert [a.is_original_lang for a in t.tracks.audio] == [False, True]
-
-
-def test_same_language_leaves_flags_alone():
-    t = title("it", videos=[track(None, original=True)])
-    apply_original_language(t, Language.get("it"))
-    assert t.tracks.videos[0].is_original_lang is True

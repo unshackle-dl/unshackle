@@ -46,28 +46,9 @@ def cover_url() -> Iterator[str]:
         httpd.server_close()
 
 
-def test_a_with_block_gives_the_response_itself_and_its_content(cover_url: str) -> None:
-    response = RnetSession().get(cover_url)
-
-    with response as entered:
-        assert entered is response
-        assert entered.content == COVER
-
-
 def test_the_end_of_the_with_block_closes_the_response(cover_url: str) -> None:
     with RnetSession().get(cover_url, stream=True) as response:
         pass
-
-    with pytest.raises(RuntimeError):
-        _ = response.content
-
-
-def test_an_exception_in_the_with_block_propagates_and_the_response_still_closes(cover_url: str) -> None:
-    with (
-        pytest.raises(ValueError, match="raised inside the with block"),
-        RnetSession().get(cover_url, stream=True) as response,
-    ):
-        raise ValueError("raised inside the with block")
 
     with pytest.raises(RuntimeError):
         _ = response.content

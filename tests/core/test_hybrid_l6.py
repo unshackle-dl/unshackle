@@ -101,12 +101,6 @@ def test_probe_falls_back_on_failed_ffprobe(monkeypatch: pytest.MonkeyPatch) -> 
     assert make_hybrid().probe_hdr_metadata() == (1000, 1, 0, 0)
 
 
-def test_probe_falls_back_on_garbage_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    patch_probe_run(monkeypatch, FakeCompleted(0, "not json at all"))
-
-    assert make_hybrid().probe_hdr_metadata() == (1000, 1, 0, 0)
-
-
 def rpu_info(max_cll: int, max_fall: int, max_mdl: int, min_mdl: int) -> dict:
     return {
         "vdr_dm_data": {

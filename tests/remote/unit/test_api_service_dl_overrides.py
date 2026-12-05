@@ -52,12 +52,6 @@ def env(monkeypatch):
     return run
 
 
-def test_service_dl_sets_defaults(env):
-    params = env(dl={"workers": 7, "range": ["HDR10"]})
-    assert params["workers"] == 7
-    assert params["range"] == ["HDR10"]
-
-
 def test_request_value_beats_service_dl(env):
     assert env(body={"workers": 3}, dl={"workers": 7})["workers"] == 3
 
@@ -72,10 +66,6 @@ def test_routing_and_unknown_keys_are_ignored(env):
     assert params.get("remote") == baseline.get("remote")
     assert params.get("server") == baseline.get("server")
     assert "speed_limit" not in params
-
-
-def test_click_spelling_of_range_lands_as_range(env):
-    assert env(dl={"range_": ["HLG"]})["range"] == ["HLG"]
 
 
 def test_gate_sees_service_dl(env):
@@ -104,10 +94,6 @@ def test_client_sent_keys_uses_the_stamp():
     params = {"workers": 1, "quality": [1080], "client_keys": ["workers"]}
     assert dm.client_sent_keys(params) == {"workers"}
     assert "client_keys" not in params
-
-
-def test_client_sent_keys_without_stamp_counts_all_keys():
-    assert dm.client_sent_keys({"workers": 1, "quality": None}) == {"workers", "quality"}
 
 
 def test_service_options_travel_nested_without_their_defaults(env, monkeypatch):

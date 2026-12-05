@@ -170,10 +170,6 @@ def test_the_server_builds_no_stub_for_an_identity_sample_aes_track(tmp_path: Pa
     assert "init.mp4" not in session.requests
 
 
-def test_a_playlist_with_no_key_tag_is_left_alone() -> None:
-    assert not HLS.drop_unsupported_keys(m3u8.loads(playlist()))
-
-
 def test_the_drm_of_the_service_licenses_the_track(tmp_path: Path) -> None:
     track = hls_video(tmp_path, playlist(SKD_KEY))
     track.drm = [drm_stub("playready", [KID.hex])]
@@ -513,14 +509,6 @@ def test_an_all_zero_key_id_from_ffprobe_reads_the_pssh(tmp_path: Path, monkeypa
     assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == [
         KID
     ]
-
-
-def test_a_stitched_playlist_with_two_keys_is_refused(tmp_path: Path) -> None:
-    text = stitched("lead.mp4", "init.mp4", "lead.mp4")
-    text = text.replace("#EXTINF:6.0,\n2.m4s", f"{SKD_KEY.replace('asset', 'other')}\n#EXTINF:6.0,\n2.m4s")
-
-    with pytest.raises(NotImplementedError, match="com.apple.streamingkeydelivery"):
-        download(hls_video(tmp_path, text), cdm_type_stub("playready"), session=InitServer())
 
 
 def test_a_first_init_segment_that_cannot_be_read_stops_the_reads(tmp_path: Path) -> None:

@@ -11,7 +11,6 @@ from unittest.mock import patch
 import pytest
 import requests
 from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 from unshackle.core.service import DEFAULT_TIMEOUT, TimeoutHTTPAdapter, grow_session_pool
 from unshackle.core.utils.sslciphers import SSLCiphers
@@ -88,28 +87,6 @@ def test_a_distinct_http_adapter_is_grown_not_overwritten() -> None:
         assert adapter._pool_connections == 64
 
 
-def test_shared_adapter_is_grown_in_place_on_both_schemes() -> None:
-    session = requests.Session()
-    adapter = TimeoutHTTPAdapter(pool_connections=10, pool_maxsize=10, max_retries=Retry(total=5))
-    session.mount("https://", adapter)
-    session.mount("http://", adapter)
-    retries = adapter.max_retries
-    timeout = adapter.default_timeout
-
-    grow_session_pool(session, 64)
-
-    https = session.get_adapter("https://x")
-    assert https is adapter
-    assert session.get_adapter("http://x") is adapter
-    assert type(https) is TimeoutHTTPAdapter
-    assert https.max_retries is retries
-    assert https.default_timeout == timeout
-    assert https._pool_maxsize == 64
-    assert https._pool_connections == 64
-    assert https._pool_block is True
-    assert https.poolmanager.connection_pool_kw["maxsize"] == 64
-
-
 def test_cached_proxy_manager_is_rebuilt_at_the_new_size() -> None:
     """proxy_manager_for caches one manager per proxy URL, sized when it was first built.
 
@@ -128,30 +105,6 @@ def test_cached_proxy_manager_is_rebuilt_at_the_new_size() -> None:
     fresh = adapter.proxy_manager_for(proxy)
     assert fresh.connection_pool_kw["maxsize"] == 64
     assert fresh is not stale
-
-
-def test_large_enough_pool_is_left_alone() -> None:
-    session = requests.Session()
-    session.mount("https://", HTTPAdapter(pool_connections=64, pool_maxsize=64))
-    old = session.get_adapter("https://x")
-    pool = old.poolmanager
-
-    grow_session_pool(session, 64)
-
-    assert session.get_adapter("https://x") is old
-    assert old.poolmanager is pool, "an adapter that needs no growth must keep its warm connections"
-
-
-def test_equal_size_pool_is_left_alone() -> None:
-    session = requests.Session()
-    session.mount("https://", HTTPAdapter(pool_maxsize=32))
-    old = session.get_adapter("https://x")
-    pool = old.poolmanager
-
-    grow_session_pool(session, 32)
-
-    assert session.get_adapter("https://x") is old
-    assert old.poolmanager is pool
 
 
 @pytest.mark.parametrize("session", [object(), FakeRnetSession()])

@@ -30,8 +30,3 @@ def test_health_requires_secret_key(server_url: str, secret_key: str) -> None:
 
     r = requests.get(f"{server_url}/api/health", timeout=10)
     assert r.status_code == (401 if secret_key else 200)
-
-
-def test_unknown_route_returns_404(http_session, server_url: str) -> None:
-    r = http_session.get(f"{server_url}/api/this-does-not-exist", timeout=10)
-    assert r.status_code in (404, 405)

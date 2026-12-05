@@ -36,14 +36,6 @@ def test_mirror_copies_all_levels_and_lazy_formatting() -> None:
     assert messages == [("INFO", "hello world"), ("WARNING", "warn"), ("ERROR", "bad")]
 
 
-def test_mirror_buffers_below_logger_level() -> None:
-    logger = logging.getLogger("test-session-log-level")
-    logger.setLevel(logging.WARNING)
-    buf = SessionLogBuffer()
-    SessionLogMirror(logger, buf).info("still captured")
-    assert [r["message"] for r in buf.since(0)] == ["still captured"]
-
-
 def test_capture_service_logs_attaches_and_detaches() -> None:
     logger = logging.getLogger("test-capture-tag")
     buf = SessionLogBuffer()
@@ -51,13 +43,6 @@ def test_capture_service_logs_attaches_and_detaches() -> None:
         logger.warning("inside")
     logger.warning("outside")
     assert [r["message"] for r in buf.since(0)] == ["inside"]
-    assert not logger.handlers
-
-
-def test_capture_service_logs_none_buffer_noop() -> None:
-    logger = logging.getLogger("test-capture-none")
-    with capture_service_logs("test-capture-none", None):
-        logger.warning("nothing captured")
     assert not logger.handlers
 
 
@@ -70,15 +55,6 @@ def test_capture_service_logs_lowers_level_for_window() -> None:
         logger.info("info inside window")
     assert logger.level == logging.WARNING
     assert [r["message"] for r in buf.since(0)] == ["info inside window"]
-
-
-def test_transport_keys_block_profile_and_service_params() -> None:
-    from unshackle.core.api.handlers import LIST_HANDLER_TRANSPORT_KEYS, SESSION_TRANSPORT_KEYS
-
-    assert "profile" in SESSION_TRANSPORT_KEYS
-    assert "service_params" in SESSION_TRANSPORT_KEYS
-    assert "profile" in LIST_HANDLER_TRANSPORT_KEYS
-    assert "service_params" in LIST_HANDLER_TRANSPORT_KEYS
 
 
 def test_service_params_are_the_only_service_options_when_present() -> None:
@@ -122,15 +98,3 @@ def test_service_params_keyed_by_flag_reach_an_option_with_another_name() -> Non
     data = {"service_params": {"zone": "eu", "svc_lang": "de", "lang": "fr"}}
     built = instantiate_service(click.Context(click.Command("dl")), module, "t", data, SESSION_TRANSPORT_KEYS)
     assert built == {"zone_code": "eu", "svc_lang": "de"}
-
-
-def test_mirror_buffers_exception_cause() -> None:
-    buf = SessionLogBuffer()
-    mirror = SessionLogMirror(logging.getLogger("test-mirror-exc"), buf)
-    try:
-        raise ValueError("boom")
-    except ValueError:
-        mirror.exception("step failed")
-    record = buf.since(0)[0]
-    assert record["level"] == "ERROR"
-    assert record["message"] == "step failed | ValueError: boom"

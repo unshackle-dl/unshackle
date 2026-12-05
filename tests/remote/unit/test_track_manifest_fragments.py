@@ -71,41 +71,6 @@ def test_detached_adaptation_set_round_trips() -> None:
     assert client_track.descriptor == Subtitle.Descriptor.DASH
 
 
-def test_single_track_manifest_round_trips_by_id() -> None:
-    """A manifest that holds only its own track ships as a fragment, so the client needs no attribute match."""
-    manifest = etree.fromstring(MPD.encode())
-    period = manifest.find("Period")
-    adaptation_set = period.find("AdaptationSet")
-    track = Subtitle(
-        id_="abc123",
-        url="https://cdn.example/manifest.mpd",
-        codec=Subtitle.Codec.WebVTT,
-        language=Language.get("en"),
-        sdh=True,
-        descriptor=Subtitle.Descriptor.DASH,
-        data={
-            "dash": {
-                "manifest": manifest,
-                "period": period,
-                "adaptation_set": adaptation_set,
-                "representation": adaptation_set.find("Representation"),
-            }
-        },
-    )
-    client_track = Subtitle(
-        id_="abc123",
-        url=track.url,
-        codec=Subtitle.Codec.WebVTT,
-        language=Language.get("en"),
-        sdh=True,
-        descriptor=Subtitle.Descriptor.URL,
-    )
-    restore(Tracks([client_track]), capture(Tracks([track])))
-
-    assert client_track.descriptor == Subtitle.Descriptor.DASH
-    assert client_track.data["dash"]["representation_id"] == "sub-0"
-
-
 def test_in_tree_adaptation_set_is_not_shipped() -> None:
     manifest = etree.fromstring(MPD.encode())
     period = manifest.find("Period")

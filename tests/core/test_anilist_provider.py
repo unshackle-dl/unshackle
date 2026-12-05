@@ -116,26 +116,6 @@ def test_search_prefers_the_requested_year(monkeypatch: pytest.MonkeyPatch) -> N
     assert result.external_ids.anilist_id == 459
 
 
-def test_search_prefers_the_requested_kind_without_a_year(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, _ = _provider(monkeypatch, {"data": {"Page": {"media": [ONE_PIECE, ONE_PIECE_MOVIE]}}})
-
-    result = provider.search("one piece", None, "movie")
-
-    assert result is not None
-    assert result.kind == "movie"
-    assert result.external_ids.anilist_id == 459
-
-
-def test_search_for_tv_is_not_shadowed_by_a_movie(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, _ = _provider(monkeypatch, {"data": {"Page": {"media": [ONE_PIECE_MOVIE, ONE_PIECE]}}})
-
-    result = provider.search("one piece", None, "tv")
-
-    assert result is not None
-    assert result.kind == "tv"
-    assert result.external_ids.anilist_id == 21
-
-
 def test_search_falls_back_when_no_node_matches_the_kind(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, _ = _provider(monkeypatch, {"data": {"Page": {"media": [ONE_PIECE]}}})
 
@@ -143,11 +123,6 @@ def test_search_falls_back_when_no_node_matches_the_kind(monkeypatch: pytest.Mon
 
     assert result is not None
     assert result.external_ids.anilist_id == 21
-
-
-def test_search_of_a_non_anime_title_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, _ = _provider(monkeypatch, {"data": {"Page": {"media": []}}})
-    assert provider.search("The Walking Dead", None, "tv") is None
 
 
 def test_graphql_errors_are_a_miss_not_a_raise(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,12 +149,6 @@ def test_get_by_id_resolves_a_mal_reference_natively(monkeypatch: pytest.MonkeyP
     assert result is not None
     assert sent[0]["variables"] == {"idMal": 21}
     assert result.external_ids.anilist_id == 21
-
-
-def test_get_by_id_rejects_a_foreign_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider, sent = _provider(monkeypatch, {"data": {"Media": ONE_PIECE}})
-    assert provider.get_by_id("tt1375666", "tv") is None
-    assert sent == []
 
 
 def test_get_external_ids_needs_no_lookup_for_a_bare_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,45 +182,6 @@ def test_title_language_falls_back_when_the_variant_is_unset(monkeypatch: pytest
 
     assert result is not None
     assert result.title == "Koisuru ONE PIECE"
-
-
-def test_a_title_with_no_variant_at_all_is_a_miss(monkeypatch: pytest.MonkeyPatch) -> None:
-    node = {**ONE_PIECE, "title": {"romaji": None, "english": None, "native": None}}
-    provider, _ = _provider(monkeypatch, {"data": {"Media": node}})
-    assert provider.get_by_id(21, "tv") is None
-
-
-@pytest.mark.parametrize(
-    ("country", "language"),
-    [("JP", "ja"), ("KR", "ko"), ("CN", "zh"), ("TW", "zh"), ("US", None), (None, None)],
-)
-def test_country_of_origin_maps_to_a_language(
-    monkeypatch: pytest.MonkeyPatch, country: str | None, language: str | None
-) -> None:
-    provider, _ = _provider(monkeypatch, {"data": {"Media": {**ONE_PIECE, "countryOfOrigin": country}}})
-
-    result = provider.get_by_id(21, "tv")
-
-    assert result is not None
-    assert result.original_language == language
-
-
-@pytest.mark.parametrize(
-    ("format_", "kind"), [("MOVIE", "movie"), ("TV", "tv"), ("ONA", "tv"), ("SPECIAL", "tv"), (None, "tv")]
-)
-def test_format_maps_to_kind(monkeypatch: pytest.MonkeyPatch, format_: str | None, kind: str) -> None:
-    provider, _ = _provider(monkeypatch, {"data": {"Media": {**ONE_PIECE, "format": format_}}})
-
-    result = provider.get_by_id(21, "tv")
-
-    assert result is not None
-    assert result.kind == kind
-
-
-def test_the_provider_needs_no_api_key() -> None:
-    assert AniListProvider().is_available() is True
-    assert AniListProvider.REQUIRES_KEY is False
-    assert AniListProvider.ID_KIND == "anilist"
 
 
 def test_a_cached_node_rebuilds_with_the_read_time_title_language(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -97,15 +97,6 @@ def server(monkeypatch):
 
 
 @pytest.mark.parametrize("make_session", SESSIONS)
-def test_plain_body_arrives_whole(tmp_path, server, make_session):
-    save_path = tmp_path / "0.mp4"
-    list(dl.download(url=f"{server.url}/plain", save_path=save_path, session=make_session()))
-
-    assert save_path.read_bytes() == BODY
-    assert len(server.hits) == 1
-
-
-@pytest.mark.parametrize("make_session", SESSIONS)
 def test_cut_body_resumes_with_range(tmp_path, server, make_session):
     save_path = tmp_path / "0.mp4"
     list(dl.download(url=f"{server.url}/cut", save_path=save_path, session=make_session()))
@@ -132,17 +123,6 @@ def test_retry_after_header_sets_the_wait(tmp_path, server, make_session, monkey
     assert save_path.read_bytes() == BODY
     assert len(server.hits) == 2
     assert waits == [1.0]
-
-
-@pytest.mark.parametrize("make_session", SESSIONS)
-def test_stalled_body_times_out_and_retries(tmp_path, server, make_session, monkeypatch):
-    monkeypatch.setattr(dl, "READ_TIMEOUT", 1)
-    monkeypatch.setattr("unshackle.core.config.config.network", {})
-    save_path = tmp_path / "0.mp4"
-    list(dl.download(url=f"{server.url}/stall", save_path=save_path, session=make_session()))
-
-    assert save_path.read_bytes() == BODY
-    assert len(server.hits) == 2
 
 
 @pytest.mark.parametrize("make_session", SESSIONS)

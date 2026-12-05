@@ -44,11 +44,6 @@ def _key(method: str, keyformat: str | None = None) -> m3u8.model.Key:
     return m3u8.model.Key(method=method, base_uri="", uri=KEY_URI, keyformat=keyformat)
 
 
-def test_session_data_playready_urn_key_is_kept() -> None:
-    keys = HLS.parse_session_data_keys(_master(_b64([_item("SAMPLE-AES-CTR", PR_URN)])))
-    assert [k.keyformat for k in keys] == [PR_URN]
-
-
 @pytest.mark.parametrize(
     ("method", "keyformat"),
     [

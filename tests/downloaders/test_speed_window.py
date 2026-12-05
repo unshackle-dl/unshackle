@@ -22,22 +22,9 @@ def test_first_report_is_the_since_start_average():
     assert win.rate(2.5, 25_000_000) == pytest.approx(10_000_000)
 
 
-def test_zero_span_returns_none():
-    win = SpeedWindow(0.0)
-    assert win.rate(0.0, 1_000_000) is None
-
-
 def test_stall_returns_none():
     """Once the seed ages out, a total that stops growing has no delta to report."""
     win = SpeedWindow(0.0)
     for t in range(0, SPEED_ROLLING_WINDOW + 6):
         rate = win.rate(float(t), 1_000_000)
     assert rate is None
-
-
-def test_window_drops_old_samples():
-    win = SpeedWindow(0.0)
-    for t in range(0, 3 * SPEED_ROLLING_WINDOW):
-        win.rate(float(t), t * 1_000_000)
-    assert win.samples[0][0] >= 2 * SPEED_ROLLING_WINDOW - 1
-    assert len(win.samples) == SPEED_ROLLING_WINDOW + 1

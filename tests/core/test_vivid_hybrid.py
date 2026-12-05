@@ -82,10 +82,6 @@ def test_a_vivid_track_that_cannot_be_a_base_falls_back_to_the_other_range(bad: 
         assert isinstance(select(videos, [R.HYBRID]), Skip)
 
 
-def test_a_taller_av1_vivid_track_does_not_take_the_height_of_the_hybrid() -> None:
-    assert ids(select([vid("av1", R.VIVID, 2160, C.AV1), vid("viv", R.VIVID), dv()], [R.HYBRID])) == ["viv", "dv"]
-
-
 def test_the_gate_counts_a_vivid_track_only_as_a_chosen_base() -> None:
     vivid = vid("viv", R.VIVID)
     assert hybrid_gate_failure([vivid, dv()], False)

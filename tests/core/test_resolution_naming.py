@@ -79,14 +79,6 @@ def test_standard_resolution(width: int, height: int, expected: int) -> None:
     assert standard_resolution(width, height) == expected
 
 
-def test_a_picture_with_one_side_uses_it() -> None:
-    assert standard_resolution(None, 1088) == 1080
-
-
-def test_a_picture_with_no_size_has_no_resolution() -> None:
-    assert standard_resolution(None, None) is None
-
-
 def test_the_filename_quality_uses_the_standard_resolution() -> None:
     assert quality(1920, 1088) == "1080p"
     assert quality(1920, 800) == "1080p"
@@ -94,10 +86,6 @@ def test_the_filename_quality_uses_the_standard_resolution() -> None:
 
 def test_an_interlaced_picture_keeps_the_i_suffix() -> None:
     assert quality(1920, 1088, scan_type="Interlaced") == "1080i"
-
-
-def test_a_video_track_with_no_size_gives_an_empty_quality() -> None:
-    assert quality(None, None) == ""
 
 
 def video(width: int, height: int) -> Video:

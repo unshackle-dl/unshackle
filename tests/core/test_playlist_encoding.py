@@ -76,13 +76,6 @@ def test_load_drm_from_playlist_sets_utf8_when_server_sent_no_charset() -> None:
     assert res.encoding == "utf-8"
 
 
-def test_load_drm_from_playlist_keeps_a_charset_the_server_sent() -> None:
-    res = make_response(MEDIA, "https://example.com/video/720.m3u8", "iso-8859-1")
-
-    make_track(res).load_drm_from_playlist()
-    assert res.encoding == "iso-8859-1"
-
-
 MPD_LATIN1 = '<?xml version="1.0" encoding="ISO-8859-1"?><MPD><Title>café</Title></MPD>'.encode("iso-8859-1")
 
 

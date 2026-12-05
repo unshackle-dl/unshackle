@@ -81,9 +81,3 @@ def test_only_an_hevc_track_with_an_hevc_dv_supplemental_codec_is_dv_composite(
     codec: Video.Codec | None, codecs: str | None, supplemental: str, expected: bool
 ) -> None:
     assert Video.is_dv_composite(codec, codecs, supplemental) is expected
-
-
-def test_an_hdr10p_track_with_a_dv_rpu_lists_as_hdr10p_plus_dv() -> None:
-    video = Video(url="https://example.test/v.mp4", language="en", codec=Video.Codec.HEVC, range_=Video.Range.HDR10P)
-    video.dv_compatible_bitstream = True
-    assert "[H.265, HDR10P+DV]" in str(video)

@@ -46,13 +46,6 @@ def test_cli_value_beats_service_config():
     assert ctx.params["v_lang"] == ["fr"]
 
 
-def test_env_value_beats_service_config(monkeypatch):
-    monkeypatch.setenv("TEST_DL_WORKERS", "5")
-    ctx = make_ctx()
-    apply_service_dl_overrides(ctx, {"workers": 9}, log)
-    assert ctx.params["workers"] == 5
-
-
 def test_service_config_beats_global_default_map():
     ctx = make_ctx(default_map={"v_lang": "de"})
     assert ctx.params["v_lang"] == ["de"]
@@ -60,23 +53,9 @@ def test_service_config_beats_global_default_map():
     assert ctx.params["v_lang"] == ["en"]
 
 
-def test_flag_global_true_service_false():
-    ctx = make_ctx(default_map={"repack": True})
-    assert ctx.params["repack"] is True
-    apply_service_dl_overrides(ctx, {"repack": False}, log)
-    assert ctx.params["repack"] is False
-
-
 def test_range_scalar_converts_to_enum_list():
     ctx = make_ctx()
     apply_service_dl_overrides(ctx, {"range_": "HDR10"}, log)
-    assert ctx.params["range_"] == [Video.Range.HDR10]
-
-
-def test_range_alias_applies():
-    """`range` in config is an accepted alias for the `range_` parameter."""
-    ctx = make_ctx()
-    apply_service_dl_overrides(ctx, {"range": "HDR10"}, log)
     assert ctx.params["range_"] == [Video.Range.HDR10]
 
 
@@ -140,27 +119,6 @@ def test_hand_built_ctx_skips_routing_params(caplog):
     assert not caplog.records
 
 
-def test_hand_built_ctx_missing_param_is_skipped():
-    """Known dl option absent from a hand-built context must not raise or be injected."""
-    ctx = hand_built_ctx({})
-    apply_service_dl_overrides(ctx, {"v_lang": ["en"]}, log)
-    assert "v_lang" not in ctx.params
-
-
-@pytest.mark.parametrize(
-    "value,expected",
-    [
-        (["en", "de"], ["en", "de"]),
-        ("en,de", ["en", "de"]),
-        ("en", ["en"]),
-    ],
-)
-def test_language_range_yaml_shapes(value, expected):
-    ctx = make_ctx()
-    apply_service_dl_overrides(ctx, {"v_lang": value}, log)
-    assert ctx.params["v_lang"] == expected
-
-
 @pytest.mark.parametrize(
     "value,expected",
     [
@@ -174,9 +132,3 @@ def test_language_exclusion_tokens_survive_the_override_convert(value, expected)
     ctx = make_ctx()
     apply_service_dl_overrides(ctx, {"v_lang": value}, log)
     assert ctx.params["v_lang"] == expected
-
-
-def test_cli_exclusion_beats_service_config():
-    ctx = make_ctx(["-vl", "-es"])
-    apply_service_dl_overrides(ctx, {"v_lang": ["en"]}, log)
-    assert ctx.params["v_lang"] == ["-es"]

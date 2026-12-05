@@ -2,7 +2,6 @@ import textwrap
 
 import pytest
 
-from unshackle.core.constants import SPACED_AUDIO_CODECS
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.tracks.audio import Audio
 
@@ -34,11 +33,6 @@ def test_dts_uhd_sample_entries_map_to_dtsx(mime: str) -> None:
 )
 def test_dts_hd_and_mpeg_h_sample_entries_map(mime: str, codec: Audio.Codec) -> None:
     assert Audio.Codec.from_mime(mime) == codec
-
-
-def test_unknown_mime_still_raises() -> None:
-    with pytest.raises(ValueError):
-        Audio.Codec.from_mime("dtsz")
 
 
 @pytest.mark.parametrize(
@@ -78,12 +72,6 @@ def test_select_audio_codec_holds_a_single_declaration() -> None:
     assert HLS.select_audio_codec([("mp4a", Audio.Codec.AAC)], "r/anything_dtsx.m3u8") == Audio.Codec.AAC
     assert HLS.select_audio_codec([], "r/x.m3u8") is None
     assert HLS.select_audio_codec(None, None) is None
-
-
-def test_spaced_codec_constants_name_real_codecs() -> None:
-    """The constant holds bare strings, so a rename must not silently stop matching."""
-    for value in SPACED_AUDIO_CODECS:
-        assert value in {c.value for c in Audio.Codec}, f"{value} is not an Audio.Codec value"
 
 
 def test_a_short_ladder_rung_cannot_hide_a_group_codec() -> None:

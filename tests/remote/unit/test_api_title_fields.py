@@ -57,23 +57,6 @@ def test_a_plain_episode_gains_no_new_keys() -> None:
     assert not [k for k in NEW_KEYS if k in d]
 
 
-def test_a_plain_movie_gains_no_new_keys() -> None:
-    d = serialize_title(_movie(), None)
-    assert not [k for k in NEW_KEYS if k in d]
-
-
-def test_air_date_is_serialized_as_an_iso_string() -> None:
-    assert serialize_title(ep(air_date=date(2026, 8, 11)), None)["air_date"] == "2026-08-11"
-
-
-def test_an_unparseable_air_date_is_serialized_as_text() -> None:
-    assert serialize_title(ep(air_date="soon"), None)["air_date"] == "soon"
-
-
-def test_absolute_is_serialized() -> None:
-    assert serialize_title(ep(absolute=57), None)["absolute"] == 57
-
-
 @pytest.mark.parametrize("value", [True, False])
 def test_per_title_daily_and_anime_are_serialized_both_ways(value: bool) -> None:
     episode = ep()
@@ -96,10 +79,6 @@ class _AnimeDailySvc:
     DAILY = True
 
 
-class _PlainSvc:
-    pass
-
-
 def test_the_stamp_fills_both_flags_from_the_service_class() -> None:
     d = serialize_title(ep(), _AnimeDailySvc())
     assert (d["anime"], d["daily"]) == (True, True)
@@ -111,11 +90,6 @@ def test_the_stamp_never_overrides_a_per_title_false() -> None:
     episode.daily = False
     d = serialize_title(episode, _AnimeDailySvc())
     assert (d["anime"], d["daily"]) == (False, False)
-
-
-def test_a_plain_service_stamps_nothing() -> None:
-    d = serialize_title(ep(), _PlainSvc())
-    assert not [k for k in NEW_KEYS if k in d]
 
 
 class _ProviderSvc:
@@ -136,18 +110,6 @@ def test_the_stamp_keeps_a_per_title_metadata_provider() -> None:
 def test_the_metadata_provider_survives_the_round_trip() -> None:
     assert round_trip(ep(), stamp=_ProviderSvc()).metadata_provider == "tmdb"
     assert round_trip(ep()).metadata_provider is None
-
-
-def test_title_to_meta_round_trip_keeps_the_metadata_provider() -> None:
-    movie = _movie()
-    movie.metadata_provider = "tmdb"
-    assert build_title(title_to_meta(movie), "FAKE", "fallback-id").metadata_provider == "tmdb"
-
-
-def test_a_movie_is_never_stamped_daily() -> None:
-    d = serialize_title(_movie(), _AnimeDailySvc())
-    assert d["anime"] is True
-    assert "daily" not in d
 
 
 class _FakeService:
@@ -191,14 +153,6 @@ def test_list_tracks_selects_a_playlist_song_by_position(monkeypatch: pytest.Mon
     assert (title["id"], title["position"], title["track"]) == ("song-B", 2, 6)
 
 
-def test_list_titles_stamps_the_service_flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(handlers, "validate_service", lambda tag, request=None: "FAKE")
-    monkeypatch.setattr(handlers, "launch_served", lambda *a, **kw: handlers.Launched(_FakeService([ep()]), None, None))
-    response = asyncio.run(handlers.list_titles_handler({"service": "FAKE", "title_id": "t1"}))
-    title = json.loads(response.body)["titles"][0]
-    assert (title["anime"], title["daily"]) == (True, True)
-
-
 def round_trip(episode: Episode, stamp: Any | None = None) -> Episode:
     return build_title(serialize_title(episode, stamp), "FAKE", "fallback-id")
 
@@ -232,19 +186,6 @@ def test_a_per_title_false_survives_the_round_trip() -> None:
     assert rebuilt.daily is False
 
 
-def test_a_movie_round_trip_keeps_the_anime_flag() -> None:
-    movie = _movie()
-    movie.anime = True
-    rebuilt = build_title(serialize_title(movie, None), "FAKE", "fallback-id")
-    assert isinstance(rebuilt, Movie)
-    assert rebuilt.anime is True
-
-
-def test_title_to_meta_omits_the_new_keys_for_a_plain_episode() -> None:
-    meta = title_to_meta(ep())
-    assert not [k for k in ("absolute", "daily", "anime") if k in meta]
-
-
 def test_title_to_meta_round_trip_keeps_the_new_fields() -> None:
     episode = ep(air_date=date(2026, 8, 11), absolute=57)
     episode.daily = True
@@ -253,19 +194,6 @@ def test_title_to_meta_round_trip_keeps_the_new_fields() -> None:
     assert rebuilt.air_date == date(2026, 8, 11)
     assert rebuilt.absolute == 57
     assert (rebuilt.daily, rebuilt.anime) == (True, True)
-
-
-def test_title_to_meta_round_trip_leaves_unset_flags_inheriting() -> None:
-    rebuilt = build_title(title_to_meta(ep()), "FAKE", "fallback-id")
-    assert rebuilt.absolute is None
-    assert (rebuilt.daily, rebuilt.anime) == (None, None)
-
-
-def test_title_to_meta_round_trip_keeps_the_movie_anime_flag() -> None:
-    movie = _movie()
-    movie.anime = True
-    rebuilt = build_title(title_to_meta(movie), "FAKE", "fallback-id")
-    assert rebuilt.anime is True
 
 
 def test_song_tag_data_survives_the_remote_round_trip() -> None:

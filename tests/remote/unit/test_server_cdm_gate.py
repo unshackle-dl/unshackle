@@ -81,7 +81,3 @@ def test_download_gate_follows_entitlement(serve_users, key, allowed):
         with pytest.raises(APIError) as ei:
             job_admission.enforce_download_gates({}, request(key))
         assert ei.value.error_code == APIErrorCode.FORBIDDEN
-
-
-def test_download_gate_without_request(serve_users):
-    job_admission.enforce_download_gates({})

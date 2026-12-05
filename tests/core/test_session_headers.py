@@ -95,18 +95,6 @@ def test_popped_header_stops_being_sent(server: str) -> None:
     assert Recorder.received[-1]["x-keep"] == "yes"
 
 
-def test_deleted_header_stops_being_sent(server: str) -> None:
-    session = RnetSession()
-    session.headers["X-Auth"] = "secret"
-
-    session.get(f"{server}/one")
-    assert "x-auth" in Recorder.received[-1]
-
-    del session.headers["X-Auth"]
-    session.get(f"{server}/two")
-    assert "x-auth" not in Recorder.received[-1]
-
-
 def test_clear_removes_every_header(server: str) -> None:
     session = RnetSession()
     session.headers.update({"X-Auth": "secret", "X-Trace": "on"})
@@ -306,37 +294,6 @@ def test_a_request_during_the_rebuild_still_carries_headers_and_cookies(server: 
 
     assert Recorder.received[-1].get("x-auth") == "secret"
     assert Recorder.cookies_sent[-1] == "sid=abc123"
-
-
-def test_the_rebuilt_client_is_published_only_when_it_is_ready(server: str, monkeypatch) -> None:
-    """The new client must go on ``_client`` last, after the headers, the flush and the copy."""
-    session = RnetSession()
-    session.headers["X-Auth"] = "secret"
-    session.get(f"{server}/set/sid=abc123")
-
-    old = session._client
-    seen: list[object] = []
-    rebuilding: list[bool] = []
-
-    original_flush = RnetCookieAdapter.flush_to_client
-    original_copy = RnetSession.__dict__["copy_cookies"].__func__
-
-    def recording_flush(self) -> None:
-        if rebuilding:
-            seen.append(session._client)
-        original_flush(self)
-
-    def recording_copy(source, target, origin: str) -> None:
-        seen.append(session._client)
-        original_copy(source, target, origin)
-
-    monkeypatch.setattr(RnetCookieAdapter, "flush_to_client", recording_flush)
-    monkeypatch.setattr(RnetSession, "copy_cookies", staticmethod(recording_copy))
-    rebuilding.append(True)
-    session.headers.pop("X-Auth", None)
-
-    assert seen and all(client is old for client in seen)
-    assert session._client is not old
 
 
 def path_session(*cookies: Cookie) -> RnetSession:

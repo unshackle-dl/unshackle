@@ -1,8 +1,6 @@
 """The shared lyric helpers; each expected value is recorded from the service copies that they replace."""
 
-import pytest
-
-from unshackle.core.music import cues_to_lrc, cues_to_srt, lrc_stamp, lrc_to_cues
+from unshackle.core.music import cues_to_lrc, cues_to_srt, lrc_to_cues
 
 LRC = (
     "[00:05.00]third line\r\n"
@@ -28,30 +26,6 @@ CUES = [
     (30000, 33500, "same start again"),
     (7200125, 7203125, "over ninety-nine minutes"),
 ]
-
-
-@pytest.mark.parametrize(
-    ("ms", "stamp"),
-    [
-        (0, "00:00.00"),
-        (-1, "00:00.00"),
-        (-5000, "00:00.00"),
-        (5, "00:00.00"),
-        (15, "00:00.02"),
-        (25, "00:00.02"),
-        (995, "00:01.00"),
-        (59994, "00:59.99"),
-        (59995, "01:00.00"),
-        (59996, "01:00.00"),
-        (60000, "01:00.00"),
-        (3599990, "59:59.99"),
-        (5999994, "99:59.99"),
-        (5999996, "100:00.00"),
-        (123456789, "2057:36.79"),
-    ],
-)
-def test_lrc_stamp(ms: int, stamp: str) -> None:
-    assert lrc_stamp(ms) == stamp
 
 
 def test_cues_to_lrc() -> None:

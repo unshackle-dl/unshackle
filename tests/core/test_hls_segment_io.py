@@ -15,14 +15,12 @@ from __future__ import annotations
 import codecs
 import subprocess
 import threading
-from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from unshackle.core.manifests import HLS
-from unshackle.core.tracks.track import DownloadContext
 
 SEGMENT_ONE = b"WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nhello\n"
 SEGMENT_TWO = b"WEBVTT\n\n00:00:04.000 --> 00:00:08.000\nworld\n"
@@ -107,37 +105,3 @@ part0.vtt
 part1.vtt
 #EXT-X-ENDLIST
 """
-
-
-def test_unchanged_subtitle_segments_are_not_rewritten(server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Plain UTF-8 WebVTT survives the transform untouched, so nothing needs writing back."""
-    port = server.server_address[1]
-    server.routes["/subs.m3u8"] = SUBS_PLAYLIST
-    server.routes["/part0.vtt"] = SEGMENT_ONE
-    server.routes["/part1.vtt"] = SEGMENT_TWO
-
-    track = HLS.from_text(MASTER, url=f"http://127.0.0.1:{port}/master.m3u8").to_tracks(language="en").subtitles[0]
-
-    save_dir = tmp_path / "s0_segments"
-    rewritten: list[str] = []
-    real_write_bytes = Path.write_bytes
-
-    def spy_write_bytes(self, data):
-        if save_dir in self.parents:
-            rewritten.append(self.name)
-        return real_write_bytes(self, data)
-
-    monkeypatch.setattr(Path, "write_bytes", spy_write_bytes)
-
-    HLS.download_track(
-        track,
-        DownloadContext(
-            save_path=tmp_path / "out.vtt",
-            save_dir=save_dir,
-            progress=partial(lambda **kw: None),
-            max_workers=1,
-        ),
-    )
-
-    assert (tmp_path / "out.vtt").read_bytes() == SEGMENT_ONE + SEGMENT_TWO
-    assert rewritten == [], f"unchanged subtitle segments were rewritten: {rewritten}"

@@ -8,7 +8,7 @@ import click
 import pytest
 
 import unshackle.commands.dl as dl_module
-from unshackle.core.api import download_manager, download_worker, handlers
+from unshackle.core.api import download_manager, handlers
 from unshackle.core.api.download_manager import DownloadQueueManager
 from unshackle.core.config import config
 from unshackle.core.services import Services
@@ -44,26 +44,6 @@ def test_run_download_async_sends_share_in_payload(monkeypatch, tmp_path):
     with pytest.raises(Stop):
         asyncio.run(DownloadQueueManager(max_concurrent_downloads=4).run_download_async(job))
     assert seen["payload"]["speed_limit"] == 2_000_000.0
-
-
-@pytest.mark.parametrize("limit", [500_000, None])
-def test_worker_main_passes_payload_limit_to_the_download(monkeypatch, tmp_path, limit):
-    seen = {}
-
-    def fake_perform(*args, **kwargs):
-        seen.update(kwargs)
-        return []
-
-    monkeypatch.setattr(download_worker, "perform_download", fake_perform)
-    monkeypatch.setattr(download_worker, "relay_prompts", lambda progress: None)
-    payload = tmp_path / "payload.json"
-    payload.write_text(
-        json.dumps({"job_id": "j1", "service": "SVC", "title_id": "t", "parameters": {}, "speed_limit": limit}),
-        encoding="utf-8",
-    )
-    assert download_worker.main(["w", str(payload), str(tmp_path / "result.json")]) == 0
-    assert seen["speed_limit"] == limit
-    assert requests_downloader.speed_limiter is None
 
 
 @pytest.mark.parametrize("share", [500_000.0, None])

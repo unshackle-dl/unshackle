@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.drm_plugins import EXAMPLE, OTHER, ExampleDevice
+from tests.drm_plugins import EXAMPLE, ExampleDevice
 from tests.remote.sessions import launch_session
 from unshackle.commands.dl import dl
 from unshackle.core import plugins
@@ -84,11 +84,6 @@ def test_an_operator_device_file_comes_before_the_bundled_one(monkeypatch: pytes
     device = loader.find_device("EXAMPLE_DEFAULT", app_config)
 
     assert device is not None and device.source == app_config.directories.prds / "EXAMPLE_DEFAULT.exd"
-
-
-def test_devices_need_a_device_suffix() -> None:
-    with pytest.raises(ValueError, match="has devices but no device_suffix"):
-        dataclasses.replace(OTHER, default_device="EXAMPLE_DEFAULT")
 
 
 @pytest.fixture

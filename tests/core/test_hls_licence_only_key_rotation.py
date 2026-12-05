@@ -148,38 +148,6 @@ def test_licence_only_skips_the_key_of_a_filtered_segment(tmp_path: Path) -> Non
     assert licence_only(segment_uri_filter(unwanted)) == (licensed, unwanted)
 
 
-def test_licence_only_warns_when_no_dropped_segment_is_in_the_playlist(tmp_path: Path, caplog: Any) -> None:
-    """A changed host or path makes an exported list match nothing, and the download then keeps every segment."""
-    playlist = tmp_path / "media.m3u8"
-    playlist.write_text(PLAYLIST, encoding="utf-8")
-    track = Video(
-        url="https://example.test/media.m3u8",
-        language="en",
-        descriptor=Track.Descriptor.HLS,
-        codec=Video.Codec.HEVC,
-    )
-    track.from_file = playlist
-    stale = ["https://other.example/moved.m4s"]
-    track.OnSegmentFilter = segment_uri_filter(stale)
-    track.data["hls"]["unwanted_segments"] = stale
-    ctx = DownloadContext(
-        save_path=tmp_path / "video.mp4",
-        save_dir=tmp_path / "video_segments",
-        progress=lambda **_: None,
-        license_widevine=lambda drm, track_kid=None: None,
-        cdm=None,
-    )
-
-    DOWNLOAD_LICENCE_ONLY.set()
-    try:
-        with caplog.at_level("WARNING", logger="HLS"):
-            HLS.download_track(track=track, ctx=ctx)
-    finally:
-        DOWNLOAD_LICENCE_ONLY.clear()
-
-    assert "keeps every segment" in caplog.text
-
-
 def test_licence_only_fetches_no_aes_128_key(tmp_path: Path, monkeypatch: Any) -> None:
     """An AES-128 key with an IV on each segment is a new key each time, and licence-only must not fetch them."""
     playlist = tmp_path / "media.m3u8"

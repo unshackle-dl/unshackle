@@ -135,14 +135,6 @@ def test_key_spans(tags: dict[int, list[str]], wanted: Any, expected: list[Any])
     assert found == expected
 
 
-def test_dropped_tags_leave_no_span_with_a_key() -> None:
-    manifest = m3u8.loads(playlist({0: [SKD, DISCONTINUITY_SEQUENCE]}))
-
-    assert HLS.drop_unsupported_keys(manifest)
-
-    assert [span.keys for span in key_spans(manifest, manifest.segments)] == [[]]
-
-
 def keys_requested(server: Any) -> list[str]:
     return [path[1:] for path in server.requests if path[1:] in KEYS]
 

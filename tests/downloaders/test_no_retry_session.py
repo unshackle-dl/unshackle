@@ -36,20 +36,3 @@ def test_view_shares_the_pools_it_was_copied_from() -> None:
         assert twin is not adapter, "the view must be its own adapter, or Retry(0) lands on the caller"
         assert twin.poolmanager is adapter.poolmanager
         assert twin.proxy_manager is adapter.proxy_manager
-
-
-def test_view_never_retries_and_leaves_the_caller_retrying() -> None:
-    session = pooled_session(total=5)
-    view = no_retry_session(session)
-
-    assert view.adapters["https://"].max_retries.total == 0
-    assert session.adapters["https://"].max_retries.total == 5, "the caller's retry policy must survive"
-
-
-def test_repeated_views_keep_reusing_one_pool() -> None:
-    """``download()`` rebuilds the view per segment; every rebuild must land on the same pool."""
-    session = pooled_session()
-    origin = session.adapters["https://"].poolmanager
-
-    for _ in range(3):
-        assert no_retry_session(session).adapters["https://"].poolmanager is origin

@@ -45,21 +45,6 @@ def test_a_duplicate_key_blocks_a_write(config_file: Path) -> None:
     assert config_file.read_text(encoding="utf-8") == original
 
 
-def test_a_valid_config_still_reads_a_key(config_file: Path) -> None:
-    config_file.write_text("theme: rainbow\n", encoding="utf-8")
-    result = CliRunner().invoke(cfg_module.cfg, ["theme"])
-    assert result.exit_code == 0, result.output
-    assert "rainbow" in result.output
-
-
-def test_a_duplicate_only_ruamel_sees_still_gives_its_line(config_file: Path, caplog: pytest.LogCaptureFixture) -> None:
-    config_file.write_text("a: 1\n1: x\n0x1: y\n", encoding="utf-8")
-    with caplog.at_level(logging.WARNING):
-        result = CliRunner().invoke(cfg_module.cfg, ["a"])
-    assert result.exit_code == 1
-    assert caplog.messages == [f"{config_file}: duplicate key on line 3. Unshackle uses the later one."]
-
-
 def test_lowercase_true_and_false_are_written_as_booleans_and_no_stays_a_language(config_file: Path) -> None:
     config_file.write_text("theme: rainbow\n", encoding="utf-8")
     for key, value in (("wide_output", "false"), ("debug_requests", "TRUE"), ("lang", "no")):

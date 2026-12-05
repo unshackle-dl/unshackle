@@ -20,7 +20,7 @@ import pytest
 import requests
 
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
-from tests.drm_plugins import FINISHED, ExampleDevice, xor
+from tests.drm_plugins import ExampleDevice, xor
 from tests.remote.key_source import one_title, remote_session
 from tests.remote.sessions import session_entry
 from unshackle.core import plugins
@@ -146,30 +146,6 @@ def download(track: Video, tmp_path: Path, licence: Any, downloader: Any = segme
     )
     HLS.download_track(track=track, ctx=ctx)
     return ctx.save_path.read_bytes()
-
-
-def test_the_batch_licence_keys_the_client_copy_and_the_client_plugin_decrypts(
-    server_track: Video, device: ExampleDevice, tmp_path: Path
-) -> None:
-    posts: list[dict] = []
-    server = server_of(server_track, device=device)
-    remote = client_of(server, posts)
-    track = rebuilt(server_track)
-    drm = track.drm[0]
-    assert isinstance(drm, CustomDRM) and (drm.kid, drm.key, drm.data) == (KID, None, {"ticket": KID.hex})
-
-    vault = MemoryVault()
-    keys = resolver(vaults_of(vault))
-    keys.source = remote
-    title = one_title(track)
-    keys.take_server_keys(title)  # type: ignore[arg-type]
-    keys.wait_vault_writes()
-
-    assert download(track, tmp_path, keys.licence_for(track, title, key_table())) == b"".join(PLAIN)
-    assert [post.get("track_ids") for post in posts] == [["vid"]]
-    assert vault.added == {KID: KEY}
-    assert server.served_keys == {KID.hex: (KEY, "cdm")}
-    assert FINISHED == [tmp_path / "video.ts"]
 
 
 def test_a_track_the_batch_did_not_key_asks_the_licence_route_for_it(

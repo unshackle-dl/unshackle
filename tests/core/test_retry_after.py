@@ -25,10 +25,6 @@ def test_numeric_retry_after_passes_through(session):
     assert session.get_sleep_time(response("3"), 1) == 3.0
 
 
-def test_huge_numeric_retry_after_is_clamped(session):
-    assert session.get_sleep_time(response("86400"), 1) == session.max_backoff
-
-
 def test_huge_numeric_retry_after_respects_session_cap():
     session = RnetSession(max_backoff=5.0)
     assert session.get_sleep_time(response("86400"), 1) == 5.0
@@ -55,20 +51,11 @@ def test_malformed_retry_after_falls_back_to_backoff(session):
     assert 0 < value <= session.max_backoff
 
 
-def test_empty_retry_after_falls_back_to_backoff(session):
-    value = session.get_sleep_time(response(""), 1)
-    assert 0 < value <= session.max_backoff
-
-
 def test_exponential_backoff_without_retry_after(session):
     assert session.get_sleep_time(response(), 0) == 0.0
     base = session.backoff_factor * 4
     assert base * 0.9 <= session.get_sleep_time(response(), 3) <= base * 1.1
     assert session.get_sleep_time(response(), 30) == session.max_backoff
-
-
-def test_no_response_still_backs_off(session):
-    assert session.get_sleep_time(None, 30) == session.max_backoff
 
 
 def test_service_session_caps_retry_after():

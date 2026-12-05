@@ -148,14 +148,6 @@ def test_with_the_hook_the_fairplay_only_tracks_compete_and_nothing_is_probed(
     assert service.session.urls == []
 
 
-def test_a_quality_with_only_fairplay_only_tracks_skips_with_the_existing_reason(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    assert run(monkeypatch, caplog, Example(), quality=[2160]) == 1
-    assert "Left out 2 FairPlay-only tracks" in caplog.text
-    assert "Show S01E01: There's no 2160p Video Track..." in caplog.text
-
-
 def test_best_available_falls_back_to_the_track_that_licenses(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

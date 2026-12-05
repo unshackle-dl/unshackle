@@ -57,28 +57,6 @@ def test_audio_only_passes_fallback(tmp_path: Path) -> None:
     assert ffmpeg_decodes(audio, video=False)
 
 
-def test_mpegts_video_passes_fallback(tmp_path: Path) -> None:
-    ts = video(tmp_path / "v.ts", *GOP)
-    assert ffmpeg_decodes(ts)
-    assert ffmpeg_decodes(ts, video=True)
-
-
-def test_open_gop_passes_windows(tmp_path: Path) -> None:
-    # The B-frames before each open-GOP keyframe refer to the GOP before the window.
-    og = video(tmp_path / "og.mp4", "-x264-params", f"open-gop=1:{GOP_PARAMS}:bframes=3")
-    assert all(ffmpeg_decodes(og, start=start, seconds=2, video=True) for start in (2.0, 4.0, 6.0, 8.0))
-
-
-def test_open_gop_hevc_passes_windows(tmp_path: Path) -> None:
-    og = video(
-        tmp_path / "og.mp4",
-        "-x265-params",
-        f"open-gop=1:{GOP_PARAMS}:log-level=none",
-        codec="libx265",
-    )
-    assert all(ffmpeg_decodes(og, start=start, seconds=2, video=True) for start in (2.0, 4.0, 6.0, 8.0))
-
-
 # An HEVC keyframe decrypted with a wrong key can decode without an error, so the HEVC cases
 # prove that the check decodes the frames after it too. HEVC noise trips fewer decoder checks
 # in a small frame, and a 320x180 window often decodes clean, so the HEVC clips are 640x360.

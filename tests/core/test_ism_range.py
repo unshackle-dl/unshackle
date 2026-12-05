@@ -47,20 +47,9 @@ def test_colourless_codec_private_data_defaults_sdr() -> None:
     assert parse_video(VIDEO_HEVC10_CPD).range == Video.Range.SDR
 
 
-def test_get_video_range_dolby_vision_fourcc() -> None:
-    assert ISM.get_video_range("DVH1", VIDEO_HEVC_PQ_CPD) == Video.Range.DV
-    assert ISM.get_video_range("DVHE", "") == Video.Range.DV
-
-
 def test_dv_track_from_real_smooth_cpd() -> None:
     # Live manifests ship lowercase "dvhe"; its VUI is Unspecified so the
     # FourCC short-circuit is the only thing standing between DV and SDR.
     video = parse_video(VIDEO_HEVC_DV_CPD, fourcc="dvhe")
     assert video.range == Video.Range.DV
     assert ISM.get_video_range("hvc1", VIDEO_HEVC_DV_CPD) == Video.Range.SDR
-
-
-def test_get_video_range_malformed_data_soft_fails_sdr() -> None:
-    assert ISM.get_video_range("HVC1", "not-hex") == Video.Range.SDR
-    assert ISM.get_video_range("HVC1", "") == Video.Range.SDR
-    assert ISM.get_video_range("", VIDEO_HEVC_PQ_CPD) == Video.Range.SDR

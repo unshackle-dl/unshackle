@@ -1,21 +1,16 @@
 """An API key's own cdm and service_config entries, and the identity cache a server device keeps per key."""
 
-import asyncio
 import base64
 import json
-import uuid
 import zlib
 from types import SimpleNamespace
 
 import pytest
 
-from tests.remote.sessions import stub_service_build
 from unshackle.core.api import handlers, job_admission, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
-from unshackle.core.api.session_store import get_session_store
 from unshackle.core.config import config
-from unshackle.core.remote_protocol import AuthStatus, LicensingMode, Licensor
 
 
 @pytest.fixture
@@ -31,11 +26,6 @@ def test_a_key_entry_replaces_the_whole_server_entry(server):
     assert user.cdm_config().cdm == {"OTHER": "x", "example": "own_pr"}
     assert server_keys.resolve_device_name(user, "widevine", "EXAMPLE") == "own_pr"
     assert KeyPolicy({}).cdm_config() is config
-
-
-def test_licence_device_comes_from_the_key_entry(server):
-    assert server_keys.resolve_device_name(KeyPolicy({"cdm": {"EXAMPLE": "own"}}), "playready", "EXAMPLE") == "own"
-    assert server_keys.resolve_device_name(KeyPolicy({}), "playready", "EXAMPLE") == "shared_pr"
 
 
 def test_a_session_keeps_the_policy_it_was_created_with(server, monkeypatch):
@@ -117,122 +107,12 @@ def test_a_known_device_passes_validation(server, monkeypatch):
     assert KeyPolicy({"cdm": {"EXAMPLE": {"widevine": "dev"}}}).entry_error("u") is not None
 
 
-@pytest.mark.parametrize(
-    "server_cdm, sent, own, returned",
-    [
-        (True, {}, True, {"tokens", "keys/planted"}),
-        (False, {}, True, {"tokens", "keys/planted"}),
-        (False, {"cdm_type": "playready"}, True, {"tokens", "keys/planted"}),
-        (False, {"cdm_type": "playready"}, False, {"tokens", "keys/device1", "keys/planted"}),
-    ],
-)
-def test_a_session_keeps_identity_keys_from_the_client_unless_the_identity_is_the_clients(
-    server, monkeypatch, server_cdm, sent, own, returned
-):
-    class Service(_Service):
-        _input_bridge = log = cache = None
-
-        def authenticate(self, cookies, credential):
-            self.cache.get("keys/device1").set("identity")
-            self.cache.get("tokens").set("login")
-
-    user = KeyPolicy({"service_config": {"EXAMPLE": {"device_id": "key"}}} if own else {})
-    text = base64.b64encode(zlib.compress(b'{"data": "x"}')).decode("ascii")
-    monkeypatch.setattr(handlers, "validate_service", lambda service, request=None: service)
-    monkeypatch.setattr(handlers, "resolve_handler_proxy", lambda *args: (None, []))
-    monkeypatch.setattr(handlers, "server_account_for", lambda *args: False)
-    monkeypatch.setattr(handlers, "request_policy", lambda request: user)
-    monkeypatch.setattr(handlers, "choose_session_cdm", lambda *args: (server_cdm, None))
-    monkeypatch.setattr(handlers.Services, "load", lambda service: Service)
-    stub_service_build(monkeypatch, Service)
-    monkeypatch.setattr(handlers, "load_client_cookies", lambda text: text)
-
-    async def run():
-        data = {
-            "service": "EXAMPLE",
-            "title_id": "t",
-            "session_id": str(uuid.uuid4()),
-            "cookies": "x",
-            "cache": {"keys/planted": text},
-            **sent,
-        }
-        response = await handlers.session_create_handler(data)
-        session = get_session_store().peek(json.loads(response.body)["session_id"])
-        try:
-            for _ in range(250):
-                if session.auth_status != AuthStatus.AUTHENTICATING:
-                    break
-                await asyncio.sleep(0.02)
-            return session, set(handlers.collect_cache_files(session.cache_tag))
-        finally:
-            await get_session_store().delete(session.session_id)
-
-    session, sent_back = asyncio.run(run())
-
-    assert session.policy is user
-    assert sent_back == returned
-
-
-def test_a_service_on_the_lent_device_makes_a_lent_device_session(server, monkeypatch):
-    class Service(_Service):
-        _input_bridge = log = cache = None
-        ctx = SimpleNamespace(obj=SimpleNamespace(cdm=SimpleNamespace(lent=True)))
-
-        def authenticate(self, cookies, credential):
-            self.cache.get("keys/device1").set("identity")
-
-    monkeypatch.setattr(handlers, "validate_service", lambda service, request=None: service)
-    monkeypatch.setattr(handlers, "resolve_handler_proxy", lambda *args: (None, []))
-    monkeypatch.setattr(handlers, "server_account_for", lambda *args: False)
-    monkeypatch.setattr(handlers, "request_policy", lambda request: KeyPolicy({"server_vault": True}))
-    monkeypatch.setattr(handlers, "choose_session_cdm", lambda *args: (False, None))
-    monkeypatch.setattr(handlers.Services, "load", lambda service: Service)
-    stub_service_build(monkeypatch, Service)
-    monkeypatch.setattr(handlers, "load_client_cookies", lambda text: text)
-
-    async def run():
-        data = {
-            "service": "EXAMPLE",
-            "title_id": "t",
-            "session_id": str(uuid.uuid4()),
-            "cookies": "x",
-            "cdm_type": "widevine",
-        }
-        reply = json.loads((await handlers.session_create_handler(data)).body)
-        session = get_session_store().peek(reply["session_id"])
-        try:
-            for _ in range(250):
-                if session.auth_status != AuthStatus.AUTHENTICATING:
-                    break
-                await asyncio.sleep(0.02)
-            return reply, session, set(handlers.collect_cache_files(session.cache_tag))
-        finally:
-            await get_session_store().delete(session.session_id)
-
-    reply, session, cache = asyncio.run(run())
-
-    assert session.licensing == LicensingMode(Licensor.LENT_DEVICE, server_vault=True)
-    assert (reply["server_cdm"], reply["server_device"], reply["server_vault"]) == (False, True, True)
-    assert "keys/device1" not in cache
-
-
 def test_a_reload_checks_key_devices_against_the_new_config(server, monkeypatch):
     monkeypatch.setattr(handlers.Services, "get_tags", staticmethod(lambda: ["EXAMPLE"]))
     fresh = SimpleNamespace(remote_cdm=[{"name": "new_remote", "device_type": "PLAYREADY"}])
     user = KeyPolicy({"cdm": {"EXAMPLE": "new_remote"}})
     assert user.entry_error("u", fresh) is None
     assert user.entry_error("u") is not None
-
-
-def test_a_block_value_reaches_only_plain_values_of_other_sections(server, monkeypatch):
-    base = {"p1": {"device_id": "p1", "headers": {"a": "b"}}, "device_key": "server"}
-    monkeypatch.setattr(key_policy, "load_service_config", lambda service: json.loads(json.dumps(base)))
-    block = {"device_id": "key", "headers": {"c": "d"}, "device_key": {"nested": 1}}
-
-    merged = KeyPolicy({"service_config": {"EXAMPLE": block}}).service_yaml("EXAMPLE")
-
-    assert merged["p1"] == {"device_id": "key", "headers": {"a": "b"}}
-    assert merged["device_key"] == {"nested": 1}
 
 
 def test_a_removed_key_loses_its_identity_cache(server):

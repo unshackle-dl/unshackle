@@ -194,13 +194,6 @@ def test_hls_discontinuity_keeps_post_merge(server, tmp_path, monkeypatch):
     assert INIT in rolling[len(INIT) :]
 
 
-def test_ism_rolling_matches_post_merge(server, tmp_path, monkeypatch):
-    plain, rolling = download_both_ways(ISM, lambda: ism_track(server), tmp_path, monkeypatch, True)
-    assert rolling == plain
-    assert rolling.endswith(b"".join(PARTS))
-    assert len(rolling) > len(b"".join(PARTS))
-
-
 @pytest.mark.parametrize(
     "parser, make",
     [(HLS, lambda srv: hls_track(srv, False)), (ISM, ism_track), (DASH, dash_track)],

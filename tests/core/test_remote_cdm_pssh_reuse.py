@@ -68,21 +68,6 @@ def test_a_later_session_does_not_inherit_the_earlier_pssh_or_kids(make_cdm: Cal
 
 
 @pytest.mark.parametrize("make_cdm", ADAPTERS)
-def test_two_open_sessions_keep_their_own_pssh(make_cdm: Callable[[], Any]) -> None:
-    cdm = make_cdm()
-    sent = recording(cdm)
-
-    one = cdm.open()
-    two = cdm.open()
-    cdm.set_pssh_b64("PSSH_ONE", session_id=one)
-    cdm.set_pssh_b64("PSSH_TWO", session_id=two)
-    cdm.get_license_challenge(one, FakePssh(b"x"))
-    cdm.get_license_challenge(two, FakePssh(b"x"))
-
-    assert [init_data for init_data, _ in sent] == ["PSSH_ONE", "PSSH_TWO"]
-
-
-@pytest.mark.parametrize("make_cdm", ADAPTERS)
 @pytest.mark.parametrize("header", [WRMHeader(HEADER), HEADER])
 def test_a_bare_wrm_header_goes_out_as_a_playready_object(make_cdm: Callable[[], Any], header: Any) -> None:
     """A service or the client relay may pass only a header; the API takes a PlayReady Object."""

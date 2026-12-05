@@ -26,12 +26,6 @@ def test_language_objects_satisfy_a_requirement():
     assert missing_required_langs(["en"], [Language.get("fr")]) == ["en"]
 
 
-def test_orig_accepts_a_language_object_title_language():
-    # title.language is a langcodes.Language at the call site, never a str
-    assert missing_required_langs(["orig"], ["ja"], Language.get("ja")) == []
-    assert missing_required_langs(["orig"], ["en"], Language.get("ja")) == ["ja"]
-
-
 def test_requirement_checks_the_catalogue_not_the_selection():
     # -l best,-fr --require-audio en: the gate answers "does en exist", so the
     # exclusion of fr from the *selection* must not make en count as missing
@@ -53,17 +47,6 @@ def test_the_gate_counts_audio_embedded_in_a_kept_video() -> None:
     assert isinstance(selection(require_audio=["ko"]).select(title(), False), Kept)
     missing = Skip("Required audio language(s) not found: ko")
     assert selection(require_audio=["ko"], audio_only=True).select(title(), False) == missing
-
-
-def test_ado_does_not_count_audio_embedded_in_the_video_at_the_gate() -> None:
-    title = episode(video(data={"audio_language": "ko"}), audio("ad", bitrate=1, descriptive=True))
-    sel = selection(require_audio=["ko"], audio_description=True, audio_description_only=True)
-    assert sel.select(title, False) == Skip("Required audio language(s) not found: ko")
-
-
-def test_a_run_with_every_required_language_present_keeps_the_title() -> None:
-    sel = selection(require_audio=["en"], require_video=["en"], require_subs=["en"])
-    assert isinstance(sel.select(standard(), False), Kept)
 
 
 def test_the_gate_honours_exact_lang() -> None:

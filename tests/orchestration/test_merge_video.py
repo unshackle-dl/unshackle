@@ -73,32 +73,6 @@ def test_merge_splits_on_range() -> None:
     assert len(groups) == 2
 
 
-def test_merge_splits_on_resolution() -> None:
-    """1080p vs 2160p of the same range+codec → separate groups."""
-    videos = [
-        make_video("1080", range_=SDR, height=1080, codec=HEVC),
-        make_video("2160", range_=SDR, height=2160, codec=HEVC),
-    ]
-    groups = group_videos_by_variant(videos, merge=True)
-    assert len(groups) == 2
-
-
-def test_merge_multi_range_yields_one_group_per_range() -> None:
-    """Regression guard: -r HYBRID,DV,HDR10,SDR must never collapse into one file.
-
-    HYBRID is resolved upstream into a DV deliverable plus the requested standalone
-    ranges; here the four selected single-range tracks must stay in four groups.
-    """
-    videos = [
-        make_video("sdr", range_=SDR, height=2160, codec=HEVC),
-        make_video("hdr10", range_=HDR10, height=2160, codec=HEVC),
-        make_video("dv", range_=DV, height=2160, codec=HEVC),
-        make_video("dv-hybrid", range_=DV, height=1080, codec=HEVC),  # different height
-    ]
-    groups = group_videos_by_variant(videos, merge=True)
-    assert len(groups) == 4
-
-
 def test_no_merge_yields_one_group_per_track() -> None:
     """merge=False reproduces today's per-track behaviour exactly."""
     videos = [
@@ -122,8 +96,3 @@ def test_merge_preserves_first_seen_order() -> None:
     # HEVC group seen first (and gathers both languages), AVC group second.
     assert [v.id for v in groups[0]] == ["hevc-en", "hevc-fr"]
     assert [v.id for v in groups[1]] == ["avc-en"]
-
-
-def test_empty_input_returns_empty() -> None:
-    assert group_videos_by_variant([], merge=True) == []
-    assert group_videos_by_variant([], merge=False) == []

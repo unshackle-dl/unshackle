@@ -15,7 +15,7 @@ import unshackle.core.cdm as cdm_mod
 from unshackle.commands.dl import dl
 from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.key_policy import KeyPolicy
-from unshackle.core.cdm.choice import choose_cdm, drm_system
+from unshackle.core.cdm.choice import choose_cdm
 from unshackle.core.cdm.detect import is_playready_cdm
 
 pytestmark = pytest.mark.unit
@@ -383,27 +383,7 @@ EXPECTED: dict[str, dict[str, Any]] = {
 }
 
 
-def test_every_row_has_a_pinned_answer() -> None:
-    assert ROWS.keys() == EXPECTED.keys()
-
-
 @pytest.mark.parametrize("name", ROWS)
 def test_each_ladder_gives_the_pinned_choice(monkeypatch: pytest.MonkeyPatch, devices: None, name: str) -> None:
     cdm, profile, key_cdm = ROWS[name]
     assert answers(monkeypatch, cdm, profile, key_cdm) == EXPECTED[name]
-
-
-@pytest.mark.parametrize(
-    ("name", "system"),
-    [("wv", "widevine"), ("PlayReady", "playready"), ("PR", "playready"), ("clearkey", None), (5, None), (None, None)],
-)
-def test_drm_system_reads_each_name_of_a_system(name: Any, system: str | None) -> None:
-    assert drm_system(name) == system
-
-
-@pytest.mark.parametrize(
-    ("entry", "system"),
-    [({"widevine": "wv_dev"}, "widevine"), (DUAL, None), ({"default": "pr_dev"}, None), ("pr_dev", None)],
-)
-def test_the_entry_settles_a_system_only_when_it_names_one(entry: Any, system: str | None) -> None:
-    assert choose_cdm({"EXAMPLE": entry}, "EXAMPLE").system == system

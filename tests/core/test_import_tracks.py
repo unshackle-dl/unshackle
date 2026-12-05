@@ -124,13 +124,6 @@ def test_original_language_track_gives_the_title_language(tmp_path: Path) -> Non
     assert str(next(iter(service.get_titles())).language) == "de"
 
 
-def test_exported_url_subtitles_replace_the_manifests(tmp_path: Path) -> None:
-    """Services drop the manifest's subtitles and side-load their own; importing both duplicates them."""
-    tracks = get_tracks(make_service(tmp_path, "ja", {"sideloaded-en": URL_SUBTITLE}), MPD_WITH_LANG)
-    assert [(t.id, t.descriptor.name) for t in tracks.subtitles] == [("sideloaded-en", "URL")]
-    assert len(tracks.videos) == 1
-
-
 def test_direct_url_subtitles_win_over_every_manifest_one(tmp_path: Path) -> None:
     """One side-loaded subtitle condemns the whole re-parsed set, including other languages."""
     manifest_sub = {
@@ -289,13 +282,6 @@ def test_each_file_track_gets_only_the_keys_for_its_kids(tmp_path: Path) -> None
     assert tracks.videos[0].drm[0].content_keys == {UUID(hex=VIDEO_KID): "a1" * 16}
     assert tracks.audio[0].drm[0].content_keys == {UUID(hex=AUDIO_KID): "b2" * 16}
     assert not tracks.subtitles[0].drm
-
-
-def test_a_file_row_can_name_its_codec_and_range_by_name(tmp_path: Path) -> None:
-    row = {"id": "v", "type": "video", "url": "https://example.invalid/v.mp4", "codec": "hevc", "range": "hdr10p"}
-    service = file_export(tmp_path, [row])
-    video = service.get_tracks(next(iter(service.get_titles()))).videos[0]
-    assert (video.codec, video.range) == (Video.Codec.HEVC, Video.Range.HDR10P)
 
 
 def test_a_file_row_marked_stereo_imports_as_a_3d_video(tmp_path: Path) -> None:

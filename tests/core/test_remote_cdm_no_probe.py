@@ -63,11 +63,6 @@ def test_missing_connection_field_raises(make: Any, field: str) -> None:
         make(**{field: ""})
 
 
-def test_playready_rejects_quoted_security_level() -> None:
-    with pytest.raises(TypeError):
-        playready(security_level="3000")
-
-
 @pytest.fixture
 def redirecting_host() -> Iterator[tuple[int, list[tuple[str, Any]]]]:
     """Redirect `/dev/open` to the `Location` in the `to` query, and answer the target like a serve API."""

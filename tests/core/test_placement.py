@@ -54,15 +54,6 @@ def audio(path: Path, track_id: str, *, descriptive: bool = False) -> Audio:
     return track
 
 
-def test_two_same_language_aac_tracks_get_two_paths_without_mux(tmp_path: Path) -> None:
-    place = placement(tmp_path / "out")
-    folder = place.folder(MediaInfo(AAC_MP4))
-    main = audio(tmp_path / "Audio_a1.mp4", "a1")
-    described = audio(tmp_path / "Audio_a2.mp4", "a2", descriptive=True)
-    paths = [place.track_file(folder, t, MediaInfo(AAC_MP4)) for t in (main, described)]
-    assert [p.name for p in paths] == ["Some.Movie.2026.en.AAC.m4a", "Some.Movie.2026.en.AAC.2.m4a"]
-
-
 def test_two_kept_tracks_beside_one_output_get_two_paths(tmp_path: Path) -> None:
     place = placement(tmp_path)
     output = place.claim(tmp_path, "Some.Movie.2026", ".mkv")

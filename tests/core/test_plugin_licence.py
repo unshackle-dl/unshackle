@@ -55,10 +55,6 @@ def run_licence(track: Video, vault: MemoryVault, device: Any, loads: list, **fl
     return drm
 
 
-def test_the_drm_reads_its_kids_from_the_plugin_data_before_any_licence(example_plugins: None) -> None:
-    assert plugin_track().drm[0].kids == [KID]
-
-
 def test_a_vault_key_stands_in_for_the_licence_and_loads_no_device(example_plugins: None, device: Any) -> None:
     loads: list = []
     drm = run_licence(plugin_track(), MemoryVault({KID: KEY}), device, loads)

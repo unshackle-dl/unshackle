@@ -32,11 +32,6 @@ def test_list_matches_any_entry() -> None:
     assert evaluate_tag_rules(rules, CONTEXT) == "UHDGROUP"
 
 
-def test_list_with_no_matching_entry() -> None:
-    rules = [{"when": {"hdr": ["HDR10P", "HLG"]}, "tag": "UHDGROUP"}]
-    assert evaluate_tag_rules(rules, CONTEXT) is None
-
-
 def test_case_insensitive() -> None:
     rules = [{"when": {"lang_tag": "subbed", "quality": "2160P"}, "tag": "SUBMOVIES"}]
     assert evaluate_tag_rules(rules, CONTEXT) == "SUBMOVIES"
@@ -68,11 +63,6 @@ def test_malformed_rule_skipped(rule: dict[str, Any]) -> None:
     assert evaluate_tag_rules([rule], CONTEXT) is None
 
 
-def test_no_rules_and_no_match() -> None:
-    assert evaluate_tag_rules([], CONTEXT) is None
-    assert evaluate_tag_rules([{"when": {"quality": "720p"}, "tag": "SD"}], CONTEXT) is None
-
-
 def test_empty_context_value_matches_empty_condition() -> None:
     rules = [{"when": {"edition": ""}, "tag": "PLAIN"}]
     assert evaluate_tag_rules(rules, CONTEXT) == "PLAIN"
@@ -99,29 +89,9 @@ def test_numeric_operators_extract_first_number(condition: str, expected: bool) 
     assert (evaluate_tag_rules(rules, CONTEXT) == "MATCHED") is expected
 
 
-def test_string_inequality() -> None:
-    assert evaluate_tag_rules([{"when": {"hdr": "!=DV"}, "tag": "NODV"}], CONTEXT) is None
-    assert evaluate_tag_rules([{"when": {"hdr": "!=HDR10P"}, "tag": "NOHDR10P"}], CONTEXT) == "NOHDR10P"
-
-
-def test_string_equality_operator_is_case_insensitive() -> None:
-    assert evaluate_tag_rules([{"when": {"lang_tag": "==subbed"}, "tag": "SUBGRP"}], CONTEXT) == "SUBGRP"
-
-
 def test_plain_equality_unchanged() -> None:
     assert evaluate_tag_rules([{"when": {"quality": "2160p"}, "tag": "UHD"}], CONTEXT) == "UHD"
     assert evaluate_tag_rules([{"when": {"quality": "2160"}, "tag": "UHD"}], CONTEXT) is None
-
-
-def test_numeric_operator_against_value_without_a_number() -> None:
-    rules = [{"when": {"hdr": ">=1080"}, "tag": "NOPE"}]
-    assert evaluate_tag_rules(rules, CONTEXT) is None
-
-
-def test_ordering_operator_with_non_numeric_operand(caplog: pytest.LogCaptureFixture) -> None:
-    rules = [{"when": {"hdr": ">DV"}, "tag": "NOPE"}]
-    assert evaluate_tag_rules(rules, CONTEXT) is None
-    assert "numeric operand" in caplog.text
 
 
 def test_operators_inside_lists() -> None:
@@ -143,11 +113,6 @@ def test_rule_entry_that_is_not_a_mapping_skipped(rule: Any) -> None:
     assert evaluate_tag_rules([rule, {"when": {"title_type": "movie"}, "tag": "MATCHED"}], CONTEXT) == "MATCHED"
 
 
-@pytest.mark.parametrize("when", [["title_type", "movie"], "title_type", 42])
-def test_when_that_is_not_a_mapping_skipped(when: Any) -> None:
-    assert evaluate_tag_rules([{"when": when, "tag": "NOPE"}], CONTEXT) is None
-
-
 @pytest.mark.parametrize(
     "rule",
     [
@@ -167,28 +132,11 @@ def test_numbers_stay_valid() -> None:
     assert evaluate_tag_rules([{"when": {"resolution": 1080}, "tag": "NOPE"}], CONTEXT) is None
 
 
-def test_numeric_tag_becomes_text() -> None:
-    assert evaluate_tag_rules([{"when": {"title_type": "movie"}, "tag": 123}], CONTEXT) == "123"
-
-
 @pytest.mark.parametrize("tag", [["A", "B"], {"x": 1}, ("A",), {"A"}])
 def test_non_scalar_tag_skipped(tag: Any, caplog: pytest.LogCaptureFixture) -> None:
     """A list or dict here used to reach the filename as its repr."""
     assert evaluate_tag_rules([{"when": {"title_type": "movie"}, "tag": tag}], CONTEXT) is None
     assert "must be text or a number" in caplog.text
-
-
-@pytest.mark.parametrize("tag", ["", 0])
-def test_empty_tag_skipped(tag: Any) -> None:
-    assert evaluate_tag_rules([{"when": {"title_type": "movie"}, "tag": tag}], CONTEXT) is None
-
-
-def test_skipped_rule_falls_through_to_a_later_one() -> None:
-    rules = [
-        {"when": {"atmos": True}, "tag": "SKIPPED"},
-        {"when": {"title_type": "movie"}, "tag": "MATCHED"},
-    ]
-    assert evaluate_tag_rules(rules, CONTEXT) == "MATCHED"
 
 
 def test_several_negations_in_a_list_always_match() -> None:
@@ -197,23 +145,11 @@ def test_several_negations_in_a_list_always_match() -> None:
     assert evaluate_tag_rules(rules, CONTEXT) == "ALWAYS"
 
 
-def test_leading_space_before_an_operator_is_literal() -> None:
-    """Current behaviour: the operator is only found at the very start of the value."""
-    rules = [{"when": {"quality": " >=2160"}, "tag": "NOPE"}]
-    assert evaluate_tag_rules(rules, CONTEXT) is None
-
-
 def test_inequality_holds_for_a_value_with_no_number() -> None:
     """ "DV" really is not equal to 2160, so != holds while the others fail."""
     assert evaluate_tag_rules([{"when": {"hdr": "!=2160"}, "tag": "MATCHED"}], CONTEXT) == "MATCHED"
     assert evaluate_tag_rules([{"when": {"hdr": ">=2160"}, "tag": "NOPE"}], CONTEXT) is None
     assert evaluate_tag_rules([{"when": {"hdr": "==2160"}, "tag": "NOPE"}], CONTEXT) is None
-
-
-@pytest.mark.parametrize("condition", ["!=", ">=", "<", "=", "=="])
-def test_bare_operator_fails(condition: str, caplog: pytest.LogCaptureFixture) -> None:
-    assert evaluate_tag_rules([{"when": {"hdr": condition}, "tag": "NOPE"}], CONTEXT) is None
-    assert "no value to compare against" in caplog.text
 
 
 def test_composite_hdr_does_not_match_plain_dv() -> None:

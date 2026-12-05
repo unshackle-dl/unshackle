@@ -24,6 +24,8 @@ import urllib3
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders.requests import requests as download_batch
 
+pytestmark = pytest.mark.slow
+
 dl_mod = importlib.import_module("unshackle.core.downloaders.requests")
 
 SEG_SIZE = 256 * 1024

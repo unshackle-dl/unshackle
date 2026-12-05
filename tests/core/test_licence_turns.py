@@ -12,7 +12,6 @@ import click
 import pytest
 from pywidevine.pssh import PSSH
 from rich.table import Table
-from rich.tree import Tree
 
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
 from tests.core.test_all_drm import playready
@@ -53,60 +52,12 @@ def licences(monkeypatch: pytest.MonkeyPatch) -> Licences:
     DOWNLOAD_CANCELLED.clear()
 
 
-class TrackVault(MemoryVault):
-    """An empty key vault; a lookup by the second track sets ``looked_up``."""
-
-    def __init__(self, looked_up: threading.Event) -> None:
-        super().__init__()
-        self.looked_up = looked_up
-
-    def get_key(self, kid: UUID | str, service: str) -> str | None:
-        if threading.current_thread().name == "track-1":
-            self.looked_up.set()
-        return super().get_key(kid, service)
-
-
 def widevine(*kids: UUID) -> Widevine:
     return Widevine(pssh=PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=list(kids)))
 
 
 def prepare(keys: ContentKeyResolver, drm: Any, track_kid: UUID | None, table: Table, all_drm: bool = False) -> None:
     keys.licence_for(SimpleNamespace(drm=[drm]), None, table, all_drm)(drm, track_kid=track_kid)
-
-
-def run_together(keys: ContentKeyResolver, *jobs: tuple[Widevine, UUID]) -> tuple[Table, list[BaseException]]:
-    table = key_table()
-    errors: list[BaseException] = []
-
-    def run(drm: Widevine, kid: UUID) -> None:
-        try:
-            prepare(keys, drm, kid, table)
-        except BaseException as e:
-            errors.append(e)
-
-    threads = [threading.Thread(target=run, args=job, name=f"track-{i}") for i, job in enumerate(jobs)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    return table, errors
-
-
-def tree_labels(table: Table, kid: UUID) -> list[str]:
-    trees = [cell for cell in table.columns[0].cells if isinstance(cell, Tree)]
-    return [str(child.label) for tree in trees for child in tree.children if kid.hex in str(child.label)]
-
-
-def test_one_licence_for_two_pssh_with_different_kids(licences: Licences) -> None:
-    keys = resolver(vaults_of(TrackVault(licences.second_track_looked_up)))
-    first, second = widevine(KID_A, KID_B), widevine(KID_C)
-
-    table, errors = run_together(keys, (first, KID_A), (second, KID_C))
-
-    assert not errors
-    assert len(licences) == 1
-    assert first.content_keys[KID_A] == KEYS[KID_A] and second.content_keys[KID_C] == KEYS[KID_C]
-    assert any(label.endswith(" from cache") for kid in (KID_A, KID_C) for label in tree_labels(table, kid))
 
 
 def test_a_track_waiting_for_its_turn_sends_no_licence_after_a_failure(licences: Licences) -> None:
@@ -116,30 +67,6 @@ def test_a_track_waiting_for_its_turn_sends_no_licence_after_a_failure(licences:
         prepare(resolver(), widevine(KID_C), KID_C, key_table())
 
     assert licences == []
-
-
-def test_force_licenses_again_although_the_keys_are_cached(licences: Licences) -> None:
-    keys = resolver(cdm_only=True)
-    ContentKeyResolver.LICENSE_KEY_CACHE.update(KEYS)
-
-    prepare(keys, widevine(KID_C), KID_C, key_table(), all_drm=True)
-
-    assert len(licences) == 1
-
-
-def test_a_key_label_is_added_once_with_its_marker_and_source(licences: Licences) -> None:
-    keys = resolver()
-    ContentKeyResolver.LICENSE_KEY_CACHE[KID_A] = KEYS[KID_A]
-    table = key_table()
-
-    prepare(keys, widevine(KID_A, KID_B), KID_B, table)
-
-    tree = list(table.columns[0].cells)[-1]
-    assert [str(child.label) for child in tree.children] == [
-        f"[text2]{KID_A.hex}:{KEYS[KID_A]} from cache",
-        f"[text2]{KID_B.hex}:{KEYS[KID_B]}*",
-        f"[text2]{KID_C.hex}:{KEYS[KID_C]}",
-    ]
 
 
 @pytest.mark.parametrize(

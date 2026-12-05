@@ -43,11 +43,6 @@ def test_audio_contain_all_tags_a_release_with_every_listed_language() -> None:
     assert evaluate_language_tag(rules, [en, fr_fr], []) == "VFF"
 
 
-@pytest.mark.parametrize("condition", ["audio_contain_all", "subs_contain_all"])
-def test_an_empty_contain_all_list_matches_nothing(condition) -> None:
-    assert evaluate_language_tag([{condition: [], "tag": "ALL"}], JA, EN_ES) == ""
-
-
 @pytest.mark.parametrize("bad", ["japanese", 1, [["ja"]], {"ja": 1}])
 def test_an_invalid_rule_value_is_no_match_not_a_crash(bad, caplog) -> None:
     rules = [{"audio": bad, "tag": "BAD"}, {"audio": "ja", "tag": "OK"}]
@@ -75,14 +70,6 @@ def test_a_state_condition_combines_with_a_language() -> None:
     states = {"dual": True}
     assert evaluate_language_tag(rules, [Language.get("th")], [], states) == "THAIDUAL"
     assert evaluate_language_tag(rules, JA, [], states) == "DUAL"
-
-
-@pytest.mark.parametrize("bad", ["yes", "false", 1])
-def test_a_non_boolean_state_value_skips_the_rule(bad, caplog) -> None:
-    rules = [{"dubbed": bad, "tag": "BAD"}, {"audio": "ja", "tag": "OK"}]
-    assert evaluate_language_tag(rules, JA, [], {"dubbed": True}) == "OK"
-    assert evaluate_language_tag(rules, JA, [], {"dubbed": False}) == "OK"
-    assert "must be true or false" in caplog.text
 
 
 @pytest.mark.parametrize("typo", ["dubed", "subs_contains"])

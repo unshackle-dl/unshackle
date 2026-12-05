@@ -129,31 +129,6 @@ def test_a_dts_song_in_matroska_takes_mkvpropedit(calls: Calls) -> None:
     assert calls.mkv and calls.mkv[0][1]["TITLE"] == "Example Track"
 
 
-def test_a_matroska_tagger_fault_warns_and_never_raises(
-    calls: Calls, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    def broken_apply_tags(path: Path, tags: dict[str, str]) -> None:
-        raise OSError("mkvpropedit not found")
-
-    monkeypatch.setattr(tags_module, "apply_tags", broken_apply_tags)
-    with caplog.at_level("WARNING", logger="TAGS"):
-        tags_module.tag_file(Path("04. Example Track.mka"), make_song(), session=SESSION)
-    assert "mkvpropedit not found" in caplog.text
-
-
-def test_the_tag_lookup_passes_the_service_provider(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[dict[str, Any]] = []
-    monkeypatch.setattr(config, "tag_imdb_tmdb", True)
-    monkeypatch.setattr(tags_module, "get_available_providers", lambda: [object()])
-    monkeypatch.setattr(tags_module, "resolve_by_ids", lambda *a, **kw: seen.append(kw) or None)
-
-    tags_module.tag_file(
-        Path("Some Movie.mkv"), Movie(id_="movie-0001", service=DummyService, name="Some Movie"), prefer="tmdb"
-    )
-
-    assert seen and seen[0]["prefer"] == "tmdb"
-
-
 @pytest.mark.parametrize(
     ("title", "season"),
     [

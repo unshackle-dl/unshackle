@@ -60,10 +60,6 @@ def multi_disc(per_disc: int = 4) -> list[Song]:
     return [make_song(track=n, disc=d) for d in (1, 2) for n in range(1, per_disc + 1)]
 
 
-def test_a_bare_number_takes_one_track():
-    assert select("3", single_disc()) == [3]
-
-
 def test_a_range_takes_the_tracks_inside_it():
     assert select("2-5", single_disc()) == [2, 3, 4, 5]
 
@@ -80,12 +76,6 @@ def test_the_disc_form_takes_one_track_of_that_disc():
     songs = multi_disc()
     kept = [(s.disc, s.track) for s in songs if title_wanted(s, SeasonRange().convert("2x3"))]
     assert kept == [(2, 3)]
-
-
-def test_the_disc_form_ranges_inside_one_disc():
-    songs = multi_disc()
-    kept = [(s.disc, s.track) for s in songs if title_wanted(s, SeasonRange().convert("2x1-2x3"))]
-    assert kept == [(2, 1), (2, 2), (2, 3)]
 
 
 def test_a_bare_number_on_a_multi_disc_release_is_disc_one():
@@ -128,12 +118,6 @@ def test_bad_music_tokens_fail(token):
         SeasonRange().parse_tokens(token)
 
 
-def test_song_matches_only_its_own_key():
-    song = make_song(track=3, disc=2)
-    assert song.matches_wanted(["2x3"]) is True
-    assert song.matches_wanted(["1x3", "2x4"]) is False
-
-
 def test_a_playlist_lists_and_selects_by_position_but_tags_by_album_track():
     songs = [make_song(1, position=1, album="Z"), make_song(6, 2, 2, "B"), make_song(1, position=3, album="A")]
     playlist = Album(reversed(songs), kind="playlist")
@@ -144,12 +128,6 @@ def test_a_playlist_lists_and_selects_by_position_but_tags_by_album_track():
     assert [MusicRenderer().song_line(s, playlist).plain[:2] for s in playlist] == ["01", "02", "03"]
     tags = build_tag_values(songs[1])
     assert (tags["TRACKNUMBER"], tags["DISCNUMBER"]) == ("6", "2")
-
-
-def test_a_playlist_shows_no_disc_count():
-    playlist = Album([make_song(6, 2, position=1), make_song(1, 3, position=2)], kind="playlist")
-    assert "Discs" not in list(MusicRenderer().render_header(playlist).columns[0].cells)
-    assert "Discs" in list(MusicRenderer().render_header(Album([make_song(6, 2)])).columns[0].cells)
 
 
 @pytest.mark.parametrize(("position", "key", "rule"), [(9, "1x9", "Track 09"), (None, "2x6", "Track 06")])

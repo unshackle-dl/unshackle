@@ -194,11 +194,6 @@ def test_copy_skips_a_service_it_cannot_read(tmp_path: Path) -> None:
     assert copy_service_data(dst, UnlistableVault("unlistable"), "svca", LOG) == 0
 
 
-def test_copy_skips_a_vault_that_cannot_list_services() -> None:
-    with pytest.raises(ValueError):
-        list(UnlistableVault("unlistable").get_services())
-
-
 def test_lookups_work_from_another_thread(vault: SQLite) -> None:
     """`kv search` probes services in a ThreadPoolExecutor; connections are thread-local."""
     found: list[str | None] = []

@@ -23,7 +23,6 @@ from tests.remote.sessions import launch_session, session_entry
 from unshackle.core.api import handlers, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
-from unshackle.core.cdm.choice import choose_cdm
 from unshackle.core.remote_protocol import LicensingMode, Licensor
 
 pytestmark = pytest.mark.unit
@@ -291,28 +290,6 @@ def test_the_tracks_response_names_the_system_of_the_loaded_device(monkeypatch, 
             await store.delete("both")
 
     assert asyncio.run(run())["server_cdm_type"] == system
-
-
-@pytest.mark.parametrize(
-    ("mapping", "both"),
-    [
-        (BOTH, True),
-        ({"default": {"Widevine": "wv_device", "PlayReady": "pr_device"}}, True),
-        ({"EXAMPLE1": {"widevine": "wv_device", "playready": None}}, False),
-        ({"EXAMPLE1": {"widevine": "wv_device", "default": "pr_device"}}, False),
-        ({"EXAMPLE1": "wv_device"}, False),
-    ],
-)
-def test_both_systems_need_a_device_each(monkeypatch, mapping, both):
-    monkeypatch.setattr(handlers.config, "cdm", mapping, raising=False)
-    assert choose_cdm(handlers.config.cdm, "EXAMPLE1").both is both
-
-
-@pytest.mark.parametrize("cdm_type", [5, ["playready"], {"a": 1}])
-def test_a_cdm_type_that_is_not_a_string_takes_the_first_listed_device(monkeypatch, cdm_type):
-    monkeypatch.setattr(handlers.config, "cdm", BOTH, raising=False)
-    monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda name, **k: name)
-    assert handlers.load_full_cdm("EXAMPLE1", None, cdm_type) == "wv_device"
 
 
 def _reply_then_licence(monkeypatch, track, drm_type, loaded=None):

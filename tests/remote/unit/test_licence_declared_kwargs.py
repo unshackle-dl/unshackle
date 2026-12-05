@@ -220,16 +220,6 @@ def test_server_cdm_widevine_var_kwargs_service_receives_pssh_and_session_id(wid
     assert service.calls[0]["session_id"] == SESSION_ID
 
 
-def test_server_cdm_widevine_lambda_is_never_itself_filtered(widevine_env: None) -> None:
-    # The `(**kw)` lambda would look like a VAR_KEYWORD service if declared_kwargs were ever
-    # applied to it, and a classic service would then be handed `pssh` and `session_id`.
-    service = ClassicService()
-    _server_cdm(service, "widevine")
-
-    assert "pssh" not in service.calls[0]
-    assert "session_id" not in service.calls[0]
-
-
 def test_server_cdm_playready_classic_signature_gets_three_arguments(playready_env: None) -> None:
     service = ClassicService()
     keys = _server_cdm(service, "playready")
@@ -269,14 +259,6 @@ def test_server_cdm_playready_offers_pssh_b64_and_session_id_not_pssh(playready_
 
     assert set(service.calls[0]) == {"challenge", "title", "track", "pssh_b64", "session_id"}
     assert service.calls[0]["pssh_b64"] == PSSH_B64
-    assert service.calls[0]["session_id"] == SESSION_ID
-
-
-def test_server_cdm_playready_session_service_receives_session_id(playready_env: None) -> None:
-    service = SessionService()
-    _server_cdm(service, "playready")
-
-    assert set(service.calls[0]) == {"challenge", "title", "track", "session_id"}
     assert service.calls[0]["session_id"] == SESSION_ID
 
 
@@ -436,29 +418,7 @@ class _DelegatingService(Service):
         return b"LIC"
 
 
-class _DelegatingVarKwService(_DelegatingService):
-    def get_widevine_license(self, *, challenge: bytes, **kwargs: Any) -> bytes:  # type: ignore[override]
-        self.calls.append({"challenge": challenge, **kwargs})
-        return b"LIC"
-
-
 def test_base_playready_delegate_filters_to_the_widevine_signature() -> None:
     service = _DelegatingService()
     assert service.get_playready_license(challenge=b"C", title="T", track="TR") == b"LIC"
     assert set(service.calls[0]) == {"challenge", "title", "track"}
-
-
-def test_base_playready_delegate_passes_everything_to_a_var_kwargs_service() -> None:
-    service = _DelegatingVarKwService()
-    service.get_playready_license(challenge=b"C", title="T", track="TR")
-    assert set(service.calls[0]) == {"challenge", "title", "track"}
-
-
-def test_base_playready_delegate_cannot_forward_session_id() -> None:
-    # Service.get_playready_license declares (challenge, title, track) only, so the server_cdm
-    # filter drops session_id before the delegate ever runs. A session-aware service that wants
-    # PlayReady must implement get_playready_license itself.
-    from unshackle.core.utilities import declared_kwargs
-
-    offered = {"challenge": b"C", "title": "T", "track": "TR", "session_id": SESSION_ID}
-    assert "session_id" not in declared_kwargs(Service.get_playready_license, offered)

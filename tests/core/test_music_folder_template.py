@@ -115,12 +115,6 @@ def test_undated_single_degrades_cleanly(reset_folder_config):
     assert context["track_number"] == "01"
 
 
-def test_undated_album_template_omits_the_year_group(reset_folder_config):
-    reset_folder_config.folder_templates = {"albums": "{album_artist} - {album} ({year?})"}
-    result = make_song(year=None).get_filename(StubMediaInfo(), folder=True)
-    assert result == "Example Artist - Example Album"
-
-
 def test_songs_separator_survives_a_config_without_a_songs_template(reset_folder_config):
     """A user config with output_template but no `songs` key used to raise a KeyError."""
     reset_folder_config.output_template = {"movies": "{title}.{year}"}
