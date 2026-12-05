@@ -1036,10 +1036,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#kv-add-file-service-vault" class="md-nav__link">
+  <a href="#kv-add-key" class="md-nav__link">
     <span class="md-ellipsis">
       
-        kv add FILE SERVICE VAULT...
+        kv add KEY...
       
     </span>
   </a>
@@ -2835,10 +2835,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#kv-add-file-service-vault" class="md-nav__link">
+  <a href="#kv-add-key" class="md-nav__link">
     <span class="md-ellipsis">
       
-        kv add FILE SERVICE VAULT...
+        kv add KEY...
       
     </span>
   </a>
@@ -4028,8 +4028,27 @@ through the tunnel. It stops at the first step that fails.</p>
 </table>
 <h3 id="kv-sync-vault"><code>kv sync VAULT...</code><a class="headerlink" href="#kv-sync-vault" title="Permanent link">&para;</a></h3>
 <p>Make sure that two or more vaults hold the same set of content keys, essentially a chained bidirectional copy. More than one vault is necessary. Accepts the same <code>--service</code> / <code>--local-only</code> options as <code>copy</code>.</p>
-<h3 id="kv-add-file-service-vault"><code>kv add FILE SERVICE VAULT...</code><a class="headerlink" href="#kv-add-file-service-vault" title="Permanent link">&para;</a></h3>
-<p>Add content keys to one or more vaults for a service. <code>FILE</code> contains one <code>KID:KEY</code> pair per line (32 hex : 32 hex, UTF-8). unshackle skips every line that does not match that form.</p>
+<h3 id="kv-add-key"><code>kv add KEY...</code><a class="headerlink" href="#kv-add-key" title="Permanent link">&para;</a></h3>
+<p>Add content keys to vaults. Each <code>KEY</code> is a <code>KID:KEY</code> pair (32 hex : 32 hex; unshackle removes dashes from the KID), or the path of a UTF-8 file with one <code>KID:KEY</code> pair per line. unshackle skips every file line that is not a pair. An argument that is not a pair or an existing file stops <code>kv add</code> with an error.</p>
+<p>unshackle sends the content keys to each vault, also when another vault already holds them, and reports how many each vault already held.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-s</code>, <code>--service</code></td>
+<td>The service to add the content keys to. Without it, unshackle writes them to the <code>generic</code> table.</td>
+</tr>
+<tr>
+<td><code>-v</code>, <code>--vault</code></td>
+<td>A vault name from the config, or the path to an SQLite vault file. Repeat it for more vaults. Without it, unshackle writes to every configured vault that does not set <code>no_push</code>.</td>
+</tr>
+</tbody>
+</table>
 <h3 id="kv-search-kid"><code>kv search KID</code><a class="headerlink" href="#kv-search-kid" title="Permanent link">&para;</a></h3>
 <p>Find a KID (32 hex characters; unshackle removes dashes) in the configured vaults and report its content key.</p>
 <table>
@@ -4060,9 +4079,10 @@ through the tunnel. It stops at the first step that fails.</p>
 </span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>copy<span class="w"> </span>main<span class="w"> </span>backup<span class="w"> </span>-s<span class="w"> </span>EXAMPLE
 </span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>copy<span class="w"> </span>main<span class="w"> </span>~/Downloads/key_store.db<span class="w"> </span>-s<span class="w"> </span>EXAMPLE
 </span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>sync<span class="w"> </span>main<span class="w"> </span>mysql_vault
-</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>add<span class="w"> </span>keys.txt<span class="w"> </span>EXAMPLE<span class="w"> </span>main<span class="w"> </span>backup
-</span><span id="__span-18-6"><a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>search<span class="w"> </span>0123456789abcdef0123456789abcdef<span class="w"> </span>-s<span class="w"> </span>EXAMPLE<span class="w"> </span>-v<span class="w"> </span>main
-</span><span id="__span-18-7"><a id="__codelineno-18-7" name="__codelineno-18-7" href="#__codelineno-18-7"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>prepare<span class="w"> </span>main<span class="w"> </span>mysql_vault
+</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>add<span class="w"> </span>0123456789abcdef0123456789abcdef:fedcba9876543210fedcba9876543210
+</span><span id="__span-18-6"><a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>add<span class="w"> </span>keys.txt<span class="w"> </span>-s<span class="w"> </span>EXAMPLE<span class="w"> </span>-v<span class="w"> </span>main<span class="w"> </span>-v<span class="w"> </span>backup
+</span><span id="__span-18-7"><a id="__codelineno-18-7" name="__codelineno-18-7" href="#__codelineno-18-7"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>search<span class="w"> </span>0123456789abcdef0123456789abcdef<span class="w"> </span>-s<span class="w"> </span>EXAMPLE<span class="w"> </span>-v<span class="w"> </span>main
+</span><span id="__span-18-8"><a id="__codelineno-18-8" name="__codelineno-18-8" href="#__codelineno-18-8"></a>unshackle<span class="w"> </span>kv<span class="w"> </span>prepare<span class="w"> </span>main<span class="w"> </span>mysql_vault
 </span></code></pre></div>
 <hr />
 <h2 id="wvd"><code>wvd</code><a class="headerlink" href="#wvd" title="Permanent link">&para;</a></h2>
