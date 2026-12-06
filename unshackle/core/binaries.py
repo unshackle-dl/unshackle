@@ -198,8 +198,8 @@ def __getattr__(name: str) -> Path | None:
             pass
 
     if candidates is None:
-        # Fallback to direct name and lowercase candidate
-        resolved = find(name, name.lower())
+        # Fallback to direct name and lowercase candidate; a dunder name is an import-system probe, never a binary
+        resolved = None if name.startswith("__") else find(*dict.fromkeys((name, name.lower())))
         if resolved is not None:
             globals()[name] = resolved
             return resolved
