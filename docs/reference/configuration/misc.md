@@ -152,7 +152,7 @@ calls.
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `theme` | str | `catppuccin-mocha` | Named colour theme for all CLI output: banner, logs, progress bars, and help screens. One of `catppuccin-mocha` (aliases `default`, `catppuccin`, `mocha`), `dracula`, `nord`, `gruvbox`, `one-dark` (alias `onedark`), `tokyo-night` (alias `tokyonight`), `monokai`, `flexoki`, `solarized-dark` (alias `solarized`). Case-insensitive; underscores work in place of hyphens. Unknown names fall back to the default with a warning. Preview them all with `unshackle env theme`. |
-| `wide_output` | bool | `false` | Print the `dl` title and track listings at the terminal width. When `false`, they fold at 80 columns, the width that logs and progress bars always use. |
+| `wide_output` | bool | `false` | Print all console output (rules, logs, listings and progress bars) at the terminal width. The download and mux progress bars fill the line. When `false`, the output folds at 80 columns and these bars are 40 cells wide. The `env` listings use the terminal width and uncaught tracebacks use 80 columns, whatever the value. |
 
 ---
 

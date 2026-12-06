@@ -78,6 +78,12 @@ def no_worker_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def fixed_console_width(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold the shared console at 80 columns, whatever the terminal and the user's ``wide_output``."""
+    monkeypatch.setattr(console.console, "_width", 80)
+
+
+@pytest.fixture(autouse=True)
 def fresh_proxy_catalogues() -> None:
     """Fetch each proxy provider catalogue again, so one test's stub never answers another test."""
     CATALOGUES.clear()

@@ -26,6 +26,7 @@ from rich.padding import Padding, PaddingDimensions
 from rich.panel import Panel
 from rich.progress import BarColumn, Task
 from rich.rule import Rule
+from rich.segment import Segment
 from rich.status import Status
 from rich.style import Style, StyleType
 from rich.table import Table
@@ -378,8 +379,15 @@ class SyncLive(Live):
 class GradientPulseBarColumn(BarColumn):
     LUT_SIZE = 32
 
-    def __init__(self, *args: Any, pulse_period: float = 40.0, pulse_speed: float = 15.0, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        bar_width: int | None = None if config.wide_output else 40,
+        *args: Any,
+        pulse_period: float = 40.0,
+        pulse_speed: float = 15.0,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(bar_width, *args, **kwargs)
         self.pulse_period = pulse_period
         self.pulse_speed = pulse_speed
         lo = Color.parse(primary_scheme["dark_gray"]).triplet
@@ -404,11 +412,9 @@ class _GradientPulse:
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         width = min(self.width or options.max_width, options.max_width)
-        bar = Text()
         for i in range(width):
             fade = (math.cos((i - self.offset) * math.tau / self.period) + 1) / 2
-            bar.append("━", self.lut[int(fade * (len(self.lut) - 1))])
-        yield bar
+            yield Segment("━", self.lut[int(fade * (len(self.lut) - 1))])
 
     def __rich_measure__(self, console: Console, options: ConsoleOptions) -> Measurement:
         return Measurement(4, self.width or options.max_width)
@@ -452,7 +458,7 @@ rich.cells.cached_cell_len.cache_clear()
 console = ComfyConsole(
     log_time=False,
     log_path=False,
-    width=80,
+    width=None if config.wide_output else 80,
     theme=Theme(
         {
             "bar.back": primary_scheme["dark_gray"],
@@ -502,9 +508,9 @@ def listing_table(title: str | None = None, **kwargs: Any) -> Table:
 def print_wide(renderable: RenderableType, pad: PaddingDimensions = (1, 3)) -> None:
     """Print a listing at the terminal width, indented like the rich-click help panels.
 
-    The shared console holds 80 columns to keep logs and progress compact. Long values such as paths
-    and URLs fold badly at that width, so this widens the console for one print and restores it after. It
-    restores ``_width``, because on a legacy Windows console the ``width`` property reads one column less.
+    Without ``wide_output`` the shared console holds 80 columns to keep logs and progress compact. Long values
+    such as paths and URLs fold badly at that width, so this widens the console for one print and restores it after.
+    It restores ``_width``, because on a legacy Windows console the ``width`` property reads one column less.
     """
     fixed_width = console._width
     console.width = max(console.width, shutil.get_terminal_size().columns - console.legacy_windows)
@@ -515,11 +521,8 @@ def print_wide(renderable: RenderableType, pad: PaddingDimensions = (1, 3)) -> N
 
 
 def print_listing(renderable: RenderableType) -> None:
-    """Print a listing at the terminal width when ``wide_output`` is on, else at the shared console width."""
-    if config.wide_output:
-        print_wide(renderable, (0, 5))
-    else:
-        console.print(Padding(renderable, (0, 5)))
+    """Print a listing at the shared console width, indented like the log lines."""
+    console.print(Padding(renderable, (0, 5)))
 
 
 _prompt_handler: Callable[[str, str | None], str] | None = None

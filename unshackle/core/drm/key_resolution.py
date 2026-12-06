@@ -67,7 +67,7 @@ def truncate_pssh_for_display(pssh_string: str, drm_type: str) -> str:
     if logging.root.level == logging.DEBUG or not pssh_string:
         return pssh_string
 
-    max_width = console.width - len(drm_type) - 12
+    max_width = max(console.width - len(drm_type) - 12, 3)
     if len(pssh_string) <= max_width:
         return pssh_string
 
