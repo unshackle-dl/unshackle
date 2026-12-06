@@ -263,6 +263,8 @@ def test_the_tracks_response_names_the_system_of_the_loaded_device(monkeypatch, 
     monkeypatch.setattr(store_mod.bus, "publish", lambda topic, data: None)
 
     class StubService:
+        LICENSE_FIRST = False
+
         session = SimpleNamespace(headers={}, cookies=[])
         ctx = SimpleNamespace(obj=SimpleNamespace(cdm=SimpleNamespace(is_playready=system == "playready")))
 
@@ -308,6 +310,7 @@ def _reply_then_licence(monkeypatch, track, drm_type, loaded=None):
             "get_chapters": lambda self, title: [],
             "decrypts_samples": lambda self, track: False,
             "fairplay_bridge": lambda self: None,
+            "LICENSE_FIRST": False,
             "get_widevine_service_certificate": lambda self, **k: None,
             "get_widevine_license": lambda self, **k: b"",
             "get_playready_license": lambda self, **k: b"",

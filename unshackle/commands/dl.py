@@ -2452,7 +2452,7 @@ class dl:
                         progress_callables=tracks_progress_callables,
                         disk_check=disk_check,
                     )
-                    if license_first and not skip_dl:
+                    if (license_first or service.LICENSE_FIRST) and not skip_dl:
                         license_before_download(
                             title.tracks,
                             downloads,

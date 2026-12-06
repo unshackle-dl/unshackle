@@ -116,6 +116,8 @@ def tracks_reply(client_plugins: Any) -> tuple[Any, Any]:
     """The answer of the tracks route for a title with an EXAMPLE plugin track (its body or its APIError), and the session."""
 
     class StubService:
+        LICENSE_FIRST = False
+
         session = SimpleNamespace(headers={}, cookies=[])
 
         def fairplay_bridge(self) -> None:

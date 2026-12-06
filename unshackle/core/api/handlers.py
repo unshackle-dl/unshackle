@@ -3274,6 +3274,7 @@ async def session_tracks_handler(
                 str(t.id) for t in [*tracks.videos, *tracks.audio] if service_instance.decrypts_samples(t)
             ],
             fairplay_bridge=service_instance.fairplay_bridge() is not None,
+            license_first=service_instance.LICENSE_FIRST,
         )
 
         reply = await asyncio.to_thread(

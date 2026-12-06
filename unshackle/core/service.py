@@ -162,6 +162,8 @@ class Service(TitleSource):
         METADATA_PROVIDER: The metadata provider that lookups try first, such as `"tmdb"`. It never adds a
             provider that `metadata_providers` leaves out. `Title.metadata_provider` overrides it.
         DAILY: The catalogue is date-based, so dl names episodes by air date. `Title.daily` overrides it.
+        LICENSE_FIRST: Every run of the service licenses each track of a title before any track downloads, as with
+            `dl --license-first`, locally and over `--remote`. The user cannot turn it off; `--skip-dl` skips it.
         config (dict): The `config.yaml` of the service with the `services.<TAG>` block of `unshackle.yaml`
             merged over it.
         log (logging.Logger): A logger named after the service class.

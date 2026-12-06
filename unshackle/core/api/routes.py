@@ -1263,7 +1263,8 @@ async def download(request: web.Request) -> web.Response:
                 default: false
                 description: >-
                   Get the content keys of every track of a title before any track of the title downloads. A licence
-                  failure stops the run before that title downloads data. No effect with `skip_dl`.
+                  failure stops the run before that title downloads data. No effect with `skip_dl`. A service with
+                  `LICENSE_FIRST` always does this.
               all_drm:
                 type: boolean
                 default: false

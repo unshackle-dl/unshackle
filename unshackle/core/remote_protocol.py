@@ -291,6 +291,7 @@ class TracksReply(TypedDict, total=False):
     server_cdm_type: str
     sample_decrypt_tracks: list[str]
     fairplay_bridge: bool
+    license_first: bool
 
 
 class SegmentsRequest(TypedDict):

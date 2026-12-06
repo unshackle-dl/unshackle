@@ -110,6 +110,8 @@ def test_tracks_handler_marks_the_title_live_before_it_fetches(monkeypatch: pyte
     monkeypatch.setattr(store_mod.bus, "publish", lambda topic, data: published.append((topic, data)))
 
     class StubService:
+        LICENSE_FIRST = False
+
         session = SimpleNamespace(headers={}, cookies=[])
 
         def fairplay_bridge(self) -> None:

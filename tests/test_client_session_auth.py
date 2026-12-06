@@ -97,6 +97,8 @@ def call_session_handler(handler, body, service, **entry_fields):
 
 
 class StubService:
+    LICENSE_FIRST = False
+
     def __init__(self, tracks=(), cookies=()):
         self.session = SimpleNamespace(headers={}, cookies=list(cookies))
         self.tracks = list(tracks)

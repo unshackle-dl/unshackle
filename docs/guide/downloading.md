@@ -68,6 +68,7 @@ prints every title the service returned and stops before `--wanted`/`--latest-ep
 filtering. `--skip-dl` runs the licence step but skips the segment download.
 `--license-first` runs the licence step of every track of a title before any segment of that title downloads,
 so a failed licence stops the run before that title downloads data. The download then sends no second licence.
+A service can turn it on for every run with [`LICENSE_FIRST`](../reference/api/service.md).
 
 ## Choosing quality
 

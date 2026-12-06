@@ -83,6 +83,9 @@ class EXAMPLE(Service):
     # Lookups ask it first, ahead of AniList. It never adds one that the user's metadata_providers
     # leaves out. Set it when one index matches the names this service gives better than the default order.
     METADATA_PROVIDER = None
+    # LICENSE_FIRST: set True when the platform flags an account that downloads without a licence, or
+    # a licence fails often. Every run then licenses all tracks of a title before any track downloads.
+    LICENSE_FIRST = False
     # ANONYMOUS_SEARCH: set True only when search() needs no login and no state from
     # authenticate(). A search then skips the cookie load, authenticate() and the cookie save.
     ANONYMOUS_SEARCH = False
