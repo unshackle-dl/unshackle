@@ -3341,6 +3341,14 @@ show the reason.</p>
 <td>Control D gave an address for the host, but the connection to that address failed. This is usually a temporary fault on Control D's network. Try again, or use <code>--no-proxy-download</code> to download without the proxy.</td>
 </tr>
 <tr>
+<td><code>502 Bad Gateway (Control D sent … to …, which is not a public address)</code> or <code>(… which is this machine)</code></td>
+<td>Control D answered with a loopback, private or link-local address, or with an address of this machine. The forwarder refuses to connect there, because a server's client chooses the resolver. Check the rules of the Control D profile.</td>
+</tr>
+<tr>
+<td><code>Too many Control D resolvers in use in this process</code></td>
+<td>A process runs at most 64 forwarders. When it needs a new one, it closes the forwarder that has no open connection and was used least recently. This error means that each of the 64 forwarders has an open connection or belongs to a remote session. Try again when a download ends.</td>
+</tr>
+<tr>
 <td><code>502 Bad Gateway (Control D DNS timed out)</code>, <code>(Control D DNS could not be reached …)</code> or <code>(Control D DNS answered HTTP …)</code></td>
 <td>unshackle got no answer from Control D's DNS at <code>dns.controld.com</code>. Check the network connection of this machine.</td>
 </tr>
