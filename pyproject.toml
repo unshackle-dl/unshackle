@@ -72,7 +72,7 @@ Homepage = "https://github.com/unshackle-dl/unshackle"
 Repository = "https://github.com/unshackle-dl/unshackle"
 Issues = "https://github.com/unshackle-dl/unshackle/issues"
 Discussions = "https://github.com/unshackle-dl/unshackle/discussions"
-Changelog = "https://github.com/unshackle-dl/unshackle/blob/master/CHANGELOG.md"
+Changelog = "https://github.com/unshackle-dl/unshackle/blob/dev/CHANGELOG.md"
 
 [project.scripts]
 unshackle = "unshackle.core.__main__:main"

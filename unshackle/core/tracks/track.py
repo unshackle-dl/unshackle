@@ -513,7 +513,6 @@ class Track:
 
         self.id = id_
 
-        # TODO: Currently using OnFoo event naming, change to just segment_filter
         self.OnSegmentFilter: Callable | None = None
         self.sample_start: float = 0.0
         self.sample_bytes: tuple[bytes, str] | None = None

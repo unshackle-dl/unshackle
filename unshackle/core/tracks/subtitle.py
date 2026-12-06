@@ -195,7 +195,6 @@ class Subtitle(Track):
         self.ass_style: pysubs2.SSAStyle | None = None
         self.ass_video_size: tuple[int, int] | None = None
 
-        # TODO: Migrate to new event observer system
         # Called after Track has been converted to another format
         self.OnConverted: Callable[[Subtitle.Codec], None] | None = None
 
