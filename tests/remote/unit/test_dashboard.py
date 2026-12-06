@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import uuid
@@ -13,7 +14,7 @@ from aiohttp import web
 
 from unshackle.core.api.events import EventBus, bus
 from unshackle.core.api.handlers import api_key_authentication, dashboard_authentication
-from unshackle.core.api.routes import cors_middleware, setup_routes
+from unshackle.core.api.routes import cors_middleware, no_5xx_middleware, setup_routes
 from unshackle.core.api.session_store import SessionStore
 from unshackle.core.api.stats import RATE_LIMIT_WINDOW, RingLogHandler, key_id, stats, stats_middleware
 from unshackle.core.config import config
@@ -610,3 +611,92 @@ async def test_dashboard_services_carry_the_catalogue(aiohttp_client, dashboard_
     assert rows["BBB"]["state"] == "failed"
     assert rows["DDD"]["state"] == "staged" and rows["DDD"]["help"] == "How to use DDD."
     assert rows["DDD"]["geofence"] == []
+
+
+def served_app(users: dict, no_key: bool = False) -> web.Application:
+    """The middleware order of serve, so a fault in a middleware reaches no_5xx_middleware as it does live."""
+    auth = [] if no_key else [api_key_authentication]
+    app = web.Application(
+        middlewares=[cors_middleware, no_5xx_middleware, stats_middleware, dashboard_authentication, *auth]
+    )
+    app["config"] = {"users": users}
+    app["debug_api"] = False
+    setup_routes(app, remote_only=True, dashboard=True)
+    return app
+
+
+async def raw_get(client, path: str, key: bytes) -> tuple[int, dict]:
+    """GET *path* with the X-Secret-Key header as raw bytes, which the aiohttp client cannot send."""
+    reader, writer = await asyncio.open_connection(client.host, client.port)
+    writer.write(
+        b"GET %s HTTP/1.1\r\nHost: test\r\nX-Secret-Key: %s\r\nConnection: close\r\n\r\n" % (path.encode(), key)
+    )
+    head, _, body = (await reader.read()).partition(b"\r\n\r\n")
+    writer.close()
+    await writer.wait_closed()
+    return int(head.split(b" ")[1]), json.loads(body)
+
+
+@pytest.mark.parametrize("key", ["kéy".encode(), b"\xff\xfe"], ids=["non-ascii", "not-utf8"])
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [("/api/services", "Secret Key is Invalid."), ("/api/dashboard/status", "Dashboard key is invalid.")],
+    ids=["api-key", "dashboard-key"],
+)
+async def test_an_unknown_key_of_any_bytes_gets_401(
+    aiohttp_client, dashboard_cfg, key: bytes, path: str, message: str
+) -> None:
+    client = await aiohttp_client(served_app({"tier-key": {}}))
+    assert await raw_get(client, path, key) == (401, {"status": 401, "message": message})
+
+
+async def test_only_a_request_that_holds_the_remote_session_lands_in_its_action_log(
+    aiohttp_client, dashboard_cfg
+) -> None:
+    from unshackle.core.api.session_store import get_session_store
+
+    store = get_session_store()
+    entry = await store.create("EXAMPLE", object(), owner_key="tier-key")
+    client = await aiohttp_client(served_app({"tier-key": {}, "other-key": {}}))
+    path = f"/api/session/{entry.session_id}"
+    try:
+        assert (await client.get(path, params={"by": "other"}, headers={"X-Secret-Key": "other-key"})).status == 403
+        assert (await client.get(path, params={"by": "bad"}, headers={"X-Secret-Key": "bad-key"})).status == 401
+        await client.get(path, params={"by": "owner"}, headers={"X-Secret-Key": "tier-key"})
+        assert [action["query"] for action in entry.actions] == [{"by": "owner"}]
+        assert (await raw_get(client, path + "?by=raw", b"\xff"))[0] == 401
+        assert len(entry.actions) == 1
+    finally:
+        await store.delete(entry.session_id)
+
+
+async def test_a_key_that_is_not_utf8_gets_403_from_a_remote_session_in_no_key_mode(
+    aiohttp_client, dashboard_cfg
+) -> None:
+    from unshackle.core.api.session_store import get_session_store
+
+    store = get_session_store()
+    entry = await store.create("EXAMPLE", object(), owner_key="anonymous")
+    client = await aiohttp_client(served_app({}, no_key=True))
+    try:
+        status, body = await raw_get(client, f"/api/session/{entry.session_id}", b"\xff\xfe")
+        assert (status, body["error_code"]) == (403, "FORBIDDEN") and not entry.actions
+    finally:
+        await store.delete(entry.session_id)
+
+
+@pytest.mark.parametrize("key", ["kéy".encode(), b"\xff\xfe"], ids=["non-ascii", "not-utf8"])
+async def test_the_integrated_server_answers_an_unknown_key_of_any_bytes_with_401(
+    aiohttp_client, monkeypatch: pytest.MonkeyPatch, key: bytes
+) -> None:
+    from click.testing import CliRunner
+
+    from unshackle.commands.serve import serve
+
+    captured: dict = {}
+    monkeypatch.setattr(web, "run_app", lambda app, **kwargs: captured.update(app=app))
+    monkeypatch.setattr(config, "serve", {"api_secret": "admin-key", "users": {"user-key": {"username": "a"}}})
+    result = CliRunner().invoke(serve, ["--no-playready"])
+    assert result.exit_code == 0, result.output
+    client = await aiohttp_client(captured["app"])
+    assert await raw_get(client, "/api/services", key) == (401, {"status": 401, "message": "Secret Key is Invalid."})

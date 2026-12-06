@@ -19,7 +19,6 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, TypeVar
-from uuid import uuid4
 
 from unshackle.core import process_exit
 
@@ -95,16 +94,19 @@ _replace_lock = threading.Lock()
 def write_json(path: Path, payload: dict[str, Any]) -> None:
     """Write the payload with an atomic replace, because the other process reads this file during the write.
 
-    Each call gets its own temp name, so two threads writing this destination cannot replace away
-    the temp file the other is about to move.
+    Each call gets its own temp file, so two threads writing this destination cannot replace away
+    the temp file the other is about to move. The temp file has mode 0600, like the job files it replaces.
 
     Windows denies the replace while another thread or the parent holds the destination open. The
     lock removes the in-process contention; the retry covers the parent process.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
+    data = json.dumps(payload)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    tmp = Path(name)
     try:
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
         with _replace_lock:
             for attempt in range(10):
                 try:

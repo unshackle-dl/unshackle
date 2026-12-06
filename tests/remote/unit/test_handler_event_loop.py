@@ -101,3 +101,27 @@ async def test_list_tracks_leaves_the_loop_free(monkeypatch: pytest.MonkeyPatch)
 
     assert not handshake.loop_was_blocked, "get_tracks blocked the event loop"
     assert json.loads(response.body)["title"]["name"] == "Film"
+
+
+@pytest.mark.asyncio
+async def test_session_delete_reads_the_cache_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.remote.sessions import session_entry
+    from unshackle.core.api import session_store
+
+    session = session_entry(cache_tag="_sessions/k/sid/EXAMPLE", client_auth=True)
+    threads: list[threading.Thread] = []
+
+    def collect(cache_tag: str) -> dict[str, str]:
+        threads.append(threading.current_thread())
+        return {"tokens": "x"}
+
+    async def validated(session_id: str, request: Any, needs_channel: bool) -> Any:
+        return session
+
+    monkeypatch.setattr(handlers, "collect_cache_files", collect)
+    monkeypatch.setattr(handlers, "get_validated_session", validated)
+    monkeypatch.setattr(session_store, "get_session_store", session_store.SessionStore)
+
+    response = await handlers.session_delete_handler("sid", None)
+    assert threads and threads[0] is not threading.current_thread(), "collect_cache_files ran on the event loop"
+    assert json.loads(response.body)["cache"] == {"tokens": "x"}

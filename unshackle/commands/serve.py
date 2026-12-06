@@ -1,5 +1,4 @@
 import asyncio
-import hmac
 import logging
 import re
 import signal
@@ -28,6 +27,7 @@ from unshackle.core.api.handlers import (
     dashboard_authentication,
     dashboard_key,
     drop_identity_cache,
+    key_matches,
     rate_limit_response,
     request_secret_key,
     server_account_regions,
@@ -563,8 +563,8 @@ def serve(
                     secret_key = request_secret_key(request)
                     if request.path.startswith(DASHBOARD_PREFIX):
                         return await handler(request)
-                    known = bool(secret_key) and any(
-                        hmac.compare_digest(secret_key, k) for k in request.app["config"]["users"]
+                    known = (
+                        any(key_matches(secret_key, k) for k in request.app["config"]["users"]) if secret_key else False
                     )
                     if request.path != HEALTH_ROUTE and secret_key and known:
                         limited = rate_limit_response(secret_key)

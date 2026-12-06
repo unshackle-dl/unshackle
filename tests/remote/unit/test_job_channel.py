@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import stat
+import tempfile
 from dataclasses import asdict, fields
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +24,7 @@ from unshackle.core.api.job_channel import (
     apply_progress,
     decode_answer,
     encode_answer,
+    write_json,
     write_result,
 )
 
@@ -169,3 +173,22 @@ def test_the_history_entry_takes_its_fields_from_the_full_job_view(
     assert set(entry) == {"owner", *HISTORY_FIELDS}
     assert {name: entry[name] for name in HISTORY_FIELDS} == {name: full[name] for name in HISTORY_FIELDS}
     assert "secretpass" not in json.dumps(entry)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows ignores the file mode")
+def test_write_json_keeps_the_job_file_private(tmp_path: Path) -> None:
+    fd, name = tempfile.mkstemp(dir=tmp_path)
+    os.close(fd)
+    umask = os.umask(0o022)
+    try:
+        for _ in range(2):
+            write_json(Path(name), {"qr": "x"})
+    finally:
+        os.umask(umask)
+    assert stat.S_IMODE(os.stat(name).st_mode) == 0o600
+
+
+def test_write_json_leaves_no_temp_file_for_a_payload_json_cannot_hold(tmp_path: Path) -> None:
+    with pytest.raises(TypeError):
+        write_json(tmp_path / "progress.json", {"qr": object()})
+    assert list(tmp_path.iterdir()) == []

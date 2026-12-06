@@ -163,7 +163,7 @@ stats = ServerStats()
 
 @web.middleware
 async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
-    from unshackle.core.api.handlers import request_secret_key
+    from unshackle.core.api.handlers import caller_key, request_secret_key
     from unshackle.core.api.sanitize import sanitize_log
 
     stats.requests_total += 1
@@ -183,21 +183,24 @@ async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResp
             entry.rejected += 1
     session_id = request.match_info.get("session_id")
     if session_id and request.method != "OPTIONS" and not request.path.endswith("/logs"):
-        from unshackle.core.api.session_store import get_session_store
+        from unshackle.core.api.session_store import get_session_store, holds
 
-        get_session_store().record_action(
-            session_id,
-            {
-                "ts": time.time(),
-                "method": request.method,
-                "action": request.path.split(f"/{session_id}", 1)[-1].strip("/") or "info",
-                "query": dict(request.query),
-                "status": status,
-                "ms": round((time.perf_counter() - started) * 1000, 1),
-                "bytes_in": request.content_length or 0,
-                "bytes_out": bytes_out,
-            },
-        )
+        store = get_session_store()
+        held = store.peek(session_id)
+        if held is not None and holds(held, caller_key(request), request.remote):
+            store.record_action(
+                session_id,
+                {
+                    "ts": time.time(),
+                    "method": request.method,
+                    "action": request.path.split(f"/{session_id}", 1)[-1].strip("/") or "info",
+                    "query": dict(request.query),
+                    "status": status,
+                    "ms": round((time.perf_counter() - started) * 1000, 1),
+                    "bytes_in": request.content_length or 0,
+                    "bytes_out": bytes_out,
+                },
+            )
     error = response.get("error")
     if error:
         service = await _request_service(request, session_id)
