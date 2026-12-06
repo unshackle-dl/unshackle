@@ -2476,7 +2476,7 @@ result in <code>directories.cache/update_check.json</code>.</p>
 <td><code>wide_output</code></td>
 <td>bool</td>
 <td><code>false</code></td>
-<td>Print the <code>dl</code> title and track listings at the terminal width. When <code>false</code>, they fold at 80 columns, the width that logs and progress bars always use.</td>
+<td>Print all console output (rules, logs, listings and progress bars) at the terminal width. The download and mux progress bars fill the line. When <code>false</code>, the output folds at 80 columns and these bars are 40 cells wide. The <code>env</code> listings use the terminal width and uncaught tracebacks use 80 columns, whatever the value.</td>
 </tr>
 </tbody>
 </table>

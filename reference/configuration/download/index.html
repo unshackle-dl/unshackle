@@ -2603,7 +2603,7 @@ default. In other words, config only fills in options you did not set on the com
 <td><code>license_first</code></td>
 <td>bool</td>
 <td><code>false</code></td>
-<td>Get the content keys of every track of a title before any track of that title downloads. A failed licence stops the run before that title downloads data. The CLI flag is <code>--license-first</code>. For REST API jobs, set it in the <a href="../services/#serve"><code>serve</code></a> block or send <code>license_first</code> in the request.</td>
+<td>Get the content keys of every track of a title before any track of that title downloads. A failed licence stops the run before that title downloads data. The CLI flag is <code>--license-first</code>. A <code>false</code> value does not turn off the <a href="../../api/service/"><code>LICENSE_FIRST</code></a> of a service. For REST API jobs, set it in the <a href="../services/#serve"><code>serve</code></a> block or send <code>license_first</code> in the request.</td>
 </tr>
 <tr>
 <td><code>generate_dv</code></td>

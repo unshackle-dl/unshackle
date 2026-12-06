@@ -3289,7 +3289,8 @@ with <code>--skip-dl</code>.</p>
 prints every title the service returned and stops before <code>--wanted</code>/<code>--latest-episode</code>/<code>--latest-episodes</code>
 filtering. <code>--skip-dl</code> runs the licence step but skips the segment download.
 <code>--license-first</code> runs the licence step of every track of a title before any segment of that title downloads,
-so a failed licence stops the run before that title downloads data. The download then sends no second licence.</p>
+so a failed licence stops the run before that title downloads data. The download then sends no second licence.
+A service can turn it on for every run with <a href="../../reference/api/service/"><code>LICENSE_FIRST</code></a>.</p>
 <h2 id="choosing-quality">Choosing quality<a class="headerlink" href="#choosing-quality" title="Permanent link">&para;</a></h2>
 <h3 id="resolution">Resolution<a class="headerlink" href="#resolution" title="Permanent link">&para;</a></h3>
 <p><code>-q</code> / <code>--quality</code> takes one or more target resolutions (heights) as a comma-separated
