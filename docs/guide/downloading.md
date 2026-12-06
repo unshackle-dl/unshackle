@@ -66,6 +66,8 @@ with `--skip-dl`.
 `--list` prints the tracks a title exposes and stops before selection. `--list-titles`
 prints every title the service returned and stops before `--wanted`/`--latest-episode`/`--latest-episodes`
 filtering. `--skip-dl` runs the licence step but skips the segment download.
+`--license-first` runs the licence step of every track of a title before any segment of that title downloads,
+so a failed licence stops the run before that title downloads data. The download then sends no second licence.
 
 ## Choosing quality
 

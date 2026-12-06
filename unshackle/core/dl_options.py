@@ -75,6 +75,7 @@ DL_OPTIONS: dict[str, ApiOption | None] = {
     "slow": ApiOption(None),
     "split_audio": ApiOption(None),
     "skip_dl": ApiOption(False),
+    "license_first": ApiOption(False),
     "all_drm": ApiOption(False),
     "export": ApiOption(False),
     "cdm_only": ApiOption(None),

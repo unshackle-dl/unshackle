@@ -1258,6 +1258,12 @@ async def download(request: web.Request) -> web.Response:
                 default: false
                 description: >-
                   Skip the download and get only the content keys.
+              license_first:
+                type: boolean
+                default: false
+                description: >-
+                  Get the content keys of every track of a title before any track of the title downloads. A licence
+                  failure stops the run before that title downloads data. No effect with `skip_dl`.
               all_drm:
                 type: boolean
                 default: false
