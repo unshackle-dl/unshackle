@@ -7,8 +7,11 @@ import json
 
 import m3u8
 import pytest
+import requests
 
+from tests.core.key_resolver import fake_response
 from unshackle.core.cdm.detect import cdm_type_stub
+from unshackle.core.manifests import m3u8 as m3u8_parser
 from unshackle.core.manifests.hls import HLS
 
 pytestmark = pytest.mark.unit
@@ -107,3 +110,28 @@ def test_get_supported_key_none_method_returns_none() -> None:
 def test_get_supported_key_unsupported_only_raises() -> None:
     with pytest.raises(NotImplementedError, match="SAMPLE-AES"):
         HLS.get_supported_key([_key("SAMPLE-AES", "com.example.drm")])
+
+
+def test_m3u8_parse_fetches_a_session_data_key_uri_once() -> None:
+    """The one fetch is the key list that to_tracks reads; every video and audio track still defers its DRM."""
+    fetched: list[str] = []
+
+    class Recording(requests.Session):
+        def get(self, url, **kwargs):  # type: ignore[no-untyped-def,override]
+            fetched.append(url)
+            return fake_response(body=b"[]", content_type="application/json")
+
+    master = m3u8.loads(
+        "#EXTM3U\n"
+        '#EXT-X-SESSION-DATA:DATA-ID="com.apple.hls.keys",URI="keys.json"\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",LANGUAGE="en",URI="audio.m3u8"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360,CODECS="avc1.640028,mp4a.40.2",AUDIO="a"\n'
+        "video.m3u8\n",
+        uri="https://example.test/master.m3u8",
+    )
+    session = Recording()
+
+    tracks = m3u8_parser.parse(master, "en", session=session)
+
+    assert fetched == ["https://example.test/keys.json"]
+    assert [(t.needs_drm_loading, t.session) for t in tracks.videos + tracks.audio] == [(True, session)] * 2

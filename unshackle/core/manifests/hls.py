@@ -615,13 +615,10 @@ class HLS:
     def fetch_init_section(
         session: Session | RnetSession,
         init_section: m3u8.model.InitializationSection,
-        range_offset: int,
-    ) -> tuple[bytes, int]:
-        """Download an EXT-X-MAP init segment. Returns its bytes and the next range offset."""
+    ) -> bytes:
+        """Download an EXT-X-MAP init segment; a BYTERANGE with no offset starts at byte 0."""
         if init_section.byterange:
-            init_byte_range = HLS.calculate_byte_range(init_section.byterange, range_offset)
-            range_offset = int(init_byte_range.split("-")[0])
-            init_range_header = {"Range": f"bytes={init_byte_range}"}
+            init_range_header = {"Range": f"bytes={HLS.calculate_byte_range(init_section.byterange)}"}
         else:
             init_range_header = {}
 
@@ -630,7 +627,7 @@ class HLS:
         if not isinstance(res, (requests.Response, RnetResponse)):
             raise TypeError(f"Expected response to be requests.Response or rnet.Response, not {type(res)}")
         res.raise_for_status()
-        return res.content, range_offset
+        return res.content
 
     @staticmethod
     def download_track(track: AnyTrack, ctx: DownloadContext) -> None:
@@ -748,7 +745,7 @@ class HLS:
         map_data: tuple[m3u8.model.InitializationSection, bytes] | None = None
         init_section = wanted_segments[0].init_section if use_segment_decrypt or use_rolling_merge else None
         if init_section:
-            init_content, _ = HLS.fetch_init_section(session, init_section, 0)
+            init_content = HLS.fetch_init_section(session, init_section)
             map_data = (init_section, init_content)
             use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
 
@@ -825,7 +822,6 @@ class HLS:
 
         name_len = len(str(total_segments))
         discon_i = 0
-        range_offset = 0
         # First segment's Media Sequence Number - used as the AES-128 IV when EXT-X-KEY has
         # no explicit IV (RFC 8216 §5.2), where each segment's IV is its sequence number.
         media_sequence_start = getattr(master, "media_sequence", None) or 0
@@ -862,7 +858,7 @@ class HLS:
                     if delete:
                         file.unlink()
 
-        def decrypt(include_this_segment: bool) -> Path | None:
+        def decrypt(include_this_segment: bool) -> None:
             """
             Decrypt all segments that uses the currently set DRM.
 
@@ -876,8 +872,6 @@ class HLS:
                     list of segments to merge and decrypt. This should be False if
                     decrypting on EXT-X-KEY changes, or True when decrypting on the
                     last segment.
-
-            Returns the decrypted path.
             """
             nonlocal map_data
             assert encryption_data is not None
@@ -887,7 +881,7 @@ class HLS:
             )
             last_segment_i = max(0, i - int(not include_this_segment))
             if first_segment_i is None or first_segment_i > last_segment_i:
-                return None
+                return
             range_len = (last_segment_i - first_segment_i) + 1
 
             segment_range = f"{str(first_segment_i).zfill(name_len)}-{str(last_segment_i).zfill(name_len)}"
@@ -914,11 +908,11 @@ class HLS:
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
                 decrypt_track(drm, merged_path, license_widevine, decrypt=not segment_decrypter, track=track)
                 check_decrypted(track, merged_path, drm)
-                merged_path.rename(decrypted_path)
+                merged_path = merged_path.rename(decrypted_path)
             elif isinstance(drm, CustomDRM) and drm.plugin.mode == "track":
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
                 decrypt_track(drm, merged_path, license_widevine, track=track)
-                merged_path.rename(decrypted_path)
+                merged_path = merged_path.rename(decrypted_path)
             elif segment_decrypter:
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
             else:
@@ -940,9 +934,7 @@ class HLS:
                     drm.decrypt(file)
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
 
-            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=decrypted_path)
-
-            return decrypted_path
+            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=merged_path)
 
         def merge_discontinuity(include_this_segment: bool, include_map_data: bool = True) -> None:
             """
@@ -1006,15 +998,13 @@ class HLS:
                     )
 
                     discon_i += 1
-                    range_offset = 0  # TODO: Should this be reset or not?
                     map_data = None
 
                 if key_changed and master.segments[real_i - 1] in unwanted_segments:
                     decrypt(include_this_segment=False)
 
                 if segment.init_section and (not map_data or segment.init_section != map_data[0]):
-                    init_content, range_offset = HLS.fetch_init_section(session, segment.init_section, range_offset)
-                    map_data = (segment.init_section, init_content)
+                    map_data = (segment.init_section, HLS.fetch_init_section(session, segment.init_section))
 
             if new_span:
                 if key_changed:

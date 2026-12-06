@@ -57,13 +57,20 @@ PIFF_PARTS = [piff_fragment().replace(b"\xab" * 64, bytes([0xC0 + i]) * 64) for 
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        getattr(self.server, "ranges", []).append(self.headers.get("Range"))
         body = self.server.routes.get(self.path.split("?")[0])
         if body is None:
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        self.send_response(200)
+        if byte_range := self.headers.get("Range"):
+            start, end = map(int, byte_range.removeprefix("bytes=").split("-"))
+            body = body[start : end + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/*")
+        else:
+            self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -82,6 +89,7 @@ def no_ffprobe(monkeypatch):
 def server():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.routes = {"/init.mp4": INIT}
+    srv.ranges = []
     for i, part in enumerate(PARTS):
         srv.routes[f"/part{i}.m4s"] = srv.routes[f"/x.ism/part{i}.m4s"] = part
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -535,20 +543,19 @@ def test_hls_segment_plugin_resumes_with_its_clear_segments(server, tmp_path, mo
     assert ctx.save_path.read_bytes() == b"".join(parts).swapcase()
 
 
-def test_hls_aes128_keeps_post_merge(server, tmp_path, monkeypatch):
-    # AES-128 with no IV attribute: each segment's IV is its media sequence number
+def aes128_track(srv):
+    """The PARTS under one AES-128 key with no IV attribute, so each segment's IV is its media sequence number."""
     for i, part in enumerate(PARTS):
-        server.routes[f"/part{i}.m4s"] = AES.new(AES_KEY, AES.MODE_CBC, i.to_bytes(16, "big")).encrypt(pad(part, 16))
-    server.routes["/key.bin"] = AES_KEY
+        srv.routes[f"/part{i}.m4s"] = AES.new(AES_KEY, AES.MODE_CBC, i.to_bytes(16, "big")).encrypt(pad(part, 16))
+    srv.routes["/key.bin"] = AES_KEY
+    track = hls_track(srv, False)
+    key_line = f'#EXT-X-KEY:METHOD=AES-128,URI="{base(srv)}key.bin"\n'
+    srv.routes["/media.m3u8"] = srv.routes["/media.m3u8"].decode().replace("#EXTINF", key_line + "#EXTINF", 1).encode()
+    return track
 
-    def make():
-        track = hls_track(server, False)
-        playlist = server.routes["/media.m3u8"].decode()
-        key_line = f'#EXT-X-KEY:METHOD=AES-128,URI="{base(server)}key.bin"\n'
-        server.routes["/media.m3u8"] = playlist.replace("#EXTINF", key_line + "#EXTINF", 1).encode()
-        return track
 
-    plain, rolling = download_both_ways(HLS, make, tmp_path, monkeypatch, False)
+def test_hls_aes128_keeps_post_merge(server, tmp_path, monkeypatch):
+    plain, rolling = download_both_ways(HLS, lambda: aes128_track(server), tmp_path, monkeypatch, False)
     assert rolling == plain == INIT + b"".join(PARTS)
 
 

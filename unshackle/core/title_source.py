@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from uuid import UUID
 
 import click
-import m3u8
 import requests
 
 from unshackle.core.constants import AnyTrack
@@ -317,15 +316,15 @@ class TitleSource(metaclass=ABCMeta):
             track: The downloaded Track object.
         """
 
-    def on_track_decrypted(self, track: AnyTrack, drm: DRM_T | None, segment: m3u8.Segment | None = None) -> None:
+    def on_track_decrypted(self, track: AnyTrack, drm: DRM_T | None, segment: Path | None = None) -> None:
         """
         Called when a Track has finished decrypting.
 
         Parameters:
             track: The decrypted Track object.
             drm: The DRM object it decrypted with. None for a track `get_sample_decrypter` decrypted.
-            segment: The decrypted HLS segment information. None for DASH and ISM tracks and
-                for an HLS track that merged during the download (merge_segments).
+            segment: The file that holds one decrypted key or discontinuity range of an HLS track; the merge deletes
+                it after the call. None for DASH and ISM tracks and for an HLS track that merged during the download.
         """
 
     def on_track_repacked(self, track: AnyTrack) -> None:
