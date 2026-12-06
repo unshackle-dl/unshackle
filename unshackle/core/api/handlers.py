@@ -59,6 +59,7 @@ from unshackle.core.drm import cbcs, custom_drm, device_licensed, real_kids, who
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
+from unshackle.core.proxies.controld import LocalProxy, pinning, unpin
 from unshackle.core.remote_protocol import (
     DEVICE_FACT_TYPES,
     HEALTH_ROUTE,
@@ -529,11 +530,18 @@ def refuse_stopped_relay(request: web.Request | None) -> None:
 def setup_remote_service(
     data: dict[str, Any], server: str, profile: str | None, title_id: str, request: web.Request | None = None
 ) -> Any:
-    """Open and authenticate a remote session and fetch its titles; the caller must close() it."""
+    """Open and authenticate a remote session and fetch its titles; the caller must close it with close_remote_services."""
     from unshackle.core.remote_service import RemoteError
 
     refuse_stopped_relay(request)
-    service_instance = relay_service(data, server, profile, title_id, request)
+    held: list[LocalProxy] = []
+    try:
+        with pinning(held):
+            service_instance = relay_service(data, server, profile, title_id, request)
+    except BaseException:
+        unpin(held)
+        raise
+    service_instance.forwarders = held
     login = RemoteLogin(caller_key(request), server, data["service"], title_id, service_instance)
     service_instance._input_bridge = login.bridge
     _remote_logins[login.id] = login
@@ -544,7 +552,7 @@ def setup_remote_service(
         service_instance.get_titles()
     except BaseException as exc:
         cut = login.bridge.cut or service_instance.lifetime.ended
-        service_instance.close()
+        close_remote_services([service_instance])
         if cut:
             refuse_stopped_relay(request)
         if isinstance(exc, RemoteError):
@@ -664,6 +672,7 @@ def remote_pool_key(
 
 def close_remote_services(services: list[Any]) -> None:
     for service in services:
+        unpin(getattr(service, "forwarders", []))
         with suppress(Exception, SystemExit):
             service.close()
 
@@ -2974,7 +2983,11 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
         address = request.remote if request else None
         pending = PendingCreate(session_id, normalized_service, caller_key(request), address)
         async with get_session_store().creating(pending):
-            return await create_session(data, request, title_id, profile, pending)
+            pinned: list[LocalProxy] = []
+            try:
+                return await create_session(data, request, title_id, profile, pending, pinned)
+            finally:
+                unpin(pinned)
     except APIError:
         raise
     except (Exception, SystemExit) as e:
@@ -2993,15 +3006,21 @@ async def create_session(
     title_id: str,
     profile: str | None,
     pending: PendingCreate,
+    pinned: list[LocalProxy],
 ) -> web.Response:
     """Build the service of a remote session, store the session and start its login, unless its client ends it first.
 
     The cache directory has a name of its own, as the create that replaces this one has the same session id.
+    Each Control D forwarder that the build hands out goes into `pinned` and then to the session, which keeps it.
     """
     from unshackle.core.api.session_store import get_session_store
 
+    def decide_proxy() -> api_proxy.ProxyDecision:
+        with pinning(pinned):
+            return resolve_handler_proxy(data, normalized_service, request)
+
     normalized_service = pending.service_tag
-    proxy_param, proxy_providers = await asyncio.to_thread(resolve_handler_proxy, data, normalized_service, request)
+    proxy_param, proxy_providers = await asyncio.to_thread(decide_proxy)
 
     policy = request_policy(request)
     session_id = pending.session_id
@@ -3029,7 +3048,7 @@ async def create_session(
     )
 
     def build_service() -> Launched:
-        with capture_service_logs(service_class_name, log_buffer):
+        with capture_service_logs(service_class_name, log_buffer), pinning(pinned):
             return launch_served(purpose, data, normalized_service, title_id, profile, request)
 
     cache_data = data.get("cache", {})
@@ -3060,6 +3079,7 @@ async def create_session(
             log_buffer=log_buffer,
             pending=pending,
             client_plugins=listed_plugins,
+            forwarders=pinned,
         )
         if store.peek(session_id) is not session:
             pending.refuse()

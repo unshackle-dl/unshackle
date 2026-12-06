@@ -19,6 +19,7 @@ import click
 import pytest
 import requests
 
+from tests.remote.unit.test_tunnel import wait_until
 from unshackle.core.proxies import controld
 from unshackle.core.proxies.controld import (
     MIN_TTL,
@@ -76,11 +77,13 @@ def origin(body: bytes) -> http.server.HTTPServer:
 
 
 @pytest.fixture
-def forwarder(request: pytest.FixtureRequest) -> Iterator[LocalProxy]:
+def forwarder(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[LocalProxy]:
     """A forwarder whose resolver sends every hostname to 127.0.0.1, as Control D sends it to its proxy.
 
-    A test can pass its own resolver as the indirect parameter.
+    The loopback origins of these tests count as public hosts on another machine. A test can pass its own resolver as the indirect parameter.
     """
+    monkeypatch.setattr("unshackle.core.tunnel.is_public_ip", lambda ip: True)
+    monkeypatch.setattr(controld, "dialled_itself", lambda upstream: False)
     proxy = LocalProxy(getattr(request, "param", None) or SimpleNamespace(resolve=lambda host: "127.0.0.1"))
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     yield proxy
@@ -207,6 +210,44 @@ def test_a_failed_tunnel_names_the_reason(forwarder: LocalProxy, reason: str, ca
     # clients that drop the reason phrase still get it once in the log
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1 and reason in warnings[0]
+
+
+@pytest.mark.parametrize("ip", ["127.0.0.1", "10.0.0.1", "169.254.169.254"])
+def test_a_resolved_address_that_is_not_public_is_refused(ip: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client of a server picks the resolver, so its answer must never open a connection into the server's network."""
+    dial = Mock(side_effect=AssertionError("dialled"))
+    monkeypatch.setattr("unshackle.core.proxies.controld.socket.create_connection", dial)
+    proxy = LocalProxy(SimpleNamespace(resolve=lambda host: ip))
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        with socket.socket() as client:
+            client.settimeout(10)
+            client.connect(proxy.server_address[:2])
+            client.sendall(b"CONNECT a.test:443 HTTP/1.1\r\n\r\n")
+            answer = client.recv(256)
+        assert answer.startswith(f"HTTP/1.1 502 Bad Gateway (Control D sent a.test to {ip}, which is not".encode())
+        dial.assert_not_called()
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+
+
+def test_a_resolved_address_of_this_machine_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A public IP on the server's own interface reaches its own services past any outside firewall."""
+    monkeypatch.setattr("unshackle.core.tunnel.is_public_ip", lambda ip: True)
+    service = socket.create_server(("127.0.0.1", 0))
+    proxy = LocalProxy(SimpleNamespace(resolve=lambda host: "127.0.0.1"))
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(proxy.server_address[:2], timeout=10) as client:
+            client.sendall(f"CONNECT a.test:{service.getsockname()[1]} HTTP/1.1\r\n\r\n".encode())
+            assert client.recv(256).startswith(
+                b"HTTP/1.1 502 Bad Gateway (Control D sent a.test to 127.0.0.1, which is this"
+            )
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        service.close()
 
 
 def stub_session(response: bytes, seen: list) -> object:
@@ -457,3 +498,82 @@ def test_a_server_gets_the_typed_proxy_only_when_this_machine_resolved_it_to_loo
     assert server_proxy_arg({"proxy": "https://u:p@ca1.example:89", "proxy_arg": "nordvpn:ca"}) == (
         "https://u:p@ca1.example:89"
     )
+
+
+@pytest.fixture
+def few_forwarders(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, LocalProxy]]:
+    """A cap of two forwarders on a fresh table, shut down when the test ends."""
+    table: dict[str, LocalProxy] = {}
+    monkeypatch.setattr(controld, "FORWARDERS", table)
+    monkeypatch.setattr(controld, "MAX_FORWARDERS", 2)
+    yield table
+    for server in table.values():
+        server.shutdown()
+        server.server_close()
+
+
+def hold(uri: str) -> socket.socket:
+    """Open a connection that sends nothing, so the forwarder holds it open, and wait until it counts."""
+    port = int(uri.rsplit(":", 1)[1])
+    client = socket.create_connection(("127.0.0.1", port), timeout=10)
+    server = next(x for x in controld.FORWARDERS.values() if x.uri == uri)
+    assert wait_until(lambda: server.connections > 0, 10)
+    return client
+
+
+def refuses(uri: str) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", int(uri.rsplit(":", 1)[1])), timeout=10).close()
+    except OSError:
+        return True
+    return False
+
+
+def test_at_the_cap_the_least_recently_active_idle_forwarder_makes_room(
+    few_forwarders: dict[str, LocalProxy],
+) -> None:
+    """Resolvers that clients sent once must not lock every later Control D proxy out of a long serve."""
+    first = local_proxy("controld://one@dns.controld.com")
+    second = local_proxy("controld://two@dns.controld.com")
+    assert local_proxy("controld://one@dns.controld.com") == first
+    third = local_proxy("controld://three@dns.controld.com")
+    assert len({first, second, third}) == 3
+    assert list(few_forwarders) == [controld.doh_url("one"), controld.doh_url("three")]
+    assert refuses(second) and not refuses(first)
+
+
+def test_a_forwarder_with_an_open_connection_is_never_evicted(few_forwarders: dict[str, LocalProxy]) -> None:
+    busy = local_proxy("controld://one@dns.controld.com")
+    idle = local_proxy("controld://two@dns.controld.com")
+    with hold(busy):
+        local_proxy("controld://two@dns.controld.com")
+        local_proxy("controld://three@dns.controld.com")
+        assert refuses(idle) and not refuses(busy)
+        assert controld.doh_url("one") in few_forwarders
+
+
+def test_when_every_forwarder_is_busy_a_new_resolver_waits_for_a_closed_connection(
+    few_forwarders: dict[str, LocalProxy],
+) -> None:
+    with hold(local_proxy("controld://one@dns.controld.com")):
+        with hold(local_proxy("controld://two@dns.controld.com")):
+            with pytest.raises(ValueError, match="Too many Control D resolvers"):
+                local_proxy("controld://three@dns.controld.com")
+        two = few_forwarders[controld.doh_url("two")]
+        assert wait_until(lambda: not two.connections, 10)
+        local_proxy("controld://three@dns.controld.com")
+        assert controld.doh_url("two") not in few_forwarders
+
+
+def test_a_pinned_forwarder_outlives_the_cap_until_it_is_unpinned(few_forwarders: dict[str, LocalProxy]) -> None:
+    """A remote session keeps its loopback URI between requests, so its forwarder must not close then."""
+    held: list[LocalProxy] = []
+    with controld.pinning(held):
+        pinned = local_proxy("controld://one@dns.controld.com")
+    idle = local_proxy("controld://two@dns.controld.com")
+    local_proxy("controld://three@dns.controld.com")
+    assert refuses(idle) and controld.doh_url("one") in few_forwarders
+
+    controld.unpin(held)
+    local_proxy("controld://four@dns.controld.com")
+    assert refuses(pinned) and held == []

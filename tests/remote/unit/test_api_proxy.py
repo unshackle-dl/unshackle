@@ -8,6 +8,7 @@ import pytest
 from unshackle.core.api import api_proxy
 from unshackle.core.api.api_proxy import ProxyGrant, admit, decide, geofence_proxy, job_providers, recheck
 from unshackle.core.api.errors import APIError
+from unshackle.core.proxies import controld
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.utils import ip_info
 
@@ -231,6 +232,20 @@ class TestAdmit:
         with pytest.raises(APIError) as exc_info:
             admit(PLAIN, "EXAMPLE", {"proxy_download": "http://proxy.example:3128"}, answer("10.0.0.7"))
         assert exc_info.value.message == "Proxy host proxy.example is not a public address"
+
+    def test_a_control_d_resolver_is_checked_but_its_forwarder_starts_in_the_worker(self, monkeypatch):
+        """A job runs in a worker process with forwarders of its own, so one started here only fills the cap."""
+        monkeypatch.setattr(controld, "FORWARDERS", {})
+        admit(PLAIN, "EXAMPLE", {"proxy": "controld://abc1@dns.controld.com", "proxy_download": "controld://def2@x"})
+        assert controld.FORWARDERS == {}
+        with pytest.raises(APIError) as exc_info:
+            admit(PLAIN, "EXAMPLE", {"proxy": "controld://bad.id@dns.controld.com"})
+        assert exc_info.value.error_code == APIErrorCode.INVALID_PROXY
+
+        monkeypatch.setattr(controld, "MAX_FORWARDERS", 0)
+        error = refusal(PLAIN, "controld://abc1@dns.controld.com")
+        assert error.error_code == APIErrorCode.INVALID_PROXY
+        assert error.message == "Proxy error: Too many Control D resolvers in use in this process"
 
     @pytest.mark.parametrize("key", ["proxy", "proxy_download"])
     @pytest.mark.parametrize("grant", [PLAIN, SERVER_PROXY])

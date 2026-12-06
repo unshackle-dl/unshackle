@@ -33,6 +33,7 @@ from unshackle.core.tracks import Track, Tracks
 
 if TYPE_CHECKING:
     from unshackle.core.api.key_policy import KeyPolicy
+    from unshackle.core.proxies.controld import LocalProxy
 
 log = logging.getLogger("api.session")
 NO_DEVICE = LicensingMode(Licensor.NO_DEVICE)
@@ -82,6 +83,7 @@ class SessionEntry:
     auth_error: str | None = None
     client: dict[str, Any] = field(default_factory=dict)  # version/argv/platform the client reported
     client_plugins: dict[str, ClientPlugin] | None = None  # None: a client too old to list its DRM plugins
+    forwarders: list[LocalProxy] = field(default_factory=list, repr=False, compare=False)
     actions: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=500))
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_accessed: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -141,10 +143,13 @@ class SessionEntry:
         return self.lock.locked() or self.channel.attached
 
     def end(self) -> None:
-        """Unblock the service threads that wait on the client, and close the remote session channel."""
+        """Unblock the service threads that wait on the client, close the remote session channel, unpin its forwarders."""
+        from unshackle.core.proxies.controld import unpin
+
         if self.input_bridge:
             self.input_bridge.cancel()
         self.channel.end()
+        unpin(self.forwarders)
 
     def summary(self, include_actions: bool = True) -> dict[str, Any]:
         """Dashboard view of the session: no service instance, no raw owner key."""
@@ -311,10 +316,12 @@ class SessionStore:
         log_buffer: Any | None = None,
         pending: PendingCreate | None = None,
         client_plugins: dict[str, ClientPlugin] | None = None,
+        forwarders: builtins.list[LocalProxy] | None = None,
     ) -> SessionEntry:
         """Make a new remote session, complete with every field the dashboard shows, and announce it.
 
         It replaces the remote session that the client has under the id of ``pending``, and raises when that has ended.
+        The session takes over the pinned ``forwarders`` and empties that list, so its caller unpins only what is left.
         """
         ended_tags: list[str | None] = []
         async with self._lock:
@@ -350,8 +357,11 @@ class SessionStore:
                 client_plugins=client_plugins,
                 input_bridge=input_bridge,
                 log_buffer=log_buffer,
+                forwarders=list(forwarders or []),
             )
             self._sessions[session_id] = entry
+            if forwarders:
+                forwarders.clear()
             _publish("create", entry)
             log.info(f"Created session {sanitize_log(session_id)} for service {sanitize_log(service_tag)}")
         await self.remove_cache_dirs(ended_tags)

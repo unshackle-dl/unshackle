@@ -266,3 +266,55 @@ def test_a_job_refused_at_start_never_runs_the_worker(monkeypatch):
         asyncio.run(manager.execute_download(job))
     assert job.status is JobStatus.FAILED
     assert job.error_code == "INVALID_PROXY"
+
+
+@pytest.mark.parametrize("end", ["delete", "expired", "evicted", "close", "failed"])
+def test_a_remote_session_pins_its_control_d_forwarder_until_it_ends(monkeypatch, end):
+    """At the cap an idle forwarder closes, so the one a remote session keeps between requests must be pinned."""
+    import logging
+    import uuid
+
+    from unshackle.core.api import session_store
+    from unshackle.core.proxies import controld
+
+    store = session_store.SessionStore()
+    monkeypatch.setattr(session_store, "session_store", store)
+    monkeypatch.setattr(controld, "FORWARDERS", {})
+    monkeypatch.setattr(handlers, "validate_service", lambda service, request=None: service)
+    monkeypatch.setattr(handlers, "server_account_for", lambda *args: False)
+    monkeypatch.setattr(handlers.Services, "load", lambda service: type("PinnedSvc", (), {}))
+
+    def build():
+        if end == "failed":
+            raise ConnectionError("Proxy check failed")
+        return SimpleNamespace(log=logging.getLogger("PinnedSvc"), authenticate=lambda cookies, credential: None)
+
+    stub_service_build(monkeypatch, build)
+    session_id = str(uuid.uuid4())
+
+    async def run():
+        await handlers.session_create_handler(
+            {"service": "EXAMPLE", "title_id": "t", "session_id": session_id, "proxy": "controld://abc1@x"}
+        )
+        (forwarder,) = controld.FORWARDERS.values()
+        held = forwarder.pins
+        if end == "delete":
+            await store.delete(session_id)
+        elif end == "expired":
+            monkeypatch.setattr(store, "_expired", lambda entry: True)
+            await store.cleanup_expired()
+        elif end == "evicted":
+            monkeypatch.setattr(type(store), "max_sessions", property(lambda _: 1))
+            await store.create("EXAMPLE", SimpleNamespace())
+        elif end == "close":
+            await store.close()
+        return forwarder, held
+
+    forwarder, held = asyncio.run(run())
+    try:
+        assert held == (0 if end == "failed" else 1)
+        assert store.peek(session_id) is None
+        assert forwarder.pins == 0
+    finally:
+        forwarder.shutdown()
+        forwarder.server_close()

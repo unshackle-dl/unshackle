@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.sanitize import sanitize_log
+from unshackle.core.proxies.controld import uri_resolver
 from unshackle.core.proxies.resolve import REGION_QUERY, initialize_proxy_providers, is_loopback, resolve_proxy
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.services import Services
@@ -90,10 +91,12 @@ def decide(
     no_proxy: bool = False,
     resolver: Resolver = system_resolver,
     server_account: Callable[[], bool] = lambda: False,
+    start_forwarder: bool = True,
 ) -> ProxyDecision:
     """The proxy and the proxy providers for a request, or the APIError of the first refusal.
 
     ``server_account`` tells whether the service runs on a server account; it is asked only for a proxy URI.
+    Without ``start_forwarder``, a ``controld://`` proxy is checked and kept as it is, for a worker to start.
 
     Without ``server_proxy`` the proxy-provider list stays empty, so the server refuses a country code, and a client
     in another region must send a full proxy URI or ``no_proxy``. The list reaches ``ContextData.proxy_providers``,
@@ -129,10 +132,15 @@ def decide(
     providers: list = initialize_proxy_providers(quiet=True) if grant.server_proxy and not no_proxy else []
 
     if resolved and not no_proxy:
+        is_controld = str(resolved).startswith("controld://")
+        unstarted = is_controld and not start_forwarder
         try:
-            resolved = resolve_proxy(resolved, providers)
+            if unstarted:
+                uri_resolver(resolved)
+            else:
+                resolved = resolve_proxy(resolved, providers)
         except ValueError as e:
-            if grant.server_proxy:
+            if grant.server_proxy or is_controld:
                 raise APIError(
                     APIErrorCode.INVALID_PROXY,
                     f"Proxy error: {redact_text(str(e))}",
@@ -143,7 +151,7 @@ def decide(
                 "This server does not resolve country codes into proxies, pass a full proxy URI",
                 details={"service": service},
             ) from None
-        if not PROXY_URI.match(resolved or ""):
+        if not unstarted and not PROXY_URI.match(resolved or ""):
             raise APIError(
                 APIErrorCode.INVALID_PROXY,
                 "Proxy URI has no http, https or socks scheme",
@@ -227,9 +235,18 @@ def admit(
     if grant.server_proxy:
         return
     no_proxy = params.get("no_proxy", False)
-    decide(grant, service, params.get("proxy"), params.get("client_region"), no_proxy, resolver, server_account)
+    decide(
+        grant,
+        service,
+        params.get("proxy"),
+        params.get("client_region"),
+        no_proxy,
+        resolver,
+        server_account,
+        start_forwarder=False,
+    )
     if download:
-        decide(grant, service, download, None, no_proxy, resolver, server_account)
+        decide(grant, service, download, None, no_proxy, resolver, server_account, start_forwarder=False)
 
 
 def recheck(service: str, params: dict[str, Any], resolver: Resolver = system_resolver) -> None:
