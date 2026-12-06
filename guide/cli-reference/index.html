@@ -3648,6 +3648,10 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 <td>Skip the download but still retrieve keys.</td>
 </tr>
 <tr>
+<td><code>--license-first</code></td>
+<td>Get the content keys of every track of a title before any track of that title downloads. A failed licence then stops the run before that title downloads data. Over <code>--remote</code> it applies on the client. No effect with <code>--skip-dl</code>.</td>
+</tr>
+<tr>
 <td><code>--all-drm</code></td>
 <td>License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. Key Vaults are read first; <code>--cdm-only</code> sends a challenge for each system. Not for use with <code>--cdm</code>.</td>
 </tr>

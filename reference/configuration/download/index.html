@@ -2600,6 +2600,12 @@ default. In other words, config only fills in options you did not set on the com
 <td>Skip a title that misses a required language (<code>require_audio</code>, <code>require_video</code>, <code>require_subs</code>) or a track that a filter asks for, and continue with the next title. A run with one title, or a run that skips every title, still fails. The CLI flag is <code>--skip-missing</code>. For REST API jobs, set it in the <a href="../services/#serve"><code>serve</code></a> block.</td>
 </tr>
 <tr>
+<td><code>license_first</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Get the content keys of every track of a title before any track of that title downloads. A failed licence stops the run before that title downloads data. The CLI flag is <code>--license-first</code>. For REST API jobs, set it in the <a href="../services/#serve"><code>serve</code></a> block or send <code>license_first</code> in the request.</td>
+</tr>
+<tr>
 <td><code>generate_dv</code></td>
 <td>bool</td>
 <td><code>false</code></td>
