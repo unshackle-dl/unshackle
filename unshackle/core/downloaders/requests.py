@@ -328,15 +328,49 @@ class AdaptiveWorkerController:
 
         self.target = max(ADAPTIVE_MIN, min(self.cap, self.target))
         if self.target != old:
-            debug_logger = get_debug_logger()
-            if debug_logger:
-                debug_logger.log(
-                    level="DEBUG",
-                    operation="adaptive_workers",
-                    message=f"worker target {old} -> {self.target}",
-                    context={"old": old, "new": self.target, "speed_bps": round(speed_now), "reason": reason},
-                )
+            log_worker_target(old, self.target, speed_now, reason)
         return self.target
+
+
+def log_worker_target(old: int, new: int, speed: float, reason: str | None) -> None:
+    """Write the adaptive_workers debug-log record of a worker target change."""
+    debug_logger = get_debug_logger()
+    if debug_logger:
+        debug_logger.log(
+            level="DEBUG",
+            operation="adaptive_workers",
+            message=f"worker target {old} -> {new}",
+            context={"old": old, "new": new, "speed_bps": round(speed), "reason": reason},
+        )
+
+
+def log_ranged_failure(exc: BaseException, status: int | None) -> None:
+    """Write the ranged_parallel_failed debug-log record; a permanent status raises, any other failure falls back."""
+    debug_logger = get_debug_logger()
+    if debug_logger:
+        debug_logger.log(
+            level="DEBUG",
+            operation="ranged_parallel_failed",
+            message=f"ranged download failed: {exc.__class__.__name__}",
+            context={
+                "error": exc.__class__.__name__,
+                "status": status,
+                "action": "raise" if status is not None else "sequential_fallback",
+            },
+        )
+
+
+def log_batch_failure(err: BaseException, url_count: int, output_dir: Path) -> None:
+    """Write the downloader_failed debug-log record of a segment batch."""
+    debug_logger = get_debug_logger()
+    if debug_logger:
+        debug_logger.log(
+            level="ERROR",
+            operation="downloader_failed",
+            message=f"Download failed: {err}",
+            error=err,
+            context={"url_count": url_count, "output_dir": str(output_dir)},
+        )
 
 
 def permanent_status(exc: BaseException) -> int | None:
@@ -1262,8 +1296,30 @@ def build_session_spec(session: Any | None) -> dict[str, Any] | None:
             "origin_cookies": session.export_origin_cookies(),
             "proxy": session.proxies.get("all") or session.proxies.get("https") or session.proxies.get("http"),
             "verify": session._client_kwargs.get("verify", True),
+            **{k: v for k, v in session._client_kwargs.items() if k in ("http1_only", "http2_only")},
         }
     return None
+
+
+def plain_session(
+    headers: MutableMapping[str, str | bytes] | None,
+    cookies: MutableMapping[str, str] | CookieJar | None,
+    proxy: str | None,
+    max_workers: int,
+) -> Session:
+    """The requests.Session that requests() downloads with when it gets no HTTP session."""
+    session = Session()
+    if headers:
+        session.headers.update({k: v for k, v in headers.items() if k.lower() != "accept-encoding"})
+    if cookies:
+        session.cookies.update(cookies)
+    if proxy:
+        session.proxies.update({"all": proxy})
+        run_proxy.pin(session)
+    adapter = HTTPAdapter(pool_connections=max_workers, pool_maxsize=max_workers, pool_block=True)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
 
 def default_max_workers() -> int:
@@ -1299,7 +1355,11 @@ def rebuild_session(spec: dict[str, Any], max_workers: int) -> Any | None:
     if kind == "rnet":
         from unshackle.core.session import session as make_session
 
-        ns = make_session(spec["impersonate"], verify=spec.get("verify", True))
+        ns = make_session(
+            spec["impersonate"],
+            verify=spec.get("verify", True),
+            **{k: spec[k] for k in ("http1_only", "http2_only") if k in spec},
+        )
         if spec.get("headers"):
             ns.headers.update(spec["headers"])
         ns.cookies.update(spec.get("cookies") or [])
@@ -1623,6 +1683,10 @@ def requests(
     if not max_workers:
         max_workers = default_max_workers()
 
+    from unshackle.core.downloaders import helper
+
+    helper_spec = helper.usable_spec(session, headers, cookies, proxy)
+
     # A spawned child re-imports this module and would start with no TokenBucket, so the
     # configured cap would silently stop applying; the cap wins over the fan-out, matching
     # the speed_limiter gates on the ranged-parallel paths.
@@ -1639,7 +1703,7 @@ def requests(
 
     # Process fan-out: split a large segment batch across spawned children. Single-URL and small
     # batches keep the in-process path (a lone file is already parallelized by ranged parts).
-    if processes > 1 and len(urls) >= MP_MIN_SEGMENTS:
+    if processes > 1 and len(urls) >= MP_MIN_SEGMENTS and helper_spec is None:
         spec = build_session_spec(session)
         if spec is not None:
             yield from download_multiprocess(
@@ -1693,18 +1757,7 @@ def requests(
     # Provided sessions may be shared across tracks: don't mutate or remount them. Remounting
     # drops the service's 429/5xx Retry config and races get_adapter() in other track threads.
     if session is None:
-        session = Session()
-        if headers:
-            headers = {k: v for k, v in headers.items() if k.lower() != "accept-encoding"}
-            session.headers.update(headers)
-        if cookies:
-            session.cookies.update(cookies)
-        if proxy:
-            session.proxies.update({"all": proxy})
-            run_proxy.pin(session)
-        adapter = HTTPAdapter(pool_connections=max_workers, pool_maxsize=max_workers, pool_block=True)
-        session.mount("https://", adapter)
-        session.mount("http://", adapter)
+        session = helper_spec["session"] if helper_spec else plain_session(headers, cookies, proxy, max_workers)
 
     if debug_logger:
         first_url = urls[0].get("url", "") if urls else ""
@@ -1727,7 +1780,16 @@ def requests(
 
     segmented_batch = given > 1
 
-    if given == 1:
+    if helper_spec is not None:
+        try:
+            yield from helper.requests(urls, helper_spec, max_workers, segmented_batch, adaptive)
+        except DownloadCancelled:
+            raise
+        except Exception as failure:
+            if segmented_batch:
+                log_batch_failure(failure, len(urls), output_dir)
+            raise
+    elif given == 1:
         url_item = urls[0]
         try:
             ranged_used = False
@@ -1764,19 +1826,8 @@ def requests(
                         if DOWNLOAD_CANCELLED.is_set():
                             return
                         status = permanent_status(exc)
-                        fatal = status is not None
-                        if debug_logger:
-                            debug_logger.log(
-                                level="DEBUG",
-                                operation="ranged_parallel_failed",
-                                message=f"ranged download failed: {exc.__class__.__name__}",
-                                context={
-                                    "error": exc.__class__.__name__,
-                                    "status": status,
-                                    "action": "raise" if fatal else "sequential_fallback",
-                                },
-                            )
-                        if fatal:
+                        log_ranged_failure(exc, status)
+                        if status is not None:
                             # retrying a 4xx from byte 0 only burns MAX_ATTEMPTS again at
                             # twice the wall clock
                             raise
@@ -2148,17 +2199,7 @@ def requests(
                         yield dict(downloaded="[red]FAILING")
                         pool.shutdown(wait=False, cancel_futures=True)
                         yield dict(downloaded="[red]FAILED")
-                        if debug_logger:
-                            debug_logger.log(
-                                level="ERROR",
-                                operation="downloader_failed",
-                                message=f"Download failed: {err}",
-                                error=err,
-                                context={
-                                    "url_count": len(urls),
-                                    "output_dir": str(output_dir),
-                                },
-                            )
+                        log_batch_failure(err, len(urls), output_dir)
                         raise err
         except KeyboardInterrupt:
             DOWNLOAD_CANCELLED.set()

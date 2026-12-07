@@ -268,6 +268,7 @@ download. For example, `dovi_tool` only matters if you download Dolby Vision vid
 | Tool | Binary looked up | Why it is needed |
 | --- | --- | --- |
 | Bento4 (`mp4decrypt`) | `mp4decrypt` | Alternative DRM decryptor to shaka-packager |
+| boltcutter | `boltcutter` | The native downloader of `--native-downloader`, installed with unshackle on most systems ([boltcutter](#boltcutter)) |
 | MP4Box (GPAC) | `MP4Box` | Muxing DTS:X Profile 2 (DTS-UHD) and MPEG-H audio, and 3D video; remuxing AC-4, MPEG-H and DTS-UHD music; trimming the coder delay of AAC files in a paged container |
 | dovi_tool | `dovi_tool` | Dolby Vision metadata handling |
 | HDR10Plus_tool | `hdr10plus_tool` | HDR10+ metadata handling |
@@ -292,6 +293,35 @@ download. For example, `dovi_tool` only matters if you download Dolby Vision vid
     SubtitleEdit 5.x, before falling back to a `SubtitleEdit` (4.x) binary. The
     5.0 GUI has no batch mode, so the `SeConv` CLI is what you want for
     automated subtitle conversion.
+
+### boltcutter
+
+`boltcutter` is the binary of the
+[native downloader](../reference/configuration/download.md#dl). The install
+script and `uv sync` install it into the Python environment of unshackle on
+these systems:
+
+- Linux x86_64 and aarch64 with glibc 2.17 or newer
+- Windows x64
+- macOS 11 or newer, on Intel and on Apple silicon
+
+!!! warning "Linux with musl libc"
+    The Linux wheels need glibc. On a Linux system with musl libc, such as
+    Alpine, the install of unshackle stops with an error.
+
+On another system, build `boltcutter` from its repository, as its
+[README](https://github.com/unshackle-dl/boltcutter#readme) tells you. Then put
+the binary in a `binaries` folder or on your `PATH`. Without it,
+`--native-downloader` uses the Python downloader.
+
+unshackle looks for `boltcutter` in the scripts folder of its Python
+environment first, then in the [usual places](#external-tools-on-your-path).
+When it finds two binaries, the one of the job protocol of unshackle comes
+first. With only a binary of another job protocol, unshackle logs a warning and
+uses the Python downloader.
+
+To check it, run [`unshackle env check`](#examine-the-external-dependencies):
+it shows `boltcutter`.
 
 ## Verifying your installation
 

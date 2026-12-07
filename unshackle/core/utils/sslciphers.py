@@ -4,6 +4,16 @@ from typing import Any
 from requests.adapters import HTTPAdapter
 
 
+class CipherContext(ssl.SSLContext):
+    """The SSL context of an SSLCiphers adapter; it marks a client certificate loaded into it, which ssl cannot list."""
+
+    client_cert = False
+
+    def load_cert_chain(self, *args: Any, **kwargs: Any) -> None:
+        super().load_cert_chain(*args, **kwargs)
+        self.client_cert = True
+
+
 class SSLCiphers(HTTPAdapter):
     """
     Custom HTTP Adapter to change the TLS Cipher set and security requirements.
@@ -64,6 +74,7 @@ class SSLCiphers(HTTPAdapter):
         cipher_list += f":@SECLEVEL={security_level}"
 
         ctx = ssl.create_default_context()
+        ctx.__class__ = CipherContext
         ctx.check_hostname = False  # For some reason this is needed to avoid a verification error
         ctx.set_ciphers(cipher_list)
 

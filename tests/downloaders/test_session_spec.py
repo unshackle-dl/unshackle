@@ -163,6 +163,11 @@ def rnet_child(parent: RnetSession) -> RnetSession:
     return rebuild_session(pickle.loads(pickle.dumps(spec)), 1)
 
 
+@pytest.mark.parametrize("option", ["http1_only", "http2_only"])
+def test_rnet_spec_carries_the_http_version(option: str) -> None:
+    assert rnet_child(make_session("Chrome131", **{option: True}))._client_kwargs[option] is True
+
+
 def test_rnet_spec_carries_verify(self_signed_url: str) -> None:
     assert rnet_child(make_session("Chrome131", verify=False)).get(self_signed_url, max_retries=0).status_code == 200
 

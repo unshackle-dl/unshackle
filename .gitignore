@@ -260,4 +260,4 @@ __marimo__/
 tests/remote/e2e/fixtures/fixtures.yaml
 
 # Maintainer-side scripts, kept local
-tools/
+tools/*

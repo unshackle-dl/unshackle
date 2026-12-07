@@ -1,0 +1,464 @@
+"""The boltcutter wrapper: what it copies from the HTTP session, when it stays off, and how it reads helper events."""
+
+from __future__ import annotations
+
+import hashlib
+import random
+import re
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from http.cookiejar import CookieJar
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import requests.sessions
+import rnet
+from requests import HTTPError, Request, Session
+from requests.cookies import create_cookie
+from requests.exceptions import SSLError
+from requests.utils import select_proxy
+
+from unshackle.core.api.errors import categorize_exception
+from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
+from unshackle.core.downloaders import helper
+from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.session import RnetSession
+
+PAYLOAD = random.Random(7).randbytes(300 << 10)
+
+
+def cookie_header(job: dict, index: int) -> str | None:
+    return next((v for k, v in job["segments"][index]["headers"] if k == "Cookie"), None)
+
+
+def test_build_job_sends_a_cookie_only_to_its_domain(tmp_path: Path) -> None:
+    jar = CookieJar()
+    jar.set_cookie(create_cookie("auth", "secret", domain="api.example.com"))
+    items = [
+        dict(url="https://api.example.com/seg/0", save_path=tmp_path / "0"),
+        dict(url="https://cdn.other.example/seg/1", save_path=tmp_path / "1"),
+    ]
+    job = helper.build_job(items, dict(headers={}, cookies=jar), workers=2, segmented=True)
+    assert cookie_header(job, 0) == "auth=secret"
+    assert cookie_header(job, 1) is None
+
+
+def test_build_job_drops_a_session_accept_encoding(tmp_path: Path) -> None:
+    items = [dict(url="https://cdn.example/seg/0", save_path=tmp_path / "0")]
+    job = helper.build_job(items, dict(headers={"Accept-Encoding": "gzip", "X-Id": "1"}), 1, False)
+    assert job["headers"] == [["X-Id", "1"]]
+
+
+def as_requests_sends(session: Session, item: dict) -> list:
+    """The URL, headers and proxy that requests prepares for one item on its own."""
+    own = dict(item.get("headers") or {})
+    if not any(k.lower() == "accept-encoding" for k in own):
+        own["Accept-Encoding"] = "identity"
+    request = session.prepare_request(Request("GET", item["url"], headers=own))
+    url = str(request.url)
+    proxies = session.merge_environment_settings(url, dict(item.get("proxies") or {}), True, None, None)["proxies"]
+    return [url, helper.header_list(dict(request.headers)), select_proxy(url, proxies)]
+
+
+@pytest.fixture
+def netrc_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A netrc file for a.example, an HTTP and HTTPS proxy in the environment, and NO_PROXY for b.example."""
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+        monkeypatch.delenv(var.lower(), raising=False)
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine a.example login alice password one\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+    monkeypatch.setenv("HTTPS_PROXY", "http://env-proxy.example:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://env-proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", "b.example")
+    return netrc
+
+
+def authorization(segment: dict) -> str | None:
+    return next((v for k, v in segment["headers"] if k == "Authorization"), None)
+
+
+@pytest.mark.parametrize("session_auth", [None, ("bob", "two")], ids=["netrc", "session-auth"])
+def test_each_segment_is_the_request_requests_prepares_for_it(
+    session_auth: tuple[str, str] | None, netrc_env: Path, tmp_path: Path
+) -> None:
+    session = Session()
+    session.auth = session_auth
+    session.cookies.set("sid", "42", domain="a.example")
+    session.headers["X-Id"] = "7"
+    items: list[dict] = [
+        dict(url="https://a.example/seg/0?x=1"),
+        dict(url="https://a.example/seg/1", headers={"Accept-Encoding": "gzip"}),
+        dict(url="https://b.example/seg/2"),
+        dict(url="https://carol:three@c.example/seg/3"),
+        dict(url="https://a.example/seg/4", proxies={"https": "http://own-proxy.example:8080"}),
+        dict(url="http://a.example/seg/5"),
+        dict(url="https://b.example/seg/6", proxies={"no_proxy": "other.example"}),
+    ]
+    for index, item in enumerate(items):
+        item["save_path"] = tmp_path / str(index)
+
+    job = helper.build_job(items, helper.session_spec(session), 4, True)
+
+    segments = job["segments"]
+    assert [[s["url"], s["headers"], s["proxy"]] for s in segments] == [as_requests_sends(session, i) for i in items]
+    assert ["Cookie", "sid=42"] in segments[0]["headers"]
+    netrc_auth = "Basic YWxpY2U6b25l" if session_auth is None else "Basic Ym9iOnR3bw=="
+    assert authorization(segments[0]) == netrc_auth
+    assert authorization(segments[3]) == ("Basic Y2Fyb2w6dGhyZWU=" if session_auth is None else netrc_auth)
+    assert [s["proxy"] for s in segments] == [
+        "http://env-proxy.example:3128",
+        "http://env-proxy.example:3128",
+        None,
+        "http://env-proxy.example:3128",
+        "http://own-proxy.example:8080",
+        "http://env-proxy.example:3128",
+        "http://env-proxy.example:3128",
+    ]
+
+
+def test_netrc_and_the_environment_are_read_once_per_host_and_again_for_each_job(
+    netrc_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = Session()
+    spec = helper.session_spec(session)
+    assert spec is not None
+    merged = Mock(wraps=session.merge_environment_settings)
+    monkeypatch.setattr(session, "merge_environment_settings", merged)
+    looked_up = Mock(wraps=helper.get_netrc_auth)
+    monkeypatch.setattr(helper, "get_netrc_auth", looked_up)
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", lambda url: pytest.fail(f"requests read netrc for {url}"))
+    hosts = ["a.example", "b.example"] * 3
+    items = [dict(url=f"https://{host}/seg/{i}", save_path=tmp_path / str(i)) for i, host in enumerate(hosts)]
+
+    helper.build_job(items, spec, 2, True)
+    assert merged.call_count == looked_up.call_count == 2
+
+    netrc_env.write_text("machine a.example login alice password two\n")
+    monkeypatch.setenv("HTTPS_PROXY", "http://other-proxy.example:3128")
+    job = helper.build_job(items, spec, 2, True)
+
+    assert merged.call_count == looked_up.call_count == 4
+    assert authorization(job["segments"][0]) == "Basic YWxpY2U6dHdv"
+    assert job["segments"][0]["proxy"] == "http://other-proxy.example:3128"
+
+
+@pytest.fixture
+def helper_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    binary = tmp_path / "boltcutter"
+    binary.write_bytes(b"")
+    monkeypatch.setattr(helper, "locate", lambda: binary)
+    monkeypatch.setattr(helper, "protocol", lambda path: helper.PROTOCOL)
+    monkeypatch.setattr(helper, "enabled", True)
+
+
+@pytest.mark.usefixtures("helper_on")
+def test_a_speed_limit_keeps_the_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(helper.dl, "speed_limiter", object())
+    assert helper.usable_spec(Session()) is not None
+
+
+def chrome(**options: bool) -> Callable[[], RnetSession]:
+    return lambda: RnetSession(impersonate=rnet.Impersonate.Chrome131, **options)
+
+
+@pytest.mark.parametrize(
+    ("session", "versions"),
+    [
+        pytest.param(chrome(http1_only=True), (True, False), id="rnet-http1_only"),
+        pytest.param(chrome(http2_only=True), (False, True), id="rnet-http2_only"),
+        pytest.param(chrome(), (False, False), id="rnet"),
+        pytest.param(Session, (True, False), id="requests"),
+    ],
+)
+def test_the_job_keeps_the_http_version_of_the_session(
+    session: Callable[[], object], versions: tuple[bool, bool], tmp_path: Path
+) -> None:
+    spec = helper.session_spec(session())
+    assert spec is not None
+    job = helper.build_job([dict(url="https://cdn.example/0", save_path=tmp_path / "0")], spec, 1, False)
+    assert (job["http1_only"], job["http2_only"]) == versions
+
+
+def test_the_native_downloader_is_off_unless_switched_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    binary = tmp_path / "boltcutter"
+    binary.write_bytes(b"")
+    monkeypatch.setattr(helper, "locate", lambda: binary)
+    monkeypatch.setattr(helper, "protocol", lambda path: helper.PROTOCOL)
+    assert helper.binary() is None
+    monkeypatch.setattr(helper, "enabled", True)
+    assert helper.binary() == binary
+
+
+@pytest.mark.parametrize(
+    ("protocols", "expected"),
+    [
+        pytest.param({"scripts": helper.PROTOCOL, "path": helper.PROTOCOL}, "scripts", id="scripts-first"),
+        pytest.param({"path": helper.PROTOCOL}, "path", id="path-fallback"),
+        pytest.param({"scripts": helper.PROTOCOL - 1, "path": helper.PROTOCOL}, "path", id="protocol-wins"),
+        pytest.param(
+            {"scripts": helper.PROTOCOL - 1, "path": helper.PROTOCOL - 1}, "scripts", id="stale-scripts-first"
+        ),
+        pytest.param({"scripts": helper.PROTOCOL - 1}, "scripts", id="stale-only"),
+        pytest.param({}, None, id="none"),
+    ],
+)
+def test_locate_prefers_the_scripts_folder_and_the_job_protocol(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, protocols: dict[str, int], expected: str | None
+) -> None:
+    name = "boltcutter.exe" if sys.platform == "win32" else "boltcutter"
+    paths = {where: tmp_path / where / name for where in ("scripts", "path")}
+    if "scripts" in protocols:
+        paths["scripts"].parent.mkdir()
+        paths["scripts"].write_bytes(b"")
+        paths["scripts"].chmod(0o755)
+    monkeypatch.setattr(helper.sysconfig, "get_path", lambda key: str(tmp_path / "scripts"))
+    monkeypatch.setattr(helper.binaries, "find", lambda *names: paths["path"] if "path" in protocols else None)
+    monkeypatch.setattr(helper, "protocol", lambda path: protocols[path.parent.name])
+    assert helper.locate() == (paths[expected] if expected else None)
+
+
+def test_a_status_error_becomes_the_http_error_download_raises() -> None:
+    exc = helper.failure(
+        dict(kind="status", status=403, message="403 Forbidden", note="gave up after 5 failed attempts")
+    )
+    assert isinstance(exc, HTTPError)
+    assert exc.response is not None and exc.response.status_code == 403
+    assert exc.__notes__ == ["gave up after 5 failed attempts"]
+
+
+def test_a_tls_error_is_a_network_error_whatever_its_host_is_called() -> None:
+    exc = helper.failure(dict(kind="tls", message="TLS handshake with auth.region.example failed: [CERTIFICATE]"))
+    assert isinstance(exc, SSLError)
+    assert categorize_exception(exc).error_code == APIErrorCode.NETWORK_ERROR
+
+
+def test_every_rnet_preset_gets_a_wreq_util_profile_name() -> None:
+    assert helper.emulation_name("Safari17_4_1") == "safari_17.4.1"
+    assert helper.emulation_name("OkHttp4_12") == "okhttp_4.12"
+    assert helper.emulation_name("SafariIPad18") == "safari_ipad_18"
+    shape = re.compile(r"[a-z]+(_[a-z]+)*_\d+(\.\d+)*")
+    presets = [name for name in dir(rnet.Impersonate) if not name.startswith("_")]
+    assert [name for name in presets if not shape.fullmatch(helper.emulation_name(name) or "")] == []
+
+
+class RangeServer(ThreadingHTTPServer):
+    """A loopback server of PAYLOAD that records each Range it gets."""
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), RangeHandler)
+        self.lock = threading.Lock()
+        self.ranges: list[str | None] = []
+        self.plain = False
+        self.part_status: int | None = None
+        self.hold_parts: threading.Event | None = None
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        pass
+
+
+class RangeHandler(BaseHTTPRequestHandler):
+    server: RangeServer
+
+    def do_GET(self) -> None:
+        srv = self.server
+        rng = self.headers.get("Range")
+        with srv.lock:
+            srv.ranges.append(rng)
+        part_status = srv.part_status
+        if rng and rng != "bytes=0-0" and srv.hold_parts is not None:
+            DOWNLOAD_CANCELLED.set()
+            srv.hold_parts.wait(10)
+        if rng and part_status and rng != "bytes=0-0":
+            self.send_response(part_status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if not rng or srv.plain:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(PAYLOAD)))
+            self.end_headers()
+            self.wfile.write(PAYLOAD)
+            return
+        first, _, last = rng.removeprefix("bytes=").partition("-")
+        start, end = int(first), min(int(last or len(PAYLOAD) - 1), len(PAYLOAD) - 1)
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {start}-{end}/{len(PAYLOAD)}")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        self.wfile.write(PAYLOAD[start : end + 1])
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def server() -> Iterator[RangeServer]:
+    srv = RangeServer()
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def fetch(srv: RangeServer, paths: list[Path], workers: int = 4) -> list[dict]:
+    spec = helper.usable_spec(Session())
+    assert spec is not None
+    url = f"http://127.0.0.1:{srv.server_address[1]}/file"
+    items = [dict(url=url, save_path=path) for path in paths]
+    return list(helper.requests(items, spec, workers, segmented=len(paths) > 1))
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.usefixtures("native")
+def test_one_url_downloads_in_ranged_parts(server: RangeServer, tmp_path: Path) -> None:
+    save = tmp_path / "out.bin"
+    events = fetch(server, [save])
+    parts = {r for r in server.ranges if r and r != "bytes=0-0"}
+    assert len(parts) >= 2
+    assert digest(save.read_bytes()) == digest(PAYLOAD)
+    assert not (tmp_path / "out.bin.!dev").exists()
+    assert dict(total=len(PAYLOAD)) in events
+    assert dict(file_downloaded=save, written=len(PAYLOAD)) in events
+
+
+@pytest.mark.usefixtures("native")
+def test_a_server_without_ranges_gets_one_sequential_download(server: RangeServer, tmp_path: Path) -> None:
+    server.plain = True
+    save = tmp_path / "out.bin"
+    fetch(server, [save])
+    assert server.ranges == ["bytes=0-0", None]
+    assert digest(save.read_bytes()) == digest(PAYLOAD)
+
+
+@pytest.mark.usefixtures("native")
+def test_a_failed_part_falls_back_to_one_sequential_download(server: RangeServer, tmp_path: Path) -> None:
+    server.part_status = 500
+    save = tmp_path / "out.bin"
+    fetch(server, [save])
+    assert server.ranges[0] == "bytes=0-0" and server.ranges[1] not in ("bytes=0-0", None)
+    assert server.ranges.count(None) == 1
+    assert digest(save.read_bytes()) == digest(PAYLOAD)
+    assert not (tmp_path / "out.bin.!dev").exists()
+
+
+@pytest.mark.usefixtures("native")
+def test_a_part_refused_for_good_fails_without_a_fallback(server: RangeServer, tmp_path: Path) -> None:
+    server.part_status = 403
+    save = tmp_path / "out.bin"
+    with pytest.raises(HTTPError) as caught:
+        fetch(server, [save])
+    assert caught.value.response is not None and caught.value.response.status_code == 403
+    assert None not in server.ranges
+    assert not save.exists() and not (tmp_path / "out.bin.!dev").exists()
+
+
+@pytest.mark.usefixtures("native")
+def test_a_file_error_names_the_file(server: RangeServer, tmp_path: Path) -> None:
+    paths = [tmp_path / "gone" / f"{i}.bin" for i in range(2)]
+    with pytest.raises(OSError, match=re.escape(str(paths[0].parent))):
+        fetch(server, paths)
+
+
+class Ledger:
+    """A speed limiter that records each consume and never waits."""
+
+    def __init__(self, rate: float) -> None:
+        self.rate = rate
+        self.taken: list[int] = []
+
+    def consume(self, n: int) -> None:
+        self.taken.append(n)
+
+
+@pytest.mark.usefixtures("native")
+@pytest.mark.parametrize("count", [1, 3])
+def test_a_speed_limit_grants_every_byte_the_helper_writes(
+    count: int, server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = Ledger(1e5)
+    monkeypatch.setattr(helper.dl, "speed_limiter", ledger)
+    paths = [tmp_path / f"{i}.bin" for i in range(count)]
+    fetch(server, paths)
+    assert all(digest(path.read_bytes()) == digest(PAYLOAD) for path in paths)
+    written = count * len(PAYLOAD)
+    assert written <= sum(ledger.taken) < written + 2 * max(ledger.taken)
+    assert "bytes=0-0" not in server.ranges
+
+
+@pytest.mark.usefixtures("native")
+def test_a_wait_for_a_grant_is_not_a_read_timeout(
+    server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class SlowSecond(Ledger):
+        def consume(self, n: int) -> None:
+            super().consume(n)
+            if len(self.taken) == 2:
+                threading.Event().wait(1.0)
+
+    monkeypatch.setattr(helper.dl, "rnet_read_timeout", lambda: 0.3)
+    monkeypatch.setattr(helper.dl, "speed_limiter", SlowSecond(1e5))
+    save = tmp_path / "out.bin"
+    fetch(server, [save])
+    assert digest(save.read_bytes()) == digest(PAYLOAD)
+
+
+@pytest.mark.usefixtures("native")
+def test_a_cancel_leaves_ranged_parts_unfinished(server: RangeServer, tmp_path: Path) -> None:
+    server.hold_parts = threading.Event()
+    save = tmp_path / "out.bin"
+    try:
+        with pytest.raises(DownloadCancelled):
+            fetch(server, [save])
+    finally:
+        server.hold_parts.set()
+    assert save.exists() and (tmp_path / "out.bin.!dev").exists()
+
+
+@pytest.mark.parametrize(
+    ("change", "ranged"),
+    [
+        pytest.param(lambda item, mp: None, True, id="one-url"),
+        pytest.param(lambda item, mp: item.update(headers={"Range": "bytes=0-99"}), False, id="range-header"),
+        pytest.param(lambda item, mp: item["save_path"].write_bytes(b"x"), False, id="file-exists"),
+        pytest.param(lambda item, mp: mp.setattr(helper.dl, "speed_limiter", Ledger(1e6)), False, id="speed-limit"),
+    ],
+)
+def test_the_job_splits_one_url_only_as_requests_would(
+    change: Callable[[dict, pytest.MonkeyPatch], object], ranged: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = dict(url="https://cdn.example/0", save_path=tmp_path / "0")
+    change(item, monkeypatch)
+    assert helper.build_job([item], dict(headers={}), 4, False)["ranged"] is ranged
+    assert helper.build_job([item], dict(headers={}), 1, False)["ranged"] is False
+
+
+def test_a_grant_is_a_tenth_of_a_second_within_its_bounds() -> None:
+    assert [helper.grant_size(rate) for rate in (1e3, 1e6, 1e9)] == [16 << 10, 100_000, 1 << 20]
+
+
+@pytest.mark.usefixtures("native")
+def test_a_cancel_stops_the_helper_while_it_waits_for_a_grant(
+    server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class CancelOnSecond(Ledger):
+        def consume(self, n: int) -> None:
+            super().consume(n)
+            if len(self.taken) == 2:
+                DOWNLOAD_CANCELLED.set()
+
+    ledger = CancelOnSecond(1e5)
+    monkeypatch.setattr(helper.dl, "speed_limiter", ledger)
+    save = tmp_path / "out.bin"
+    with pytest.raises(DownloadCancelled):
+        fetch(server, [save])
+    assert len(ledger.taken) == 2
+    assert not save.exists()

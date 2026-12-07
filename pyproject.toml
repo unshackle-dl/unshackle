@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "unshackle"
-version = "7.1.0"
+version = "8.0.0"
 description = "Modular Movie, TV, and Music Archival Software."
 authors = [{ name = "unshackle team" }]
 requires-python = ">=3.11,<3.15"
@@ -64,6 +64,11 @@ dependencies = [
     "mutagen>=1.47.0,<2",
     "rich-click>=1.9.8,<2",
     "mediaexport @ git+https://github.com/unshackle-dl/mediaexport@main",
+    "boltcutter @ https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl#sha256=77dd027e50663d02b1b2a91083ab689066283f330955d39599d373a23b015d8c ; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "boltcutter @ https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl#sha256=d8bbc275b168bbef7f036f452c07704326bfb95426db588995e0a0af8bc57b7b ; sys_platform == 'linux' and platform_machine == 'aarch64'",
+    "boltcutter @ https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-win_amd64.whl#sha256=9e077aa4fca2cfe98dbbd920703746289ae6a4dc0f4e8d543622e3fca7d93bb9 ; sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "boltcutter @ https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_x86_64.whl#sha256=26f609df151a9159328de77df5800b5f4a42600049a2a077b87c7cae1749066a ; sys_platform == 'darwin' and platform_machine == 'x86_64' and platform_release >= '20'",
+    "boltcutter @ https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_arm64.whl#sha256=4d24c15a043e697815d1bc00a44c4b8d919389db0986c198f5bbf7316876b43c ; sys_platform == 'darwin' and platform_machine == 'arm64' and platform_release >= '20'",
     "segno>=1.6.6,<2",
 ]
 

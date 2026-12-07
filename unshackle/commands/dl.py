@@ -53,6 +53,7 @@ from unshackle.core.dl_options import DL_OPTION_ALIASES
 from unshackle.core.downloaders import (
     default_max_workers,
     format_speed,
+    helper,
     parse_speed_limit,
     retries_exhausted,
     set_speed_limit,
@@ -1207,6 +1208,12 @@ class dl:
         "'off' disables a limit configured in the dl: config block.",
     )
     @click.option(
+        "--native-downloader",
+        is_flag=True,
+        default=False,
+        help="Download with the native boltcutter binary. A batch it cannot run uses the Python downloader.",
+    )
+    @click.option(
         "-o",
         "--output",
         "output_dir",
@@ -1642,6 +1649,7 @@ class dl:
         worst: bool,
         best_available: bool,
         speed_limit: str | float | None = None,
+        native_downloader: bool = False,
         split_audio: bool | None = None,
         merge_video: bool | None = None,
         real_video_bitrate: bool = False,
@@ -1717,6 +1725,7 @@ class dl:
 
         speed_limit_bps = parse_speed_limit(speed_limit)
         set_speed_limit(speed_limit_bps)
+        helper.set_enabled(native_downloader)
         if speed_limit_bps:
             self.log.info(f"Speed limit: {format_speed(speed_limit_bps)}")
 

@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from http.cookiejar import Cookie, CookieJar
 from pathlib import PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode, urlparse, urlsplit, urlunparse
 
@@ -60,6 +61,28 @@ def resolve_impersonate(browser: str) -> rnet.Impersonate:
     if preset is not None:
         return preset
     raise ValueError(f"Unknown impersonate preset {browser!r}, expected an rnet.Impersonate name such as 'Chrome131'")
+
+
+class ImpersonateOption(rnet.ImpersonateOption):
+    """An rnet.ImpersonateOption that keeps its arguments, for which rnet has no getter.
+
+    It takes the place of rnet.ImpersonateOption, so the native downloader can read the option that a service builds.
+    """
+
+    def __init__(
+        self,
+        impersonate: rnet.Impersonate,
+        impersonate_os: rnet.ImpersonateOS | None = None,
+        skip_http2: bool | None = None,
+        skip_headers: bool | None = None,
+    ) -> None:
+        self.impersonate = impersonate
+        self.impersonate_os = impersonate_os
+        self.skip_http2 = skip_http2
+        self.skip_headers = skip_headers
+
+
+rnet.ImpersonateOption = ImpersonateOption  # type: ignore[misc]
 
 
 METHOD_MAP: dict[str, rnet.Method] = {
@@ -909,11 +932,11 @@ class RnetSession:
         """Preset name (e.g. 'Chrome131') for rebuilding this HTTP session in another process.
 
         rnet enums stringify as 'Impersonate.Chrome131'. Return the trailing name, or None
-        when no preset was set (then the HTTP session is not cheaply rebuildable across
-        processes).
+        when no preset was set or the preset carries options (an rnet.ImpersonateOption);
+        then the HTTP session is not cheaply rebuildable across processes.
         """
         preset = self._client_kwargs.get("impersonate")
-        if preset is None:
+        if not isinstance(preset, rnet.Impersonate):
             return None
         name = str(preset).rsplit(".", 1)[-1]
         return name or None
@@ -1087,6 +1110,16 @@ class RnetSession:
         except Exception:  # nosec B110 - the store keeps its old value, the rnet jar still has the new one
             pass
         return response
+
+    def keep_cookies(self, url: str, jar: CookieJar) -> None:
+        """Take the cookies that a response from outside this HTTP session set, as its own requests take them."""
+        parsed = urlsplit(url)
+        self._origins.add(f"{parsed.scheme}://{parsed.netloc}")
+        cookies = [RnetCookieAdapter.to_rnet(cookie) for cookie in jar]
+        client = self.ensure_client()
+        for cookie in cookies:
+            client.set_cookie(url, cookie)
+        self.cookies.absorb(SimpleNamespace(url=url, cookies=cookies))
 
     def send_attempt(
         self,

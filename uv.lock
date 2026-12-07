@@ -1,6 +1,14 @@
 version = 1
 revision = 3
 requires-python = ">=3.11, <3.15"
+resolution-markers = [
+    "platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "platform_machine == 'aarch64' and sys_platform == 'linux'",
+    "platform_machine == 'AMD64' and sys_platform == 'win32'",
+    "platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "(platform_machine != 'arm64' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (platform_machine != 'aarch64' and platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'AMD64' and sys_platform == 'win32') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
+]
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -202,6 +210,61 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/c3/b0/1c6a16426d389813b48d95e26898aff79abbde42ad353958ad95cc8c9b21/beautifulsoup4-4.14.3.tar.gz", hash = "sha256:6292b1c5186d356bba669ef9f7f051757099565ad9ada5dd630bd9de5fa7fb86", size = 627737, upload-time = "2025-11-30T15:08:26.084Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1a/39/47f9197bdd44df24d67ac8893641e16f386c984a0619ef2ee4c51fbbc019/beautifulsoup4-4.14.3-py3-none-any.whl", hash = "sha256:0918bfe44902e6ad8d57732ba310582e98da931428d231a5ecb9e7c703a735bb", size = 107721, upload-time = "2025-11-30T15:08:24.087Z" },
+]
+
+[[package]]
+name = "boltcutter"
+version = "0.2.0"
+source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_arm64.whl" }
+resolution-markers = [
+    "platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
+wheels = [
+    { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:4d24c15a043e697815d1bc00a44c4b8d919389db0986c198f5bbf7316876b43c" },
+]
+
+[[package]]
+name = "boltcutter"
+version = "0.2.0"
+source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_x86_64.whl" }
+resolution-markers = [
+    "platform_machine == 'x86_64' and sys_platform == 'darwin'",
+]
+wheels = [
+    { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:26f609df151a9159328de77df5800b5f4a42600049a2a077b87c7cae1749066a" },
+]
+
+[[package]]
+name = "boltcutter"
+version = "0.2.0"
+source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" }
+resolution-markers = [
+    "platform_machine == 'aarch64' and sys_platform == 'linux'",
+]
+wheels = [
+    { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:d8bbc275b168bbef7f036f452c07704326bfb95426db588995e0a0af8bc57b7b" },
+]
+
+[[package]]
+name = "boltcutter"
+version = "0.2.0"
+source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" }
+resolution-markers = [
+    "platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
+wheels = [
+    { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:77dd027e50663d02b1b2a91083ab689066283f330955d39599d373a23b015d8c" },
+]
+
+[[package]]
+name = "boltcutter"
+version = "0.2.0"
+source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-win_amd64.whl" }
+resolution-markers = [
+    "platform_machine == 'AMD64' and sys_platform == 'win32'",
+]
+wheels = [
+    { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-win_amd64.whl", hash = "sha256:9e077aa4fca2cfe98dbbd920703746289ae6a4dc0f4e8d543622e3fca7d93bb9" },
 ]
 
 [[package]]
@@ -2240,12 +2303,17 @@ wheels = [
 
 [[package]]
 name = "unshackle"
-version = "7.1.0"
+version = "8.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
     { name = "aiohttp-swagger3" },
     { name = "appdirs" },
+    { name = "boltcutter", version = "0.2.0", source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_arm64.whl" }, marker = "platform_machine == 'arm64' and platform_release >= '20' and sys_platform == 'darwin'" },
+    { name = "boltcutter", version = "0.2.0", source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_x86_64.whl" }, marker = "platform_machine == 'x86_64' and platform_release >= '20' and sys_platform == 'darwin'" },
+    { name = "boltcutter", version = "0.2.0", source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" }, marker = "platform_machine == 'aarch64' and sys_platform == 'linux'" },
+    { name = "boltcutter", version = "0.2.0", source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "boltcutter", version = "0.2.0", source = { url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-win_amd64.whl" }, marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
     { name = "brotli" },
     { name = "click" },
     { name = "construct" },
@@ -2313,6 +2381,11 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.0,<4" },
     { name = "aiohttp-swagger3", specifier = ">=0.9.0,<1" },
     { name = "appdirs", specifier = ">=1.4.4,<2" },
+    { name = "boltcutter", marker = "platform_machine == 'arm64' and platform_release >= '20' and sys_platform == 'darwin'", url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_arm64.whl" },
+    { name = "boltcutter", marker = "platform_machine == 'x86_64' and platform_release >= '20' and sys_platform == 'darwin'", url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-macosx_11_0_x86_64.whl" },
+    { name = "boltcutter", marker = "platform_machine == 'aarch64' and sys_platform == 'linux'", url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" },
+    { name = "boltcutter", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" },
+    { name = "boltcutter", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'", url = "https://github.com/unshackle-dl/boltcutter/releases/download/v0.2.0/boltcutter-0.2.0-py3-none-win_amd64.whl" },
     { name = "brotli", specifier = ">=1.1.0,<2" },
     { name = "click", specifier = ">=8.2,<9" },
     { name = "construct", specifier = ">=2.8.8,<3" },

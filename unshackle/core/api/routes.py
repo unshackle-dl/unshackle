@@ -1345,6 +1345,11 @@ async def download(request: web.Request) -> web.Response:
                 default: false
                 description: >-
                   Scale the segment workers of each track to the measured CDN throughput, up to the `workers` limit.
+              native_downloader:
+                type: boolean
+                default: false
+                description: >-
+                  Download with the native boltcutter binary. A batch it cannot run uses the Python downloader.
               download_processes:
                 type: integer
                 minimum: 1

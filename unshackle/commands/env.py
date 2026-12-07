@@ -18,6 +18,8 @@ from unshackle.core.temp import TASK_PREFIX, is_stale
 
 def get_dependencies() -> list[dict]:
     """Binary dependency inventory shared by `env check` and the API env check."""
+    from unshackle.core.downloaders.helper import locate
+
     deps = [
         {
             "name": "FFmpeg",
@@ -45,6 +47,13 @@ def get_dependencies() -> list[dict]:
             "binary": binaries.Mkvpropedit,
             "required": True,
             "desc": "MKV metadata",
+            "cat": "Core",
+        },
+        {
+            "name": "boltcutter",
+            "binary": locate(),
+            "required": False,
+            "desc": "Native downloader",
             "cat": "Core",
         },
         {

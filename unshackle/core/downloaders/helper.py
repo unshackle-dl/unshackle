@@ -1,0 +1,693 @@
+"""Run a segment batch through the native boltcutter binary instead of the in-process downloader.
+
+The helper is a prototype, switched on with --native-downloader or the config key native_downloader in the dl block. It
+runs the boltcutter binary from the scripts folder of this environment, where uv sync installs it, else from the
+binaries folders or PATH. It keeps the rules of download(): the .!dev partial and resume, the range verdicts, the retry
+budget and the proxy, and splits a large single URL into ranged parallel parts as requests() does. A batch keeps the
+submission window, races a slow segment with a second request, and with adaptive on follows the worker target of
+AdaptiveWorkerController and its tail boost; it runs in one process, so it has no process fan-out. A process stays
+with its HTTP session and runs the next batch on the connections of the last one. Under a speed limit it asks this
+process for byte grants from the one TokenBucket. requests prepares each request of a requests session, so
+the URL, headers, auth, cookies and proxy are the ones requests would send; a redirect follows the limit and the cookie
+jar of the session kind. An HTTP session setting the helper cannot copy keeps the batch on the Python path. The helper
+sends events and this module writes the debug-log records of requests.py from them.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import email.message
+import functools
+import importlib
+import itertools
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import threading
+import time
+import urllib.request
+import weakref
+from collections.abc import Generator, Iterable, MutableMapping
+from http.cookiejar import Cookie, CookieJar
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import rnet
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from requests import HTTPError, Request, Response, Session
+from requests.auth import HTTPBasicAuth, HTTPProxyAuth
+from requests.cookies import MockResponse, RequestsCookieJar, get_cookie_header
+from requests.exceptions import SSLError
+from requests.utils import get_netrc_auth, select_proxy
+from urllib3.util.ssl_ import create_urllib3_context
+
+from unshackle.core import binaries
+from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
+from unshackle.core.downloaders.ranges import has_range_header
+from unshackle.core.remote_protocol import APIErrorCode, coded
+from unshackle.core.session import ImpersonateOption, unrecorded_view
+from unshackle.core.utilities import log_event
+from unshackle.core.utils import run_proxy
+from unshackle.core.utils.sslciphers import SSLCiphers
+
+log = logging.getLogger("boltcutter")
+# the package re-exports a requests() function under the submodule's name
+dl = importlib.import_module("unshackle.core.downloaders.requests")
+enabled = False
+PROTOCOL = 5
+# rnet 2.4.2 stops at its tenth redirect, so its client follows nine
+RNET_REDIRECTS = 9
+
+
+def set_enabled(on: bool) -> None:
+    """Switch the native downloader on or off for this process; dl.result() is the one caller."""
+    global enabled
+    enabled = on
+
+
+@functools.cache
+def warn_missing() -> None:
+    log.warning("Native downloader is on but no boltcutter binary was found")
+
+
+@functools.cache
+def protocol(path: Path) -> int | None:
+    """The job protocol of the binary at path, or None for a binary older than the protocol check."""
+    first = (binaries.probe_output(path, ["--protocol"]) or "").split()[:1]
+    return int(first[0]) if first and first[0].isdigit() else None
+
+
+@functools.cache
+def warn_stale(path: Path) -> None:
+    log.warning(f"boltcutter speaks job protocol {protocol(path)}, unshackle needs {PROTOCOL}: {path}")
+
+
+def locate() -> Path | None:
+    """The boltcutter binary in the scripts folder of this environment, else in the binaries folders or on PATH.
+
+    A binary of the job protocol wins over one found earlier, so a local build can stand in for the installed one.
+    """
+    scripts = shutil.which("boltcutter", path=sysconfig.get_path("scripts"))
+    first = Path(scripts) if scripts else None
+    if first and protocol(first) == PROTOCOL:
+        return first
+    other = binaries.find("boltcutter")
+    return other if other and (first is None or protocol(other) == PROTOCOL) else first
+
+
+def binary() -> Path | None:
+    """The helper binary, or None when the native downloader is off or the binary is missing."""
+    if not enabled:
+        return None
+    path = locate()
+    if path is None:
+        warn_missing()
+        return None
+    if protocol(path) != PROTOCOL:
+        warn_stale(path)
+        return None
+    return path
+
+
+def usable_spec(
+    session: Any | None,
+    headers: MutableMapping[str, str | bytes] | None = None,
+    cookies: MutableMapping[str, str] | CookieJar | None = None,
+    proxy: str | None = None,
+) -> dict[str, Any] | None:
+    """The HTTP session spec when the helper is on and can run a batch on this session as the Python path would."""
+    if binary() is None:
+        return None
+    return session_spec(session, headers, cookies, proxy)
+
+
+def emulation_name(preset: str | None) -> str | None:
+    """An rnet preset name (Safari17_4_1) as the wreq-util profile name (safari_17.4.1)."""
+    if not preset:
+        return None
+    name = re.sub(r"(?<=[a-z])(?=[A-Z0-9])", "_", preset).lower().replace("ok_http", "okhttp")
+    return re.sub(r"(?<=\d)_(?=\d)", ".", name)
+
+
+STATIC_AUTH = (HTTPBasicAuth, HTTPProxyAuth)
+
+
+class Uncopyable(Exception):
+    """A setting of the HTTP session that the helper cannot send as the Python path does."""
+
+
+def session_spec(
+    session: Any | None,
+    headers: MutableMapping[str, str | bytes] | None = None,
+    cookies: MutableMapping[str, str] | CookieJar | None = None,
+    proxy: str | None = None,
+) -> dict[str, Any] | None:
+    """The job settings of the HTTP session, or None when the helper cannot send its requests as the Python path does.
+
+    No HTTP session means the requests.Session that requests() builds from headers, cookies and proxy.
+    """
+    if session is None:
+        session = dl.plain_session(headers, cookies, proxy, 1)
+    try:
+        if dl.is_requests_session(session):
+            return requests_spec(session)
+        if dl.is_rnet_session(session):
+            return rnet_spec(session)
+        raise Uncopyable(f"{type(session).__name__} is not a requests or rnet session")
+    except Uncopyable as e:
+        log.debug(f"Native downloader skips this HTTP session: {e}")
+        return None
+
+
+def requests_spec(session: Session) -> dict[str, Any]:
+    """The settings of a requests session that are the same for each request; build_job prepares each request."""
+    for prefix, adapter in session.adapters.items():
+        if not dl.rebuildable_adapter(adapter) and type(adapter) is not SSLCiphers:
+            raise Uncopyable(f"{type(adapter).__name__} is mounted on {prefix}")
+        if getattr(getattr(adapter, "_ssl_context", None), "client_cert", False):
+            raise Uncopyable(f"a client certificate is loaded into the SSLCiphers adapter on {prefix}")
+    # build_job prepares each request once, so an auth must give the same header on every call
+    if session.auth is not None and not isinstance(session.auth, tuple) and type(session.auth) not in STATIC_AUTH:
+        raise Uncopyable(f"the auth {type(session.auth).__name__} can change between requests")
+    probe = session.prepare_request(Request("GET", "https://example.invalid/"))
+    if probe.hooks["response"]:
+        raise Uncopyable("a response hook, or an auth that needs one, reads each response")
+    settings = session.merge_environment_settings(probe.url, {}, True, None, None)
+    verify, cert = settings["verify"], settings["cert"]
+    if isinstance(verify, str) and os.path.isdir(verify):
+        raise Uncopyable(f"the CA certificates are a folder: {verify}")
+    return dict(
+        kind="requests",
+        session=session,
+        verify=verify is not False,
+        ca=verify if isinstance(verify, str) else None,
+        identity=client_identity(cert) if cert else None,
+        http1_only=True,
+        read_timeout=dl.READ_TIMEOUT,
+        cookies=session.cookies,
+        max_redirects=session.max_redirects,
+        level=create_urllib3_context().security_level,
+    )
+
+
+def client_identity(cert: str | tuple[str, str]) -> tuple[str, str]:
+    """The PEM certificate chain and PKCS#8 private key of a requests cert: one file with both, or a pair of files."""
+    cert_file, key_file = cert if isinstance(cert, (tuple, list)) else (cert, cert)
+    try:
+        chain = x509.load_pem_x509_certificates(Path(cert_file).read_bytes())
+        key = serialization.load_pem_private_key(Path(key_file).read_bytes(), None)
+    except (OSError, ValueError, TypeError) as e:
+        raise Uncopyable(f"cannot read the client certificate {cert_file}: {e}") from None
+    pem = serialization.Encoding.PEM
+    return (
+        b"".join(c.public_bytes(pem) for c in chain).decode(),
+        key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode(),
+    )
+
+
+def rnet_spec(session: Any) -> dict[str, Any]:
+    """The client settings of an RnetSession that change a request; pool and socket settings change none."""
+    kwargs = session._client_kwargs
+    preset = kwargs.get("impersonate")
+    options: dict[str, Any] = {}
+    if isinstance(preset, ImpersonateOption):
+        os_name = preset.impersonate_os
+        options = dict(
+            platform=str(os_name).rsplit(".", 1)[-1].lower() if os_name is not None else None,
+            skip_http2=bool(preset.skip_http2),
+            skip_headers=bool(preset.skip_headers),
+        )
+        preset = preset.impersonate
+    elif preset is not None and not isinstance(preset, rnet.Impersonate):
+        raise Uncopyable(f"the impersonate setting {type(preset).__name__} keeps no readable preset")
+    verify = kwargs.get("verify", True)
+    if not isinstance(verify, (bool, str, os.PathLike)):
+        raise Uncopyable(f"verify is a {type(verify).__name__}")
+    return dict(
+        kind="rnet",
+        session=session,
+        impersonate=str(preset).rsplit(".", 1)[-1] if preset is not None else None,
+        headers=dict(session.headers),
+        cookies=session.scoped_cookies(),
+        proxy=run_proxy.proxy_of(session),
+        verify=verify is not False,
+        ca=None if isinstance(verify, bool) else os.fspath(verify),
+        http1_only=bool(kwargs.get("http1_only")),
+        http2_only=bool(kwargs.get("http2_only")),
+        timeout=kwargs.get("timeout"),
+        connect_timeout=kwargs.get("connect_timeout"),
+        max_redirects=RNET_REDIRECTS,
+        **options,
+    )
+
+
+def tuning() -> dict[str, Any]:
+    """The retry, timeout, hedge, adaptive and tail-boost constants of requests.py, as they are now."""
+    from unshackle.core.session import MAX_BACKOFF
+
+    return dict(
+        max_attempts=dl.MAX_ATTEMPTS,
+        outage_attempts=dl.OUTAGE_ATTEMPTS,
+        retry_wait=float(dl.RETRY_WAIT),
+        max_backoff=float(MAX_BACKOFF),
+        max_resumes=dl.MAX_RESUMES,
+        min_resume_progress=dl.MIN_RESUME_PROGRESS,
+        request_chunk_size=dl.REQUEST_CHUNK_SIZE,
+        min_request_chunk=dl.MIN_REQUEST_CHUNK,
+        connect_timeout=float(dl.CONNECT_TIMEOUT),
+        read_timeout=float(dl.rnet_read_timeout()),
+        progress_window=float(dl.PROGRESS_WINDOW),
+        range_parallel_min_size=dl.RANGE_PARALLEL_MIN_SIZE,
+        range_parallel_min_part_size=dl.RANGE_PARALLEL_MIN_PART_SIZE,
+        range_parallel_part_size=dl.RANGE_PARALLEL_PART_SIZE,
+        probe_drain_limit=dl.PROBE_DRAIN_LIMIT,
+        hedge_factor=float(dl.HEDGE_FACTOR),
+        hedge_min_wait=float(dl.HEDGE_MIN_WAIT),
+        submission_window=dl.submission_window(1),
+        speed_window=float(dl.SPEED_ROLLING_WINDOW),
+        adaptive_tick=float(dl.ADAPTIVE_TICK),
+        adaptive_step=dl.ADAPTIVE_STEP,
+        adaptive_min=dl.ADAPTIVE_MIN,
+        adaptive_error_burst=dl.ADAPTIVE_ERROR_BURST,
+        adaptive_plateau_gain=float(dl.ADAPTIVE_PLATEAU_GAIN),
+        tail_boost_max_per_cycle=dl.TAIL_BOOST_MAX_PER_CYCLE,
+        tail_boost_min_segment_size=dl.TAIL_BOOST_MIN_SEGMENT_SIZE,
+        tail_boost_part_size=dl.TAIL_BOOST_PART_SIZE,
+    )
+
+
+def grant_size(rate: float) -> int:
+    """Bytes per grant at a speed limit of rate bytes/s: a tenth of a second of it, from 16 KiB to 1 MiB.
+
+    The helper asks for one grant at a time and writes a large read in grant-sized slices, so a grant it holds and has
+    not written yet is the most the limit can run ahead by. The floor keeps a slow limit from a grant per small read.
+    """
+    return min(1 << 20, max(16 << 10, int(rate / 10)))
+
+
+def build_job(
+    items: list[dict[str, Any]],
+    spec: dict[str, Any],
+    workers: int,
+    segmented: bool,
+    adaptive: bool = False,
+) -> dict[str, Any]:
+    """The JSON job for the items: each has url and save_path, and may have headers or proxies.
+
+    Like requests() with an HTTP session, only the session gives headers, cookies and the proxy, each cookie scoped
+    to its own domain. The rnet session headers go once at job level; a segment carries only its own headers and
+    Cookie. A segment of a requests session carries the whole request that requests prepares for it.
+    One URL gets ranged parts under the gate of requests(); a speed limit asks for grants instead. The cookies of the
+    HTTP session also go to the jar of the helper, which sends them on a redirect to another host.
+    """
+    tune = tuning()
+    for key in ("connect_timeout", "read_timeout"):
+        if spec.get(key) is not None:
+            tune[key] = float(spec[key])
+    requests_kind = spec.get("kind") == "requests"
+    suites: list[SSLCiphers] = []
+    if requests_kind:
+        session = spec["session"]
+        suites = [a for a in session.adapters.values() if type(a) is SSLCiphers]
+        segments = prepared(session, items, suites)
+        base: dict[str, Any] = {}
+    else:
+        base, segments = rnet_segments(items, spec)
+    limiter = dl.speed_limiter
+    first = items[0]
+    ranged = (
+        len(items) == 1
+        and not segmented
+        and workers > 1
+        and limiter is None
+        and not has_range_header(first)
+        and not Path(first["save_path"]).exists()
+    )
+    return dict(
+        workers=workers,
+        adaptive=adaptive,
+        ranged=ranged,
+        grant=grant_size(limiter.rate) if limiter is not None else 0,
+        emulation=emulation_name(spec.get("impersonate")),
+        platform=spec.get("platform"),
+        skip_http2=bool(spec.get("skip_http2")),
+        skip_headers=bool(spec.get("skip_headers")),
+        verify=spec.get("verify", True) is not False,
+        ca=spec.get("ca"),
+        identity=spec.get("identity"),
+        timeout=spec.get("timeout"),
+        prepared=requests_kind,
+        cookies=jar_cookies(spec.get("cookies") or (), requests_kind),
+        max_redirects=spec.get("max_redirects", RNET_REDIRECTS),
+        level=spec.get("level", 0),
+        ciphers=[
+            [":".join(c["name"] for c in a._ssl_context.get_ciphers()), a._ssl_context.security_level] for a in suites
+        ],
+        http1_only=bool(spec.get("http1_only")),
+        http2_only=bool(spec.get("http2_only")),
+        segmented=segmented,
+        headers=header_list(base),
+        tuning=tune,
+        segments=segments,
+    )
+
+
+def prepared(session: Session, items: list[dict[str, Any]], suites: list[SSLCiphers]) -> list[dict[str, Any]]:
+    """Each segment as requests sends it: its URL with params, headers with auth and cookies, proxy, and the index in
+    suites of its SSLCiphers adapter.
+
+    The netrc auth and the environment proxies are read once per host for the whole batch, not once per request:
+    prepare_request runs on a view with trust_env off, so requests does not read netrc again for each segment.
+    """
+    view = unrecorded_view(session)
+    view.trust_env = False
+    netrc = session.trust_env and not session.auth
+    auths: dict[str, Any] = {}
+    proxy_maps: dict[tuple[Any, ...], Any] = {}
+    segments = []
+    for index, item in enumerate(items):
+        own = dict(item.get("headers") or {})
+        if not any(str(k).lower() == "accept-encoding" for k in own):
+            own["Accept-Encoding"] = "identity"
+        host = urlsplit(item["url"]).netloc
+        auth = None
+        if netrc:
+            if host not in auths:
+                auths[host] = get_netrc_auth(item["url"])
+            auth = auths[host]
+        request = view.prepare_request(Request("GET", item["url"], headers=own, auth=auth))
+        url = str(request.url)
+        own_proxies = dict(item.get("proxies") or {})
+        key = (host, tuple(sorted(own_proxies.items())))
+        if key not in proxy_maps:
+            proxy_maps[key] = session.merge_environment_settings(url, own_proxies, True, None, None)["proxies"]
+        # the base class lookup: a recorded session wraps the adapter it returns
+        adapter: Any = Session.get_adapter(session, url)
+        segments.append(
+            dict(
+                index=index,
+                url=url,
+                path=str(item["save_path"]),
+                headers=header_list(dict(request.headers)),
+                proxy=select_proxy(url, proxy_maps[key]),
+                ciphers=suites.index(adapter) if adapter in suites else None,
+            )
+        )
+    return segments
+
+
+def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The job headers and the segments of an rnet session: the session headers once, a Cookie per segment."""
+    jar = RequestsCookieJar()
+    for cookie in spec.get("cookies") or ():
+        jar.set_cookie(cookie)
+    # download() replaces a session-level Accept-Encoding with identity; only a per-request one stays
+    base = {str(k): v for k, v in (spec.get("headers") or {}).items() if str(k).lower() != "accept-encoding"}
+    base_cookie = any(k.lower() == "cookie" for k in base)
+    session_proxy = spec.get("proxy") or None
+    segments = []
+    for index, item in enumerate(items):
+        url = item["url"]
+        own = {str(k): v for k, v in (item.get("headers") or {}).items()}
+        cookie = get_cookie_header(jar, Request("GET", url).prepare()) if len(jar) else None
+        if cookie and not base_cookie and not any(k.lower() == "cookie" for k in own):
+            own["Cookie"] = cookie
+        segments.append(
+            dict(
+                index=index,
+                url=url,
+                path=str(item["save_path"]),
+                headers=header_list(own),
+                proxy=select_proxy(url, item.get("proxies")) or session_proxy,
+            )
+        )
+    return base, segments
+
+
+def jar_cookies(cookies: Iterable[Cookie], requests_kind: bool) -> list[list[str]]:
+    """Each cookie as the URL and the Set-Cookie value that put it in the jar of the helper.
+
+    For an rnet session a cookie whose domain starts with a dot goes to the subdomains too, any other one only to its
+    own host, as RnetSession.to_rnet sets it. For a requests session, as its cookie policy sends them: an expired
+    cookie stays out, a named domain goes to its subdomains, a domain <host>.local also to a <host> with no dot, and a
+    cookie with no domain goes to every host, with an empty URL.
+    """
+    pairs = []
+    for cookie in cookies:
+        if requests_kind and cookie.is_expired():
+            continue
+        host = (cookie.domain or "").lstrip(".")
+        if not host:
+            if requests_kind:
+                pairs.append(["", f"{cookie.name}={cookie.value or ''}"])
+            continue
+        path = cookie.path or "/"
+        value = f"{cookie.name}={cookie.value or ''}; Path={path}" + ("; Secure" if cookie.secure else "")
+        scheme = "https" if cookie.secure else "http"
+        domain = (cookie.domain or "").startswith(".") or (
+            requests_kind and "." in host and not host.replace(".", "").isdigit()
+        )
+        pairs.append([f"{scheme}://{host}{path}", f"{value}; Domain={host}" if domain else value])
+        stem = host.removesuffix(".local")
+        if requests_kind and stem != host and "." not in stem:
+            pairs.append([f"{scheme}://{stem}{path}", value])
+    return pairs
+
+
+def header_list(headers: dict[str, Any]) -> list[list[str]]:
+    """Headers as the [name, value] pairs of the job, without the unset ones."""
+    return [[k, v.decode() if isinstance(v, bytes) else str(v)] for k, v in headers.items() if v is not None]
+
+
+def failure(event: dict[str, Any]) -> Exception:
+    """The exception download() would raise for the helper's error event."""
+    kind = event.get("kind")
+    message = str(event.get("message") or "segment download failed")
+    exc: Exception
+    if kind == "status":
+        response = Response()
+        response.status_code = int(event["status"])
+        response.reason = message.partition(" ")[2]
+        exc = HTTPError(message, response=response)
+    elif kind == "disk":
+        code = event.get("errno")
+        exc = OSError(code if code in dl.LOCAL_DISK_ERRNOS else dl.LOCAL_DISK_ERRNOS[0], message)
+        coded(exc, APIErrorCode.DOWNLOAD_ERROR)
+    elif kind == "tls":
+        exc = SSLError(message)
+        coded(exc, APIErrorCode.NETWORK_ERROR)
+    else:
+        exc = OSError(message)
+    if event.get("note"):
+        exc.add_note(str(event["note"]))
+    return exc
+
+
+def keep_cookies(session: Any, url: str, values: list[str]) -> None:
+    """Store the Set-Cookie values of a helper response in the HTTP session, as its own response would store them."""
+    message = email.message.Message()
+    for value in values:
+        message["Set-Cookie"] = value
+    jar = session.cookies if dl.is_requests_session(session) else CookieJar()
+    jar.extract_cookies(MockResponse(message), urllib.request.Request(url))  # type: ignore[arg-type]
+    if not dl.is_requests_session(session):
+        session.keep_cookies(url, jar)
+
+
+class Process:
+    """A boltcutter process that runs one job after another, so a job reuses the connections of the jobs before it.
+
+    It runs in its own process group, so a Ctrl+C reaches it only as the end of its stdin, which cancels its job.
+    """
+
+    def __init__(self, path: Path) -> None:
+        group: dict[str, Any] = dict(start_new_session=True)
+        if sys.platform == "win32":
+            group = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.path = path
+        self.stderr = tempfile.TemporaryFile()
+        try:
+            self.proc = subprocess.Popen(  # noqa: S603 - the binary path comes from the operator's environment
+                [str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, **group
+            )
+        except BaseException:
+            self.stderr.close()
+            raise
+
+    def send(self, line: dict[str, Any]) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps(line).encode() + b"\n")
+        self.proc.stdin.flush()
+
+    def close(self) -> str:
+        """End the process: the end of stdin cancels its job and ends it, a kill ends one that does not stop.
+
+        Returns how it exited, with the last line it wrote to stderr.
+        """
+        with contextlib.suppress(OSError):
+            assert self.proc.stdin is not None
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.stderr.seek(0)
+        detail = self.stderr.read().decode("utf-8", "replace").strip().splitlines()
+        self.stderr.close()
+        return f"exited with {self.proc.returncode}: {detail[-1] if detail else 'no output'}"
+
+
+idle: weakref.WeakKeyDictionary[Any, list[Process]] = weakref.WeakKeyDictionary()
+idle_lock = threading.Lock()
+job_ids = itertools.count(1)
+
+
+def close_all(processes: list[Process]) -> None:
+    """End the idle processes of an HTTP session that nothing holds any more, or of each one at interpreter exit."""
+    while processes:
+        processes.pop().close()
+
+
+def take(session: Any, path: Path) -> Process:
+    """An idle process of the HTTP session that is still running, else a new one."""
+    with idle_lock:
+        kept = idle.get(session, []) if session is not None else []
+        for worker in [w for w in kept if w.path == path]:
+            kept.remove(worker)
+            if worker.proc.poll() is None:
+                return worker
+            worker.close()
+    return Process(path)
+
+
+def give(session: Any, worker: Process) -> None:
+    """Keep the process of a job that ended cleanly for the next job of the HTTP session."""
+    if session is None:
+        worker.close()
+        return
+    with idle_lock:
+        kept = idle.get(session)
+        if kept is None:
+            kept = idle[session] = []
+            weakref.finalize(session, close_all, kept)
+        kept.append(worker)
+
+
+def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], None, None]:
+    """Run the job on an idle helper process of the HTTP session, else a new one, and turn its events into downloader
+    events; the HTTP session keeps its cookies.
+
+    Closing the stdin of the process, or the death of this process, cancels the job.
+    A process goes back to the HTTP session only after a job that ended cleanly.
+    """
+    path = binary()
+    if path is None:
+        raise FileNotFoundError("boltcutter binary is missing")
+    format_speed = dl.format_speed
+    paths = [Path(s["path"]) for s in job["segments"]]
+    job_id = next(job_ids)
+    worker = take(session, path)
+    try:
+        worker.send(dict(id=job_id, job=job))
+    except OSError:
+        # the idle process died after take() looked at it
+        worker.close()
+        worker = Process(path)
+        try:
+            worker.send(dict(id=job_id, job=job))
+        except OSError:
+            raise OSError(f"boltcutter {worker.close()}") from None
+    stdin, stdout = worker.proc.stdin, worker.proc.stdout
+    assert stdin is not None and stdout is not None
+    error: Exception | None = None
+    ok: bool | None = None
+    exited = ""
+    try:
+        for line in stdout:
+            if DOWNLOAD_CANCELLED.is_set():
+                break
+            event = json.loads(line)
+            ev = event.get("ev")
+            if ev == "file":
+                yield dict(file_downloaded=paths[event["index"]], written=event["written"])
+                if job["segmented"]:
+                    yield dict(advance=1)
+            elif ev == "total":
+                yield dict(total=event["n"])
+            elif ev == "advance":
+                yield dict(advance=event["n"])
+            elif ev == "want":
+                if dl.speed_limiter is not None:
+                    dl.speed_limiter.consume(event["n"])
+                if not DOWNLOAD_CANCELLED.is_set():
+                    with contextlib.suppress(OSError):
+                        stdin.write(b'{"id": %d, "grant": %d}\n' % (job_id, event["n"]))
+                        stdin.flush()
+            elif ev == "rate" and event["bps"] > 0:
+                yield dict(downloaded=format_speed(event["bps"]))
+            elif ev == "retry":
+                log_event(
+                    "segment_retry",
+                    message=f"{event['message']}, retry {event['tries']}/{event['limit'] - 1} in {event['delay']:.1f}s",
+                    context={"file": event["file"], "failures": event["failures"], "resumes": event["resumes"]},
+                )
+            elif ev == "workers":
+                dl.log_worker_target(event["old"], event["new"], event["speed_bps"], event["reason"])
+            elif ev == "ranged_failed":
+                exc = failure(event)
+                dl.log_ranged_failure(exc, dl.permanent_status(exc))
+            elif ev == "cookie" and session is not None:
+                keep_cookies(session, event["url"], event["values"])
+            elif ev == "error" and error is None:
+                error = failure(event)
+            elif ev == "fatal":
+                error = OSError(f"boltcutter: {event['message']}")
+            elif ev == "done":
+                ok = event["ok"]
+                break
+    finally:
+        if ok and error is None:
+            give(session, worker)
+        else:
+            exited = worker.close()
+    if error is not None:
+        raise error
+    if DOWNLOAD_CANCELLED.is_set():
+        return
+    if ok is None:
+        raise OSError(f"boltcutter {exited}")
+    if not ok:
+        raise OSError(f"boltcutter job {job_id} failed with no error event")
+
+
+def requests(
+    items: list[dict[str, Any]], spec: dict[str, Any], max_workers: int, segmented: bool, adaptive: bool = False
+) -> Generator[dict[str, Any], None, None]:
+    """A batch through the helper, with the events of requests(); each item has url and save_path.
+
+    A segmented batch ends with its average speed, as the batch of requests() does.
+    """
+    started = time.monotonic()
+    total = 0
+    try:
+        for event in run(build_job(items, spec, max_workers, segmented, adaptive), spec.get("session")):
+            total += event.get("written") or 0
+            yield event
+    except Exception:
+        DOWNLOAD_CANCELLED.set()
+        yield dict(downloaded="[red]FAILED")
+        raise
+    if DOWNLOAD_CANCELLED.is_set():
+        raise DownloadCancelled()
+    elapsed = time.monotonic() - started
+    if segmented and elapsed > 0 and total > 0:
+        yield dict(downloaded=dl.format_speed(total / elapsed))
