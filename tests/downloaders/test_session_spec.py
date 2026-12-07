@@ -99,7 +99,7 @@ def cookie_server():
 
 
 def test_rnet_spec_carries_server_set_cookies(cookie_server) -> None:
-    """A server Set-Cookie lands only in the rnet client jar, and the spec has to carry it across."""
+    """A cookie a server set must reach a child through the spec."""
     ns = make_session("Chrome131")
     ns.get(f"{cookie_server}/set")
 

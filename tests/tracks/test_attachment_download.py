@@ -165,6 +165,27 @@ def test_direct_session_copies_rnet_cookies_set_by_name() -> None:
     assert new.cookies.get("via_item") == "3"
 
 
+def test_direct_session_carries_a_path_cookie_a_response_set() -> None:
+    from types import SimpleNamespace
+
+    import rnet
+
+    from unshackle.core.session import RnetSession
+
+    rs = RnetSession()
+    rs.absorb_cookies(
+        SimpleNamespace(
+            url="https://cdn.example.com/videos/title/master.mpd",
+            cookies=[rnet.Cookie("tok", "fresh", path="/videos/title/")],
+        )
+    )
+    new = track_module.direct_session(rs)
+    segment = new.prepare_request(requests.Request("GET", "https://cdn.example.com/videos/title/init.mp4"))
+    assert segment.headers["Cookie"] == "tok=fresh"
+    other = new.prepare_request(requests.Request("GET", "https://cdn.example.com/videos/other/init.mp4"))
+    assert "Cookie" not in other.headers
+
+
 def test_delete_removes_only_files_in_the_temp_directory(tmp_path, monkeypatch) -> None:
     temp = tmp_path / "temp"
     temp.mkdir()

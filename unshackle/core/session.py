@@ -309,9 +309,9 @@ class RnetSessionHeaders(CaseInsensitiveDict):
 class RnetCookieAdapter(MutableMapping):
     """Cookie adapter that bridges requests-style cookie access to rnet.
 
-    One store keyed by (domain, path, name) holds every cookie set through this class, in write
-    order. Same-name cookies on different paths stay apart on the wire, and the latest write
-    answers a lookup by name.
+    One store keyed by (domain, path, name) holds every cookie set through this class or by a
+    response, in write order. Same-name cookies on different paths stay apart on the wire, and
+    the latest write through this class answers a lookup by name.
     """
 
     def __init__(self, client: Any, session: RnetSession | None = None) -> None:
@@ -319,6 +319,7 @@ class RnetCookieAdapter(MutableMapping):
         self._session = session
         self._store: dict[tuple[str, str, str], Cookie] = {}
         self._from_jar: set[tuple[str, str, str]] = set()
+        self._from_server: set[tuple[str, str, str]] = set()
 
     @staticmethod
     def client_url(cookie: Cookie) -> str:
@@ -351,18 +352,48 @@ class RnetCookieAdapter(MutableMapping):
             except Exception:
                 pass
 
-    def add(self, cookie: Cookie, from_jar: bool = False) -> None:
-        """Store *cookie* as the latest write for its (domain, path, name) and send it to the client."""
-        key = (cookie.domain or "", cookie.path or "/", cookie.name)
+    @staticmethod
+    def key(cookie: Cookie) -> tuple[str, str, str]:
+        """The store key of *cookie*."""
+        return (cookie.domain or "", cookie.path or "/", cookie.name)
+
+    @staticmethod
+    def covers(host: str, domain: str) -> bool:
+        """True when a cookie for *domain* reaches *host*: the same host or a subdomain."""
+        bare = domain.lstrip(".")
+        return host == bare or host.endswith("." + bare)
+
+    @classmethod
+    def domain_ok(cls, host: str, domain: str) -> bool:
+        """True when *host* may set a cookie for *domain*: no bare top-level domain or IP suffix (RFC 6265 5.1.3)."""
+        if domain == host:
+            return True
+        return "." in domain and cls.covers(host, domain) and not host.rsplit(".", 1)[-1].isdigit()
+
+    def add(self, cookie: Cookie, from_jar: bool = False, from_server: bool = False) -> None:
+        """Store *cookie* as the latest write for its (domain, path, name).
+
+        A cookie only a response set is already in the client and stays out of lookups by name;
+        any other goes to the client.
+        """
+        key = self.key(cookie)
         self._store.pop(key, None)
         self._store[key] = cookie
         if from_jar:
             self._from_jar.add(key)
+        if from_server:
+            self._from_server.add(key)
+            return
+        self._from_server.discard(key)
         self.push(cookie)
 
     def snapshot(self) -> list[Cookie]:
-        """Every stored cookie, oldest write first. Download threads write the store, so read a copy."""
-        return list(self._store.values())
+        """Every live stored cookie, oldest write first. Download threads write the store, so read a copy."""
+        return [c for k, c in list(self._store.items()) if not (k in self._from_server and c.is_expired())]
+
+    def named(self) -> list[Cookie]:
+        """The stored cookies that a lookup by name sees: those not set by a response alone."""
+        return [c for k, c in list(self._store.items()) if k not in self._from_server]
 
     def flush_to_client(self) -> None:
         """Push all buffered cookies to the rnet client after unshackle makes it."""
@@ -389,8 +420,8 @@ class RnetCookieAdapter(MutableMapping):
     def remove_cookie_on_client(self, name: str, domain: str | None = None) -> None:
         """Drop a cookie from the rnet cookie jar; call it before the store forgets the cookie's paths.
 
-        The client is built with cookie_store=True, so a cookie the server set lives in that
-        jar alone. Dropping it from the store leaves it going out on the wire.
+        The client is built with cookie_store=True and keeps its own copy of each cookie a server
+        set. Dropping it from the store alone leaves it going out on the wire.
         """
         if self._client is None:
             return
@@ -401,36 +432,59 @@ class RnetCookieAdapter(MutableMapping):
                 pass
 
     def absorb(self, response: Any) -> None:
-        """Take a value the server set for a stored cookie, so a client rebuild or a cookie save keeps it.
+        """Take the cookies a response set, so a client rebuild, a cookie save and a remote client keep them.
 
         A server cookie replaces each stored cookie of the same name and path that covers the
-        response host, and an expired one drops it.
+        response host, and an expired one drops it. A path cookie that replaces none goes in with its
+        own path, expiry and domain, outside :attr:`jar`; a root-path one is left to
+        :meth:`RnetSession.export_origin_cookies`, so no copy of it goes out twice.
         """
-        server_cookies = response.cookies if self._store else None
+        server_cookies = response.cookies
         if not server_cookies:
             return
         parsed = urlparse(response.url)
         host = parsed.hostname or ""
+        if not host:
+            return
         default_path = (parsed.path[: parsed.path.rfind("/")] or "/") if parsed.path.startswith("/") else "/"
         now = datetime.now(UTC)
+        cookies = self.snapshot()
         for server_cookie in server_cookies:
             path = server_cookie.path if (server_cookie.path or "").startswith("/") else default_path
             expires, max_age = server_cookie.expires, server_cookie.max_age
             if expires is not None and expires.tzinfo is None:
                 expires = expires.replace(tzinfo=UTC)
             expired = (max_age is not None and max_age.total_seconds() <= 0) or (expires is not None and expires <= now)
-            for cookie in self.snapshot():
+            stored = False
+            for cookie in cookies:
                 domain = cookie.domain or ""
                 if cookie.name != server_cookie.name or cookie.path != path or not domain:
                     continue
                 if host != domain.lstrip(".") and not (domain.startswith(".") and host.endswith(domain)):
                     continue
+                stored = True
                 if expired:
                     self.clear(domain=domain, path=path, name=cookie.name)
                 elif cookie.value != server_cookie.value:
                     fresh = copy(cookie)
                     fresh.value = server_cookie.value
-                    self.add(fresh)
+                    self.add(fresh, from_server=self.key(cookie) in self._from_server)
+            attr = (server_cookie.domain or "").lower().lstrip(".")
+            if stored or expired or path == "/" or (attr and not self.domain_ok(host, attr)):
+                continue
+            if max_age is not None:
+                expires = now + max_age
+            self.add(
+                create_cookie(
+                    server_cookie.name,
+                    server_cookie.value,
+                    domain=f".{attr}" if attr else host,
+                    path=path,
+                    secure=bool(server_cookie.secure),
+                    expires=int(expires.timestamp()) if expires is not None else None,
+                ),
+                from_server=True,
+            )
 
     @property
     def jar(self) -> CookieJar:
@@ -461,7 +515,7 @@ class RnetCookieAdapter(MutableMapping):
         self, name: str, default: str | None = None, domain: str | None = None, path: str | None = None
     ) -> str | None:
         """The latest value of *name*."""
-        for cookie in reversed(self.snapshot()):
+        for cookie in reversed(self.named()):
             if cookie.name == name and domain in (None, cookie.domain) and path in (None, cookie.path):
                 return cookie.value
         return default
@@ -471,7 +525,7 @@ class RnetCookieAdapter(MutableMapping):
 
     def flat(self) -> dict[str, str]:
         """Each cookie name with its latest value."""
-        return {cookie.name: cookie.value or "" for cookie in self.snapshot()}
+        return {cookie.name: cookie.value or "" for cookie in self.named()}
 
     def __getitem__(self, name: str) -> str:
         return self.flat()[name]
@@ -483,7 +537,7 @@ class RnetCookieAdapter(MutableMapping):
         self.clear(name=name)
 
     def __contains__(self, name: object) -> bool:
-        return any(cookie.name == name for cookie in self.snapshot())
+        return any(cookie.name == name for cookie in self.named())
 
     def __iter__(self) -> Iterator:
         return iter(self.flat())
@@ -492,11 +546,11 @@ class RnetCookieAdapter(MutableMapping):
         return len(self.flat())
 
     def __bool__(self) -> bool:
-        return bool(self._store)
+        return len(self._store) > len(self._from_server)
 
     def get_dict(self, domain: str | None = None, path: str | None = None) -> dict[str, str]:
         """Return cookies as a plain dict (requests RequestsCookieJar compat), filtered by exact domain and path."""
-        return {c.name: c.value or "" for c in self.snapshot() if domain in (None, c.domain) and path in (None, c.path)}
+        return {c.name: c.value or "" for c in self.named() if domain in (None, c.domain) and path in (None, c.path)}
 
     def clear(self, domain: str | None = None, path: str | None = None, name: str | None = None) -> None:
         """Remove cookies (requests RequestsCookieJar compat).
@@ -507,6 +561,7 @@ class RnetCookieAdapter(MutableMapping):
         if domain is None and path is None and name is None:
             self._store.clear()
             self._from_jar.clear()
+            self._from_server.clear()
             if self._client is not None:
                 self._client.clear_cookies()
             return
@@ -519,6 +574,7 @@ class RnetCookieAdapter(MutableMapping):
             self.remove_cookie_on_client(each, domain)
         self._store = {key: c for key, c in list(self._store.items()) if not hit(c)}
         self._from_jar &= self._store.keys()
+        self._from_server &= self._store.keys()
         # removal on the client is by host and name, so put back what a path filter spared
         for cookie in self.snapshot():
             if cookie.name in names:
@@ -938,11 +994,10 @@ class RnetSession:
         fingerprint.
 
         A new client also starts with an empty cookie jar. This method replays the stored
-        cookies, which hold any value the server rotated for them, then the root-path cookies
-        of every origin this HTTP session has used. A cookie the server set on a deeper path
-        that the store never held is lost, because rnet cannot list its jar. The new client
-        goes on the HTTP session last, so a request from another thread keeps the old client
-        until the new one holds the headers and the cookies.
+        cookies, which hold each path cookie a response set, then the root-path cookies of every
+        origin this HTTP session has used. A replayed path cookie loses its expiry in the new
+        client. The new client goes on the HTTP session last, so a request from another thread
+        keeps the old client until the new one holds the headers and the cookies.
         """
         old_client = self._client
         if old_client is None:
@@ -987,9 +1042,8 @@ class RnetSession:
     def export_origin_cookies(self) -> dict[str, str]:
         """Cookie headers the live client holds, one per origin this HTTP session has requested.
 
-        The client owns its own cookie jar, so a cookie a server set lives there and in no
-        part of :class:`RnetCookieAdapter`, which records only what was set through it. rnet
-        cannot list the jar, so this covers the origins already requested and no others.
+        The client owns its own cookie jar and rnet cannot list it, so this covers the origins
+        already requested and no others, at the root path only.
         """
         if self._client is None:
             return {}
@@ -1017,8 +1071,7 @@ class RnetSession:
                 jar.set_cookie(create_cookie(name, value, domain=host))
                 hosts.setdefault(name, set()).add(host)
         for cookie in self.cookies.snapshot():
-            bare = (cookie.domain or "").lstrip(".")
-            live = any(h == bare or h.endswith("." + bare) for h in hosts.get(cookie.name, ()))
+            live = any(RnetCookieAdapter.covers(h, cookie.domain or "") for h in hosts.get(cookie.name, ()))
             if not (live and cookie.path in ("", "/")):
                 jar.set_cookie(cookie)
         return jar
@@ -1081,7 +1134,7 @@ class RnetSession:
         return min(sleep_time, self.max_backoff)
 
     def absorb_cookies(self, response: RnetResponse) -> RnetResponse:
-        """Record a value the server set for a stored cookie; a cookie fault must never fail the request."""
+        """Store the cookies a response set; a cookie fault must never fail the request."""
         try:
             self.cookies.absorb(response)
         except Exception:  # nosec B110 - the store keeps its old value, the rnet jar still has the new one
