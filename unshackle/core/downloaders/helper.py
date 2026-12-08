@@ -57,7 +57,7 @@ from unshackle.core import binaries
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders.ranges import has_range_header
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.session import ImpersonateOption, unrecorded_view
+from unshackle.core.session import ImpersonateOption, RecordedSession, unrecorded_view
 from unshackle.core.utilities import log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.sslciphers import SSLCiphers
@@ -188,6 +188,14 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
 
     An auth other than a static one stays only when it hands back each request of the batch as it got it.
     """
+    from unshackle.core.service import TimeoutSession
+
+    for cls in type(session).__mro__:
+        if cls in (Session, TimeoutSession, RecordedSession) or not issubclass(cls, Session):
+            continue
+        for name in ("send", "request", "get"):
+            if name in vars(cls):
+                raise Uncopyable(f"the HTTP session {cls.__name__} overrides {name}()")
     for prefix, adapter in session.adapters.items():
         if not dl.rebuildable_adapter(adapter) and type(adapter) is not SSLCiphers:
             raise Uncopyable(f"the adapter {type(adapter).__name__} on {prefix} cannot be copied")
@@ -199,7 +207,11 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
     if auth is not None and not isinstance(auth, tuple) and type(auth) not in STATIC_AUTH:
         if not batch:
             raise Uncopyable(f"no batch URL to check the auth {type(auth).__name__} on")
-        if not all(is_guard(auth, session, url) for url in batch):
+        requests_of = {
+            (str(u["url"]), tuple(sorted((u.get("headers") or {}).items()))) if isinstance(u, dict) else (str(u), ())
+            for u in urls or ()
+        }
+        if not all(is_guard(auth, session, url, dict(headers)) for url, headers in requests_of):
             raise Uncopyable(f"the auth {type(auth).__name__} can change between requests")
     try:
         probe = session.prepare_request(Request("GET", min(batch, default="https://example.invalid/")))
@@ -223,13 +235,20 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
     )
 
 
-def is_guard(auth: Any, session: Session, url: str) -> bool:
-    """Whether auth only checks the request for url: it hands it back with its URL, headers, body and hooks as they were,
-    so a request that build_job prepares once is the one each try would send. An auth that raises is no guard.
+def is_guard(auth: Any, session: Session, url: str, headers: dict[str, Any] | None = None) -> bool:
+    """Whether auth only checks the request for url with the item headers and the cookies of the session: it hands it
+    back with its URL, headers, body and hooks as they were, so a request that build_job prepares once is the one each
+    try would send. An auth that raises is no guard.
     """
     probe = PreparedRequest()
     try:
-        probe.prepare(method="GET", url=url, headers=dict(session.headers), hooks=default_hooks())
+        probe.prepare(
+            method="GET",
+            url=url,
+            headers=merge_setting(headers or {}, session.headers, dict_class=CaseInsensitiveDict),
+            cookies=session.cookies.copy(),
+            hooks=default_hooks(),
+        )
     except Exception:
         return False
 

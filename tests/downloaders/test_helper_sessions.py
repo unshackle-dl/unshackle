@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -935,6 +936,49 @@ def test_a_guard_auth_that_refuses_other_hosts_runs_on_the_helper_for_a_batch_on
     session = Session()
     session.auth = cdn_only
     assert helper.session_spec(session, urls=["https://cdn.example/seg/0", "https://cdn.example/seg/1"]) is not None
+
+
+def test_a_session_class_that_overrides_how_it_sends_stays_on_the_python_path() -> None:
+    from unshackle.core.service import TimeoutSession
+
+    class Signed(Session):
+        def send(self, request: Any, **kwargs: Any) -> Any:
+            request.headers["X-Sent"] = "1"
+            return super().send(request, **kwargs)
+
+    class Tokened(TimeoutSession):
+        def get(self, url: Any, **kwargs: Any) -> Any:
+            return super().get(f"{url}?token=1", **kwargs)
+
+    urls = ["https://cdn.example/seg/0"]
+    assert helper.session_spec(Signed(), urls=urls) is None
+    assert helper.session_spec(Tokened(), urls=urls) is None
+    assert helper.session_spec(TimeoutSession(), urls=urls) is not None
+
+
+def test_an_auth_that_reads_the_item_headers_or_the_cookies_stays_on_the_python_path() -> None:
+    def sign_ranges(request: Any) -> Any:
+        if "Range" in request.headers:
+            request.headers["X-Sig"] = str(time.monotonic_ns())
+        return request
+
+    def csrf(request: Any) -> Any:
+        token = SimpleCookie(request.headers.get("Cookie", "")).get("csrf")
+        if token is not None:
+            request.headers["X-CSRF"] = token.value
+        return request
+
+    session = Session()
+    session.auth = sign_ranges
+    assert helper.session_spec(session, urls=["https://cdn.example/seg/0"]) is not None
+    assert (
+        helper.session_spec(session, urls=[{"url": "https://cdn.example/f", "headers": {"Range": "bytes=0-9"}}]) is None
+    )
+    session = Session()
+    session.auth = csrf
+    assert helper.session_spec(session, urls=["https://cdn.example/seg/0"]) is not None
+    session.cookies.set("csrf", "tok123", domain="cdn.example")
+    assert helper.session_spec(session, urls=["https://cdn.example/seg/0"]) is None
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
