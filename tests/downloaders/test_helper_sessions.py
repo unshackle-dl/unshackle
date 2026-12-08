@@ -84,7 +84,6 @@ class Recorder(ThreadingHTTPServer):
         self.hellos: list[tuple[list[int], list[bytes]]] = []
         self.set_cookie: str | None = None
         self.redirects: dict[str, tuple[str, str | None]] = {}
-        self.errors: dict[str, tuple[int, bytes]] = {}
         self.trickle = False
         self.scheme = "http"
         if tls is not None:
@@ -124,14 +123,6 @@ class RecordHandler(BaseHTTPRequestHandler):
                 peer=dict(item[0] for item in peer["subject"]).get("commonName") if peer else None,
             )
         )
-        if self.path in srv.errors:
-            status, body = srv.errors[self.path]
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
         if self.path in srv.redirects:
             location, set_cookie = srv.redirects[self.path]
             self.send_response(302)
@@ -860,6 +851,7 @@ def cert_in_context(session: Session) -> None:
 @pytest.mark.parametrize(
     ("setting", "reason"),
     [
+        pytest.param(lambda s: s.hooks["response"].append(lambda r, **kw: r), "response hook", id="response-hook"),
         pytest.param(lambda s: setattr(s, "auth", HTTPDigestAuth("u", "p")), "can change", id="digest-auth"),
         pytest.param(lambda s: s.mount("https://cdn.example/", Wrapped()), "Wrapped is mounted", id="adapter"),
         pytest.param(lambda s: setattr(s, "auth", signing_auth), "can change", id="signing-auth"),
@@ -870,23 +862,12 @@ def test_a_setting_the_helper_cannot_copy_stays_on_the_python_path(
     setting: Callable[[Session], object], reason: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     session = Session()
-    assert helper.session_spec(session) is not None
+    urls = ["https://cdn.example/seg/0"]
+    assert helper.session_spec(session, urls=urls) is not None
     setting(session)
     with caplog.at_level(logging.DEBUG, logger="boltcutter"):
-        assert helper.session_spec(session) is None
+        assert helper.session_spec(session, urls=urls) is None
     assert [r.getMessage() for r in caplog.records if reason in r.getMessage()]
-
-
-@pytest.mark.parametrize(
-    ("url", "native"),
-    [("https://auth.example/login", False), ("https://cdn.example/seg/0", True)],
-    ids=["to-the-adapter", "elsewhere"],
-)
-def test_an_adapter_the_helper_cannot_copy_keeps_only_the_batches_that_go_to_it(url: str, native: bool) -> None:
-    session = Session()
-    cert_in_context(session)
-    session.mount("https://auth.example/login", Wrapped())
-    assert (helper.session_spec(session, urls=[url, {"url": url}]) is not None) == native
 
 
 @pytest.mark.usefixtures("native")
@@ -915,57 +896,29 @@ def test_a_guard_auth_runs_on_each_request_and_a_refusing_one_stays_on_the_pytho
         session.auth = guard
         return session
 
-    assert helper.session_spec(make()) is not None
+    assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is not None
+    calls.clear()
     python, native_files = both(make, [f"{srv.url}/seg/0", f"{srv.url}/seg/1"], tmp_path, monkeypatch)
     assert python == native_files == [PAYLOAD, PAYLOAD]
-    by_python, by_native = halves([c for c in calls if c.startswith(srv.url)])
-    assert by_native == by_python == [f"{srv.url}/seg/0", f"{srv.url}/seg/1"]
+    # once on the Python path, and on the helper path once for the guard probe and once as build_job prepares it
+    assert [calls.count(f"{srv.url}/seg/{i}") for i in (0, 1)] == [3, 3]
     refuse = True
-    assert helper.session_spec(make()) is None
+    assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is None
 
 
-@pytest.mark.usefixtures("native", "no_env_proxy")
-def test_the_response_hooks_of_a_session_run_on_each_response_as_requests_runs_them(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    srv = serve()
-    srv.redirects["/old"] = ("/seg/1", None)
-    seen: list[tuple[int, str, str | None, str]] = []
+def test_an_auth_that_signs_only_some_urls_stays_on_the_python_path_for_a_batch_with_one() -> None:
+    def sign_media(request: Any) -> Any:
+        if "/sig/" in str(request.url):
+            request.headers["X-Sig"] = str(time.monotonic_ns())
+        return request
 
-    def make() -> Session:
-        session = Session()
-        session.hooks["response"].append(
-            lambda r, **kw: seen.append((r.status_code, r.url, r.headers.get("Content-Length"), r.request.url))
-        )
-        return session
-
-    python, native_files = both(make, [f"{srv.url}/seg/0", f"{srv.url}/old"], tmp_path, monkeypatch)
-
-    assert python == native_files == [PAYLOAD, PAYLOAD]
-    by_python, by_native = halves(seen)
-    assert sorted(by_native) == sorted(by_python)
-    assert {status for status, *_ in by_python} == {200, 302}
-
-
-@pytest.mark.usefixtures("native", "no_env_proxy")
-def test_a_response_hook_that_raises_fails_the_batch_with_its_own_error(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    srv = serve()
-    srv.errors["/seg/1"] = (403, b"<h1>Access Denied</h1>")
-
-    def blocked(r: Any, **kw: Any) -> None:
-        if r.status_code == 403 and "Access Denied" in r.text:
-            raise OSError(f"blocked by {r.url}")
-
-    def make() -> Session:
-        session = Session()
-        session.hooks["response"].append(blocked)
-        return session
-
-    monkeypatch.setattr(dl, "MAX_ATTEMPTS", 1)
-    errors = outcomes(make, f"{srv.url}/seg/1", tmp_path, monkeypatch)
-    assert errors == [f"blocked by {srv.url}/seg/1"] * 2
+    session = Session()
+    session.auth = sign_media
+    assert helper.session_spec(session, urls=["https://cdn.example/seg/0"]) is not None
+    assert (
+        helper.session_spec(session, urls=["https://cdn.example/seg/0", {"url": "https://cdn.example/sig/1"}]) is None
+    )
+    assert helper.session_spec(session) is None
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
