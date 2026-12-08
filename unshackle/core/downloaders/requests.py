@@ -868,6 +868,7 @@ def download(
     abort: threading.Event | None = None,
     on_retry: Callable[[Exception], None] | None = None,
     register: Callable[[Body, bool], None] | None = None,
+    in_place: bool = False,
     **kwargs: Any,
 ) -> Generator[dict[str, Any], None, None]:
     """
@@ -916,6 +917,9 @@ def download(
             downloader reads a response, and with active=False when that read ends. Lets the batch reach
             a superseded loser's socket to unblock its in-flight read at teardown (see Body.unblock) instead of
             waiting the slow read out.
+        in_place: Keep the partial data at save_path itself and leave the complete file there, with no
+            rename. An existing save_path is then a partial to resume, not a finished file. The segment
+            batch uses it for a racer, because only the batch moves the file of the winner to its final name.
         kwargs: Any extra keyword arguments to pass to the session.get() call. Use this
             for one-time request changes like a header, cookie, or proxy. For example,
             to request Byte-ranges use e.g., `headers={"Range": "bytes=0-128"}`.
@@ -925,13 +929,13 @@ def download(
 
     # partial data lives at the .!dev name and is renamed into place on completion:
     # bare save_path = done, bare .!dev = resumable, no per-segment marker files
-    tmp_file = save_path.with_name(f"{save_path.name}.!dev")
+    tmp_file = save_path if in_place else save_path.with_name(f"{save_path.name}.!dev")
     if not segmented:
         save_path.parent.mkdir(parents=True, exist_ok=True)
 
     resume_offset = 0
     if not part_mode:
-        if save_path.exists():
+        if not in_place and save_path.exists():
             if tmp_file.exists():
                 # legacy layout: empty marker beside a partial save_path, restart clean
                 tmp_file.unlink()
@@ -1014,7 +1018,8 @@ def download(
                     progress_seeded = True
                     yield dict(total=resume_offset)
                     yield dict(advance=resume_offset)
-                os.replace(tmp_file, save_path)
+                if not in_place:
+                    os.replace(tmp_file, save_path)
                 yield dict(file_downloaded=save_path, written=resume_offset)
                 if segmented:
                     yield dict(advance=1)
@@ -1147,7 +1152,8 @@ def download(
                     resume_offset += written
                     budget.on_progress(resume_offset)
                     continue
-                os.replace(tmp_file, save_path)
+                if not in_place:
+                    os.replace(tmp_file, save_path)
                 yield dict(file_downloaded=save_path, written=resume_offset + written)
                 if segmented:
                     yield dict(advance=1)
@@ -1864,6 +1870,7 @@ def requests(
                 abort=batch_abort,
                 on_retry=on_retry_cb,
                 register=register_stream,
+                in_place=True,
                 **item,
             ):
                 if "file_downloaded" in event:
