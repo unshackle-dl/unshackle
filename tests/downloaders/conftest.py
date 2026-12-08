@@ -6,6 +6,12 @@ from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.downloaders import helper
 
 
+@pytest.fixture(autouse=True)
+def tell_each_reason() -> None:
+    """Each test sees the log line of a reason the batch stays on the Python downloader, though the helper says it once."""
+    helper.tell_python.cache_clear()
+
+
 @pytest.fixture
 def native(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The boltcutter binary that helper.binary() finds, with small ranged parts and one try per request."""

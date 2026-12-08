@@ -79,7 +79,7 @@ def set_enabled(on: bool) -> None:
 
 @functools.cache
 def warn_missing() -> None:
-    log.warning("Native downloader is on but no boltcutter binary was found")
+    log.warning("Native downloader is off: no boltcutter binary was found")
 
 
 @functools.cache
@@ -91,7 +91,15 @@ def protocol(path: Path) -> int | None:
 
 @functools.cache
 def warn_stale(path: Path) -> None:
-    log.warning(f"boltcutter speaks job protocol {protocol(path)}, unshackle needs {PROTOCOL}: {path}")
+    spoken = protocol(path)
+    says = "gives no job protocol" if spoken is None else f"speaks job protocol {spoken}"
+    log.warning(f"Native downloader is off: {path} {says}, unshackle needs {PROTOCOL}")
+
+
+@functools.cache
+def tell_python(reason: str) -> None:
+    """Says once per reason, at the default log level, why a batch runs on the Python downloader."""
+    log.info(f"Native downloader: this batch uses the Python downloader ({reason})")
 
 
 def locate() -> Path | None:
@@ -139,7 +147,7 @@ def usable_spec(
         return None
     extra = next((set(u) - ITEM_KEYS for u in urls or () if isinstance(u, dict) and set(u) - ITEM_KEYS), None)
     if extra:
-        log.debug(f"Native downloader skips this batch: an item passes {', '.join(sorted(extra))}")
+        tell_python(f"an item passes {', '.join(sorted(extra))}")
         return None
     return session_spec(session, headers, cookies, proxy, urls)
 
@@ -179,7 +187,7 @@ def session_spec(
             return rnet_spec(session)
         raise Uncopyable(f"{type(session).__name__} is not a requests or rnet session")
     except Uncopyable as e:
-        log.debug(f"Native downloader skips this HTTP session: {e}")
+        tell_python(str(e))
         return None
 
 
@@ -212,7 +220,7 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
             for u in urls or ()
         }
         if not all(is_guard(auth, session, url, dict(headers)) for url, headers in requests_of):
-            raise Uncopyable(f"the auth {type(auth).__name__} can change between requests")
+            raise Uncopyable(f"the auth {type(auth).__name__} changes the request for a URL of the batch")
     try:
         probe = session.prepare_request(Request("GET", min(batch, default="https://example.invalid/")))
     except Exception as e:
@@ -238,7 +246,7 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
 def is_guard(auth: Any, session: Session, url: str, headers: dict[str, Any] | None = None) -> bool:
     """Whether auth only checks the request for url with the item headers and the cookies of the session: it hands it
     back with its URL, headers, body and hooks as they were, so a request that build_job prepares once is the one each
-    try would send. An auth that raises is no guard.
+    try would send.
     """
     probe = PreparedRequest()
     try:
@@ -258,8 +266,8 @@ def is_guard(auth: Any, session: Session, url: str, headers: dict[str, Any] | No
     before = state()
     try:
         after = auth(probe)
-    except Exception:
-        return False
+    except Exception as e:
+        raise Uncopyable(f"the auth {type(auth).__name__} refused a request: {e}") from None
     return after is probe and state() == before
 
 
@@ -569,8 +577,8 @@ def header_list(headers: dict[str, Any]) -> list[list[str]]:
     return [[k, v.decode() if isinstance(v, bytes) else str(v)] for k, v in headers.items() if v is not None]
 
 
-def failure(event: dict[str, Any]) -> Exception:
-    """The exception download() would raise for the helper's error event."""
+def failure(event: dict[str, Any], url: str | None = None) -> Exception:
+    """The exception download() would raise for the helper's error event on url."""
     kind = event.get("kind")
     message = str(event.get("message") or "segment download failed")
     exc: Exception
@@ -578,7 +586,8 @@ def failure(event: dict[str, Any]) -> Exception:
         response = Response()
         response.status_code = int(event["status"])
         response.reason = message.partition(" ")[2]
-        exc = HTTPError(message, response=response)
+        response.url = url or ""
+        exc = HTTPError(f"{message} for url: {url}" if url else message, response=response)
     elif kind == "disk":
         code = event.get("errno")
         exc = OSError(code if code in dl.LOCAL_DISK_ERRNOS else dl.LOCAL_DISK_ERRNOS[0], message)
@@ -696,6 +705,10 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
         raise FileNotFoundError("boltcutter binary is missing")
     format_speed = dl.format_speed
     paths = [Path(s["path"]) for s in job["segments"]]
+
+    def url_of(event: dict[str, Any]) -> str | None:
+        return job["segments"][event["index"]]["url"] if "index" in event else None
+
     job_id = next(job_ids)
     worker = take(session, path)
     try:
@@ -747,12 +760,12 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
             elif ev == "workers":
                 dl.log_worker_target(event["old"], event["new"], event["speed_bps"], event["reason"])
             elif ev == "ranged_failed":
-                exc = failure(event)
+                exc = failure(event, url_of(event))
                 dl.log_ranged_failure(exc, dl.permanent_status(exc))
             elif ev == "cookie" and session is not None:
                 keep_cookies(session, event["url"], event["values"])
             elif ev == "error" and error is None:
-                error = failure(event)
+                error = failure(event, url_of(event))
             elif ev == "fatal":
                 error = OSError(f"boltcutter: {event['message']}")
             elif ev == "done":
@@ -768,11 +781,11 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
     if DOWNLOAD_CANCELLED.is_set():
         return
     if ok is None:
-        raise OSError(f"boltcutter {exited}")
+        raise OSError(f"boltcutter stopped before the batch ended ({exited})")
     if not ok:
-        raise OSError(f"boltcutter job {job_id} failed with no error event")
+        raise OSError(f"boltcutter failed a batch of {len(paths)} files and gave no reason")
     if len(files) < len(paths):
-        raise OSError(f"boltcutter job {job_id} ended ok with {len(files)} of {len(paths)} files")
+        raise OSError(f"boltcutter ended a batch ok with {len(files)} of {len(paths)} files")
 
 
 def requests(

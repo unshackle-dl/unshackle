@@ -53,7 +53,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 | `downloads` | int | `1` | Tracks downloaded concurrently. |
 | `workers` | int | *(downloader default)* | Threads per track. |
 | `speed_limit` | str | *(unlimited)* | Total download speed cap across all downloads combined, e.g. `500k`, `5M`, `1.5G` or plain bytes/sec. Values are bytes, not bits (`5M` = 5.0 MB/s). |
-| `native_downloader` | bool | `false` | Download with the native `boltcutter` binary, which the install script and `uv sync` install on most systems ([boltcutter](../../getting-started/installation.md#boltcutter)). unshackle looks for the binary in the scripts folder of its Python environment, then in the binaries folders, then on PATH, and takes a binary of its job protocol first. Without the binary, or with a binary of another job protocol, every batch uses the Python downloader. The binary splits a large single file into ranged parallel parts, as the Python downloader does, and keeps to `speed_limit`. The binary sends each request as the HTTP session would. From a requests session it takes each request as requests prepares it, with query params, auth, cookies, the proxy from the environment, the CA bundle, the client certificate and the cipher list of an `SSLCiphers` adapter, over HTTP/1.1. From an rnet session it takes the browser preset and the fields of an `ImpersonateOption`, the headers, cookies, proxy, CA bundle, timeouts and HTTP version. The cookies that a server sets go back into the HTTP session. The binary runs a segment batch as the Python downloader does, with hedged tail segments, the adaptive worker count and tail boost of `--adaptive-workers`, and the same debug-log records. It follows redirects as the HTTP session does: `max_redirects` of a requests session with the cookies of each new host, and nine for an rnet session. It refuses a certificate below the OpenSSL security level of the HTTP session. One `boltcutter` process runs the batches of an HTTP session one after another, so a batch reuses the connections that the batch before it left open. A failed or cancelled batch ends its process, and the processes of an HTTP session end with it or when unshackle exits. A folder of CA certificates with OpenSSL hash names also works with the binary; the binary does not check that a file name matches the hash of its certificate, and URL attachments download in the same way as tracks. Some settings of an HTTP session keep a batch on the Python downloader: the note "When a batch uses the Python downloader" below this table names them. The CLI flag is `--native-downloader`. |
+| `native_downloader` | bool | `false` | Download with the native `boltcutter` binary, which the install script and `uv sync` install on most systems ([boltcutter](../../getting-started/installation.md#boltcutter)). Some settings of an HTTP session keep a batch on the Python downloader; the notes below this table say what the binary copies and when a batch uses the Python downloader. The CLI flag is `--native-downloader`. |
 | `slow` | str | *(unset)* | Inter-title delay, e.g. `"20-40"`. |
 | `best_available` | bool | `false` | Warn instead of failing when a requested resolution, range, video language, or audio language is missing, or when one DRM system does not license under `--all-drm`. The CLI flag is `--best-available`, also spelled `--warn-only`. |
 | `skip_missing` | bool | `false` | Skip a title that misses a required language (`require_audio`, `require_video`, `require_subs`) or a track that a filter asks for, and continue with the next title. A run with one title, or a run that skips every title, still fails. The CLI flag is `--skip-missing`. For REST API jobs, set it in the [`serve`](services.md#serve) block. |
@@ -61,6 +61,16 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 | `generate_dv` | bool | `false` | With `-r HYBRID`, make Dolby Vision from the HDR10+ metadata or the decoded video when a title has no DV track. With `-r HDR10` or `-r HDR10P`, make it for that base and ignore a DV track. See [Dolby Vision without a DV track](../../guide/downloading.md#dolby-vision-without-a-dv-track). |
 | `proxy` | str | *(unset)* | Default proxy URI or 2-letter country. |
 | `no_folder` | bool | `false` | Do not create a per-title folder. |
+
+!!! note "What the native downloader copies"
+    unshackle looks for the binary in the scripts folder of its Python environment, then in the binaries folders, then on PATH, and takes a binary of its job protocol first. Without the binary, or with a binary of another job protocol, every batch uses the Python downloader.
+
+    - The binary sends each request as the HTTP session would. From a requests session it takes each request as requests prepares it, with query params, auth, cookies, the proxy from the environment, the CA bundle or a folder of CA certificates with OpenSSL hash names, the client certificate and the cipher list of an `SSLCiphers` adapter, over HTTP/1.1. From an rnet session it takes the browser preset and the fields of an `ImpersonateOption`, the headers, cookies, proxy, CA bundle, timeouts and HTTP version.
+    - The cookies that a server sets go back into the HTTP session.
+    - It follows redirects as the HTTP session does: `max_redirects` of a requests session with the cookies of each new host, and nine for an rnet session.
+    - It refuses a certificate below the OpenSSL security level of the HTTP session.
+    - It runs a segment batch as the Python downloader does, with hedged tail segments, the adaptive worker count and tail boost of `--adaptive-workers`, and the same debug-log records. It splits a large single file into ranged parallel parts and keeps to `speed_limit`. URL attachments download in the same way as tracks.
+    - One `boltcutter` process runs the batches of an HTTP session one after another, so a batch reuses the connections that the batch before it left open. A failed or cancelled batch ends its process, and the processes of an HTTP session end with it or when unshackle exits.
 
 !!! note "What the native downloader does not copy"
     These differences from the Python downloader stay with `native_downloader`:
@@ -73,6 +83,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - The Python cookie jar sends a cookie of the domain `localhost` only to the subdomains of `localhost`. `boltcutter` sends it only to `localhost`.
     - The security-level check of a certificate runs after the response arrives, so the request has already gone out. A weak root that only the local CA bundle holds is not checked.
     - The ClientHello of an `SSLCiphers` adapter has no `DHE-RSA-CHACHA20-POLY1305` suite, because BoringSSL does not have it.
+    - `boltcutter` does not check that the file name of a certificate in a CA folder matches the hash of the certificate.
     - On Windows, `boltcutter` tries a refused rename again for about 0.6 seconds when another program holds the file open. The Python downloader fails the segment at once.
 
 !!! note "When a batch uses the Python downloader"
@@ -80,13 +91,14 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 
     - A response hook, or an auth that adds one, such as digest auth.
     - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request. An auth that gives back each request as it got it works with the binary.
+    - An auth that refuses to prepare a request for a URL of the batch, or a session that cannot prepare one.
     - A requests session class that overrides `send`, `request` or `get`.
     - An adapter of an other type, or an `SSLCiphers` adapter with a client certificate loaded, on any prefix of the HTTP session.
     - A client certificate file that unshackle cannot read.
     - A batch item that gives a request argument other than its headers and proxies.
     - An HTTP session that is not a requests or rnet session, an rnet `ImpersonateOption` with no readable preset, or an rnet `verify` value that is not a boolean or a path.
 
-    With `-d`, the debug log tells why in one line: `Native downloader skips this HTTP session: <reason>` or `Native downloader skips this batch: <reason>`.
+    unshackle logs the reason once, in one line: `Native downloader: this batch uses the Python downloader (<reason>)`.
 
 !!! note "`no` and `yes` are language tags"
     YAML reads a bare `no` as `false` and a bare `yes` as `true`. unshackle puts both back to

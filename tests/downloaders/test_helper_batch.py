@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from requests import Session
+from requests import HTTPError, Session
 
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.downloaders import helper
@@ -160,6 +160,26 @@ def test_a_slow_segment_is_raced_and_the_loser_leaves_nothing(
     assert hedge_sent.is_set()
     assert [i for i, _ in srv.hits].count(3) == 2
     assert_complete(tmp_path, 4, srv.size, events)
+
+
+@pytest.mark.parametrize("native_path", [False, True], ids=["python", "boltcutter"])
+def test_a_segment_that_answers_404_fails_the_batch_with_its_url(
+    segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_path: bool
+) -> None:
+    monkeypatch.setattr(helper, "enabled", native_path)
+    if native_path and helper.binary() is None:
+        pytest.skip("no boltcutter binary of the job protocol")
+    srv = segments(1 << 10)
+    srv.hook = lambda handler, index, nth: index == 1 and handler.answer(404)
+    DOWNLOAD_CANCELLED.clear()
+    try:
+        with pytest.raises(HTTPError) as caught:
+            run(srv, 3, tmp_path, 2)
+    finally:
+        # a failed batch cancels its siblings through the process-wide flag
+        DOWNLOAD_CANCELLED.clear()
+    assert caught.value.response.status_code == 404
+    assert str(caught.value).endswith(f"for url: {srv.urls(3)[1]}")
 
 
 @pytest.mark.parametrize("native_path", [False, True], ids=["python", "boltcutter"])

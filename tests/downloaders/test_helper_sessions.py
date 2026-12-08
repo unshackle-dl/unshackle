@@ -853,13 +853,13 @@ def cert_in_context(session: Session) -> None:
     ("setting", "reason"),
     [
         pytest.param(lambda s: s.hooks["response"].append(lambda r, **kw: r), "response hook", id="response-hook"),
-        pytest.param(lambda s: setattr(s, "auth", HTTPDigestAuth("u", "p")), "can change", id="digest-auth"),
+        pytest.param(lambda s: setattr(s, "auth", HTTPDigestAuth("u", "p")), "changes the request", id="digest-auth"),
         pytest.param(
             lambda s: s.mount("https://cdn.example/", Wrapped()),
             "Wrapped on https://cdn.example/ cannot be copied",
             id="adapter",
         ),
-        pytest.param(lambda s: setattr(s, "auth", signing_auth), "can change", id="signing-auth"),
+        pytest.param(lambda s: setattr(s, "auth", signing_auth), "changes the request", id="signing-auth"),
         pytest.param(cert_in_context, "client certificate is loaded", id="ssl-ciphers-cert"),
     ],
 )
@@ -884,7 +884,7 @@ def test_an_item_with_a_request_argument_other_than_headers_and_proxies_stays_on
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
 def test_a_guard_auth_runs_on_each_request_and_a_refusing_one_stays_on_the_python_path(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     srv = serve()
     calls: list[str] = []
@@ -909,7 +909,9 @@ def test_a_guard_auth_runs_on_each_request_and_a_refusing_one_stays_on_the_pytho
     # the first URL once more for the hook probe
     assert [calls.count(f"{srv.url}/seg/{i}") for i in (0, 1)] == [4, 3]
     refuse = True
-    assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is None
+    with caplog.at_level(logging.INFO, logger="boltcutter"):
+        assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is None
+    assert "the auth function refused a request: account suspended" in caplog.text
 
 
 def test_an_auth_that_signs_only_some_urls_stays_on_the_python_path_for_a_batch_with_one() -> None:
