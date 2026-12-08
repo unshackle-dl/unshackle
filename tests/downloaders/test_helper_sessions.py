@@ -952,10 +952,32 @@ def test_a_session_class_that_overrides_how_it_sends_stays_on_the_python_path() 
         def get(self, url: Any, **kwargs: Any) -> Any:
             return super().get(f"{url}?token=1", **kwargs)
 
+    class Keeps(Session):
+        def should_strip_auth(self, old_url: str, new_url: str) -> bool:
+            return False
+
+    wrapped = Session()
+    wrapped.send = lambda request, **kwargs: Session.send(wrapped, request, **kwargs)  # type: ignore[method-assign]
     urls = ["https://cdn.example/seg/0"]
     assert helper.session_spec(Signed(), urls=urls) is None
     assert helper.session_spec(Tokened(), urls=urls) is None
+    assert helper.session_spec(Keeps(), urls=urls) is None
+    assert helper.session_spec(wrapped, urls=urls) is None
     assert helper.session_spec(TimeoutSession(), urls=urls) is not None
+
+
+def test_an_rnet_session_that_wraps_how_it_sends_stays_on_the_python_path() -> None:
+    class Sub(RnetSession):
+        def request(self, method: str, url: str, **kwargs: Any) -> Any:
+            return super().request(method, url, **kwargs)
+
+    wrapped = RnetSession(impersonate=rnet.Impersonate.Chrome131)
+    inner = wrapped.request
+    wrapped.request = lambda method, url, **kwargs: inner(method, url, **kwargs)  # type: ignore[method-assign]
+    urls = ["https://cdn.example/seg/0"]
+    assert helper.session_spec(RnetSession(impersonate=rnet.Impersonate.Chrome131), urls=urls) is not None
+    assert helper.session_spec(Sub(impersonate=rnet.Impersonate.Chrome131), urls=urls) is None
+    assert helper.session_spec(wrapped, urls=urls) is None
 
 
 def test_an_auth_that_reads_the_item_headers_or_the_cookies_stays_on_the_python_path() -> None:

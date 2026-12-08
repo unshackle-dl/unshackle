@@ -83,7 +83,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - The Python cookie jar sends a cookie of the domain `localhost` only to the subdomains of `localhost`. `boltcutter` sends it only to `localhost`.
     - The security-level check of a certificate runs after the response arrives, so the request has already gone out. A weak root that only the local CA bundle holds is not checked.
     - The ClientHello of an `SSLCiphers` adapter has no `DHE-RSA-CHACHA20-POLY1305` suite, because BoringSSL does not have it.
-    - `boltcutter` does not check that the file name of a certificate in a CA folder matches the hash of the certificate.
+    - `boltcutter` does not check that the file name of a certificate in a CA folder matches the hash of the certificate. A CA folder with no hashed certificate file fails the batch at once with an `OSError`; the Python downloader fails it with an `SSLError` after its retries.
     - On Windows, `boltcutter` tries a refused rename again for about 0.6 seconds when another program holds the file open. The Python downloader fails the segment at once.
 
 !!! note "When a batch uses the Python downloader"
@@ -92,7 +92,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - A response hook.
     - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.
     - An auth that refuses to prepare a request for a URL of the batch, or a session that cannot prepare one.
-    - A requests session class that overrides `send`, `request` or `get`.
+    - A session, or a session class, that replaces a method on the way a request is sent: `send`, `request`, `get` or `get_adapter`, or a redirect method of a requests session such as `rebuild_auth` or `should_strip_auth`.
     - An adapter of another type, or an `SSLCiphers` adapter with a client certificate loaded, on any prefix of the HTTP session.
     - A client certificate file that unshackle cannot read.
     - A batch item that gives a request argument other than its headers and proxies.

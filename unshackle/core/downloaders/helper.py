@@ -191,6 +191,26 @@ def session_spec(
         return None
 
 
+REQUESTS_SEND_PATH = (
+    "send", "request", "get", "get_adapter", "rebuild_auth", "rebuild_proxies", "rebuild_method", "should_strip_auth",
+    "get_redirect_target", "resolve_redirects",
+)  # fmt: skip
+RNET_SEND_PATH = ("send", "request", "get", "send_attempt", "get_adapter")
+
+
+def refuse_send_path(session: Any, names: tuple[str, ...], copied: tuple[type, ...]) -> None:
+    """Refuses an HTTP session whose instance or whose own subclass replaces a method on the way a request is sent."""
+    for name in names:
+        if name in vars(session):
+            raise Uncopyable(f"the HTTP session replaces {name}()")
+    for cls in type(session).__mro__:
+        if cls in copied or cls is object or not any(issubclass(cls, c) for c in copied):
+            continue
+        for name in names:
+            if name in vars(cls):
+                raise Uncopyable(f"the HTTP session {cls.__name__} overrides {name}()")
+
+
 def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, Any]:
     """The settings of a requests session that are the same for each request; build_job prepares each request.
 
@@ -198,12 +218,7 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
     """
     from unshackle.core.service import TimeoutSession
 
-    for cls in type(session).__mro__:
-        if cls in (Session, TimeoutSession, RecordedSession) or not issubclass(cls, Session):
-            continue
-        for name in ("send", "request", "get"):
-            if name in vars(cls):
-                raise Uncopyable(f"the HTTP session {cls.__name__} overrides {name}()")
+    refuse_send_path(session, REQUESTS_SEND_PATH, (Session, TimeoutSession, RecordedSession))
     for prefix, adapter in session.adapters.items():
         if not dl.rebuildable_adapter(adapter) and type(adapter) is not SSLCiphers:
             raise Uncopyable(f"the adapter {type(adapter).__name__} on {prefix} cannot be copied")
@@ -219,7 +234,13 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
             (str(u["url"]), tuple(sorted((u.get("headers") or {}).items()))) if isinstance(u, dict) else (str(u), ())
             for u in urls or ()
         }
-        if not all(is_guard(auth, session, url, dict(headers)) for url, headers in requests_of):
+        jar = session.cookies.copy()
+        cookies: tuple[RequestsCookieJar, set[str], dict[tuple[Any, ...], str | None]] = (
+            jar,
+            {c.path for c in jar},
+            {},
+        )
+        if not all(is_guard(auth, session, url, dict(headers), cookies) for url, headers in requests_of):
             raise Uncopyable(f"the auth {type(auth).__name__} changes the request for a URL of the batch")
     try:
         probe = session.prepare_request(Request("GET", min(batch, default="https://example.invalid/")))
@@ -243,20 +264,32 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
     )
 
 
-def is_guard(auth: Any, session: Session, url: str, headers: dict[str, Any] | None = None) -> bool:
+def is_guard(
+    auth: Any,
+    session: Session,
+    url: str,
+    headers: dict[str, Any] | None = None,
+    cookies: tuple[RequestsCookieJar, set[str], dict[tuple[Any, ...], str | None]] | None = None,
+) -> bool:
     """Whether auth only checks the request for url with the item headers and the cookies of the session: it hands it
     back with its URL, headers, body and hooks as they were, so a request that build_job prepares once is the one each
-    try would send.
+    try would send. cookies is a copy of the jar with the arguments of cookie_header, shared over a batch.
     """
+    if cookies is None:
+        jar = session.cookies.copy()
+        cookies = (jar, {c.path for c in jar}, {})
     probe = PreparedRequest()
     try:
         probe.prepare(
             method="GET",
             url=url,
             headers=merge_setting(headers or {}, session.headers, dict_class=CaseInsensitiveDict),
-            cookies=session.cookies.copy(),
             hooks=default_hooks(),
         )
+        if len(cookies[0]) and "Cookie" not in probe.headers:
+            cookie = cookie_header(cookies[0], probe, cookies[1], cookies[2])
+            if cookie is not None:
+                probe.headers["Cookie"] = cookie
     except Exception:
         return False
 
@@ -290,6 +323,9 @@ def client_identity(cert: str | tuple[str, str]) -> tuple[str, str]:
 
 def rnet_spec(session: Any) -> dict[str, Any]:
     """The client settings of an RnetSession that change a request; pool and socket settings change none."""
+    from unshackle.core.session import RnetSession
+
+    refuse_send_path(session, RNET_SEND_PATH, (RnetSession,))
     kwargs = session._client_kwargs
     preset = kwargs.get("impersonate")
     options: dict[str, Any] = {}
