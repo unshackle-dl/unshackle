@@ -1685,7 +1685,7 @@ def requests(
 
     from unshackle.core.downloaders import helper
 
-    helper_spec = helper.usable_spec(session, headers, cookies, proxy)
+    helper_spec = helper.usable_spec(session, headers, cookies, proxy, urls)
 
     # A spawned child re-imports this module and would start with no TokenBucket, so the
     # configured cap would silently stop applying; the cap wins over the fan-out, matching

@@ -132,7 +132,7 @@ class Attachment:
         if self.path is not None or not self.url or DOWNLOAD_LICENCE_ONLY.is_set():
             return
 
-        from unshackle.core.downloaders.requests import download
+        from unshackle.core.downloaders.requests import requests
         from unshackle.core.tracks.track import direct_session
 
         session = session or self.session or run_proxy.fallback_session()
@@ -146,7 +146,9 @@ class Attachment:
             config.directories.temp / f"{crc32(self.url.encode('utf8')):08x}_{self.file_name or 'attachment'}"
         )
         try:
-            for _ in download(self.url, download_path, session=session):
+            # one worker keeps the one sequential download that download() made
+            name = download_path.name.replace("{", "{{").replace("}", "}}")
+            for _ in requests(self.url, download_path.parent, name, session=session, max_workers=1):
                 pass
         except Exception as e:
             e.add_note(f"attachment {self.name}")

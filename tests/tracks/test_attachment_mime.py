@@ -24,8 +24,8 @@ def test_a_png_saved_as_jpg_is_image_png(tmp_path: Path) -> None:
 
 @pytest.fixture
 def png_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_download(url: str, path: Path, **kwargs: object) -> Iterator[dict]:
-        path.write_bytes(PNG)
+    def fake_download(url: str, save_path: Path, **kwargs: object) -> Iterator[dict]:
+        save_path.write_bytes(PNG)
         yield {}
 
     monkeypatch.setattr(config.directories, "temp", tmp_path)

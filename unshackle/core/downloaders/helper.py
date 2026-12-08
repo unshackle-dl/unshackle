@@ -34,6 +34,7 @@ import time
 import urllib.request
 import weakref
 from collections.abc import Generator, Iterable, MutableMapping
+from http import HTTPStatus
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from typing import Any
@@ -42,11 +43,13 @@ from urllib.parse import urlsplit
 import rnet
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-from requests import HTTPError, Request, Response, Session
+from requests import HTTPError, PreparedRequest, Request, Response, Session
 from requests.auth import HTTPBasicAuth, HTTPProxyAuth
 from requests.cookies import MockResponse, RequestsCookieJar, get_cookie_header
 from requests.exceptions import SSLError
-from requests.utils import get_netrc_auth, select_proxy
+from requests.hooks import default_hooks, dispatch_hook
+from requests.structures import CaseInsensitiveDict
+from requests.utils import get_encoding_from_headers, get_netrc_auth, select_proxy
 from urllib3.util.ssl_ import create_urllib3_context
 
 from unshackle.core import binaries
@@ -62,7 +65,7 @@ log = logging.getLogger("boltcutter")
 # the package re-exports a requests() function under the submodule's name
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 enabled = False
-PROTOCOL = 5
+PROTOCOL = 6
 # rnet 2.4.2 stops at its tenth redirect, so its client follows nine
 RNET_REDIRECTS = 9
 
@@ -117,16 +120,27 @@ def binary() -> Path | None:
     return path
 
 
+ITEM_KEYS = {"url", "headers", "proxies"}
+
+
 def usable_spec(
     session: Any | None,
     headers: MutableMapping[str, str | bytes] | None = None,
     cookies: MutableMapping[str, str] | CookieJar | None = None,
     proxy: str | None = None,
+    urls: list[Any] | None = None,
 ) -> dict[str, Any] | None:
-    """The HTTP session spec when the helper is on and can run a batch on this session as the Python path would."""
+    """The HTTP session spec when the helper is on and can run a batch of urls on this session as the Python path would.
+
+    An item that passes download() a request argument other than its headers and proxies stays on the Python path.
+    """
     if binary() is None:
         return None
-    return session_spec(session, headers, cookies, proxy)
+    extra = next((set(u) - ITEM_KEYS for u in urls or () if isinstance(u, dict) and set(u) - ITEM_KEYS), None)
+    if extra:
+        log.debug(f"Native downloader skips this batch: an item passes {', '.join(sorted(extra))}")
+        return None
+    return session_spec(session, headers, cookies, proxy, urls)
 
 
 def emulation_name(preset: str | None) -> str | None:
@@ -149,6 +163,7 @@ def session_spec(
     headers: MutableMapping[str, str | bytes] | None = None,
     cookies: MutableMapping[str, str] | CookieJar | None = None,
     proxy: str | None = None,
+    urls: list[Any] | None = None,
 ) -> dict[str, Any] | None:
     """The job settings of the HTTP session, or None when the helper cannot send its requests as the Python path does.
 
@@ -158,7 +173,7 @@ def session_spec(
         session = dl.plain_session(headers, cookies, proxy, 1)
     try:
         if dl.is_requests_session(session):
-            return requests_spec(session)
+            return requests_spec(session, urls)
         if dl.is_rnet_session(session):
             return rnet_spec(session)
         raise Uncopyable(f"{type(session).__name__} is not a requests or rnet session")
@@ -167,26 +182,43 @@ def session_spec(
         return None
 
 
-def requests_spec(session: Session) -> dict[str, Any]:
-    """The settings of a requests session that are the same for each request; build_job prepares each request."""
+def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, Any]:
+    """The settings of a requests session that are the same for each request; build_job prepares each request.
+
+    An adapter the helper cannot copy keeps the batch on the Python path only when a URL of the batch goes to it, or
+    with no urls given.
+    """
+    blocked: dict[Any, str] = {}
     for prefix, adapter in session.adapters.items():
         if not dl.rebuildable_adapter(adapter) and type(adapter) is not SSLCiphers:
-            raise Uncopyable(f"{type(adapter).__name__} is mounted on {prefix}")
-        if getattr(getattr(adapter, "_ssl_context", None), "client_cert", False):
-            raise Uncopyable(f"a client certificate is loaded into the SSLCiphers adapter on {prefix}")
+            blocked.setdefault(adapter, f"{type(adapter).__name__} is mounted on {prefix}")
+        elif getattr(getattr(adapter, "_ssl_context", None), "client_cert", False):
+            blocked.setdefault(adapter, f"a client certificate is loaded into the SSLCiphers adapter on {prefix}")
+    if blocked:
+        if urls is None:
+            raise Uncopyable(next(iter(blocked.values())))
+        for url in {u["url"] if isinstance(u, dict) else u for u in urls}:
+            # the base class lookup: a recorded session wraps the adapter it returns
+            try:
+                adapter = Session.get_adapter(session, str(url))
+            except Exception as e:
+                raise Uncopyable(f"no adapter for {url}: {e}") from None
+            if adapter in blocked:
+                raise Uncopyable(blocked[adapter])
     # build_job prepares each request once, so an auth must give the same header on every call
     if session.auth is not None and not isinstance(session.auth, tuple) and type(session.auth) not in STATIC_AUTH:
-        raise Uncopyable(f"the auth {type(session.auth).__name__} can change between requests")
-    probe = session.prepare_request(Request("GET", "https://example.invalid/"))
-    if probe.hooks["response"]:
-        raise Uncopyable("a response hook, or an auth that needs one, reads each response")
+        if not is_guard(session.auth, session):
+            raise Uncopyable(f"the auth {type(session.auth).__name__} can change between requests")
+    try:
+        probe = session.prepare_request(Request("GET", "https://example.invalid/"))
+    except Exception as e:
+        raise Uncopyable(f"the session refused a request: {e}") from None
     settings = session.merge_environment_settings(probe.url, {}, True, None, None)
     verify, cert = settings["verify"], settings["cert"]
-    if isinstance(verify, str) and os.path.isdir(verify):
-        raise Uncopyable(f"the CA certificates are a folder: {verify}")
     return dict(
         kind="requests",
         session=session,
+        hooks=bool(probe.hooks["response"]),
         verify=verify is not False,
         ca=verify if isinstance(verify, str) else None,
         identity=client_identity(cert) if cert else None,
@@ -196,6 +228,24 @@ def requests_spec(session: Session) -> dict[str, Any]:
         max_redirects=session.max_redirects,
         level=create_urllib3_context().security_level,
     )
+
+
+def is_guard(auth: Any, session: Session) -> bool:
+    """Whether auth only checks a request: it hands back the request it got with its URL, headers, body and hooks as
+    they were, so a request that build_job prepares once is the one each try would send. An auth that raises is no guard.
+    """
+    probe = PreparedRequest()
+    probe.prepare(method="GET", url="https://example.invalid/", headers=dict(session.headers), hooks=default_hooks())
+
+    def state() -> tuple[Any, ...]:
+        return probe.url, dict(probe.headers), probe.body, {k: list(v) for k, v in probe.hooks.items()}
+
+    before = state()
+    try:
+        after = auth(probe)
+    except Exception:
+        return False
+    return after is probe and state() == before
 
 
 def client_identity(cert: str | tuple[str, str]) -> tuple[str, str]:
@@ -345,6 +395,7 @@ def build_job(
         identity=spec.get("identity"),
         timeout=spec.get("timeout"),
         prepared=requests_kind,
+        heads=bool(spec.get("hooks")),
         cookies=jar_cookies(spec.get("cookies") or (), requests_kind),
         max_redirects=spec.get("max_redirects", RNET_REDIRECTS),
         level=spec.get("level", 0),
@@ -489,6 +540,26 @@ def failure(event: dict[str, Any]) -> Exception:
     if event.get("note"):
         exc.add_note(str(event["note"]))
     return exc
+
+
+def run_hooks(session: Session, event: dict[str, Any], headers: list[list[str]]) -> None:
+    """Run the response hooks of the HTTP session on the head of a helper response, as requests runs them on each one.
+
+    The response has the status, headers and URL; an error response also has the start of its body, a success none.
+    A hook that raises ends the job with its error, where requests raises it from the request.
+    """
+    response = Response()
+    response.status_code = int(event["status"])
+    response.url = event["url"]
+    response.headers = CaseInsensitiveDict()
+    for name, value in event["headers"]:
+        response.headers[name] = f"{response.headers[name]}, {value}" if name in response.headers else value
+    response.reason = HTTPStatus(response.status_code).phrase if response.status_code in HTTPStatus else ""
+    response._content = str(event.get("body") or "").encode("latin-1")
+    response.encoding = get_encoding_from_headers(response.headers)
+    response.request = PreparedRequest()
+    response.request.prepare(method="GET", url=event["url"], headers=dict(headers))
+    dispatch_hook("response", session.hooks, response)
 
 
 def keep_cookies(session: Any, url: str, values: list[str]) -> None:
@@ -647,6 +718,12 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
                 dl.log_ranged_failure(exc, dl.permanent_status(exc))
             elif ev == "cookie" and session is not None:
                 keep_cookies(session, event["url"], event["values"])
+            elif ev == "head" and session is not None:
+                try:
+                    run_hooks(session, event, job["segments"][event["index"]]["headers"])
+                except Exception as e:
+                    error = e
+                    break
             elif ev == "error" and error is None:
                 error = failure(event)
             elif ev == "fatal":

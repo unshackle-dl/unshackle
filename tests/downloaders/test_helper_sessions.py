@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import importlib
 import logging
+import shutil
 import ssl
 import subprocess
 import sys
@@ -83,6 +84,7 @@ class Recorder(ThreadingHTTPServer):
         self.hellos: list[tuple[list[int], list[bytes]]] = []
         self.set_cookie: str | None = None
         self.redirects: dict[str, tuple[str, str | None]] = {}
+        self.errors: dict[str, tuple[int, bytes]] = {}
         self.trickle = False
         self.scheme = "http"
         if tls is not None:
@@ -122,6 +124,14 @@ class RecordHandler(BaseHTTPRequestHandler):
                 peer=dict(item[0] for item in peer["subject"]).get("commonName") if peer else None,
             )
         )
+        if self.path in srv.errors:
+            status, body = srv.errors[self.path]
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in srv.redirects:
             location, set_cookie = srv.redirects[self.path]
             self.send_response(302)
@@ -829,7 +839,8 @@ def test_a_security_level_refuses_a_certificate_below_its_minimum_as_openssl_doe
         assert all(reason in str(e) and "127.0.0.1" in str(e) for e in errors)
 
 
-def no_change_auth(request: Any) -> Any:
+def signing_auth(request: Any) -> Any:
+    request.headers["X-Signed"] = str(time.monotonic_ns())
     return request
 
 
@@ -849,11 +860,9 @@ def cert_in_context(session: Session) -> None:
 @pytest.mark.parametrize(
     ("setting", "reason"),
     [
-        pytest.param(lambda s: s.hooks["response"].append(lambda r, **kw: r), "response hook", id="response-hook"),
         pytest.param(lambda s: setattr(s, "auth", HTTPDigestAuth("u", "p")), "can change", id="digest-auth"),
         pytest.param(lambda s: s.mount("https://cdn.example/", Wrapped()), "Wrapped is mounted", id="adapter"),
-        pytest.param(lambda s: setattr(s, "verify", str(Path(__file__).parent)), "folder", id="ca-folder"),
-        pytest.param(lambda s: setattr(s, "auth", no_change_auth), "can change", id="callable-auth"),
+        pytest.param(lambda s: setattr(s, "auth", signing_auth), "can change", id="signing-auth"),
         pytest.param(cert_in_context, "client certificate is loaded", id="ssl-ciphers-cert"),
     ],
 )
@@ -866,6 +875,127 @@ def test_a_setting_the_helper_cannot_copy_stays_on_the_python_path(
     with caplog.at_level(logging.DEBUG, logger="boltcutter"):
         assert helper.session_spec(session) is None
     assert [r.getMessage() for r in caplog.records if reason in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    ("url", "native"),
+    [("https://auth.example/login", False), ("https://cdn.example/seg/0", True)],
+    ids=["to-the-adapter", "elsewhere"],
+)
+def test_an_adapter_the_helper_cannot_copy_keeps_only_the_batches_that_go_to_it(url: str, native: bool) -> None:
+    session = Session()
+    cert_in_context(session)
+    session.mount("https://auth.example/login", Wrapped())
+    assert (helper.session_spec(session, urls=[url, {"url": url}]) is not None) == native
+
+
+@pytest.mark.usefixtures("native")
+def test_an_item_with_a_request_argument_other_than_headers_and_proxies_stays_on_the_python_path() -> None:
+    url = "https://cdn.example/seg/0"
+    assert helper.usable_spec(Session(), urls=[url, {"url": url, "headers": {"Range": "bytes=0-1"}}]) is not None
+    assert helper.usable_spec(Session(), urls=[url, {"url": url, "params": {"a": "1"}}]) is None
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+def test_a_guard_auth_runs_on_each_request_and_a_refusing_one_stays_on_the_python_path(
+    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = serve()
+    calls: list[str] = []
+    refuse = False
+
+    def guard(request: Any) -> Any:
+        if refuse:
+            raise PermissionError("account suspended")
+        calls.append(str(request.url))
+        return request
+
+    def make() -> Session:
+        session = Session()
+        session.auth = guard
+        return session
+
+    assert helper.session_spec(make()) is not None
+    python, native_files = both(make, [f"{srv.url}/seg/0", f"{srv.url}/seg/1"], tmp_path, monkeypatch)
+    assert python == native_files == [PAYLOAD, PAYLOAD]
+    by_python, by_native = halves([c for c in calls if c.startswith(srv.url)])
+    assert by_native == by_python == [f"{srv.url}/seg/0", f"{srv.url}/seg/1"]
+    refuse = True
+    assert helper.session_spec(make()) is None
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+def test_the_response_hooks_of_a_session_run_on_each_response_as_requests_runs_them(
+    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = serve()
+    srv.redirects["/old"] = ("/seg/1", None)
+    seen: list[tuple[int, str, str | None, str]] = []
+
+    def make() -> Session:
+        session = Session()
+        session.hooks["response"].append(
+            lambda r, **kw: seen.append((r.status_code, r.url, r.headers.get("Content-Length"), r.request.url))
+        )
+        return session
+
+    python, native_files = both(make, [f"{srv.url}/seg/0", f"{srv.url}/old"], tmp_path, monkeypatch)
+
+    assert python == native_files == [PAYLOAD, PAYLOAD]
+    by_python, by_native = halves(seen)
+    assert sorted(by_native) == sorted(by_python)
+    assert {status for status, *_ in by_python} == {200, 302}
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+def test_a_response_hook_that_raises_fails_the_batch_with_its_own_error(
+    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = serve()
+    srv.errors["/seg/1"] = (403, b"<h1>Access Denied</h1>")
+
+    def blocked(r: Any, **kw: Any) -> None:
+        if r.status_code == 403 and "Access Denied" in r.text:
+            raise OSError(f"blocked by {r.url}")
+
+    def make() -> Session:
+        session = Session()
+        session.hooks["response"].append(blocked)
+        return session
+
+    monkeypatch.setattr(dl, "MAX_ATTEMPTS", 1)
+    errors = outcomes(make, f"{srv.url}/seg/1", tmp_path, monkeypatch)
+    assert errors == [f"blocked by {srv.url}/seg/1"] * 2
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+def test_a_ca_folder_of_hashed_files_is_the_trust_store(
+    pki: SimpleNamespace, serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("no openssl to name the CA file by its subject hash")
+    run = subprocess.run(  # noqa: S603 - a fixed command on a test file
+        [openssl, "x509", "-hash", "-noout", "-in", str(pki.ca)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    folder = tmp_path / "certs"
+    folder.mkdir()
+    (folder / f"{run.stdout.strip()}.0").write_bytes(pki.ca.read_bytes())
+    srv = serve(tls_context(pki))
+
+    def make() -> Session:
+        session = Session()
+        session.verify = str(folder)
+        return session
+
+    python, native_files = both(make, [f"{srv.url}/seg/0"], tmp_path, monkeypatch)
+
+    assert python == native_files == [PAYLOAD]
 
 
 def test_an_impersonate_option_made_without_its_arguments_stays_on_the_python_path() -> None:
