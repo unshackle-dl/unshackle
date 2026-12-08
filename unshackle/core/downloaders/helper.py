@@ -190,14 +190,16 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
     """
     for prefix, adapter in session.adapters.items():
         if not dl.rebuildable_adapter(adapter) and type(adapter) is not SSLCiphers:
-            raise Uncopyable(f"{type(adapter).__name__} is mounted on {prefix}")
+            raise Uncopyable(f"the adapter {type(adapter).__name__} on {prefix} cannot be copied")
         if getattr(getattr(adapter, "_ssl_context", None), "client_cert", False):
             raise Uncopyable(f"a client certificate is loaded into the SSLCiphers adapter on {prefix}")
     # build_job prepares each request once, so an auth must give the same header on every call
     auth = session.auth
     if auth is not None and not isinstance(auth, tuple) and type(auth) not in STATIC_AUTH:
         batch = {str(u["url"] if isinstance(u, dict) else u) for u in urls or ()}
-        if not batch or not all(is_guard(auth, session, url) for url in batch):
+        if not batch:
+            raise Uncopyable(f"no batch URL to check the auth {type(auth).__name__} on")
+        if not all(is_guard(auth, session, url) for url in batch):
             raise Uncopyable(f"the auth {type(auth).__name__} can change between requests")
     try:
         probe = session.prepare_request(Request("GET", "https://example.invalid/"))

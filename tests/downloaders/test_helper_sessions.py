@@ -853,7 +853,11 @@ def cert_in_context(session: Session) -> None:
     [
         pytest.param(lambda s: s.hooks["response"].append(lambda r, **kw: r), "response hook", id="response-hook"),
         pytest.param(lambda s: setattr(s, "auth", HTTPDigestAuth("u", "p")), "can change", id="digest-auth"),
-        pytest.param(lambda s: s.mount("https://cdn.example/", Wrapped()), "Wrapped is mounted", id="adapter"),
+        pytest.param(
+            lambda s: s.mount("https://cdn.example/", Wrapped()),
+            "Wrapped on https://cdn.example/ cannot be copied",
+            id="adapter",
+        ),
         pytest.param(lambda s: setattr(s, "auth", signing_auth), "can change", id="signing-auth"),
         pytest.param(cert_in_context, "client certificate is loaded", id="ssl-ciphers-cert"),
     ],
