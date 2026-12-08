@@ -904,8 +904,9 @@ def test_a_guard_auth_runs_on_each_request_and_a_refusing_one_stays_on_the_pytho
     calls.clear()
     python, native_files = both(make, [f"{srv.url}/seg/0", f"{srv.url}/seg/1"], tmp_path, monkeypatch)
     assert python == native_files == [PAYLOAD, PAYLOAD]
-    # once on the Python path, and on the helper path once for the guard probe and once as build_job prepares it
-    assert [calls.count(f"{srv.url}/seg/{i}") for i in (0, 1)] == [3, 3]
+    # once on the Python path, and on the helper path once for the guard probe and once as build_job prepares it;
+    # the first URL once more for the hook probe
+    assert [calls.count(f"{srv.url}/seg/{i}") for i in (0, 1)] == [4, 3]
     refuse = True
     assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is None
 
@@ -923,6 +924,17 @@ def test_an_auth_that_signs_only_some_urls_stays_on_the_python_path_for_a_batch_
         helper.session_spec(session, urls=["https://cdn.example/seg/0", {"url": "https://cdn.example/sig/1"}]) is None
     )
     assert helper.session_spec(session) is None
+
+
+def test_a_guard_auth_that_refuses_other_hosts_runs_on_the_helper_for_a_batch_on_its_host() -> None:
+    def cdn_only(request: Any) -> Any:
+        if not str(request.url).startswith("https://cdn.example/"):
+            raise PermissionError("not the CDN")
+        return request
+
+    session = Session()
+    session.auth = cdn_only
+    assert helper.session_spec(session, urls=["https://cdn.example/seg/0", "https://cdn.example/seg/1"]) is not None
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")

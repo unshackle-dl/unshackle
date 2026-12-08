@@ -161,6 +161,40 @@ def test_a_slow_segment_is_raced_and_the_loser_leaves_nothing(
     assert_complete(tmp_path, 4, srv.size, events)
 
 
+@pytest.mark.parametrize("native_path", [False, True], ids=["python", "boltcutter"])
+def test_a_racer_partial_of_an_earlier_run_resumes_from_its_length(
+    segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_path: bool
+) -> None:
+    if native_path:
+        monkeypatch.setattr(helper, "enabled", True)
+        if helper.binary() is None:
+            pytest.skip("no boltcutter binary of the job protocol")
+    else:
+        monkeypatch.setattr(helper, "enabled", False)
+    srv = segments(64 << 10)
+    half = srv.size // 2
+    (tmp_path / "0.bin.p.!dev").write_bytes(payload(0, srv.size)[:half])
+
+    events = run(srv, 2, tmp_path, workers=2)
+
+    assert (0, f"bytes={half}-") in srv.hits
+    assert_complete(tmp_path, 2, srv.size, events)
+
+
+@pytest.mark.usefixtures("native")
+def test_a_segment_whose_rename_fails_after_its_claim_fails_the_batch(
+    segments: Callable[[int], Segments], tmp_path: Path
+) -> None:
+    srv = segments(64 << 10)
+    items = [dict(url=url, save_path=tmp_path / f"{i}.bin") for i, url in enumerate(srv.urls(8))]
+    job = helper.build_job(items, helper.session_spec(Session(), urls=srv.urls(8)), 8, True)
+    # a trailing slash makes the final rename fail with ENOTDIR once the racer has claimed the segment
+    job["segments"][-1]["path"] += "/"
+
+    with pytest.raises(OSError):
+        list(helper.run(job, None))
+
+
 @pytest.mark.usefixtures("native")
 def test_the_adaptive_target_backs_off_on_an_error_burst_and_ramps_up_after_it(
     segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

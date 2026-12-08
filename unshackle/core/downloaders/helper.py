@@ -194,15 +194,15 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
         if getattr(getattr(adapter, "_ssl_context", None), "client_cert", False):
             raise Uncopyable(f"a client certificate is loaded into the SSLCiphers adapter on {prefix}")
     # build_job prepares each request once, so an auth must give the same header on every call
+    batch = {str(u["url"] if isinstance(u, dict) else u) for u in urls or ()}
     auth = session.auth
     if auth is not None and not isinstance(auth, tuple) and type(auth) not in STATIC_AUTH:
-        batch = {str(u["url"] if isinstance(u, dict) else u) for u in urls or ()}
         if not batch:
             raise Uncopyable(f"no batch URL to check the auth {type(auth).__name__} on")
         if not all(is_guard(auth, session, url) for url in batch):
             raise Uncopyable(f"the auth {type(auth).__name__} can change between requests")
     try:
-        probe = session.prepare_request(Request("GET", "https://example.invalid/"))
+        probe = session.prepare_request(Request("GET", min(batch, default="https://example.invalid/")))
     except Exception as e:
         raise Uncopyable(f"the session refused a request: {e}") from None
     if probe.hooks["response"]:
@@ -694,6 +694,7 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
     error: Exception | None = None
     ok: bool | None = None
     exited = ""
+    files: set[int] = set()
     try:
         for line in stdout:
             if DOWNLOAD_CANCELLED.is_set():
@@ -701,6 +702,7 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
             event = json.loads(line)
             ev = event.get("ev")
             if ev == "file":
+                files.add(event["index"])
                 yield dict(file_downloaded=paths[event["index"]], written=event["written"])
                 if job["segmented"]:
                     yield dict(advance=1)
@@ -750,6 +752,8 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
         raise OSError(f"boltcutter {exited}")
     if not ok:
         raise OSError(f"boltcutter job {job_id} failed with no error event")
+    if len(files) < len(paths):
+        raise OSError(f"boltcutter job {job_id} ended ok with {len(files)} of {len(paths)} files")
 
 
 def requests(
@@ -766,7 +770,9 @@ def requests(
             total += event.get("written") or 0
             yield event
     except Exception:
-        DOWNLOAD_CANCELLED.set()
+        # as requests(): a failed batch stops its siblings, a single file only fails itself
+        if segmented:
+            DOWNLOAD_CANCELLED.set()
         yield dict(downloaded="[red]FAILED")
         raise
     if DOWNLOAD_CANCELLED.is_set():
