@@ -630,6 +630,10 @@ and `-w` takes it. The tags and the file name keep the album track number.
     unshackle dl -w 1-8,-4 EXAMPLE 81234567
     ```
 
+A song keeps its chapters. An audiobook that a service gives as a song gets its chapter list in
+the music file. [Music output files](output-and-naming.md#music-output-files) names the
+containers that hold chapters.
+
 !!! tip "Read the track list first"
     `--list-titles` prints the release with the numbers that `-w` takes. The lines above the track
     list describe the release. For songs of different releases, such as a playlist or an artist

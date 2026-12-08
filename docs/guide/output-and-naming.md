@@ -201,6 +201,11 @@ needs [GPAC](../getting-started/installation.md#recommended-and-optional-tools).
 With `--sample`, the same step cuts the song to the sample window. If the window starts after the
 end of the song, unshackle shows a warning and keeps the full download.
 
+The same step writes the chapters of the song, such as the chapters of an audiobook, into
+`.m4a`, `.mka` and `.mp3` files. With `--sample`, a file gets only the chapters in the sample
+window, and they start at the start of the window. `--no-chapters` writes none. FFmpeg writes no
+chapters into `.flac`, `.ogg`, `.opus` or `.wav` files, so these files get none.
+
 unshackle writes no `.mkv` file for music, and the [muxing options](#muxing-options) below do not
 apply.
 

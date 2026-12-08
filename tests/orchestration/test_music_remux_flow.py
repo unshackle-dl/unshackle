@@ -12,19 +12,22 @@ from __future__ import annotations
 import logging
 import shutil
 from pathlib import Path
+from typing import Any
 
 import mutagen
 import pytest
 from mutagen.flac import FLAC
+from mutagen.mp4 import MP4
 from pymediainfo import MediaInfo
 
-from tests.core.test_music_container import fragmented_mp4, header_length
+from tests.core.test_music_container import chapters_in, fragmented_mp4, header_length
 from tests.core.test_music_tagger_roundtrip import make_song
+from tests.lang_selection.test_track_selection import selection
 from unshackle.commands.dl import mux_skipped, remux_music_tracks
 from unshackle.core.config import config
 from unshackle.core.placement import no_mux_extension
 from unshackle.core.titles.movie import Movie
-from unshackle.core.tracks import Audio, Tracks, Video
+from unshackle.core.tracks import Audio, Chapter, Chapters, Tracks, Video
 from unshackle.core.utils import tags
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="requires ffmpeg")
@@ -116,3 +119,49 @@ def test_a_no_mux_audio_track_in_mpeg_4_is_saved_as_m4a(tmp_path: Path) -> None:
 
     assert no_mux_extension(make_audio(path, Audio.Codec.AAC, "a1"), path, media_info) == ".m4a"
     assert no_mux_extension(video, path, media_info) == ".mp4"
+
+
+def chaptered_song(tmp_path: Path, *chapters: Chapter) -> tuple[Any, Audio]:
+    song = make_song()
+    track = make_audio(fragmented_mp4(tmp_path / "Audio_a1.mp4", "aac"), Audio.Codec.AAC, "a1")
+    song.tracks = Tracks([track])
+    song.tracks.chapters = Chapters(chapters)
+    return song, track
+
+
+def test_a_song_keeps_its_chapters_through_the_remux_and_the_tagger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "chapter_fallback_name", "Chapter {i:02}")
+    song, track = chaptered_song(tmp_path, Chapter(0, "Opening"), Chapter(2.0, "Part = Two"), Chapter(4.0))
+
+    remux_music_tracks(song, log)
+    tags.tag_file(track.path, song)
+
+    assert track.path.suffix == ".m4a"
+    assert chapters_in(track.path) == [
+        (0.0, 2.0, "Opening"),
+        (2.0, 4.0, "Part = Two"),
+        (4.0, pytest.approx(6.0, abs=0.1), "Chapter 03"),
+    ]
+    assert MP4(track.path)["\xa9nam"] == ["Example Track"]
+
+
+def test_a_sample_shifts_the_chapters_and_drops_those_outside_the_window(tmp_path: Path) -> None:
+    song, track = chaptered_song(
+        tmp_path, Chapter(0, "Zero"), Chapter(10.0, "Ten"), Chapter(12.0, "Twelve"), Chapter(20.0, "Twenty")
+    )
+    track.sample_start = 10.0
+
+    remux_music_tracks(song, log, sample=(11, 14))
+
+    assert chapters_in(track.path) == [(0.0, 1.0, "Ten"), (1.0, 3.0, "Twelve")]
+
+
+def test_no_chapters_gives_a_song_no_chapters(tmp_path: Path) -> None:
+    song, track = chaptered_song(tmp_path, Chapter(0, "Opening"), Chapter(2.0, "Two"))
+
+    selection(no_chapters=True).select(song, False)
+    remux_music_tracks(song, log)
+
+    assert chapters_in(track.path) == []

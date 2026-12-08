@@ -10,6 +10,7 @@ either way.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -19,8 +20,9 @@ import pytest
 
 from tests.core.test_music_tagger_roundtrip import ffmpeg, make_song
 from unshackle.core import binaries
+from unshackle.core.config import config
 from unshackle.core.music.tagger import write_music_metadata
-from unshackle.core.tracks import Audio
+from unshackle.core.tracks import Audio, Chapter, Chapters
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="requires ffmpeg")
 
@@ -53,6 +55,22 @@ def encode(path: Path, encoder: str, *extra_args: str) -> Path:
 
 def fragmented_mp4(path: Path, encoder: str) -> Path:
     return encode(path, encoder, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "1000000")
+
+
+def chapters_in(path: Path) -> list[tuple[float, float, str]]:
+    """The chapters FFprobe reads from the file: start, end and title."""
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    return [
+        (round(float(c["start_time"]), 2), round(float(c["end_time"]), 2), c.get("tags", {}).get("title", ""))
+        for c in json.loads(probe.stdout).get("chapters", [])
+    ]
 
 
 def header_length(path: Path) -> float:
@@ -235,3 +253,56 @@ def test_mp4box_route_removes_its_temp_file_when_preparation_fails(
     with pytest.raises(OSError):
         track.mp4box_music_container(track.path, 0.0, None)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["track.mp4"]
+
+
+THREE_CHAPTERS = Chapters([Chapter(0, "One"), Chapter(2.0, "Two"), Chapter(4.0, "Three")])
+
+
+@pytest.mark.parametrize(
+    ("encoder", "extra", "extension", "chaptered"),
+    [
+        ("aac", (), ".m4a", True),
+        ("eac3", ("-ar", "48000"), ".m4a", True),
+        ("dca", ("-ar", "48000", "-f", "dts"), ".mka", True),
+        ("libmp3lame", (), ".mp3", True),
+        ("libopus", (), ".opus", False),
+        ("flac", (), ".flac", False),
+        ("pcm_s24le", ("-f", "wav"), ".flac", False),
+        ("pcm_f32le", ("-f", "wav"), ".wav", False),
+    ],
+)
+def test_chapters_go_into_each_container_that_carries_them(
+    tmp_path: Path, encoder: str, extra: tuple[str, ...], extension: str, chaptered: bool
+) -> None:
+    track = make_track(encode(tmp_path / "track.mp4", encoder, *extra), None)
+
+    track.to_music_container(chapters=THREE_CHAPTERS)
+
+    assert track.path.suffix == extension
+    assert [c[2] for c in chapters_in(track.path)] == (["One", "Two", "Three"] if chaptered else [])
+    assert sorted(p.name for p in tmp_path.iterdir()) == [track.path.name], "the chapter file must be removed"
+
+
+@pytest.mark.skipif(binaries.MP4Box is None, reason="requires MP4Box")
+def test_mp4box_adds_the_chapters_of_the_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("unshackle.core.tracks.audio.MP4BOX_CODECS", (Audio.Codec.AAC,))
+    track = make_track(fragmented_mp4(tmp_path / "track.mp4", "aac"), Audio.Codec.AAC)
+
+    track.to_music_container(start=1.0, duration=4.0, chapters=THREE_CHAPTERS)
+
+    assert [(c[0], c[2]) for c in chapters_in(track.path)] == [(0.0, "One"), (1.0, "Two"), (3.0, "Three")]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["track_music.m4a"]
+
+
+def test_a_chapter_fault_keeps_the_remux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(config, "chapter_fallback_name", "Chapter {n}")
+    track = make_track(fragmented_mp4(tmp_path / "track.mp4", "aac"), Audio.Codec.AAC)
+
+    track.to_music_container(chapters=Chapters([Chapter(0), Chapter(2.0, "Two")]))
+
+    assert track.path.name == "track_music.m4a"
+    assert chapters_in(track.path) == []
+    assert "Chapters skipped for audio track a1" in caplog.text
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["track_music.m4a"]

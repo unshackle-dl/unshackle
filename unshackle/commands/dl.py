@@ -270,7 +270,7 @@ def remux_music_tracks(title: Any, log: logging.Logger, sample: tuple[int, int] 
     for track in title.tracks.audio:
         window = (max(sample[0] - track.sample_start, 0), sample[1] - sample[0]) if sample else (0.0, None)
         try:
-            track.to_music_container(*window)
+            track.to_music_container(*window, chapters=title.tracks.chapters)
         except Exception as e:  # noqa: BLE001
             log.warning(f"Could not remux audio track {track.id} for music: {e}")
 
