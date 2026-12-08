@@ -2795,6 +2795,10 @@ DTS:X Profile 2 (DTS-UHD) go through MP4Box, because FFmpeg cannot write them in
 needs <a href="../../getting-started/installation/#recommended-and-optional-tools">GPAC</a>.</p>
 <p>With <code>--sample</code>, the same step cuts the song to the sample window. If the window starts after the
 end of the song, unshackle shows a warning and keeps the full download.</p>
+<p>The same step writes the chapters of the song, such as the chapters of an audiobook, into
+<code>.m4a</code>, <code>.mka</code> and <code>.mp3</code> files. With <code>--sample</code>, a file gets only the chapters in the sample
+window, and they start at the start of the window. <code>--no-chapters</code> writes none. FFmpeg writes no
+chapters into <code>.flac</code>, <code>.ogg</code>, <code>.opus</code> or <code>.wav</code> files, so these files get none.</p>
 <p>unshackle writes no <code>.mkv</code> file for music, and the <a href="#muxing-options">muxing options</a> below do not
 apply.</p>
 <p>The <code>songs</code> output template names the file. The <code>albums</code> folder template names the folder
