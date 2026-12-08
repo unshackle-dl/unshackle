@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import random
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -181,6 +182,7 @@ def test_a_racer_partial_of_an_earlier_run_resumes_from_its_length(
     assert_complete(tmp_path, 2, srv.size, events)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows drops a trailing slash, so the rename does not fail")
 @pytest.mark.usefixtures("native")
 def test_a_segment_whose_rename_fails_after_its_claim_fails_the_batch(
     segments: Callable[[int], Segments], tmp_path: Path
