@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import random
+import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -171,6 +172,7 @@ def test_a_segment_that_answers_404_fails_the_batch_with_its_url(
         pytest.skip("no boltcutter binary of the job protocol")
     srv = segments(1 << 10)
     srv.hook = lambda handler, index, nth: index == 1 and handler.answer(404)
+    monkeypatch.setattr(dl, "MAX_ATTEMPTS", 1)
     DOWNLOAD_CANCELLED.clear()
     try:
         with pytest.raises(HTTPError) as caught:
@@ -180,6 +182,22 @@ def test_a_segment_that_answers_404_fails_the_batch_with_its_url(
         DOWNLOAD_CANCELLED.clear()
     assert caught.value.response.status_code == 404
     assert str(caught.value).endswith(f"for url: {srv.urls(3)[1]}")
+
+
+@pytest.mark.usefixtures("native")
+def test_a_segment_whose_connection_is_refused_fails_the_batch_with_its_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dl, "OUTAGE_ATTEMPTS", 1)
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}/seg/0"
+    try:
+        with pytest.raises(OSError) as caught:
+            list(dl.requests([url, url + "1"], tmp_path, "{i}.bin", session=Session(), max_workers=2))
+    finally:
+        DOWNLOAD_CANCELLED.clear()
+    assert " for url: http://127.0.0.1:" in str(caught.value)
 
 
 @pytest.mark.parametrize("native_path", [False, True], ids=["python", "boltcutter"])

@@ -278,7 +278,9 @@ def client_identity(cert: str | tuple[str, str]) -> tuple[str, str]:
         chain = x509.load_pem_x509_certificates(Path(cert_file).read_bytes())
         key = serialization.load_pem_private_key(Path(key_file).read_bytes(), None)
     except (OSError, ValueError, TypeError) as e:
-        raise Uncopyable(f"cannot read the client certificate {cert_file}: {e}") from None
+        raise Uncopyable(
+            f"cannot read the client certificate {cert_file}: {getattr(e, 'strerror', None) or e}"
+        ) from None
     pem = serialization.Encoding.PEM
     return (
         b"".join(c.public_bytes(pem) for c in chain).decode(),
@@ -582,21 +584,22 @@ def failure(event: dict[str, Any], url: str | None = None) -> Exception:
     kind = event.get("kind")
     message = str(event.get("message") or "segment download failed")
     exc: Exception
+    text = f"{message} for url: {url}" if url and kind != "disk" else message
     if kind == "status":
         response = Response()
         response.status_code = int(event["status"])
         response.reason = message.partition(" ")[2]
         response.url = url or ""
-        exc = HTTPError(f"{message} for url: {url}" if url else message, response=response)
+        exc = HTTPError(text, response=response)
     elif kind == "disk":
         code = event.get("errno")
         exc = OSError(code if code in dl.LOCAL_DISK_ERRNOS else dl.LOCAL_DISK_ERRNOS[0], message)
         coded(exc, APIErrorCode.DOWNLOAD_ERROR)
     elif kind == "tls":
-        exc = SSLError(message)
+        exc = SSLError(text)
         coded(exc, APIErrorCode.NETWORK_ERROR)
     else:
-        exc = OSError(message)
+        exc = OSError(text)
     if event.get("note"):
         exc.add_note(str(event["note"]))
     return exc

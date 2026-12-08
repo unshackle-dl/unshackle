@@ -89,11 +89,11 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 !!! note "When a batch uses the Python downloader"
     A batch uses the Python downloader when the binary cannot send its requests as the HTTP session would:
 
-    - A response hook, or an auth that adds one, such as digest auth.
-    - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request. An auth that gives back each request as it got it works with the binary.
+    - A response hook.
+    - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.
     - An auth that refuses to prepare a request for a URL of the batch, or a session that cannot prepare one.
     - A requests session class that overrides `send`, `request` or `get`.
-    - An adapter of an other type, or an `SSLCiphers` adapter with a client certificate loaded, on any prefix of the HTTP session.
+    - An adapter of another type, or an `SSLCiphers` adapter with a client certificate loaded, on any prefix of the HTTP session.
     - A client certificate file that unshackle cannot read.
     - A batch item that gives a request argument other than its headers and proxies.
     - An HTTP session that is not a requests or rnet session, an rnet `ImpersonateOption` with no readable preset, or an rnet `verify` value that is not a boolean or a path.
