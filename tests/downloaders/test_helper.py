@@ -46,6 +46,42 @@ def test_build_job_sends_a_cookie_only_to_its_domain(tmp_path: Path) -> None:
     assert cookie_header(job, 1) is None
 
 
+def test_each_segment_has_the_cookie_header_that_requests_gives_it(tmp_path: Path) -> None:
+    session = Session()
+    jar = session.cookies
+    jar.set("root", "1", domain="cdn.example", path="/")
+    jar.set("folder", "2", domain="cdn.example", path="/v/a")
+    jar.set("file", "3", domain="cdn.example", path="/v/a/seg1")
+    jar.set("secure", "4", domain="cdn.example", path="/", secure=True)
+    jar.set("other", "5", domain="other.example", path="/")
+    jar.set("parent", "6", domain=".example", path="/")
+    jar.set("old", "7", domain="cdn.example", path="/", expires=1)
+    jar.set("port", "8", domain="cdn.example", path="/", port="8443")
+    urls = [
+        "https://cdn.example/v/a/seg1",
+        "https://cdn.example/v/a/seg10",
+        "https://cdn.example/v/a/seg1/x",
+        "http://cdn.example/v/a/seg2",
+        "https://cdn.example:8443/v/b/seg",
+        "https://other.example/v/a/seg1",
+        "https://cdn.example/v/a%20b/seg",
+        "https://cdn.example/",
+        "https://cdn.example/v/a?q=1",
+    ]
+    items = [dict(url=u, save_path=tmp_path / str(i)) for i, u in enumerate(urls)]
+    items.append(dict(url=urls[0], save_path=tmp_path / "own", headers={"Cookie": "own=1"}))
+    items.append(dict(url=urls[0], save_path=tmp_path / "host", headers={"Host": "other.example"}))
+
+    session.auth = ("user", "pass")
+    got = [s["headers"] for s in helper.prepared(session, items, [])]
+
+    want = [as_requests_sends(session, i)[1] for i in items]
+    assert got == want
+    cookies = [dict(h).get("Cookie") or "" for h in want]
+    assert "file=3" in cookies[0] and "file=3" not in cookies[1]
+    assert any(c.name == "old" for c in session.cookies)
+
+
 def test_build_job_drops_a_session_accept_encoding(tmp_path: Path) -> None:
     items = [dict(url="https://cdn.example/seg/0", save_path=tmp_path / "0")]
     job = helper.build_job(items, dict(headers={"Accept-Encoding": "gzip", "X-Id": "1"}), 1, False)

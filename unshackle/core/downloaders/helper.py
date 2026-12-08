@@ -34,7 +34,7 @@ import time
 import urllib.request
 import weakref
 from collections.abc import Generator, Iterable, MutableMapping
-from http import HTTPStatus
+from http import HTTPStatus, cookiejar
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from typing import Any
@@ -45,9 +45,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from requests import HTTPError, PreparedRequest, Request, Response, Session
 from requests.auth import HTTPBasicAuth, HTTPProxyAuth
-from requests.cookies import MockResponse, RequestsCookieJar, get_cookie_header
+from requests.cookies import MockRequest, MockResponse, RequestsCookieJar, get_cookie_header
 from requests.exceptions import SSLError
 from requests.hooks import default_hooks, dispatch_hook
+from requests.sessions import merge_setting
 from requests.structures import CaseInsensitiveDict
 from requests.utils import get_encoding_from_headers, get_netrc_auth, select_proxy
 from urllib3.util.ssl_ import create_urllib3_context
@@ -416,10 +417,16 @@ def prepared(session: Session, items: list[dict[str, Any]], suites: list[SSLCiph
     suites of its SSLCiphers adapter.
 
     The netrc auth and the environment proxies are read once per host for the whole batch, not once per request:
-    prepare_request runs on a view with trust_env off, so requests does not read netrc again for each segment.
+    prepare_request runs on a view with trust_env off, so requests does not read netrc again for each segment. The view
+    has an empty cookie jar, and cookie_header gives each request the Cookie header of the jar of the HTTP session.
     """
     view = unrecorded_view(session)
     view.trust_env = False
+    view.cookies = RequestsCookieJar()
+    # a copy: the cookie policy drops the expired cookies from the jar it reads
+    jar = session.cookies.copy()
+    paths = {c.path for c in jar}
+    headers_of: dict[tuple[Any, ...], str | None] = {}
     netrc = session.trust_env and not session.auth
     auths: dict[str, Any] = {}
     proxy_maps: dict[tuple[Any, ...], Any] = {}
@@ -435,6 +442,17 @@ def prepared(session: Session, items: list[dict[str, Any]], suites: list[SSLCiph
                 auths[host] = get_netrc_auth(item["url"])
             auth = auths[host]
         request = view.prepare_request(Request("GET", item["url"], headers=own, auth=auth))
+        if len(jar) and "Cookie" not in request.headers:
+            cookie = cookie_header(jar, request, paths, headers_of)
+            if cookie is not None:
+                # requests adds the Cookie header after the merged headers and before those that the auth adds
+                merged = {k.lower() for k in merge_setting(own, session.headers, dict_class=CaseInsensitiveDict)}
+                pairs = list(request.headers.items())
+                request.headers = CaseInsensitiveDict(
+                    [p for p in pairs if p[0].lower() in merged]
+                    + [("Cookie", cookie)]
+                    + [p for p in pairs if p[0].lower() not in merged]
+                )
         url = str(request.url)
         own_proxies = dict(item.get("proxies") or {})
         key = (host, tuple(sorted(own_proxies.items())))
@@ -453,6 +471,26 @@ def prepared(session: Session, items: list[dict[str, Any]], suites: list[SSLCiph
             )
         )
     return segments
+
+
+def cookie_header(
+    jar: RequestsCookieJar, request: PreparedRequest, paths: set[str], known: dict[tuple[Any, ...], str | None]
+) -> str | None:
+    """The Cookie header that requests gives request from jar, read once for each scheme, host and folder of the path.
+
+    The cookie policy reads only the scheme, the host and the path of a request. Each path in one folder matches the
+    same cookie paths, except a cookie path that goes on past the folder: for such a folder, each request reads the
+    jar again.
+    """
+    split = urlsplit(str(request.url))
+    path = cookiejar.request_path(MockRequest(request))  # type: ignore[attr-defined]
+    folder = path[: path.rfind("/") + 1]
+    if any(p.startswith(folder) and len(p) > len(folder) for p in paths):
+        return get_cookie_header(jar, request)
+    key = (split.scheme, split.netloc, folder, request.headers.get("Host"))
+    if key not in known:
+        known[key] = get_cookie_header(jar, request)
+    return known[key]
 
 
 def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
