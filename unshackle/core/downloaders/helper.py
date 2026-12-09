@@ -18,7 +18,9 @@ from __future__ import annotations
 import contextlib
 import email.message
 import functools
+import http.client
 import importlib
+import io
 import itertools
 import json
 import logging
@@ -53,13 +55,20 @@ from requests.hooks import default_hooks
 from requests.sessions import merge_setting
 from requests.structures import CaseInsensitiveDict
 from requests.utils import get_netrc_auth, select_proxy
+from urllib3 import HTTPHeaderDict, HTTPResponse
 from urllib3.util.ssl_ import create_urllib3_context
 
 from unshackle.core import binaries
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders.ranges import has_range_header
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.session import ImpersonateOption, RecordedSession, unrecorded_view
+from unshackle.core.session import (
+    ImpersonateOption,
+    RecordedSession,
+    failure_reason,
+    failure_response,
+    unrecorded_view,
+)
 from unshackle.core.utilities import log_event
 from unshackle.core.utils import run_proxy, sslciphers
 from unshackle.core.utils.sslciphers import SSLCiphers
@@ -261,8 +270,6 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
         probe = session.prepare_request(Request("GET", min(batch, default="https://example.invalid/")))
     except Exception as e:
         raise Uncopyable(f"the session refused a request: {e}") from None
-    if probe.hooks["response"]:
-        raise Uncopyable("a response hook, or an auth that needs one, reads each response")
     settings = session.merge_environment_settings(probe.url, {}, True, None, None)
     verify = settings["verify"]
     return dict(
@@ -277,6 +284,8 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
         cookies=session.cookies,
         max_redirects=session.max_redirects,
         level=create_urllib3_context().security_level,
+        hooks=probe.hooks["response"],
+        hook_kwargs=dict(settings, timeout=(dl.CONNECT_TIMEOUT, dl.READ_TIMEOUT)),
     )
 
 
@@ -509,6 +518,7 @@ def build_job(
         http1_only=bool(spec.get("http1_only")),
         http2_only=bool(spec.get("http2_only")),
         segmented=segmented,
+        hooks=bool(spec.get("hooks")),
         headers=header_list(base),
         tuning=tune,
         segments=segments,
@@ -681,6 +691,64 @@ def failure(event: dict[str, Any], url: str | None = None) -> Exception:
     return exc
 
 
+class Unsent(io.BytesIO):
+    """The body of a response that the head event does not carry; it records a read."""
+
+    touched = False
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.touched = True
+        return b""
+
+    read1 = read
+
+
+def hook_verdict(event: dict[str, Any], spec: dict[str, Any]) -> tuple[str, Exception | None]:
+    """The verdict of the response hooks of the requests session on the head event of a response, with its exception.
+
+    The hooks run as dispatch_hook runs them, on the Response that the adapter would build for the request that
+    boltcutter sent. A hook that raises gives retry, as a raise from the send of the Python downloader retries; a hook
+    that returns a new response or reads a body the event does not carry gives stop.
+    """
+    status = int(event["status"])
+    body = event.get("body")
+    fp = Unsent() if body is None else io.BytesIO(body.encode("latin-1"))
+    raw = HTTPResponse(
+        body=fp,
+        headers=HTTPHeaderDict(event["headers"]),
+        status=status,
+        reason=http.client.responses.get(status, ""),
+        preload_content=False,
+        decode_content=True,
+    )
+    request = PreparedRequest()
+    request.method, request.url = "GET", event["url"]
+    request.headers = CaseInsensitiveDict({k: v for k, v in event["request_headers"]})
+    response = spec["session"].get_adapter(event["url"]).build_response(request, raw)
+    response.cookies.extract_cookies(MockResponse(raw.headers), MockRequest(request))  # type: ignore[arg-type]
+    host = urlsplit(event["url"]).netloc
+    for hook in spec["hooks"]:
+        name = getattr(hook, "__qualname__", type(hook).__name__)
+        raised: Exception | None = None
+        got = None
+        try:
+            got = hook(response, **spec["hook_kwargs"])
+        except Exception as e:
+            raised = e
+        if isinstance(fp, Unsent) and fp.touched:
+            unsent = (
+                "longer than the 1 MiB that boltcutter sends" if status >= 400 else "which boltcutter does not send"
+            )
+            exc = OSError(f"the response hook {name} reads the body of a {status} response from {host}, {unsent}")
+            return "stop", coded(exc, APIErrorCode.DOWNLOAD_ERROR)
+        if raised is not None:
+            return "retry", raised
+        if got is not None and got is not response:
+            exc = OSError(f"the response hook {name} returns a new response for {host}")
+            return "stop", coded(exc, APIErrorCode.DOWNLOAD_ERROR)
+    return "go", None
+
+
 def keep_cookies(session: Any, url: str, values: list[str]) -> None:
     """Store the Set-Cookie values of a helper response in the HTTP session, as its own response would store them."""
     message = email.message.Message()
@@ -772,9 +840,9 @@ def give(session: Any, worker: Process) -> None:
         kept.append(worker)
 
 
-def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], None, None]:
-    """Run the job on an idle helper process of the HTTP session, else a new one, and turn its events into downloader
-    events; the HTTP session keeps its cookies.
+def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[dict[str, Any], None, None]:
+    """Run the job on an idle helper process of the HTTP session of spec, else a new one, and turn its events into
+    downloader events; the HTTP session keeps its cookies, and its response hooks answer the head events.
 
     Closing the stdin of the process, or the death of this process, cancels the job.
     A process goes back to the HTTP session only after a job that ended cleanly.
@@ -782,6 +850,7 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
     path = binary()
     if path is None:
         raise FileNotFoundError("boltcutter binary is missing")
+    session = (spec or {}).get("session")
     format_speed = dl.format_speed
     paths = [Path(s["path"]) for s in job["segments"]]
 
@@ -806,6 +875,7 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
     ok: bool | None = None
     exited = ""
     files: set[int] = set()
+    raised: dict[int, Exception] = {}
     try:
         for line in stdout:
             if DOWNLOAD_CANCELLED.is_set():
@@ -830,21 +900,41 @@ def run(job: dict[str, Any], session: Any = None) -> Generator[dict[str, Any], N
                         stdin.flush()
             elif ev == "rate" and event["bps"] > 0:
                 yield dict(downloaded=format_speed(event["bps"]))
+            elif ev == "head":
+                verdict, exc = hook_verdict(event, spec or {})
+                answer = dict(id=job_id, head=event["n"], verdict=verdict)
+                if verdict == "stop":
+                    error = error or exc
+                elif exc is not None:
+                    raised[event["n"]] = exc
+                    if (failed := failure_response(exc)) is not None and failed.headers.get("Retry-After"):
+                        answer["retry_after"] = str(failed.headers["Retry-After"])
+                if DOWNLOAD_CANCELLED.is_set():
+                    break
+                with contextlib.suppress(OSError):
+                    stdin.write(json.dumps(answer).encode() + b"\n")
+                    stdin.flush()
             elif ev == "retry":
+                hook = raised.pop(event.get("head"), None)
+                reason = failure_reason(hook) if hook is not None else event["message"]
                 log_event(
                     "segment_retry",
-                    message=f"{event['message']}, retry {event['tries']}/{event['limit'] - 1} in {event['delay']:.1f}s",
+                    message=f"{reason}, retry {event['tries']}/{event['limit'] - 1} in {event['delay']:.1f}s",
                     context={"file": event["file"], "failures": event["failures"], "resumes": event["resumes"]},
                 )
             elif ev == "workers":
                 dl.log_worker_target(event["old"], event["new"], event["speed_bps"], event["reason"])
             elif ev == "ranged_failed":
-                exc = failure(event, url_of(event))
+                exc = raised.pop(event.get("head"), None) or failure(event, url_of(event))
                 dl.log_ranged_failure(exc, dl.permanent_status(exc))
             elif ev == "cookie" and session is not None:
                 keep_cookies(session, event["url"], event["values"])
             elif ev == "error" and error is None:
-                error = failure(event, url_of(event))
+                error = raised.pop(event.get("head"), None)
+                if error is None:
+                    error = failure(event, url_of(event))
+                elif event.get("note"):
+                    error.add_note(str(event["note"]))
             elif ev == "fatal":
                 error = OSError(f"boltcutter: {event['message']}")
             elif ev == "done":
@@ -877,7 +967,7 @@ def requests(
     started = time.monotonic()
     total = 0
     try:
-        for event in run(build_job(items, spec, max_workers, segmented, adaptive), spec.get("session")):
+        for event in run(build_job(items, spec, max_workers, segmented, adaptive), spec):
             total += event.get("written") or 0
             yield event
     except Exception:

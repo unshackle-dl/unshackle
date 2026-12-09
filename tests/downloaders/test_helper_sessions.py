@@ -1010,7 +1010,6 @@ def unusable_cert_in_context(session: Session) -> None:
 @pytest.mark.parametrize(
     ("setting", "reason"),
     [
-        pytest.param(lambda s: s.hooks["response"].append(lambda r, **kw: r), "response hook", id="response-hook"),
         pytest.param(lambda s: setattr(s, "auth", HTTPDigestAuth("u", "p")), "changes the request", id="digest-auth"),
         pytest.param(
             lambda s: s.mount("https://cdn.example/", Wrapped()),

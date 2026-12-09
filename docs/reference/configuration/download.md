@@ -69,6 +69,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - The cookies that a server sets go back into the HTTP session.
     - It follows redirects as the HTTP session does: `max_redirects` of a requests session with the cookies of each new host, and nine for an rnet session.
     - It refuses a certificate below the OpenSSL security level of the HTTP session.
+    - It runs the response hooks of a requests session on each response, each redirect hop included, before it reads the body. A hook gets the status, the headers, the request that `boltcutter` sent, and the body of an error response (status 400 or higher) up to 1 MiB. A hook that raises fails the request, and the request is tried again as the Python downloader tries it. When the tries run out, the batch fails with the exception of the hook.
     - It runs a segment batch as the Python downloader does, with hedged tail segments, the adaptive worker count and tail boost of `--adaptive-workers`, and the same debug-log records. It splits a large single file into ranged parallel parts and keeps to `speed_limit`. URL attachments download in the same way as tracks.
     - One `boltcutter` process runs the batches of an HTTP session one after another, so a batch reuses the connections that the batch before it left open. A failed or cancelled batch ends its process, and the processes of an HTTP session end with it or when unshackle exits.
 
@@ -85,12 +86,15 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - The security-level check of a certificate runs after the response arrives, so the request has already gone out. A weak root that only the local CA bundle holds is not checked.
     - The ClientHello of an `SSLCiphers` adapter has no `DHE-RSA-CHACHA20-POLY1305` suite, because BoringSSL does not have it.
     - `boltcutter` does not check that the file name of a certificate in a CA folder matches the hash of the certificate. A CA folder with no hashed certificate file fails the batch at once with an `OSError`; the Python downloader fails it with an `SSLError` after its retries.
+    - A response hook that returns a new response fails the batch with one line that names the hook. The Python downloader uses the new response.
+    - A response hook that reads the body of a response below status 400, or an error body over 1 MiB, fails the batch with one line that names the hook. The Python downloader reads each body.
+    - The response hooks run one at a time in the unshackle process, and each response waits for them. The Python downloader runs them in its download threads.
+    - The `reason` that a response hook reads is the standard phrase of the status, not the phrase that the server sent.
     - On Windows, `boltcutter` tries a refused rename again for about 0.6 seconds when another program holds the file open. The Python downloader fails the segment at once.
 
 !!! note "When a batch uses the Python downloader"
     A batch uses the Python downloader when the binary cannot send its requests as the HTTP session would:
 
-    - A response hook.
     - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.
     - An auth that refuses to prepare a request for a URL of the batch, or a session that cannot prepare one.
     - A session, or a session class, that replaces a method on the way a request is sent: `send`, `request`, `get` or `get_adapter`, or a redirect method of a requests session such as `rebuild_auth` or `should_strip_auth`.
