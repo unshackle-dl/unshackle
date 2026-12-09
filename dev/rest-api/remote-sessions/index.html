@@ -2761,7 +2761,7 @@ newlines. This keeps the connection open through a reverse proxy that closes an 
 the read timeout of the client starts again at each byte.</p>
 <p>A failure after the first 30 seconds arrives with status <code>200</code>: see
 <a href="../errors/#late-failures-with-status-200">Late failures with status <code>200</code></a>.</p>
-<p>A slow response is not gzip-compressed. Gzip output cannot start before the body is ready, and
+<p>A slow response is not compressed. Compressed output cannot start before the body is ready, and
 the newlines must go out at once.</p>
 <h2 id="login-states">Login states<a class="headerlink" href="#login-states" title="Permanent link">&para;</a></h2>
 <p>The login state (<code>AuthStatus</code>) tells where the login of a remote session stands:</p>
@@ -3008,6 +3008,10 @@ the background, and answers at once with the login state <code>authenticating</c
 <tr>
 <td><code>cache</code></td>
 <td>The cache files of the service: a map of cache key to the zlib-compressed, base64-encoded file. See <a href="#cache-files">Cache files</a>.</td>
+</tr>
+<tr>
+<td><code>cache_text</code></td>
+<td>The same map with each value as the file's text. The client sends it when the map is at most 4 MiB of JSON, else <code>cache</code>. When both arrive, the server reads <code>cache_text</code>.</td>
 </tr>
 <tr>
 <td><code>profile</code></td>
@@ -3288,7 +3292,7 @@ number.</p>
 <td><code>cdm_call</code></td>
 <td>server</td>
 <td><code>id</code>, <code>call</code></td>
-<td>The service calls the client's CDM. <code>call</code> has the shape of <a href="#cdm-calls"><code>cdm_call</code></a>.</td>
+<td>The service calls the client's CDM. <code>call</code> is an object with <code>op</code>, the CDM operation, and its arguments.</td>
 </tr>
 <tr>
 <td><code>log</code></td>
@@ -3959,9 +3963,10 @@ API key and IP address that still runs under this ID ends too: it makes no remot
 </div>
 </div>
 </div>
-<p><code>cache</code> is present only when the remote session made cache files and the login belongs to the client
-in a remote session that does not run on the server's device. It holds every file of the cache
-directory of the remote session except the <code>titles_*</code> files. See <a href="#cache-files">Cache files</a>.</p>
+<p><code>cache</code> is present only when the remote session made or changed cache files and the login belongs to
+the client in a remote session that does not run on the server's device. It holds each file of the
+cache directory of the remote session whose bytes differ from what the client sent, except the
+<code>titles_*</code> files. See <a href="#cache-files">Cache files</a>.</p>
 <table>
 <thead>
 <tr>
@@ -3987,11 +3992,12 @@ directory of the remote session except the <code>titles_*</code> files. See <a h
 <h2 id="cache-files">Cache files<a class="headerlink" href="#cache-files" title="Permanent link">&para;</a></h2>
 <p>A cache key is the file path relative to the service cache directory, with <code>/</code> separators and no
 <code>.json</code> suffix: the <code>Cacher</code> cache key that the service reads it with. A file in a subdirectory, such as
-<code>session_web/&lt;sha1&gt;</code>, keeps its place. The value is the file, zlib-compressed and base64-encoded.</p>
+<code>session_web/&lt;sha1&gt;</code>, keeps its place. In <code>cache</code> the value is the file, zlib-compressed and
+base64-encoded. In <code>cache_text</code> it is the text of the file, so the brotli body of the request compresses the text itself.</p>
 <ul>
 <li>Both sides refuse a cache key with a drive letter, a root, a <code>..</code> segment, an empty segment, or more
   than 8 segments, before it becomes a path.</li>
-<li>Both sides refuse a <code>cache</code> map with more than 256 entries. The server refuses a map whose files
+<li>Both sides refuse a <code>cache</code> or <code>cache_text</code> map with more than 256 entries. The server refuses a map whose files
   inflate to more than 16 MiB in total with <code>400 INVALID_INPUT</code>, before it writes a file. The client
   gives a warning when it has more to send, and stops saving the returned files at 16 MiB.</li>
 <li>Both sides refuse a cache file that is not JSON, or that names a type other than a date or time. The

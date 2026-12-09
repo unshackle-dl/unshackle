@@ -2400,7 +2400,7 @@ is the <a href="../../../dev/rest-api/">Server</a> section of the user guide. Th
 <td><code>compression_level</code></td>
 <td>int</td>
 <td><code>1</code></td>
-<td>gzip level for responses.</td>
+<td>gzip level for responses to a client that takes neither zstd nor brotli. Any level above <code>0</code> gives the same zstd and brotli output: the level sets gzip only. <code>0</code> turns off response compression.</td>
 </tr>
 <tr>
 <td><code>services_refresh_interval</code></td>

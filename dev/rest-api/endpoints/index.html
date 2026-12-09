@@ -2847,7 +2847,7 @@
 <li><strong>Authentication.</strong> Every request, <code>GET /api/health</code> included, requires the <code>X-Secret-Key</code> header when you configure an API key. <code>--no-key</code> disables the check entirely. See <a href="../authentication/">Authentication</a>.</li>
 <li><strong>Content type.</strong> Request bodies are JSON (<code>Content-Type: application/json</code>). All success responses are JSON unless this page documents a <code>204 No Content</code>.</li>
 <li><strong>CORS.</strong> Every response carries permissive CORS headers, and the server answers <code>OPTIONS</code> preflight requests automatically.</li>
-<li><strong>Compression.</strong> JSON responses of 256 bytes or more are gzip-compressed when the client sends <code>Accept-Encoding: gzip</code>. A <a href="../remote-sessions/#slow-responses">slow response</a> is not compressed.</li>
+<li><strong>Compression.</strong> A JSON response of 256 bytes or more is compressed with the first of zstd (on a Python 3.14 server), brotli and gzip that the <code>Accept-Encoding</code> of the client names. A <a href="../remote-sessions/#slow-responses">slow response</a> is not compressed. A JSON request body can have <code>Content-Encoding</code> gzip, br or zstd (on a Python 3.14 server). The CLI client sends a JSON body of 4 KiB or more with <code>Content-Encoding: br</code>. The size limit applies to the decompressed body, and the server stops decompressing at the limit.</li>
 <li><strong>Service allowlist.</strong> The effective allowlist for your API key filters the service-facing endpoints (the intersection of the global <code>serve.services</code> list and your per-key list). The server treats services you cannot use as unknown.</li>
 <li><strong>Remote services.</strong> A full-mode server can run a service through one of its own <code>remote_services</code> servers. See <a href="#remote-services-relay">Remote services relay</a>.</li>
 <li><strong>Errors.</strong> <a href="../errors/">Error Responses</a> gives the <a href="../errors/#the-standard-error-shape">standard error shape</a> and the <a href="../errors/#the-authentication-error-exception">authentication error</a> of the API-key middleware.</li>
@@ -2899,6 +2899,7 @@
 </table>
 <h3 id="get-apiservices"><code>GET /api/services</code><a class="headerlink" href="#get-apiservices" title="Permanent link">&para;</a></h3>
 <p>Show the streaming services available on this server, filtered by your allowlist. Each entry gives the service's tag, matching rules, capability flags, and its CLI parameters (useful when you make a UI that accepts service-specific options). For the admin key, <code>load_errors</code> lists the services the server skipped because they failed to import, at startup or after a service repository refresh; the server also writes each one to its log. Any other key gets an empty list; with <code>--no-key</code> every caller is the admin. An entry marked <code>pending_update</code> has newer code staged: it keeps its current code until its running or queued jobs and its live remote sessions finish.</p>
+<p><code>GET /api/services?help=0</code> leaves out the <code>help</code> of each entry and of each parameter, which makes the reply less than half the size. A <code>--remote</code> client asks for it this way, except for a run that shows help.</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="2:2"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">Request</label><label for="__tabbed_2_2">Response <code>200</code></label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
@@ -3083,7 +3084,7 @@
 <td>Force-disable all proxy use.</td>
 </tr>
 <tr>
-<td><code>credentials</code>, <code>cookies</code>, <code>cache</code></td>
+<td><code>credentials</code>, <code>cookies</code>, <code>cache</code>, <code>cache_text</code></td>
 <td>-</td>
 <td>no</td>
 <td><code>null</code></td>
@@ -3210,7 +3211,7 @@
 <td>Preferred CDM type. A request that sets one of the service's <code>SERVER_DEVICE_OPTIONS</code> ignores it: the server loads the first-listed device of its <code>cdm</code> entry.</td>
 </tr>
 <tr>
-<td><code>credentials</code>, <code>cookies</code>, <code>cache</code></td>
+<td><code>credentials</code>, <code>cookies</code>, <code>cache</code>, <code>cache_text</code></td>
 <td>-</td>
 <td>no</td>
 <td>Your own login material, on a <code>--remote-only</code> server only. See <a href="#client-cache-on-a-remote-only-server">Client cache on a remote-only server</a>.</td>
@@ -3454,7 +3455,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td>As on <code>list-titles</code>.</td>
 </tr>
 <tr>
-<td><code>credentials</code>, <code>cookies</code>, <code>cache</code></td>
+<td><code>credentials</code>, <code>cookies</code>, <code>cache</code>, <code>cache_text</code></td>
 <td>-</td>
 <td>no</td>
 <td>As on <code>list-titles</code>.</td>
