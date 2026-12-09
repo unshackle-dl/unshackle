@@ -25,6 +25,7 @@ import rnet
 from requests import HTTPError, PreparedRequest, Request, RequestException, Response, Session
 from requests.adapters import BaseAdapter
 from requests.cookies import create_cookie
+from requests.hooks import default_hooks, dispatch_hook
 from requests.structures import CaseInsensitiveDict
 
 from unshackle.core.config import config
@@ -861,7 +862,7 @@ class RnetSession:
 
     unshackle makes the client lazily on the first request, so you can
     configure headers, cookies, and proxies freely before it opens any
-    connection.
+    connection. ``hooks`` holds response hooks in the requests shape; see request().
     """
 
     def __init__(
@@ -917,6 +918,7 @@ class RnetSession:
         self.cookies = RnetCookieAdapter(None, self)
         self.proxies = RnetProxyDict(self)
         self.proxy_exempt = False  # True: this HTTP session goes direct on purpose, so the proxy check skips it
+        self.hooks = default_hooks()
 
         if "headers" in session_kwargs:
             self.headers.update(session_kwargs.pop("headers"))
@@ -1177,6 +1179,10 @@ class RnetSession:
         MaxRetriesError with the last failure as its cause, and with its API error code when it
         retried. With max_retries=0 the caller owns the retries and the code. A record_request=False kwarg keeps
         this call out of the debug_requests debug-log entries.
+
+        The hooks in hooks["response"] run once on the response that this method returns, in order and with no
+        keyword arguments, as requests runs them; a hook that returns a response replaces it. rnet follows redirects
+        inside the client, so a hook sees only the final response.
         """
         client = self.ensure_client()
         method_upper = method.upper() if isinstance(method, str) else str(method).upper()
@@ -1222,7 +1228,8 @@ class RnetSession:
         sent = rnet_sent(kwargs, self.headers) if record else None
 
         if method_upper not in self.allowed_methods:
-            return self.send_attempt(client, rnet_method, method_upper, url, 1, record, read, sent, kwargs)
+            once = self.send_attempt(client, rnet_method, method_upper, url, 1, record, read, sent, kwargs)
+            return dispatch_hook("response", self.hooks, once)
 
         last_exception: Exception | None = None
         response: RnetResponse | None = None
@@ -1232,19 +1239,18 @@ class RnetSession:
                 response = self.send_attempt(
                     client, rnet_method, method_upper, url, attempt + 1, record, read, sent, kwargs
                 )
-
-                if response.status_code not in self.status_forcelist:
-                    return response
+            except self.catch_exceptions as e:
+                last_exception = e
+                response = None
+                failure = failure_reason(e)
+            else:
+                if not self.retries(method_upper, response.status_code):
+                    return dispatch_hook("response", self.hooks, response)
                 last_exception = HTTPError(
                     f"Received status code: {response.status_code}",
                     response=response,  # type: ignore[arg-type]
                 )
                 failure = failure_reason(last_exception)
-
-            except self.catch_exceptions as e:
-                last_exception = e
-                response = None
-                failure = failure_reason(e)
 
             if attempt < max_retries:
                 self.log.warning(f"{failure}({urlparse(url).path}). Retrying... ({attempt + 1}/{max_retries})")
@@ -1260,6 +1266,10 @@ class RnetSession:
         )
         code = failure_code(last_exception) if max_retries and last_exception else None
         raise coded(error, code) if code else error
+
+    def retries(self, method: str, status: int) -> bool:
+        """Whether request() retries a response of this method and status, so its hooks do not see it."""
+        return method in self.allowed_methods and status in self.status_forcelist
 
     def get(self, url: str, **kwargs: Any) -> RnetResponse:
         return self.request("GET", url, **kwargs)

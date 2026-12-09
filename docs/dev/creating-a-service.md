@@ -144,6 +144,14 @@ You can read it *and rewrite* it before you fetch tracks. A service that fetches
     specific SSL *cipher* behaviour, mount
     `unshackle.core.utils.sslciphers.SSLCiphers` onto a plain `requests.Session`.
 
+!!! note "Check a response with a response hook"
+    Response hooks go in `self.session.hooks["response"]`, as with requests. On an
+    `RnetSession`, each hook runs once on the response that a request returns, with no
+    keyword arguments. rnet follows redirects itself, so a hook sees only the final
+    response, and a status that the HTTP session retries reaches no hook. Use a hook to
+    check or refuse a response. Do not replace `request()`: the native downloader cannot
+    copy that HTTP session.
+
 !!! note "Keep requests on the proxy"
     unshackle warns about a request from service code that does not use the proxy of the run.
     Send requests through `self.session`. An HTTP session that goes direct on purpose sets

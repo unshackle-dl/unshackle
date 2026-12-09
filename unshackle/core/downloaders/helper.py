@@ -39,6 +39,7 @@ from collections.abc import Generator, Iterable, MutableMapping
 from http import cookiejar
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -65,6 +66,8 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import (
     ImpersonateOption,
     RecordedSession,
+    RnetCookieAdapter,
+    RnetResponse,
     failure_reason,
     failure_response,
     unrecorded_view,
@@ -387,6 +390,7 @@ def rnet_spec(session: Any) -> dict[str, Any]:
     verify = kwargs.get("verify", True)
     if not isinstance(verify, (bool, str, os.PathLike)):
         raise Uncopyable(f"verify is a {type(verify).__name__}")
+    hooks = session.hooks.get("response") or []
     return dict(
         kind="rnet",
         session=session,
@@ -401,6 +405,8 @@ def rnet_spec(session: Any) -> dict[str, Any]:
         timeout=kwargs.get("timeout"),
         connect_timeout=kwargs.get("connect_timeout"),
         max_redirects=RNET_REDIRECTS,
+        hooks=[hooks] if callable(hooks) else list(hooks),
+        hook_kwargs={},
         **options,
     )
 
@@ -703,16 +709,49 @@ class Unsent(io.BytesIO):
     read1 = read
 
 
+def rnet_head(url: str, raw: HTTPResponse) -> SimpleNamespace:
+    """The rnet response at url, as RnetResponse reads it, from the urllib3 response of a head event.
+
+    The event carries each header byte as one char, and rnet reads a header value as UTF-8. rnet decodes a body with a
+    content coding and drops its Content-Encoding and Content-Length, so this does too.
+    """
+    encoded = dl.is_content_encoded(raw.headers.get("Content-Encoding"))
+    headers = rnet.HeaderMap()
+    for name, value in raw.headers.items():
+        if not (encoded and name.lower() in ("content-encoding", "content-length")):
+            headers.append(name, value.encode("latin-1").decode("utf-8", "replace"))
+    jar = CookieJar()
+    jar.extract_cookies(MockResponse(raw.headers), urllib.request.Request(url))  # type: ignore[arg-type]
+    content_type = email.message.Message()
+    content_type["Content-Type"] = raw.headers.get("Content-Type", "")
+    length = raw.headers.get("Content-Length", "")
+    return SimpleNamespace(
+        status_code=raw.status,
+        ok=200 <= raw.status < 300,
+        headers=headers,
+        url=url,
+        content_length=0 if encoded else int(length) if length.isdigit() else None,
+        encoding=content_type.get_content_charset() or "utf-8",
+        cookies=[RnetCookieAdapter.to_rnet(c) for c in jar],
+        bytes=raw.read,
+        stream=lambda: iter((raw.read(),)),
+        close=raw.close,
+    )
+
+
 def hook_verdict(event: dict[str, Any], spec: dict[str, Any]) -> tuple[str, Exception | None]:
-    """The verdict of the response hooks of the requests session on the head event of a response, with its exception.
+    """The verdict of the response hooks of the HTTP session on the head event of a response, with its exception.
 
     The hooks run as dispatch_hook runs them, on the Response that the adapter would build for the request that
-    boltcutter sent. A hook that raises gives retry, as a raise from the send of the Python downloader retries; a hook
-    that returns a new response or reads a body the event does not carry gives stop.
+    boltcutter sent, or for an rnet session on the RnetResponse that RnetSession.request() would return. A hook that
+    raises gives retry, as a raise from the send of the Python downloader retries; a hook that returns a new response or
+    reads a body the event does not carry gives stop. A status that an RnetSession retries gives go with no hook run,
+    as RnetSession.request() raises on it before its hooks.
     """
     status = int(event["status"])
     body = event.get("body")
     fp = Unsent() if body is None else io.BytesIO(body.encode("latin-1"))
+    session = spec["session"]
     raw = HTTPResponse(
         body=fp,
         headers=HTTPHeaderDict(event["headers"]),
@@ -721,11 +760,17 @@ def hook_verdict(event: dict[str, Any], spec: dict[str, Any]) -> tuple[str, Exce
         preload_content=False,
         decode_content=True,
     )
-    request = PreparedRequest()
-    request.method, request.url = "GET", event["url"]
-    request.headers = CaseInsensitiveDict({k: v for k, v in event["request_headers"]})
-    response = spec["session"].get_adapter(event["url"]).build_response(request, raw)
-    response.cookies.extract_cookies(MockResponse(raw.headers), MockRequest(request))  # type: ignore[arg-type]
+    response: Any
+    if spec["kind"] == "rnet":
+        if session.retries("GET", status):
+            return "go", None
+        response = RnetResponse(rnet_head(event["url"], raw))
+    else:
+        request = PreparedRequest()
+        request.method, request.url = "GET", event["url"]
+        request.headers = CaseInsensitiveDict({k: v for k, v in event["request_headers"]})
+        response = session.get_adapter(event["url"]).build_response(request, raw)
+        response.cookies.extract_cookies(MockResponse(raw.headers), MockRequest(request))  # type: ignore[arg-type]
     host = urlsplit(event["url"]).netloc
     for hook in spec["hooks"]:
         name = getattr(hook, "__qualname__", type(hook).__name__)

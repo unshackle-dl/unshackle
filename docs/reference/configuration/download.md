@@ -70,6 +70,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - It follows redirects as the HTTP session does: `max_redirects` of a requests session with the cookies of each new host, and nine for an rnet session.
     - It refuses a certificate below the OpenSSL security level of the HTTP session.
     - It runs the response hooks of a requests session on each response, each redirect hop included, before it reads the body. A hook gets the status, the headers, the request that `boltcutter` sent, and the body of an error response (status 400 or higher) up to 1 MiB. A hook that raises fails the request, and the request is tried again as the Python downloader tries it. When the tries run out, the batch fails with the exception of the hook.
+    - It runs the response hooks of an rnet session on the final response of each request, as `RnetSession` runs them. The rnet client follows the redirects, so a hook sees no redirect hop. A status that the rnet session retries reaches no hook. A hook of an rnet session gets the response cookies before it runs, as in-process rnet stores them before its hooks.
     - It runs a segment batch as the Python downloader does, with hedged tail segments, the adaptive worker count and tail boost of `--adaptive-workers`, and the same debug-log records. It splits a large single file into ranged parallel parts and keeps to `speed_limit`. URL attachments download in the same way as tracks.
     - One `boltcutter` process runs the batches of an HTTP session one after another, so a batch reuses the connections that the batch before it left open. A failed or cancelled batch ends its process, and the processes of an HTTP session end with it or when unshackle exits.
 
@@ -90,6 +91,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - A response hook that reads the body of a response below status 400, or an error body over 1 MiB, fails the batch with one line that names the hook. The Python downloader reads each body.
     - The response hooks run one at a time in the unshackle process, and each response waits for them. The Python downloader runs them in its download threads.
     - The `reason` that a response hook reads is the standard phrase of the status, not the phrase that the server sent.
+    - A response hook of an rnet session reads the HTTP version as `HTTP/1.1`. The cookies of its response keep only the name, the value, the domain, the path and the Secure flag.
     - On Windows, `boltcutter` tries a refused rename again for about 0.6 seconds when another program holds the file open. The Python downloader fails the segment at once.
 
 !!! note "When a batch uses the Python downloader"
@@ -97,7 +99,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 
     - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.
     - An auth that refuses to prepare a request for a URL of the batch, or a session that cannot prepare one.
-    - A session, or a session class, that replaces a method on the way a request is sent: `send`, `request`, `get` or `get_adapter`, or a redirect method of a requests session such as `rebuild_auth` or `should_strip_auth`.
+    - A session, or a session class, that replaces a method on the way a request is sent: `send`, `request`, `get` or `get_adapter`, or a redirect method of a requests session such as `rebuild_auth` or `should_strip_auth`. To check or refuse a response, add a response hook to `session.hooks["response"]` instead.
     - An adapter of another type on any prefix of the HTTP session.
     - An `SSLCiphers` adapter with a client certificate that unshackle cannot read again, that `boltcutter` cannot use, or that differs from the client certificate of the session. `boltcutter` uses RSA keys, ECDSA keys on P-256, P-384 and P-521, and Ed25519 keys.
     - A client certificate file of the HTTP session that unshackle cannot read or that `boltcutter` cannot use.

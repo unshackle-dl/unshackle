@@ -1266,11 +1266,13 @@ def build_session_spec(session: Any | None) -> dict[str, Any] | None:
     Live sessions (sockets, TLS state, threads) cannot cross a process boundary, so each child
     reconstructs its own from cheap state. State a child cannot reproduce gives None, and the
     caller falls back to a single process: a slower correct download beats a broken one.
-    RnetSession needs a resolvable impersonate preset. A requests session needs every mounted
-    adapter to be one a child can remount, and a spec spawn can pickle.
+    An HTTP session with response hooks stays in one process. RnetSession needs a resolvable impersonate preset. A
+    requests session needs every mounted adapter to be one a child can remount, and a spec spawn can pickle.
     """
     if session is None:
         return {"kind": "none"}
+    if getattr(session, "hooks", {}).get("response"):
+        return None
     if is_requests_session(session):
         if not all(rebuildable_adapter(adapter) for adapter in session.adapters.values()):
             return None
