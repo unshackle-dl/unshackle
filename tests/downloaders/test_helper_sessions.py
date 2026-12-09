@@ -40,6 +40,7 @@ from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.downloaders import helper
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.session import RnetSession
+from unshackle.core.utils import sslciphers
 from unshackle.core.utils.sslciphers import SSLCiphers
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
@@ -206,6 +207,7 @@ def pki(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
         client=folder / "client.pem",
         client_key=folder / "client.key",
         client_both=folder / "client-both.pem",
+        adapter=folder / "adapter.pem",
     )
     box.ca.write_bytes(pem(ca))
     box.server.write_bytes(pem(issue("127.0.0.1", server_key, (ca, ca_key), server=True)))
@@ -214,6 +216,10 @@ def pki(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     box.client.write_bytes(client)
     box.client_key.write_bytes(key_pem(client_key, serialization.PrivateFormat.TraditionalOpenSSL))
     box.client_both.write_bytes(client + box.client_key.read_bytes())
+    adapter_key = ec.generate_private_key(ec.SECP256R1())
+    box.adapter.write_bytes(
+        pem(issue("adapter", adapter_key, (ca, ca_key))) + key_pem(adapter_key, serialization.PrivateFormat.PKCS8)
+    )
     return box
 
 
@@ -467,6 +473,158 @@ def test_an_ssl_ciphers_adapter_sets_the_cipher_list_of_its_prefix_only(
     assert python_suites[:3] == [0x1302, 0x1303, 0x1301]
     (native_default, _) = other.hellos[1]
     assert native_default != native_suites
+
+
+def client_key_pem(pki: SimpleNamespace, password: bytes | None) -> bytes:
+    """The test client key as PKCS#8 PEM, encrypted with password when one is given."""
+    key = serialization.load_pem_private_key(pki.client_key.read_bytes(), None)
+    encryption = serialization.BestAvailableEncryption(password) if password else serialization.NoEncryption()
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption)
+
+
+def ssl_ciphers_with_cert(pki: SimpleNamespace, folder: Path, password: bytes | None = None) -> SSLCiphers:
+    """An SSLCiphers adapter with the test client certificate, loaded from a file that is deleted right after."""
+    adapter = SSLCiphers()
+    file = folder / "identity.pem"
+    file.write_bytes(pki.client.read_bytes() + client_key_pem(pki, password))
+    adapter._ssl_context.load_cert_chain(file, password=password)
+    file.unlink()
+    return adapter
+
+
+@pytest.mark.parametrize("password", [None, b"secret"], ids=["plain-key", "encrypted-key"])
+def test_a_job_carries_the_mount_table_and_the_client_certificate_of_each_ssl_ciphers_adapter(
+    password: bytes | None, pki: SimpleNamespace, tmp_path: Path
+) -> None:
+    session = Session()
+    cert, other = ssl_ciphers_with_cert(pki, tmp_path, password), SSLCiphers(security_level=1)
+    session.mount("https://auth.example/", cert)
+    session.mount("https://auth.example/v2/", cert)
+    session.mount("https://cdn.example/", other)
+    url = "https://cdn.example/seg/0"
+
+    spec = helper.session_spec(session, urls=[url])
+    assert spec is not None
+    job = helper.build_job([{"url": url, "save_path": tmp_path / "0.bin"}], spec, 1, False)
+
+    assert job["mounts"] == [(p, 0 if a is cert else 1 if a is other else None) for p, a in session.adapters.items()]
+    assert [p for p, _ in job["mounts"]][:3] == [
+        "https://auth.example/v2/",
+        "https://auth.example/",
+        "https://cdn.example/",
+    ]
+    assert [c[1:] for c in job["ciphers"]] == [
+        [0, sslciphers.client_identity(pki.client, pki.client_key)],
+        [1, None],
+    ]
+    assert "ciphers" not in job["segments"][0]
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+def test_an_ssl_ciphers_client_certificate_goes_to_its_prefix_on_each_redirect_hop(
+    pki: SimpleNamespace,
+    serve: Callable[..., Recorder],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A redirect from a host with no adapter to the host of the adapter and back. Both hosts ask for a client
+    certificate and only the adapter host requires one, so each records the certificate it got.
+    """
+    asks = tls_context(pki, client_cert=True)
+    asks.verify_mode = ssl.CERT_OPTIONAL
+    plain, secure = serve(asks), serve(tls_context(pki, client_cert=True))
+    plain.redirects = {"/a": (f"{secure.url}/b", None)}
+    secure.redirects = {"/b": (f"{plain.url}/seg/0", None)}
+
+    def make() -> Session:
+        session = Session()
+        session.verify = str(pki.ca)
+        session.mount(f"{secure.url}/", ssl_ciphers_with_cert(pki, tmp_path))
+        return session
+
+    jobs: list[dict[str, Any]] = []
+    run = helper.run
+
+    def spy(job: dict[str, Any], session: Any = None) -> Any:
+        jobs.append(job)
+        return run(job, session)
+
+    monkeypatch.setattr(helper, "run", spy)
+    with caplog.at_level(logging.INFO, logger="boltcutter"):
+        python, native_files = both(make, [f"{plain.url}/a", f"{secure.url}/seg/1"], tmp_path, monkeypatch)
+
+    assert not [r for r in caplog.records if "Python downloader" in r.getMessage()]
+    assert len(jobs) == 1
+    assert python == native_files == [PAYLOAD, PAYLOAD]
+    for srv, peer in ((plain, None), (secure, "client")):
+        by_python, by_native = halves(srv.hits)
+        assert sorted(h["path"] for h in by_native) == sorted(h["path"] for h in by_python)
+        assert [h["peer"] for h in srv.hits] == [peer] * 4
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+@pytest.mark.parametrize("adapter_cert", [None, "client_both", "adapter"])
+def test_a_session_certificate_goes_on_an_ssl_ciphers_route_unless_the_adapter_loads_another(
+    adapter_cert: str | None,
+    pki: SimpleNamespace,
+    serve: Callable[..., Recorder],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """OpenSSL keeps a second certificate of another key type beside the first, so two different ones stay on Python."""
+    srv = serve(tls_context(pki, client_cert=True))
+
+    def make() -> Session:
+        session = Session()
+        session.verify = str(pki.ca)
+        session.cert = str(pki.client_both)
+        adapter = SSLCiphers()
+        if adapter_cert:
+            adapter._ssl_context.load_cert_chain(getattr(pki, adapter_cert))
+        session.mount(f"{srv.url}/", adapter)
+        return session
+
+    if adapter_cert == "adapter":
+        with caplog.at_level(logging.INFO, logger="boltcutter"):
+            assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is None
+        assert [r for r in caplog.records if "other than the session one" in r.getMessage()]
+        return
+    python, native_files = both(make, [f"{srv.url}/seg/0"], tmp_path, monkeypatch)
+
+    assert python == native_files == [PAYLOAD]
+    assert [hit["peer"] for hit in srv.hits] == ["client", "client"]
+
+
+def test_a_second_different_certificate_leaves_the_context_with_no_identity(pki: SimpleNamespace) -> None:
+    context: Any = SSLCiphers()._ssl_context
+    context.load_cert_chain(pki.client_both)
+    context.load_cert_chain(pki.client_both)
+    assert context.identity == sslciphers.client_identity(pki.client_both)
+    context.load_cert_chain(pki.adapter)
+    assert context.client_cert and context.identity is None
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_a_password_callback_runs_only_for_an_encrypted_key_and_once(
+    encrypted: bool, pki: SimpleNamespace, tmp_path: Path
+) -> None:
+    calls: list[int] = []
+
+    def password() -> bytes:
+        calls.append(1)
+        return b"secret"
+
+    key_file = pki.client_key
+    if encrypted:
+        key_file = tmp_path / "encrypted.key"
+        key_file.write_bytes(client_key_pem(pki, b"secret"))
+    context: Any = SSLCiphers()._ssl_context
+    context.load_cert_chain(pki.client, key_file, password)
+
+    assert calls == ([1] if encrypted else [])
+    assert context.identity == sslciphers.client_identity(pki.client, pki.client_key)
 
 
 def impersonate_option(**options: Any) -> Callable[[], RnetSession]:
@@ -840,9 +998,9 @@ class Wrapped(HTTPAdapter):
     pass
 
 
-def cert_in_context(session: Session) -> None:
+def unusable_cert_in_context(session: Session) -> None:
     adapter = SSLCiphers()
-    key = ec.generate_private_key(ec.SECP256R1())
+    key = ec.generate_private_key(ec.SECP256K1())
     folder = Path(tempfile.mkdtemp())
     (folder / "c.pem").write_bytes(pem(issue("client", key)) + key_pem(key, serialization.PrivateFormat.PKCS8))
     adapter._ssl_context.load_cert_chain(folder / "c.pem")
@@ -860,7 +1018,7 @@ def cert_in_context(session: Session) -> None:
             id="adapter",
         ),
         pytest.param(lambda s: setattr(s, "auth", signing_auth), "changes the request", id="signing-auth"),
-        pytest.param(cert_in_context, "client certificate is loaded", id="ssl-ciphers-cert"),
+        pytest.param(unusable_cert_in_context, "cannot use the secp256k1 client key", id="ssl-ciphers-cert"),
     ],
 )
 def test_a_setting_the_helper_cannot_copy_stays_on_the_python_path(

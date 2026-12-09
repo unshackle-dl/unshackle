@@ -43,6 +43,8 @@ from urllib.parse import urlsplit
 import rnet
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+from cryptography.x509.oid import PublicKeyAlgorithmOID
 from requests import HTTPError, PreparedRequest, Request, Response, Session
 from requests.auth import HTTPBasicAuth, HTTPProxyAuth
 from requests.cookies import MockRequest, MockResponse, RequestsCookieJar, get_cookie_header
@@ -59,14 +61,14 @@ from unshackle.core.downloaders.ranges import has_range_header
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import ImpersonateOption, RecordedSession, unrecorded_view
 from unshackle.core.utilities import log_event
-from unshackle.core.utils import run_proxy
+from unshackle.core.utils import run_proxy, sslciphers
 from unshackle.core.utils.sslciphers import SSLCiphers
 
 log = logging.getLogger("boltcutter")
 # the package re-exports a requests() function under the submodule's name
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 enabled = False
-PROTOCOL = 6
+PROTOCOL = 7
 # rnet 2.4.2 stops at its tenth redirect, so its client follows nine
 RNET_REDIRECTS = 9
 
@@ -219,11 +221,24 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
     from unshackle.core.service import TimeoutSession
 
     refuse_send_path(session, REQUESTS_SEND_PATH, (Session, TimeoutSession, RecordedSession))
+    identity = client_identity(session.cert) if session.cert else None
+    suites: dict[SSLCiphers, tuple[str, str] | None] = {}
     for prefix, adapter in session.adapters.items():
-        if not dl.rebuildable_adapter(adapter) and type(adapter) is not SSLCiphers:
+        if dl.rebuildable_adapter(adapter):
+            continue
+        if type(adapter) is not SSLCiphers:
             raise Uncopyable(f"the adapter {type(adapter).__name__} on {prefix} cannot be copied")
-        if getattr(getattr(adapter, "_ssl_context", None), "client_cert", False):
-            raise Uncopyable(f"a client certificate is loaded into the SSLCiphers adapter on {prefix}")
+        context: Any = adapter._ssl_context
+        own = context.identity
+        if context.client_cert and own is None:
+            raise Uncopyable(f"cannot copy the client certificate of the SSLCiphers adapter on {prefix}")
+        if own and identity and own != identity:
+            raise Uncopyable(
+                f"the SSLCiphers adapter on {prefix} loads a client certificate other than the session one"
+            )
+        if own:
+            refuse_key(own, f"the SSLCiphers adapter on {prefix}")
+        suites[adapter] = own
     # build_job prepares each request once, so an auth must give the same header on every call
     batch = {str(u["url"] if isinstance(u, dict) else u) for u in urls or ()}
     auth = session.auth
@@ -249,13 +264,14 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
     if probe.hooks["response"]:
         raise Uncopyable("a response hook, or an auth that needs one, reads each response")
     settings = session.merge_environment_settings(probe.url, {}, True, None, None)
-    verify, cert = settings["verify"], settings["cert"]
+    verify = settings["verify"]
     return dict(
         kind="requests",
         session=session,
         verify=verify is not False,
         ca=verify if isinstance(verify, str) else None,
-        identity=client_identity(cert) if cert else None,
+        identity=identity,
+        suites=suites,
         http1_only=True,
         read_timeout=dl.READ_TIMEOUT,
         cookies=session.cookies,
@@ -308,17 +324,37 @@ def client_identity(cert: str | tuple[str, str]) -> tuple[str, str]:
     """The PEM certificate chain and PKCS#8 private key of a requests cert: one file with both, or a pair of files."""
     cert_file, key_file = cert if isinstance(cert, (tuple, list)) else (cert, cert)
     try:
-        chain = x509.load_pem_x509_certificates(Path(cert_file).read_bytes())
-        key = serialization.load_pem_private_key(Path(key_file).read_bytes(), None)
+        identity = sslciphers.client_identity(cert_file, key_file)
     except (OSError, ValueError, TypeError) as e:
         raise Uncopyable(
             f"cannot read the client certificate {cert_file}: {getattr(e, 'strerror', None) or e}"
         ) from None
-    pem = serialization.Encoding.PEM
-    return (
-        b"".join(c.public_bytes(pem) for c in chain).decode(),
-        key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode(),
-    )
+    refuse_key(identity, f"the client certificate {cert_file}")
+    return identity
+
+
+BORINGSSL_CURVES = {"secp256r1", "secp384r1", "secp521r1"}
+
+
+@functools.cache
+def unusable_key(identity: tuple[str, str]) -> str | None:
+    """The kind of the client key of identity when BoringSSL cannot load it, else None. BoringSSL loads RSA keys in a
+    certificate that is not RSA-PSS, ECDSA keys on P-256, P-384 and P-521, and Ed25519 keys.
+    """
+    chain, pem = identity
+    key = serialization.load_pem_private_key(pem.encode(), None)
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        return None if key.curve.name in BORINGSSL_CURVES else key.curve.name
+    leaf = x509.load_pem_x509_certificate(chain.encode())
+    if isinstance(key, rsa.RSAPrivateKey) and leaf.public_key_algorithm_oid != PublicKeyAlgorithmOID.RSASSA_PSS:
+        return None
+    return None if isinstance(key, ed25519.Ed25519PrivateKey) else type(key).__name__
+
+
+def refuse_key(identity: tuple[str, str], where: str) -> None:
+    kind = unusable_key(identity)
+    if kind is not None:
+        raise Uncopyable(f"boltcutter cannot use the {kind} client key of {where}")
 
 
 def rnet_spec(session: Any) -> dict[str, Any]:
@@ -424,11 +460,13 @@ def build_job(
         if spec.get(key) is not None:
             tune[key] = float(spec[key])
     requests_kind = spec.get("kind") == "requests"
-    suites: list[SSLCiphers] = []
+    suites: dict[SSLCiphers, tuple[str, str] | None] = spec.get("suites") or {}
+    index = {a: i for i, a in enumerate(suites)}
+    mounts: list[tuple[str, int | None]] = []
     if requests_kind:
         session = spec["session"]
-        suites = [a for a in session.adapters.values() if type(a) is SSLCiphers]
-        segments = prepared(session, items, suites)
+        mounts = [(p, index.get(a)) for p, a in session.adapters.items()]
+        segments = prepared(session, items)
         base: dict[str, Any] = {}
     else:
         base, segments = rnet_segments(items, spec)
@@ -460,8 +498,14 @@ def build_job(
         max_redirects=spec.get("max_redirects", RNET_REDIRECTS),
         level=spec.get("level", 0),
         ciphers=[
-            [":".join(c["name"] for c in a._ssl_context.get_ciphers()), a._ssl_context.security_level] for a in suites
+            [
+                ":".join(c["name"] for c in a._ssl_context.get_ciphers()),
+                a._ssl_context.security_level,
+                own,
+            ]
+            for a, own in suites.items()
         ],
+        mounts=mounts,
         http1_only=bool(spec.get("http1_only")),
         http2_only=bool(spec.get("http2_only")),
         segmented=segmented,
@@ -471,9 +515,8 @@ def build_job(
     )
 
 
-def prepared(session: Session, items: list[dict[str, Any]], suites: list[SSLCiphers]) -> list[dict[str, Any]]:
-    """Each segment as requests sends it: its URL with params, headers with auth and cookies, proxy, and the index in
-    suites of its SSLCiphers adapter.
+def prepared(session: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each segment as requests sends it: its URL with params, headers with auth and cookies, and proxy.
 
     The netrc auth and the environment proxies are read once per host for the whole batch, not once per request:
     prepare_request runs on a view with trust_env off, so requests does not read netrc again for each segment. The view
@@ -517,8 +560,6 @@ def prepared(session: Session, items: list[dict[str, Any]], suites: list[SSLCiph
         key = (host, tuple(sorted(own_proxies.items())))
         if key not in proxy_maps:
             proxy_maps[key] = session.merge_environment_settings(url, own_proxies, True, None, None)["proxies"]
-        # the base class lookup: a recorded session wraps the adapter it returns
-        adapter: Any = Session.get_adapter(session, url)
         segments.append(
             dict(
                 index=index,
@@ -526,7 +567,6 @@ def prepared(session: Session, items: list[dict[str, Any]], suites: list[SSLCiph
                 path=str(item["save_path"]),
                 headers=header_list(dict(request.headers)),
                 proxy=select_proxy(url, proxy_maps[key]),
-                ciphers=suites.index(adapter) if adapter in suites else None,
             )
         )
     return segments

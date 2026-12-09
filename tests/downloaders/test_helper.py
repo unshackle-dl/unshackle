@@ -73,7 +73,7 @@ def test_each_segment_has_the_cookie_header_that_requests_gives_it(tmp_path: Pat
     items.append(dict(url=urls[0], save_path=tmp_path / "host", headers={"Host": "other.example"}))
 
     session.auth = ("user", "pass")
-    got = [s["headers"] for s in helper.prepared(session, items, [])]
+    got = [s["headers"] for s in helper.prepared(session, items)]
 
     want = [as_requests_sends(session, i)[1] for i in items]
     assert got == want

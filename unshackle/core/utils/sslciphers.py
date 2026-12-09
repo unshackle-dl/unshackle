@@ -1,16 +1,53 @@
+import functools
 import ssl
+from pathlib import Path
 from typing import Any
 
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
 from requests.adapters import HTTPAdapter
 
 
+def client_identity(certfile: Any, keyfile: Any = None, password: Any = None) -> tuple[str, str]:
+    """The PEM certificate chain and the unencrypted PKCS#8 private key of a client certificate, read as ssl reads it:
+    the password only for an encrypted private key. Raises OSError, ValueError or TypeError for files it cannot read.
+    """
+    try:
+        chain = x509.load_pem_x509_certificates(Path(certfile).read_bytes())
+        data = Path(keyfile or certfile).read_bytes()
+        try:
+            key = serialization.load_pem_private_key(data, None)
+        except TypeError:
+            secret = password() if callable(password) else password
+            key = serialization.load_pem_private_key(data, secret.encode() if isinstance(secret, str) else secret)
+    except UnsupportedAlgorithm as e:
+        raise ValueError(str(e)) from None
+    pem = serialization.Encoding.PEM
+    return (
+        b"".join(c.public_bytes(pem) for c in chain).decode(),
+        key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode(),
+    )
+
+
 class CipherContext(ssl.SSLContext):
-    """The SSL context of an SSLCiphers adapter; it marks a client certificate loaded into it, which ssl cannot list."""
+    """The SSL context of an SSLCiphers adapter. It keeps a client certificate loaded into it in memory, as PEM, because
+    ssl cannot give it back. identity is None when the files cannot be read again, or after a second, different
+    certificate: OpenSSL can keep both, one per private key type.
+    """
 
     client_cert = False
+    identity: tuple[str, str] | None = None
 
-    def load_cert_chain(self, *args: Any, **kwargs: Any) -> None:
-        super().load_cert_chain(*args, **kwargs)
+    def load_cert_chain(self, certfile: Any, keyfile: Any = None, password: Any = None) -> None:
+        if callable(password):
+            password = functools.cache(password)
+        super().load_cert_chain(certfile, keyfile, password)
+        try:
+            loaded: tuple[str, str] | None = client_identity(certfile, keyfile, password)
+        except (OSError, ValueError, TypeError):
+            loaded = None
+        self.identity = loaded if not self.client_cert or self.identity == loaded else None
         self.client_cert = True
 
 

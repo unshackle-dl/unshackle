@@ -65,7 +65,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 !!! note "What the native downloader copies"
     unshackle looks for the binary in the scripts folder of its Python environment, then in the binaries folders, then on PATH, and takes a binary of its job protocol first. Without the binary, or with a binary of another job protocol, every batch uses the Python downloader.
 
-    - The binary sends each request as the HTTP session would. From a requests session it takes each request as requests prepares it, with query params, auth, cookies, the proxy from the environment, the CA bundle or a folder of CA certificates with OpenSSL hash names, the client certificate and the cipher list of an `SSLCiphers` adapter, over HTTP/1.1. From an rnet session it takes the browser preset and the fields of an `ImpersonateOption`, the headers, cookies, proxy, CA bundle, timeouts and HTTP version.
+    - The binary sends each request as the HTTP session would. From a requests session it takes each request as requests prepares it, with query params, auth, cookies, the proxy from the environment, the CA bundle or a folder of CA certificates with OpenSSL hash names, and the client certificate of the session, over HTTP/1.1. For the first request and for each redirect hop it takes the adapter that requests mounts for that URL. From an `SSLCiphers` adapter it takes the cipher list, the security level and the client certificate, and from another adapter the default TLS settings. From an rnet session it takes the browser preset and the fields of an `ImpersonateOption`, the headers, cookies, proxy, CA bundle, timeouts and HTTP version.
     - The cookies that a server sets go back into the HTTP session.
     - It follows redirects as the HTTP session does: `max_redirects` of a requests session with the cookies of each new host, and nine for an rnet session.
     - It refuses a certificate below the OpenSSL security level of the HTTP session.
@@ -79,6 +79,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - The progress speed counts bytes as they arrive. The Python downloader counts finished segments.
     - The order of the cookies in a Cookie header can differ from the order that requests uses.
     - A requests session reads the proxy again for each redirect hop. `boltcutter` keeps the proxy of the first request.
+    - A requests session picks the adapter of a redirect hop by the URL with the default port when the `Location` header gives one, such as `:443`. `boltcutter` removes a default port before it picks the adapter.
     - In-process rnet ignores a cookie that a redirect hop sets when the HTTP session holds a cookie for that host. `boltcutter` sends it.
     - The Python cookie jar sends a cookie of the domain `localhost` only to the subdomains of `localhost`. `boltcutter` sends it only to `localhost`.
     - The security-level check of a certificate runs after the response arrives, so the request has already gone out. A weak root that only the local CA bundle holds is not checked.
@@ -93,8 +94,9 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.
     - An auth that refuses to prepare a request for a URL of the batch, or a session that cannot prepare one.
     - A session, or a session class, that replaces a method on the way a request is sent: `send`, `request`, `get` or `get_adapter`, or a redirect method of a requests session such as `rebuild_auth` or `should_strip_auth`.
-    - An adapter of another type, or an `SSLCiphers` adapter with a client certificate loaded, on any prefix of the HTTP session.
-    - A client certificate file that unshackle cannot read.
+    - An adapter of another type on any prefix of the HTTP session.
+    - An `SSLCiphers` adapter with a client certificate that unshackle cannot read again, that `boltcutter` cannot use, or that differs from the client certificate of the session. `boltcutter` uses RSA keys, ECDSA keys on P-256, P-384 and P-521, and Ed25519 keys.
+    - A client certificate file of the HTTP session that unshackle cannot read or that `boltcutter` cannot use.
     - A batch item that gives a request argument other than its headers and proxies.
     - An HTTP session that is not a requests or rnet session, an rnet `ImpersonateOption` with no readable preset, or an rnet `verify` value that is not a boolean or a path.
 
