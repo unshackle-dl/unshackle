@@ -187,5 +187,9 @@ skips = [
     "B608",  # SQL table names from internal service tags, not user input; parameterized values
 ]
 
+[tool.uv]
+# mediaexport follows its main branch: each uv sync and uv run takes its newest commit, whatever uv.lock records
+upgrade-package = ["mediaexport"]
+
 [tool.uv.sources]
 unshackle = { workspace = true }

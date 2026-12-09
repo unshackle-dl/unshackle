@@ -1142,7 +1142,7 @@ wheels = [
 [[package]]
 name = "mediaexport"
 version = "0.1.0"
-source = { git = "https://github.com/unshackle-dl/mediaexport?rev=main#0ed846cb4d40d514c3b9f55e1814ea2f3090b884" }
+source = { git = "https://github.com/unshackle-dl/mediaexport?rev=main#ad556b935ff38fa3ff9fdb7a8c3a0b7a655cf040" }
 
 [[package]]
 name = "more-itertools"
