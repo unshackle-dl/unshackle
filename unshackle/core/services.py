@@ -17,7 +17,7 @@ from click.core import ParameterSource
 
 from unshackle.core import binaries
 from unshackle.core.config import config
-from unshackle.core.constants import DEFAULT_SAMPLE
+from unshackle.core.constants import DEFAULT_SAMPLE, HELP_OPTIONS
 from unshackle.core.service import Service
 from unshackle.core.service_repo import DirtyServiceRepo, head, is_repo_spec, refresh_repo, resolve_service_repo
 from unshackle.core.utilities import import_module_by_path
@@ -509,11 +509,15 @@ class Services(click.Group):
 
     @staticmethod
     def fetch_remote_services(server_name: str | None) -> list[dict] | None:
-        """Fetch the service list from the remote server (cached); None when it is unreachable."""
+        """Fetch the service list from the remote server (cached); None when it is unreachable.
+
+        The help texts come only for a run that shows help, as nothing else reads them.
+        """
         from unshackle.core.remote_service import remote_service_list, resolve_server
 
         resolve_server(server_name)  # a bad --server raises its ClickException, not "unreachable"
-        return remote_service_list(server_name)
+        wants_help = any(arg in HELP_OPTIONS for arg in sys.argv[1:])
+        return remote_service_list(server_name, lean=not wants_help)
 
     @staticmethod
     def make_remote_command(name: str, server_name: str | None) -> click.Command:

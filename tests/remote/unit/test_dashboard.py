@@ -54,6 +54,17 @@ async def test_dashboard_key_split(aiohttp_client, dashboard_cfg) -> None:
     assert stats.requests_by_key["tier1"] == 1
 
 
+async def test_status_reports_the_wire_bytes_and_the_cpu_time(aiohttp_client, dashboard_cfg) -> None:
+    stats.bytes_in = stats.bytes_out = 0
+    client = await aiohttp_client(make_app())
+    await client.post("/api/session/create", data=b"x" * 100, headers={"X-Secret-Key": "tier-key"})
+    body = await (await client.get("/api/dashboard/status", headers={"X-Secret-Key": "dash-secret"})).json()
+    assert body["bytes_in"] == 100 and body["bytes_out"] > 0
+    again = await (await client.get("/api/dashboard/status", headers={"X-Secret-Key": "dash-secret"})).json()
+    assert again["bytes_out"] == body["bytes_out"]
+    assert isinstance(body["cpu_seconds"], float) and body["cpu_seconds"] > 0
+
+
 async def test_dashboard_routes_absent_without_key(aiohttp_client, dashboard_cfg) -> None:
     client = await aiohttp_client(make_app(dashboard=False))
     assert (await client.get("/api/dashboard/status", headers={"X-Secret-Key": "dash-secret"})).status == 404
@@ -666,6 +677,8 @@ async def test_only_a_request_that_holds_the_remote_session_lands_in_its_action_
         assert [action["query"] for action in entry.actions] == [{"by": "owner"}]
         assert (await raw_get(client, path + "?by=raw", b"\xff"))[0] == 401
         assert len(entry.actions) == 1
+        await client.post(f"{path}/tracks", data=b'{"title_id": "1"}', headers={"X-Secret-Key": "tier-key"})
+        assert entry.actions[-1]["bytes_in"] == 17
     finally:
         await store.delete(entry.session_id)
 
@@ -700,3 +713,10 @@ async def test_the_integrated_server_answers_an_unknown_key_of_any_bytes_with_40
     assert result.exit_code == 0, result.output
     client = await aiohttp_client(captured["app"])
     assert await raw_get(client, "/api/services", key) == (401, {"status": 401, "message": "Secret Key is Invalid."})
+
+
+async def test_a_refused_request_adds_no_bytes_in(aiohttp_client, dashboard_cfg) -> None:
+    stats.bytes_in = 0
+    client = await aiohttp_client(served_app({"tier-key": {}}))
+    refused = await client.post("/api/session/create", data=b"x" * 100, headers={"X-Secret-Key": "wrong"})
+    assert refused.status == 401 and stats.bytes_in == 0

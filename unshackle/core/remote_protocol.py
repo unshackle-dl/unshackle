@@ -14,6 +14,8 @@ from typing import Any, NotRequired, TypedDict, TypeVar
 
 HEALTH_ROUTE = "/api/health"
 SERVICES_ROUTE = "/api/services"
+NO_HELP = ("help", "0")
+"""The query item of a ``SERVICES_ROUTE`` list without the help texts, which a run that shows no help asks for."""
 SEARCH_ROUTE = "/api/search"
 SESSION_CREATE_ROUTE = "/api/session/create"
 SESSION_ROUTE = "/api/session/{session_id}"
@@ -107,6 +109,7 @@ class ClientLogin(TypedDict, total=False):
     credentials: dict[str, Any]
     cookies: str
     cache: dict[str, str]
+    cache_text: dict[str, str]
 
 
 class ClientInfo(TypedDict):

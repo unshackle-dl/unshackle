@@ -75,7 +75,7 @@ the read timeout of the client starts again at each byte.
 A failure after the first 30 seconds arrives with status `200`: see
 [Late failures with status `200`](errors.md#late-failures-with-status-200).
 
-A slow response is not gzip-compressed. Gzip output cannot start before the body is ready, and
+A slow response is not compressed. Compressed output cannot start before the body is ready, and
 the newlines must go out at once.
 
 ## Login states
@@ -201,6 +201,7 @@ the background, and answers at once with the login state `authenticating`. The b
 | `credentials` | `{username, password, extra?}` for the profile. |
 | `cookies` | The Netscape cookie file of the profile, zlib-compressed and base64-encoded. |
 | `cache` | The cache files of the service: a map of cache key to the zlib-compressed, base64-encoded file. See [Cache files](#cache-files). |
+| `cache_text` | The same map with each value as the file's text. The client sends it when the map is at most 4 MiB of JSON, else `cache`. When both arrive, the server reads `cache_text`. |
 | `profile` | The credentials profile. At the top level it never means a service's own `--profile` option. |
 | `proxy` | A full proxy URI, `tunnel:<id>` for a `--local-proxy` tunnel, or, with `server_proxy`, a country code or `provider:country`. |
 | `no_proxy` | `true` to accept the server's own connection. |
@@ -341,7 +342,7 @@ Each message is a JSON text frame with a `type` field (`ChannelMessage`):
 | `type` | From | Fields | Meaning |
 |---|---|---|---|
 | `prompt` | server | `id`, `prompt`, `qr` | The service asks the user for input. `qr`, when present, is the text of a QR code to draw with it. |
-| `cdm_call` | server | `id`, `call` | The service calls the client's CDM. `call` has the shape of [`cdm_call`](#cdm-calls). |
+| `cdm_call` | server | `id`, `call` | The service calls the client's CDM. `call` is an object with `op`, the CDM operation, and its arguments. |
 | `log` | server | `seq`, `level`, `message`, `ts`, `qr` | One record of the service log. `qr`, when present, is the text of a QR code to draw under the message. |
 | `status` | server | `status`, `error` | The login state, on attach and at each change. |
 | `drain` | server | `draining` | The operator started or stopped a drain before a restart. |
@@ -695,9 +696,10 @@ API key and IP address that still runs under this ID ends too: it makes no remot
     }
     ```
 
-`cache` is present only when the remote session made cache files and the login belongs to the client
-in a remote session that does not run on the server's device. It holds every file of the cache
-directory of the remote session except the `titles_*` files. See [Cache files](#cache-files).
+`cache` is present only when the remote session made or changed cache files and the login belongs to
+the client in a remote session that does not run on the server's device. It holds each file of the
+cache directory of the remote session whose bytes differ from what the client sent, except the
+`titles_*` files. See [Cache files](#cache-files).
 
 | Status | Error code | Meaning |
 | --- | --- | --- |
@@ -710,11 +712,12 @@ directory of the remote session except the `titles_*` files. See [Cache files](#
 
 A cache key is the file path relative to the service cache directory, with `/` separators and no
 `.json` suffix: the `Cacher` cache key that the service reads it with. A file in a subdirectory, such as
-`session_web/<sha1>`, keeps its place. The value is the file, zlib-compressed and base64-encoded.
+`session_web/<sha1>`, keeps its place. In `cache` the value is the file, zlib-compressed and
+base64-encoded. In `cache_text` it is the text of the file, so the brotli body of the request compresses the text itself.
 
 - Both sides refuse a cache key with a drive letter, a root, a `..` segment, an empty segment, or more
   than 8 segments, before it becomes a path.
-- Both sides refuse a `cache` map with more than 256 entries. The server refuses a map whose files
+- Both sides refuse a `cache` or `cache_text` map with more than 256 entries. The server refuses a map whose files
   inflate to more than 16 MiB in total with `400 INVALID_INPUT`, before it writes a file. The client
   gives a warning when it has more to send, and stops saving the returned files at 16 MiB.
 - Both sides refuse a cache file that is not JSON, or that names a type other than a date or time. The

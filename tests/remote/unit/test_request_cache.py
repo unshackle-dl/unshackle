@@ -98,6 +98,20 @@ async def test_seeded_cache_is_read_and_returned_then_removed(seen, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_text_cache_is_seeded_as_text(seen, tmp_path, caplog):
+    Cacher("SRC").get("tokens").set("old")
+    text = (tmp_path / "SRC" / "tokens.json").read_text(encoding="utf-8")
+    data = {"service": "EXAMPLE", "title_id": "t", "cache_text": {"tokens": text}}
+    response = await handlers.list_titles_handler(data)
+
+    assert seen["seeded"] == "old"
+    assert set(json.loads(response.body)["cache"]) == {"tokens"}
+    assert not request_dirs(tmp_path)
+    assert "cache_text" not in caplog.text
+    assert {"cache", "cache_text"} <= handlers.LIST_HANDLER_TRANSPORT_KEYS
+
+
+@pytest.mark.asyncio
 async def test_search_returns_cache_to_a_client_with_credentials(seen, tmp_path):
     response = await handlers.search_handler({"service": "EXAMPLE", "query": "q", **CREDENTIALS})
     body = json.loads(response.body)

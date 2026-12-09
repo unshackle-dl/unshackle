@@ -691,11 +691,21 @@ def body_extension(content_type: str, path: str) -> str:
     return mimetypes.MimeTypes().guess_extension(kind) or ".bin"
 
 
-def sent_body(content_type: str, data: Any) -> bytes:
-    """The bytes of a sent request body: a string as UTF-8, bytes as they are. A multipart, file or iterator body has none."""
+def sent_body(content_type: str, data: Any, encoding: str | None = None) -> bytes:
+    """The bytes of a sent request body: a string as UTF-8, bytes with their Content-Encoding undone when it decodes.
+
+    A multipart, file or iterator body has none.
+    """
     if isinstance(data, str):
         return data.encode("utf-8")
     if isinstance(data, bytes) and "multipart/" not in content_type.lower():
+        if encoding:
+            from unshackle.core.api.compression import decode_body
+
+            try:
+                return decode_body(data, encoding.strip().lower())
+            except Exception:
+                return data
         return data
     return b""
 
@@ -723,7 +733,7 @@ def record_request(
     status: int | None = None,
     error: BaseException | None = None,
     body: bool = False,
-    sent: tuple[str, Any] | None = None,
+    sent: tuple[Any, ...] | None = None,
 ) -> None:
     """Write one ``http_request`` debug-log entry for an HTTP attempt, through the debug-log sanitisation.
 
@@ -814,7 +824,7 @@ class RecordedAdapter:
 
     def send(self, request: PreparedRequest, **kwargs: Any) -> Response:
         method, url = request.method or "", request.url or ""
-        sent = (request.headers.get("Content-Type") or "", request.body)
+        sent = (request.headers.get("Content-Type") or "", request.body, request.headers.get("Content-Encoding"))
         started = time.monotonic()
         try:
             response = self.adapter.send(request, **kwargs)

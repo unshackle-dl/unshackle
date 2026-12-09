@@ -367,6 +367,24 @@ def test_a_bytes_request_body_is_kept_as_sent(server, debug_log, make_session):
     assert "body_file" not in without_body["request"]
 
 
+def test_a_compressed_request_body_is_saved_decoded(server, debug_log):
+    import brotli
+
+    headers = {"Content-Type": "application/json", "Content-Encoding": "br"}
+    requests_session().post(f"{server.url}/api/send", data=brotli.compress(b'{"a": 1}'), headers=headers)
+
+    (entry,) = records(debug_log)
+    assert (folder(debug_log) / entry["request"]["body_file"]).read_bytes() == b'{"a": 1}'
+
+
+def test_a_body_with_an_encoding_that_does_not_decode_is_saved_as_sent(server, debug_log):
+    headers = {"Content-Type": "application/json", "Content-Encoding": "aws-chunked"}
+    requests_session().post(f"{server.url}/api/send", data=b'{"a": 1}', headers=headers)
+
+    (entry,) = records(debug_log)
+    assert (folder(debug_log) / entry["request"]["body_file"]).read_bytes() == b'{"a": 1}'
+
+
 def test_a_bytes_content_type_never_fails_the_request(server, debug_log):
     response = requests_session().post(
         f"{server.url}/api/send", data="{}", headers={"Content-Type": b"application/json"}

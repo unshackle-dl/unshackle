@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import functools
+import hashlib
 import hmac
 import json
 import logging
@@ -131,6 +132,7 @@ LIST_HANDLER_TRANSPORT_KEYS = {
     "query",
     "service_params",
     "cache",
+    "cache_text",
     "dl_params",
 }
 
@@ -295,17 +297,20 @@ def key_namespace(api_key: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", api_key.encode(), b"unshackle-session-ns", 100_000).hex()[:12]
 
 
-def write_client_cache(cache_data: Any, cache_tag: str) -> None:
-    """Write a client-sent ``cache`` map into the cache directory ``cache_tag``.
+CLIENT_DIGESTS = ".client_digests"
 
-    Each cache key is a file path relative to that directory, and each value is the file as
-    base64 of zlib-compressed bytes. The function skips an unsafe key, a file that names a type
-    other than a datetime or a file it cannot write. It raises INVALID_INPUT, before it writes a file, for a
-    map that is not an object, has too many entries, holds a value that is not compressed text, or inflates
-    to more than ``MAX_SESSION_CACHE_BYTES`` in total.
+
+def write_client_cache(cache_data: Any, cache_tag: str, text: bool = False) -> None:
+    """Write a client-sent cache map (base64 zlib values, or text values with ``text``) into ``cache_tag``.
+
+    A bad map raises INVALID_INPUT before any file is written; an unsafe key or payload is skipped. The digest of
+    each written file lets :func:`collect_cache_files` return only the files the remote session changed.
     """
-    if not isinstance(cache_data, dict) or len(cache_data) > MAX_SESSION_CACHE_KEYS:
-        raise APIError(APIErrorCode.INVALID_INPUT, f"cache must hold at most {MAX_SESSION_CACHE_KEYS} entries")
+    field = "cache_text" if text else "cache"
+    if not isinstance(cache_data, dict):
+        raise APIError(APIErrorCode.INVALID_INPUT, f"{field} must be an object")
+    if len(cache_data) > MAX_SESSION_CACHE_KEYS:
+        raise APIError(APIErrorCode.INVALID_INPUT, f"{field} must hold at most {MAX_SESSION_CACHE_KEYS} entries")
     files: dict[str, str] = {}
     budget = MAX_SESSION_CACHE_BYTES
     for key, content in cache_data.items():
@@ -314,51 +319,77 @@ def write_client_cache(cache_data: Any, cache_tag: str) -> None:
             log.warning(f"Rejecting unsafe session cache key: {sanitize_log(key)}")
             continue
         if not isinstance(content, str):
-            raise APIError(APIErrorCode.INVALID_INPUT, "cache values must be base64 strings")
+            raise APIError(APIErrorCode.INVALID_INPUT, f"{field} values must be strings")
         try:
-            inflated = safe_inflate(base64.b64decode(content), budget)
+            inflated = content.encode("utf-8") if text else safe_inflate(base64.b64decode(content), budget)
+            if len(inflated) > budget:
+                raise InflateLimitError("cache files exceed the budget")
             budget -= len(inflated)
             decompressed = inflated.decode("utf-8")
         except InflateLimitError:
+            verb = "hold" if text else "inflate to"
             raise APIError(
-                APIErrorCode.INVALID_INPUT, f"cache files inflate to more than {MAX_SESSION_CACHE_BYTES} bytes"
+                APIErrorCode.INVALID_INPUT, f"cache files {verb} more than {MAX_SESSION_CACHE_BYTES} bytes"
             ) from None
         except (ValueError, zlib.error):
-            raise APIError(
-                APIErrorCode.INVALID_INPUT, f"cache value {sanitize_log(key)} is not compressed text"
-            ) from None
+            kind = "text" if text else "compressed text"
+            raise APIError(APIErrorCode.INVALID_INPUT, f"cache value {sanitize_log(key)} is not {kind}") from None
         if not safe_cache_payload(decompressed):
             log.warning(f"Rejecting session cache file {sanitize_log(key)}: it holds a type a peer may not send")
             continue
         files[safe_name] = decompressed
     cache_dir = config.directories.cache / cache_tag
     cache_dir.mkdir(parents=True, exist_ok=True)
+    digests: dict[str, str] = {}
     for safe_name, decompressed in files.items():
         target = cache_dir / f"{safe_name}.json"
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(decompressed, encoding="utf-8")
+            digests[safe_name] = hashlib.sha256(target.read_bytes()).hexdigest()
         except OSError as e:
             log.warning(f"Skipping session cache key {sanitize_log(safe_name)}: {e}")
+    with suppress(OSError):
+        (cache_dir / CLIENT_DIGESTS).write_text(json.dumps(digests), encoding="utf-8")
+
+
+def client_cache(data: dict[str, Any]) -> tuple[Any, bool]:
+    """The cache map a request carries and whether it is the plain text ``cache_text`` form."""
+    if data.get("cache_text"):
+        return data["cache_text"], True
+    return data.get("cache"), False
+
+
+def client_digests(cache_dir: Path) -> dict[str, str]:
+    """The digests :func:`write_client_cache` recorded in ``cache_dir``, or none when the client sent no cache."""
+    try:
+        digests = json.loads((cache_dir / CLIENT_DIGESTS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return digests if isinstance(digests, dict) else {}
 
 
 def collect_cache_files(cache_tag: str) -> dict[str, str]:
     """Read the cache directory ``cache_tag`` back as a ``cache`` map for the client.
 
     The map has the same form that :func:`write_client_cache` reads. It leaves out the
-    ``titles_`` files, because they hold no login state.
+    ``titles_`` files, because they hold no login state, and each file still byte-equal to the one the
+    client sent, because the client has that file already.
     """
     cache_data: dict[str, str] = {}
     cache_dir = config.directories.cache / cache_tag
     if cache_dir.is_dir():
+        sent = client_digests(cache_dir)
         for f in sorted(cache_dir.rglob("*.json")):
             key = f.relative_to(cache_dir).as_posix()[: -len(".json")]
             if f.stem.startswith("titles_") or not safe_cache_key(key):
                 continue
             try:
-                cache_data[key] = base64.b64encode(zlib.compress(f.read_bytes())).decode("ascii")
+                content = f.read_bytes()
             except OSError:
-                pass
+                continue
+            if sent.get(key) != hashlib.sha256(content).hexdigest():
+                cache_data[key] = base64.b64encode(zlib.compress(content)).decode("ascii")
     return cache_data
 
 
@@ -401,9 +432,9 @@ class RequestCache:
         service_instance.cache = keyed_cache(
             self.tag, service_instance, normalized_service, api_key, policy, temporary=True
         )
-        cache_data = data.get("cache")
+        cache_data, text = client_cache(data)
         if cache_data:
-            write_client_cache(cache_data, self.tag)
+            write_client_cache(cache_data, self.tag, text)
         self.client_auth = client_login or bool(cache_data)
 
     async def json_response(self, payload: dict[str, Any]) -> web.Response:
@@ -3051,7 +3082,7 @@ async def create_session(
         with capture_service_logs(service_class_name, log_buffer), pinning(pinned):
             return launch_served(purpose, data, normalized_service, title_id, profile, request)
 
-    cache_data = data.get("cache", {})
+    cache_data, as_text = client_cache(data)
     client = data.get("client")
     store = get_session_store()
     try:
@@ -3061,7 +3092,7 @@ async def create_session(
         if log_buffer:
             service_instance.log = SessionLogMirror(service_instance.log, log_buffer)
         if cache_data and session_cache_tag:
-            await asyncio.to_thread(write_client_cache, cache_data, session_cache_tag)
+            await asyncio.to_thread(write_client_cache, cache_data, session_cache_tag, as_text)
         session = await store.create(
             normalized_service,
             service_instance,

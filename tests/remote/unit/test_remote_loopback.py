@@ -22,6 +22,7 @@ from tests.remote.sessions import stub_service_build
 from tests.remote.unit.test_tunnel import wait_until
 from unshackle.core import remote_channel, remote_service
 from unshackle.core.api import handlers, routes, session_store
+from unshackle.core.api.compression import compression_middleware
 from unshackle.core.api.handlers import api_key_authentication
 from unshackle.core.api.routes import cors_middleware, no_5xx_middleware, setup_routes
 from unshackle.core.config import config
@@ -112,6 +113,7 @@ def server(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_
     beats = Semaphore(0)
     seen: list[tuple[str, str, int]] = []
     bodies: list[tuple[str, bytes]] = []
+    encodings: list[tuple[str, str | None]] = []
 
     class CountedHeartbeat(web.StreamResponse):
         """Count the first heartbeat of each tracks request; aiohttp calls prepare again when the handler returns."""
@@ -128,6 +130,7 @@ def server(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_
         if refuse and request.path.endswith("/channel"):
             seen.append((request.method, request.path, 502))
             return web.Response(status=502, text="Bad gateway")
+        encodings.append((request.path, request.headers.get("Content-Encoding")))
         try:
             response = await handler(request)
         except web.HTTPException as e:
@@ -155,7 +158,9 @@ def server(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_
     monkeypatch.setattr(handlers.Services, "load", lambda service: StubService)
     stub_service_build(monkeypatch, lambda: StubService(beats))
 
-    app = web.Application(middlewares=[record, cors_middleware, no_5xx_middleware, api_key_authentication])
+    app = web.Application(
+        middlewares=[record, cors_middleware, no_5xx_middleware, api_key_authentication, compression_middleware]
+    )
     app["config"] = {"users": [KEY, OTHER_KEY]}
     setup_routes(app, remote_only=True)
 
@@ -172,7 +177,7 @@ def server(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_
     thread.start()
     host, port = runner.addresses[0][:2]
     try:
-        yield SimpleNamespace(url=f"http://{host}:{port}", loop=loop, seen=seen, bodies=bodies)
+        yield SimpleNamespace(url=f"http://{host}:{port}", loop=loop, seen=seen, bodies=bodies, encodings=encodings)
     finally:
         asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(10)
         loop.call_soon_threadsafe(loop.stop)
@@ -306,3 +311,30 @@ def test_the_client_reports_the_license_first_of_the_served_service(
         remote.close()
 
     assert remote.LICENSE_FIRST is forced
+
+
+def test_a_large_login_cache_goes_compressed_and_only_the_rewritten_file_comes_back(
+    server: SimpleNamespace, tmp_path: Path
+) -> None:
+    client_dir = tmp_path / "cache" / "EXAMPLE"
+    client_dir.mkdir(parents=True)
+    (client_dir / "tokens.json").write_text(json.dumps({"token": "old", "pad": "x" * 6000}), encoding="utf-8")
+    (client_dir / "other.json").write_text('{"a": 1}', encoding="utf-8")
+    before = (client_dir / "other.json").stat().st_mtime_ns
+
+    def rewrite(service: StubService) -> None:
+        session_dir = next((tmp_path / "cache" / "_sessions").glob("*/*/EXAMPLE"))
+        assert json.loads((session_dir / "tokens.json").read_text(encoding="utf-8"))["token"] == "old"
+        (session_dir / "tokens.json").write_text('{"token": "new"}', encoding="utf-8")
+
+    StubService.hooks["titles"] = rewrite
+    remote = make_client(server.url)
+    try:
+        remote.authenticate()
+        remote.get_titles()
+    finally:
+        remote.close()
+
+    assert ("/api/session/create", "br") in server.encodings
+    assert (client_dir / "tokens.json").read_text(encoding="utf-8") == '{"token": "new"}'
+    assert (client_dir / "other.json").stat().st_mtime_ns == before

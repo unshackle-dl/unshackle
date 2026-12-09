@@ -54,7 +54,7 @@ def test_search_sends_client_login_and_yields_results(monkeypatch: pytest.Monkey
         "query": "query",
         "profile": "p1",
         "credentials": {"username": "u"},
-        "cache": {"token": "old"},
+        "cache_text": {"token": "old"},
         "no_proxy": True,
     }
     assert [(r.id, r.title, r.label) for r in results] == [("t1", "Show", "2019")]

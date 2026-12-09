@@ -279,10 +279,8 @@ def test_load_cache_files_forwards_nested_keys(tmp_path, monkeypatch) -> None:
     """A service that keeps its cache in subfolders (session_web/<sha1>.json) must have
     those files forwarded under the Cacher key, and the credential filter must still apply
     to the basename of a nested file."""
-    import base64
     import json
     import logging
-    import zlib
     from types import SimpleNamespace
 
     from unshackle.core.config import config
@@ -320,7 +318,7 @@ def test_load_cache_files_forwards_nested_keys(tmp_path, monkeypatch) -> None:
         "MSL/web/keys",
         "MSL/web/keys.v2",
     }
-    payload = json.loads(zlib.decompress(base64.b64decode(sent[f"session_web/{active.sha1}"])))
+    payload = json.loads(sent[f"session_web/{active.sha1}"])
     assert payload == {"k": f"session_web/{active.sha1}"}
 
 

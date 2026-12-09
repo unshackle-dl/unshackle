@@ -2313,7 +2313,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.0,<4" },
     { name = "aiohttp-swagger3", specifier = ">=0.9.0,<1" },
     { name = "appdirs", specifier = ">=1.4.4,<2" },
-    { name = "brotli", specifier = ">=1.1.0,<2" },
+    { name = "brotli", specifier = ">=1.2.0,<2" },
     { name = "click", specifier = ">=8.2,<9" },
     { name = "construct", specifier = ">=2.8.8,<3" },
     { name = "cryptography", specifier = ">=45.0.0,<47" },

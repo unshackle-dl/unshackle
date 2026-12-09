@@ -55,8 +55,10 @@ AUDIO_CODEC_MAP = {
 
 SPACED_AUDIO_CODECS = {"DTS-X"}
 
+HELP_OPTIONS = ("-?", "-h", "--help")
+
 context_settings = dict(
-    help_option_names=["-?", "-h", "--help"],  # default only has --help
+    help_option_names=list(HELP_OPTIONS),  # default only has --help
     max_content_width=116,  # max PEP8 line-width, -4 to adjust for initial indent
 )
 

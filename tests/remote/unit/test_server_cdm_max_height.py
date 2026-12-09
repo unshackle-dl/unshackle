@@ -612,7 +612,7 @@ def test_a_per_service_server_cdm_overrides_the_server_entry(
 
     live = {"EXAMPLE1": {**service_entry, "title_map": {"a": "b"}}, "_server_cdm": server_level}
     monkeypatch.setattr(remote_mod, "resolve_server", lambda name: ("http://127.0.0.1:1", "", live))
-    monkeypatch.setattr(remote_mod, "remote_service_list", lambda name: [])
+    monkeypatch.setattr(remote_mod, "remote_service_list", lambda name, lean=False: [])
     monkeypatch.setattr(handlers.config, "services", {})
     name = RemoteService.__name__
     try:
@@ -632,7 +632,9 @@ def test_a_per_service_entry_matches_the_tag_in_any_case(config_key, tag, monkey
 
     live = {config_key: {"server_cdm": False, "title_map": {"a": "b"}}, "_server_cdm": True}
     monkeypatch.setattr(remote_mod, "resolve_server", lambda name: ("http://127.0.0.1:1", "", live))
-    monkeypatch.setattr(remote_mod, "remote_service_list", lambda name: [{"tag": "EXAMPLE1", "anonymous_search": True}])
+    monkeypatch.setattr(
+        remote_mod, "remote_service_list", lambda name, lean=False: [{"tag": "EXAMPLE1", "anonymous_search": True}]
+    )
     monkeypatch.setattr(handlers.config, "services", {})
     name = RemoteService.__name__
     try:

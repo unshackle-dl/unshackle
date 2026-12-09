@@ -109,7 +109,7 @@ def test_the_client_reads_its_own_preferences(
     }
     listing = [{"tag": "EXAMPLE1", "client_config": ["preferences"]}]
     monkeypatch.setattr(remote_mod, "resolve_server", lambda name: ("http://127.0.0.1:1", "", {}))
-    monkeypatch.setattr(remote_mod, "remote_service_list", lambda name: listing)
+    monkeypatch.setattr(remote_mod, "remote_service_list", lambda name, lean=False: listing)
     monkeypatch.setattr(handlers.config, "services", {"example1": own})
     caplog.set_level(logging.DEBUG)
     name = RemoteService.__name__

@@ -48,7 +48,7 @@ from unshackle.core.api import handlers, routes
 handlers.LOGIN_WAIT = float(sys.argv[2])
 remote_channel.AUTH_POLL_INTERVAL = 0.05
 services.load_all = lambda: None
-remote_service.remote_service_list = lambda name: [{"tag": "EXAMPLE", "aliases": [], "cli_params": []}]
+remote_service.remote_service_list = lambda name, lean=False: [{"tag": "EXAMPLE", "aliases": [], "cli_params": []}]
 start, shutdown = web.TCPSite.start, web.Application.shutdown
 
 async def started(site):

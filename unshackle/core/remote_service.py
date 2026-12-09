@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import json
 import logging
 import math
 import random
@@ -17,6 +18,7 @@ import re
 import shlex
 import sys
 import time
+import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import partial
@@ -56,6 +58,7 @@ from unshackle.core.remote_protocol import (
     HEALTH_ROUTE,
     KEYS_ROUTE,
     LICENSE_ROUTE,
+    NO_HELP,
     SAMPLES_ROUTE,
     SEARCH_ROUTE,
     SEGMENT_FILTER_ROUTE,
@@ -154,6 +157,18 @@ def session_plugins(cdm_for: Callable[..., Any] | None) -> dict[str, ClientPlugi
     return listed
 
 
+def cache_login(cache_files: dict[str, str]) -> ClientLogin:
+    """The login entry for the cache files: ``cache_text`` up to ``TEXT_CACHE_BYTES`` of JSON, else ``cache``."""
+    if len(json.dumps(cache_files, ensure_ascii=False).encode("utf-8")) <= TEXT_CACHE_BYTES:
+        return {"cache_text": cache_files}
+    return {
+        "cache": {
+            key: base64.b64encode(zlib.compress(text.encode("utf-8"))).decode("ascii")
+            for key, text in cache_files.items()
+        }
+    }
+
+
 def sendable_preferences(preferences: Any) -> dict[str, Any]:
     """The entries of the client's own ``preferences`` block that a remote server takes."""
     if not isinstance(preferences, dict):
@@ -175,6 +190,13 @@ RATE_LIMIT_TRIES = 3
 TUNNEL_SLOT_POLL = 15
 PROBE_TIMEOUT = 30.0
 KEYS_TIMEOUT = 5.0
+COMPRESS_MIN_BYTES = 4096
+"""A smaller request body goes uncompressed: below about one TCP packet the codec saves no round trip."""
+REQUEST_LEVEL = 4
+"""The brotli level of a request body: the client pays this CPU, not the server."""
+TEXT_CACHE_BYTES = 4 * 1024 * 1024
+"""The largest cache that goes as ``cache_text``, as JSON; a larger one goes zlib-compressed per file, so the
+body stays under the server's 8 MiB login limit."""
 REOPEN_WAIT = 1800.0  # seconds a lost session waits for its server to come back; covers a deploy's whole drain
 CANCEL_POLL = 0.5
 
@@ -352,7 +374,9 @@ class RemoteClient:
         A 401, or a JSON 403, with no error code is a rejected API key; a 403 page is a gateway block, such as a WAF.
         """
         payload: dict[str, Any] = (
-            {"json": data} if body is None else {"data": body, "headers": {"Content-Type": "application/octet-stream"}}
+            self.json_payload(data)
+            if body is None
+            else {"data": body, "headers": {"Content-Type": "application/octet-stream"}}
         )
         try:
             resp = self.send(method, endpoint, self.timeout, **payload)
@@ -409,6 +433,24 @@ class RemoteClient:
                 )
             raise RemoteError(f"Server error [{error_code}]: {error_msg}", error_code)
         return detail
+
+    @staticmethod
+    def json_payload(data: Mapping[str, Any] | None) -> dict[str, Any]:
+        """The requests arguments for a JSON body; a large one goes brotli-compressed, and the server inflates it."""
+        if data is None:
+            return {"json": data}
+        try:
+            raw = json.dumps(data, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        except ValueError:
+            return {"json": data}
+        if len(raw) < COMPRESS_MIN_BYTES:
+            return {"json": data}
+        from unshackle.core.api.compression import ENCODERS
+
+        return {
+            "data": ENCODERS["br"](raw, REQUEST_LEVEL),
+            "headers": {"Content-Type": "application/json", "Content-Encoding": "br"},
+        }
 
     def send(
         self, method: str, endpoint: str, timeout: float, background: bool = False, **kwargs: Any
@@ -565,7 +607,7 @@ def resolve_server(server_name: str | None) -> tuple[str, str, dict]:
 
 REMOTE_LIST_TTL = 300.0
 REMOTE_LIST_FAILURE_TTL = 30.0
-_remote_lists: dict[str | None, tuple[float, list[dict] | str | None]] = {}
+_remote_lists: dict[tuple[str | None, bool], tuple[float, list[dict] | str | None]] = {}
 _remote_list_locks: dict[str | None, Lock] = {}
 
 
@@ -575,8 +617,10 @@ def remote_client(server_name: str | None) -> RemoteClient:
     return RemoteClient(url, api_key, services_config.get("_auth_headers"), services_config.get("_timeout"))
 
 
-def remote_service_list(server_name: str | None) -> list[dict] | None:
+def remote_service_list(server_name: str | None, lean: bool = False) -> list[dict] | None:
     """The services a ``remote_services`` server offers, cached for ``REMOTE_LIST_TTL``; None when it is unreachable.
+
+    With ``lean`` the list may leave out the help texts; a cached full list answers a lean call too.
 
     A server that rejects the API key raises a ClickException coded AUTH_FAILED. A failure is cached for
     ``REMOTE_LIST_FAILURE_TTL``, so a server that is down does not stall every caller for its timeout, and a blip
@@ -584,9 +628,13 @@ def remote_service_list(server_name: str | None) -> list[dict] | None:
     """
 
     def cached() -> tuple[float, list[dict] | str | None] | None:
-        hit = _remote_lists.get(server_name)
-        ttl = REMOTE_LIST_FAILURE_TTL if hit and not isinstance(hit[1], list) else REMOTE_LIST_TTL
-        return hit if hit and time.monotonic() - hit[0] < ttl else None
+        for key in ((server_name, False), (server_name, True)):
+            hit = _remote_lists.get(key)
+            failed = hit is not None and not isinstance(hit[1], list)
+            ttl = REMOTE_LIST_FAILURE_TTL if failed else REMOTE_LIST_TTL
+            if hit and time.monotonic() - hit[0] < ttl and (lean or failed or key[1] is False):
+                return hit
+        return None
 
     def answer(listed: list[dict] | str | None) -> list[dict] | None:
         if isinstance(listed, str):
@@ -601,13 +649,14 @@ def remote_service_list(server_name: str | None) -> list[dict] | None:
         services: list[dict] | str | None = None
         try:
             with quiet():
-                services = remote_client(server_name).get(SERVICES_ROUTE).get("services") or []
+                route = f"{SERVICES_ROUTE}?{urlencode([NO_HELP])}" if lean else SERVICES_ROUTE
+                services = remote_client(server_name).get(route).get("services") or []
         except (Exception, SystemExit) as e:
             if isinstance(e, RemoteError) and e.kind == APIErrorCode.AUTH_FAILED:
                 services = e.message
             else:
                 log.warning(f"Could not list the services of remote server '{server_name}': {e}")
-        _remote_lists[server_name] = (time.monotonic(), services)
+        _remote_lists[(server_name, lean)] = (time.monotonic(), services)
         return answer(services)
 
 
@@ -656,7 +705,9 @@ def make_remote_service(
         services_config["_server_cdm"] = own.pop("server_cdm")
     if apply_overrides and own is not None:
         services_config[service_tag] = own
-    info = next((s for s in remote_service_list(server_name) or [] if str(s.get("tag", "")).lower() == tag), {})
+    info = next(
+        (s for s in remote_service_list(server_name, lean=True) or [] if str(s.get("tag", "")).lower() == tag), {}
+    )
     services_config["_server_accounts"] = info.get("server_accounts")
     services_config["_client_config"] = info.get("client_config")
     services_config["_anonymous_search"] = info.get("anonymous_search")
@@ -1090,8 +1141,8 @@ class RemoteService(TitleSource):
             login["credentials"] = credentials
         if cookies := load_cookies_for_transport(self.service_tag, profile):
             login["cookies"] = cookies
-        if cache := self.load_cache_files(profile):
-            login["cache"] = cache
+        if cache_files := self.load_cache_files(profile):
+            login.update(cache_login(cache_files))
         return login
 
     def require_reachable_proxy(self, proxy: str | None) -> None:
@@ -2036,11 +2087,15 @@ class RemoteService(TitleSource):
 
         Each cache key is the file path relative to the service cache directory,
         with posix separators and no ``.json`` suffix, so it equals the ``Cacher``
-        cache key the service reads it with (``session_web/<sha1>``).
+        cache key the service reads it with (``session_web/<sha1>``). Each value is the file's text; a file that is
+        not UTF-8, or holds a type the server refuses (:func:`safe_cache_payload`), stays back.
         """
-        import zlib
-
-        from unshackle.core.api.sanitize import MAX_SESSION_CACHE_BYTES, MAX_SESSION_CACHE_KEYS, safe_cache_key
+        from unshackle.core.api.sanitize import (
+            MAX_SESSION_CACHE_BYTES,
+            MAX_SESSION_CACHE_KEYS,
+            safe_cache_key,
+            safe_cache_payload,
+        )
 
         cache_dir = config.directories.cache / self.service_tag
         if not cache_dir.is_dir():
@@ -2057,8 +2112,16 @@ class RemoteService(TitleSource):
                 self.log.debug(f"Withholding cache file from the remote server: {key}")
                 continue
             content = f.read_bytes()
-            size += len(content)
-            files[key] = base64.b64encode(zlib.compress(content)).decode("ascii")
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                self.log.debug(f"Withholding cache file that is not UTF-8 text from the remote server: {key}")
+                continue
+            if safe_cache_payload(text):
+                files[key] = text
+                size += len(content)
+            else:
+                self.log.debug(f"Withholding cache file the remote server refuses: {key}")
         if size > MAX_SESSION_CACHE_BYTES:
             self.log.warning(
                 f"The {self.service_tag} cache has {size} bytes to send and a remote server takes "
