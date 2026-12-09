@@ -1,18 +1,17 @@
-"""The boltcutter binary against loopback servers: each HTTP session setting reaches the wire as the Python path sends it.
+"""The boltcutter binary against loopback servers: each HTTP session setting reaches the wire as the session sends it.
 
-Each test runs one batch through requests() twice, on the Python path and through the helper, and compares what the
-servers recorded.
+Each test runs one batch through requests() and checks what the servers recorded; a setting boltcutter cannot copy
+fails the batch.
 """
 
 from __future__ import annotations
 
 import datetime
 import importlib
-import logging
+import re
 import shutil
 import ssl
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -257,42 +256,27 @@ def no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var.lower(), raising=False)
 
 
-def both(
-    make: Callable[[], Any], urls: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kwargs: Any
-) -> tuple[list[bytes], list[bytes]]:
-    """Run the batch on the Python path, then through the helper, with a new HTTP session each; give the files."""
-    files = []
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        out = tmp_path / ("native" if native_on else "python")
-        list(dl.requests(urls, out, "{i}.bin", session=make(), max_workers=1, **kwargs))
-        files.append([(out / f"{i}.bin").read_bytes() for i in range(len(urls))])
-    return files[0], files[1]
+def fetch(make: Callable[[], Any], urls: list[str], tmp_path: Path, **kwargs: Any) -> list[bytes]:
+    """Run the batch on a new HTTP session; give the files."""
+    out = tmp_path / "out"
+    list(dl.requests(urls, out, "{i}.bin", session=make(), max_workers=1, **kwargs))
+    return [(out / f"{i}.bin").read_bytes() for i in range(len(urls))]
 
 
-def outcomes(make: Callable[[], Any], url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
-    """Download url on the Python path, then through the helper; give the error text of each, or None."""
-    errors: list[str | None] = []
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        try:
-            list(dl.requests([url], tmp_path / str(native_on), "{i}.bin", session=make(), max_workers=1))
-            errors.append(None)
-        except Exception as e:
-            errors.append(str(e))
+def outcome(make: Callable[[], Any], url: str, tmp_path: Path) -> str | None:
+    """Download url on a new HTTP session; give the error text, or None."""
+    try:
+        list(dl.requests([url], tmp_path / "out", "{i}.bin", session=make(), max_workers=1))
+    except Exception as e:
+        return str(e)
+    finally:
         DOWNLOAD_CANCELLED.clear()
-    return errors
-
-
-def halves(hits: list[Any]) -> tuple[list[Any], list[Any]]:
-    """The Python path's records and the helper's, from a server that got the same batch from each."""
-    middle = len(hits) // 2
-    return hits[:middle], hits[middle:]
+    return None
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
 def test_a_requests_session_sends_params_auth_and_cookies_as_requests_does(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    serve: Callable[..., Recorder], tmp_path: Path
 ) -> None:
     srv = serve()
 
@@ -304,53 +288,42 @@ def test_a_requests_session_sends_params_auth_and_cookies_as_requests_does(
         session.headers["X-Id"] = "7"
         return session
 
-    python, native_files = both(make, [f"{srv.url}/seg/0?x=1", f"{srv.url}/seg/1"], tmp_path, monkeypatch)
+    urls = [f"{srv.url}/seg/0?x=1", f"{srv.url}/seg/1"]
+    assert fetch(make, urls, tmp_path) == [PAYLOAD, PAYLOAD]
+    by_native = list(srv.hits)
+    session = make()
+    for url in urls:
+        session.get(url, headers={"Accept-Encoding": "identity"})
 
-    assert python == native_files == [PAYLOAD, PAYLOAD]
-    by_python, by_native = halves(srv.hits)
-    assert by_native == by_python
-    assert by_python[0]["path"] == "/seg/0?x=1&token=a+b%2Fc&n=1"
-    assert by_python[0]["authorization"] == "Basic dXNlcjpwYTpzcw=="
-    assert by_python[0]["cookie"] == "sid=42" and by_python[0]["x_id"] == "7"
-    assert by_python[0]["accept_encoding"] == "identity"
+    assert by_native == srv.hits[2:]
+    assert by_native[0]["path"] == "/seg/0?x=1&token=a+b%2Fc&n=1"
+    assert by_native[0]["authorization"] == "Basic dXNlcjpwYTpzcw=="
+    assert by_native[0]["cookie"] == "sid=42" and by_native[0]["x_id"] == "7"
+    assert by_native[0]["accept_encoding"] == "identity"
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
-def test_no_session_sends_the_given_headers_cookies_and_proxy(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_session_sends_the_given_headers_cookies_and_proxy(serve: Callable[..., Recorder], tmp_path: Path) -> None:
     proxy = serve()
     urls = ["http://origin.invalid/seg/0", "http://origin.invalid/seg/1"]
 
-    python, native_files = both(
+    files = fetch(
         lambda: None,
         urls,
         tmp_path,
-        monkeypatch,
         headers={"X-Id": "7", "Accept-Encoding": "gzip"},
         cookies={"sid": "42"},
         proxy=proxy.url,
     )
 
-    assert python == native_files
-    by_python, by_native = halves(proxy.hits)
-    assert by_native == by_python
-    assert [hit["path"] for hit in by_python] == urls
-    assert by_python[0]["cookie"] == "sid=42" and by_python[0]["x_id"] == "7"
-    assert by_python[0]["accept_encoding"] == "identity"
+    assert files == [PAYLOAD, PAYLOAD]
+    assert [(hit["path"], hit["cookie"], hit["x_id"], hit["accept_encoding"]) for hit in proxy.hits] == [
+        (url, "sid=42", "7", "identity") for url in urls
+    ]
 
 
 def rnet_session() -> RnetSession:
     return RnetSession(impersonate=rnet.Impersonate.Chrome131, max_retries=0)
-
-
-RNET_GET = """
-import importlib, pathlib, sys, rnet
-from unshackle.core.session import RnetSession
-dl = importlib.import_module("unshackle.core.downloaders.requests")
-session = RnetSession(impersonate=rnet.Impersonate.Chrome131, max_retries=0)
-list(dl.requests([sys.argv[1]], pathlib.Path(sys.argv[2]), "{i}.bin", session=session, max_workers=1))
-"""
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
@@ -359,10 +332,7 @@ list(dl.requests([sys.argv[1]], pathlib.Path(sys.argv[2]), "{i}.bin", session=se
 def test_a_proxy_from_the_environment_is_used_unless_no_proxy_names_the_host(
     kind: str, no_proxy: str | None, serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The Python path of an rnet session runs in a child: rnet reads the proxy variables once per process.
-
-    The origin is a loopback host in each case, so only NO_PROXY decides the route, never a built-in loopback bypass.
-    """
+    """The origin is a loopback host in each case, so only NO_PROXY decides the route, never a built-in loopback bypass."""
     proxy, origin = serve(), serve()
     for var in ("HTTP_PROXY", "http_proxy"):
         monkeypatch.setenv(var, proxy.url)
@@ -371,23 +341,10 @@ def test_a_proxy_from_the_environment_is_used_unless_no_proxy_names_the_host(
             monkeypatch.setenv(var, no_proxy)
     url = f"{origin.url}/seg/0"
 
-    if kind == "requests":
-        python, native_files = both(Session, [url], tmp_path, monkeypatch)
-        assert python == native_files == [PAYLOAD]
-    else:
-        python_dir = tmp_path / "python"
-        subprocess.run(
-            [sys.executable, "-c", RNET_GET, url, str(python_dir)],
-            check=True,
-            timeout=60,
-            cwd=Path(__file__).parents[2],
-        )
-        monkeypatch.setattr(helper, "enabled", True)
-        list(dl.requests([url], tmp_path, "{i}.bin", session=rnet_session(), max_workers=1))
-        assert (tmp_path / "0.bin").read_bytes() == (python_dir / "0.bin").read_bytes() == PAYLOAD
+    assert fetch(Session if kind == "requests" else rnet_session, [url], tmp_path) == [PAYLOAD]
 
     bypass = no_proxy == "127.0.0.1"
-    assert len((origin if bypass else proxy).hits) == 2
+    assert len((origin if bypass else proxy).hits) == 1
     assert len((proxy if bypass else origin).hits) == 0
 
 
@@ -407,18 +364,15 @@ def test_a_ca_bundle_path_is_the_trust_store(
     if where == "environment":
         monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(pki.ca))
 
-    python, native_files = both(make, [f"{srv.url}/seg/0"], tmp_path, monkeypatch)
-
-    assert python == native_files == [PAYLOAD]
-    assert len(srv.hits) == 2
+    assert fetch(make, [f"{srv.url}/seg/0"], tmp_path) == [PAYLOAD]
+    assert len(srv.hits) == 1
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
 def test_without_the_ca_bundle_the_helper_refuses_the_server(
-    pki: SimpleNamespace, serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    pki: SimpleNamespace, serve: Callable[..., Recorder], tmp_path: Path
 ) -> None:
     srv = serve(tls_context(pki))
-    monkeypatch.setattr(helper, "enabled", True)
     started = time.monotonic()
 
     with pytest.raises(SSLError, match=r"127\.0\.0\.1.*(?i:certificate)") as caught:
@@ -436,7 +390,6 @@ def test_a_client_certificate_reaches_a_server_that_requires_one(
     pki: SimpleNamespace,
     serve: Callable[..., Recorder],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     srv = serve(tls_context(pki, client_cert=True))
 
@@ -446,16 +399,14 @@ def test_a_client_certificate_reaches_a_server_that_requires_one(
         session.cert = str(pki.client_both) if one_file else (str(pki.client), str(pki.client_key))
         return session
 
-    python, native_files = both(make, [f"{srv.url}/seg/0"], tmp_path, monkeypatch)
-
-    assert python == native_files == [PAYLOAD]
-    assert [hit["peer"] for hit in srv.hits] == ["client", "client"]
+    assert fetch(make, [f"{srv.url}/seg/0"], tmp_path) == [PAYLOAD]
+    assert [hit["peer"] for hit in srv.hits] == ["client"]
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
 @pytest.mark.parametrize("level", [0, 2])
 def test_an_ssl_ciphers_adapter_sets_the_cipher_list_of_its_prefix_only(
-    level: int, pki: SimpleNamespace, serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    level: int, pki: SimpleNamespace, serve: Callable[..., Recorder], tmp_path: Path
 ) -> None:
     mounted, other = serve(tls_context(pki)), serve(tls_context(pki))
 
@@ -465,13 +416,12 @@ def test_an_ssl_ciphers_adapter_sets_the_cipher_list_of_its_prefix_only(
         session.mount(f"{mounted.url}/", SSLCiphers(security_level=level))
         return session
 
-    python, native_files = both(make, [f"{mounted.url}/seg/0", f"{other.url}/seg/1"], tmp_path, monkeypatch)
-
-    assert python == native_files
-    (python_suites, _), (native_suites, _) = mounted.hellos
-    assert [s for s in native_suites if s not in SCSV] == [s for s in python_suites if s not in NO_BORINGSSL | SCSV]
-    assert python_suites[:3] == [0x1302, 0x1303, 0x1301]
-    (native_default, _) = other.hellos[1]
+    assert fetch(make, [f"{mounted.url}/seg/0", f"{other.url}/seg/1"], tmp_path) == [PAYLOAD, PAYLOAD]
+    make().get(f"{mounted.url}/seg/0")
+    (native_suites, _), (session_suites, _) = mounted.hellos
+    assert [s for s in native_suites if s not in SCSV] == [s for s in session_suites if s not in NO_BORINGSSL | SCSV]
+    assert native_suites[:3] == [0x1302, 0x1303, 0x1301]
+    ((native_default, _),) = other.hellos
     assert native_default != native_suites
 
 
@@ -504,7 +454,6 @@ def test_a_job_carries_the_mount_table_and_the_client_certificate_of_each_ssl_ci
     url = "https://cdn.example/seg/0"
 
     spec = helper.session_spec(session, urls=[url])
-    assert spec is not None
     job = helper.build_job([{"url": url, "save_path": tmp_path / "0.bin"}], spec, 1, False)
 
     assert job["mounts"] == [(p, 0 if a is cert else 1 if a is other else None) for p, a in session.adapters.items()]
@@ -526,7 +475,6 @@ def test_an_ssl_ciphers_client_certificate_goes_to_its_prefix_on_each_redirect_h
     serve: Callable[..., Recorder],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A redirect from a host with no adapter to the host of the adapter and back. Both hosts ask for a client
     certificate and only the adapter host requires one, so each records the certificate it got.
@@ -551,16 +499,12 @@ def test_an_ssl_ciphers_client_certificate_goes_to_its_prefix_on_each_redirect_h
         return run(job, session)
 
     monkeypatch.setattr(helper, "run", spy)
-    with caplog.at_level(logging.INFO, logger="boltcutter"):
-        python, native_files = both(make, [f"{plain.url}/a", f"{secure.url}/seg/1"], tmp_path, monkeypatch)
+    assert fetch(make, [f"{plain.url}/a", f"{secure.url}/seg/1"], tmp_path) == [PAYLOAD, PAYLOAD]
 
-    assert not [r for r in caplog.records if "Python downloader" in r.getMessage()]
     assert len(jobs) == 1
-    assert python == native_files == [PAYLOAD, PAYLOAD]
-    for srv, peer in ((plain, None), (secure, "client")):
-        by_python, by_native = halves(srv.hits)
-        assert sorted(h["path"] for h in by_native) == sorted(h["path"] for h in by_python)
-        assert [h["peer"] for h in srv.hits] == [peer] * 4
+    for srv, paths, peer in ((plain, ["/a", "/seg/0"], None), (secure, ["/b", "/seg/1"], "client")):
+        assert sorted(h["path"] for h in srv.hits) == paths
+        assert [h["peer"] for h in srv.hits] == [peer] * 2
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
@@ -570,10 +514,8 @@ def test_a_session_certificate_goes_on_an_ssl_ciphers_route_unless_the_adapter_l
     pki: SimpleNamespace,
     serve: Callable[..., Recorder],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """OpenSSL keeps a second certificate of another key type beside the first, so two different ones stay on Python."""
+    """OpenSSL keeps a second certificate of another key type beside the first, so two different ones fail the batch."""
     srv = serve(tls_context(pki, client_cert=True))
 
     def make() -> Session:
@@ -587,14 +529,11 @@ def test_a_session_certificate_goes_on_an_ssl_ciphers_route_unless_the_adapter_l
         return session
 
     if adapter_cert == "adapter":
-        with caplog.at_level(logging.INFO, logger="boltcutter"):
-            assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is None
-        assert [r for r in caplog.records if "other than the session one" in r.getMessage()]
+        with pytest.raises(helper.Uncopyable, match="other than the session one"):
+            helper.session_spec(make(), urls=[f"{srv.url}/seg/0"])
         return
-    python, native_files = both(make, [f"{srv.url}/seg/0"], tmp_path, monkeypatch)
-
-    assert python == native_files == [PAYLOAD]
-    assert [hit["peer"] for hit in srv.hits] == ["client", "client"]
+    assert fetch(make, [f"{srv.url}/seg/0"], tmp_path) == [PAYLOAD]
+    assert [hit["peer"] for hit in srv.hits] == ["client"]
 
 
 def test_a_second_different_certificate_leaves_the_context_with_no_identity(pki: SimpleNamespace) -> None:
@@ -648,20 +587,20 @@ def test_an_impersonate_option_keeps_its_os_and_skip_flags(
     pki: SimpleNamespace,
     serve: Callable[..., Recorder],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ctx = tls_context(pki)
     ctx.set_alpn_protocols(["http/1.1"])
     srv = serve(ctx)
 
-    python, native_files = both(impersonate_option(**options), [f"{srv.url}/seg/0"], tmp_path, monkeypatch)
+    make = impersonate_option(**options)
+    assert fetch(make, [f"{srv.url}/seg/0"], tmp_path) == [PAYLOAD]
+    make().get(f"{srv.url}/seg/0")
 
-    assert python == native_files == [PAYLOAD]
-    by_python, by_native = halves(srv.hits)
-    assert by_native[0]["user_agent"] == by_python[0]["user_agent"]
-    assert (agent in by_python[0]["user_agent"]) if agent else by_python[0]["user_agent"] is None
-    (_, python_alpn), (_, native_alpn) = srv.hellos
-    assert native_alpn == python_alpn
+    by_native, by_session = srv.hits
+    assert by_native["user_agent"] == by_session["user_agent"]
+    assert (agent in by_native["user_agent"]) if agent else by_native["user_agent"] is None
+    (_, native_alpn), (_, session_alpn) = srv.hellos
+    assert native_alpn == session_alpn
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
@@ -671,15 +610,11 @@ def test_the_timeout_of_an_rnet_client_limits_a_whole_request(
     srv = serve()
     srv.trickle = True
     monkeypatch.setattr(dl, "OUTAGE_ATTEMPTS", 1)
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        session = RnetSession(impersonate=rnet.Impersonate.Chrome131, timeout=1, max_retries=0)
-        started = time.monotonic()
-        with pytest.raises(Exception, match="(?i)time"):
-            list(
-                dl.requests([f"{srv.url}/seg/0"], tmp_path / str(native_on), "{i}.bin", session=session, max_workers=1)
-            )
-        assert time.monotonic() - started < 5
+    session = RnetSession(impersonate=rnet.Impersonate.Chrome131, timeout=1, max_retries=0)
+    started = time.monotonic()
+    with pytest.raises(Exception, match="(?i)time"):
+        list(dl.requests([f"{srv.url}/seg/0"], tmp_path, "{i}.bin", session=session, max_workers=1))
+    assert time.monotonic() - started < 5
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
@@ -697,32 +632,25 @@ def test_a_cookie_a_segment_response_sets_goes_with_the_next_segment_as_the_sess
     second: str,
     serve: Callable[..., Recorder],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     srv = serve()
     srv.set_cookie = "late=1; Path=/"
-    cookies = []
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        srv.hits.clear()
-        session = make()
-        if sid:
-            session.cookies.set("sid", "42", domain="127.0.0.1")
-        urls = [f"{srv.url}/seg/{i}" for i in range(3)]
-        list(dl.requests(urls, tmp_path / str(native_on), "{i}.bin", session=session, max_workers=1))
-        cookies.append([hit["cookie"] for hit in srv.hits])
+    session = make()
+    if sid:
+        session.cookies.set("sid", "42", domain="127.0.0.1")
+    urls = [f"{srv.url}/seg/{i}" for i in range(3)]
+    list(dl.requests(urls, tmp_path, "{i}.bin", session=session, max_workers=1))
 
-    assert cookies[1] == cookies[0]
-    assert cookies[0][1:] == [second, second]
+    assert [hit["cookie"] for hit in srv.hits] == ["sid=42" if sid else None, second, second]
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
 @pytest.mark.parametrize(
-    ("make", "sid", "set_cookie", "later"),
+    ("make", "sid", "set_cookie", "later", "kept_sid"),
     [
-        pytest.param(Session, True, "late=1; Path=/", "sid=42; late=1", id="requests"),
-        pytest.param(rnet_session, False, "late=1; Path=/", "late=1", id="rnet"),
-        pytest.param(rnet_session, True, "sid=43; Path=/", "sid=43", id="rnet-rotated"),
+        pytest.param(Session, True, "late=1; Path=/", "sid=42; late=1", "42", id="requests"),
+        pytest.param(rnet_session, False, "late=1; Path=/", "late=1", None, id="rnet"),
+        pytest.param(rnet_session, True, "sid=43; Path=/", "sid=43", "43", id="rnet-rotated"),
     ],
 )
 def test_the_session_keeps_a_cookie_a_segment_response_set_for_its_next_batch(
@@ -730,27 +658,21 @@ def test_the_session_keeps_a_cookie_a_segment_response_set_for_its_next_batch(
     sid: bool,
     set_cookie: str,
     later: str,
+    kept_sid: str | None,
     serve: Callable[..., Recorder],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     srv = serve()
-    cookies, stored = [], []
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        session = make()
-        if sid:
-            session.cookies.set("sid", "42", domain="127.0.0.1")
-        srv.hits.clear()
-        srv.set_cookie = set_cookie
-        list(dl.requests([f"{srv.url}/seg/0"], tmp_path / f"a{native_on}", "{i}.bin", session=session, max_workers=1))
-        srv.set_cookie = None
-        list(dl.requests([f"{srv.url}/seg/1"], tmp_path / f"b{native_on}", "{i}.bin", session=session, max_workers=1))
-        cookies.append(srv.hits[1]["cookie"])
-        stored.append(session.cookies.get("sid"))
+    session = make()
+    if sid:
+        session.cookies.set("sid", "42", domain="127.0.0.1")
+    srv.set_cookie = set_cookie
+    list(dl.requests([f"{srv.url}/seg/0"], tmp_path / "a", "{i}.bin", session=session, max_workers=1))
+    srv.set_cookie = None
+    list(dl.requests([f"{srv.url}/seg/1"], tmp_path / "b", "{i}.bin", session=session, max_workers=1))
 
-    assert cookies == [later, later]
-    assert stored[0] == stored[1]
+    assert srv.hits[1]["cookie"] == later
+    assert session.cookies.get("sid") == kept_sid
 
 
 def cookie_set(hit: dict[str, Any]) -> list[str]:
@@ -777,15 +699,12 @@ def test_a_redirect_chain_ends_where_the_session_kind_ends_it(
     over: int,
     serve: Callable[..., Recorder],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     srv = serve()
     url = chain(srv, limit + over)
 
-    errors = outcomes(make, url, tmp_path, monkeypatch)
-
-    assert [e is not None for e in errors] == [bool(over), bool(over)]
-    assert len(srv.hits) == 2 * (limit + 1)
+    assert (outcome(make, url, tmp_path) is not None) is bool(over)
+    assert len(srv.hits) == limit + 1
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
@@ -798,49 +717,40 @@ def test_a_redirect_to_another_host_sends_the_session_cookies_of_that_host(
     hop_cookie: str | None,
     serve: Callable[..., Recorder],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """127.0.0.1 and localhost are two hosts of one loopback server: the chain leaves the cookie host and comes back."""
     srv = serve()
     other = srv.url.replace("127.0.0.1", "localhost")
     srv.redirects = {"/a": (f"{other}/b", hop_cookie), "/b": (f"{srv.url}/seg", None)}
-    stored = []
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        session = make()
-        session.cookies.set("sid", "42", domain="127.0.0.1")
-        list(dl.requests([f"{srv.url}/a"], tmp_path / str(native_on), "{i}.bin", session=session, max_workers=1))
-        stored.append(session.cookies.get("hop"))
+    session = make()
+    session.cookies.set("sid", "42", domain="127.0.0.1")
+    list(dl.requests([f"{srv.url}/a"], tmp_path, "{i}.bin", session=session, max_workers=1))
 
-    by_python, by_native = halves(srv.hits)
-    assert [(hit["path"], cookie_set(hit)) for hit in by_native] == [
-        (hit["path"], cookie_set(hit)) for hit in by_python
+    assert [(hit["path"], cookie_set(hit)) for hit in srv.hits] == [
+        ("/a", ["sid=42"]),
+        ("/b", []),
+        ("/seg", ["hop=1", "sid=42"] if hop_cookie else ["sid=42"]),
     ]
-    assert [cookie_set(hit) for hit in by_python] == [["sid=42"], [], ["hop=1", "sid=42"] if hop_cookie else ["sid=42"]]
-    assert stored[1] == stored[0]
+    assert session.cookies.get("hop") == ("1" if hop_cookie else None)
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
 def test_a_redirect_to_a_host_without_a_dot_sends_the_cookie_the_jar_keeps_for_it(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    serve: Callable[..., Recorder], tmp_path: Path
 ) -> None:
     """The cookie jar of requests keeps a cookie that localhost set under the domain localhost.local."""
     srv = serve()
     srv.redirects = {"/a": (f"{srv.url.replace('127.0.0.1', 'localhost')}/seg", None)}
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        session = Session()
-        session.cookies.set("lc", "1", domain="localhost.local", path="/")
-        list(dl.requests([f"{srv.url}/a"], tmp_path / str(native_on), "{i}.bin", session=session, max_workers=1))
+    session = Session()
+    session.cookies.set("lc", "1", domain="localhost.local", path="/")
+    list(dl.requests([f"{srv.url}/a"], tmp_path, "{i}.bin", session=session, max_workers=1))
 
-    by_python, by_native = halves(srv.hits)
-    hops = [[(hit["path"], hit["cookie"]) for hit in hits] for hits in (by_python, by_native)]
-    assert hops == [[("/a", None), ("/seg", "lc=1")]] * 2
+    assert [(hit["path"], hit["cookie"]) for hit in srv.hits] == [("/a", None), ("/seg", "lc=1")]
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
 def test_a_requests_session_builds_the_cookie_and_authorization_of_each_redirect_hop(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    serve: Callable[..., Recorder], tmp_path: Path
 ) -> None:
     """A hop gets the cookies of its own host, those an earlier hop set and those with no domain, never the Cookie
     header of the HTTP session; Authorization stays on the same host only."""
@@ -856,14 +766,9 @@ def test_a_requests_session_builds_the_cookie_and_authorization_of_each_redirect
         session.auth = ("user", "secret")
         return session
 
-    both(make, [f"{srv.url}/a"], tmp_path, monkeypatch)
+    fetch(make, [f"{srv.url}/a"], tmp_path)
 
-    def seen(hits: list[dict[str, Any]]) -> list[tuple[str, list[str], bool]]:
-        return [(hit["path"], cookie_set(hit), bool(hit["authorization"])) for hit in hits]
-
-    by_python, by_native = halves(srv.hits)
-    assert seen(by_native) == seen(by_python)
-    assert seen(by_python) == [
+    assert [(hit["path"], cookie_set(hit), bool(hit["authorization"])) for hit in srv.hits] == [
         ("/a", ["manual=1"], True),
         ("/b", ["any=7", "hop=1", "sid=42"], True),
         ("/seg", ["any=7"], False),
@@ -871,9 +776,7 @@ def test_a_requests_session_builds_the_cookie_and_authorization_of_each_redirect
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
-def test_an_expired_cookie_of_a_requests_session_stays_out(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_expired_cookie_of_a_requests_session_stays_out(serve: Callable[..., Recorder], tmp_path: Path) -> None:
     srv = serve()
 
     def make() -> Session:
@@ -881,9 +784,9 @@ def test_an_expired_cookie_of_a_requests_session_stays_out(
         session.cookies.set("old", "1", domain="127.0.0.1", expires=1)
         return session
 
-    both(make, [f"{srv.url}/seg/0"], tmp_path, monkeypatch)
+    fetch(make, [f"{srv.url}/seg/0"], tmp_path)
 
-    assert [hit["cookie"] for hit in srv.hits] == [None, None]
+    assert [hit["cookie"] for hit in srv.hits] == [None]
 
 
 # cryptography refuses to sign with SHA-1, so this P-256 chain was made once with the openssl CLI: a CA, and a leaf
@@ -969,7 +872,6 @@ def test_a_security_level_refuses_a_certificate_below_its_minimum_as_openssl_doe
     refused: bool,
     serve: Callable[..., Recorder],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ctx, ca = weak_server(tmp_path, weakness)
     srv = serve(ctx)
@@ -981,12 +883,12 @@ def test_a_security_level_refuses_a_certificate_below_its_minimum_as_openssl_doe
             session.mount(f"{srv.url}/", SSLCiphers(security_level=level))
         return session
 
-    errors = outcomes(make, f"{srv.url}/seg/0", tmp_path, monkeypatch)
+    error = outcome(make, f"{srv.url}/seg/0", tmp_path)
 
-    assert [e is not None for e in errors] == [refused, refused]
+    assert (error is not None) is refused
     if refused:
         reason = "key too weak" if weakness == "small-key" else "digest algorithm too weak"
-        assert all(reason in str(e) and "127.0.0.1" in str(e) for e in errors)
+        assert reason in str(error) and "127.0.0.1" in str(error)
 
 
 def signing_auth(request: Any) -> Any:
@@ -1007,6 +909,11 @@ def unusable_cert_in_context(session: Session) -> None:
     session.mount("https://auth.example/", adapter)
 
 
+def uncopyable(reason: str) -> Any:
+    """pytest.raises for the Uncopyable of session_spec, with its reason."""
+    return pytest.raises(helper.Uncopyable, match=f"^boltcutter cannot run the batch: .*{re.escape(reason)}")
+
+
 @pytest.mark.parametrize(
     ("setting", "reason"),
     [
@@ -1020,28 +927,25 @@ def unusable_cert_in_context(session: Session) -> None:
         pytest.param(unusable_cert_in_context, "cannot use the secp256k1 client key", id="ssl-ciphers-cert"),
     ],
 )
-def test_a_setting_the_helper_cannot_copy_stays_on_the_python_path(
-    setting: Callable[[Session], object], reason: str, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_setting_boltcutter_cannot_copy_fails_the_batch(setting: Callable[[Session], object], reason: str) -> None:
     session = Session()
     urls = ["https://cdn.example/seg/0"]
-    assert helper.session_spec(session, urls=urls) is not None
+    helper.session_spec(session, urls=urls)
     setting(session)
-    with caplog.at_level(logging.DEBUG, logger="boltcutter"):
-        assert helper.session_spec(session, urls=urls) is None
-    assert [r.getMessage() for r in caplog.records if reason in r.getMessage()]
+    with uncopyable(reason):
+        helper.session_spec(session, urls=urls)
 
 
-@pytest.mark.usefixtures("native")
-def test_an_item_with_a_request_argument_other_than_headers_and_proxies_stays_on_the_python_path() -> None:
+def test_an_item_with_a_request_argument_other_than_headers_and_proxies_fails_the_batch() -> None:
     url = "https://cdn.example/seg/0"
-    assert helper.usable_spec(Session(), urls=[url, {"url": url, "headers": {"Range": "bytes=0-1"}}]) is not None
-    assert helper.usable_spec(Session(), urls=[url, {"url": url, "params": {"a": "1"}}]) is None
+    helper.session_spec(Session(), urls=[url, {"url": url, "headers": {"Range": "bytes=0-1"}}])
+    with uncopyable("an item passes params"):
+        helper.session_spec(Session(), urls=[url, {"url": url, "params": {"a": "1"}}])
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
-def test_a_guard_auth_runs_on_each_request_and_a_refusing_one_stays_on_the_python_path(
-    serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_a_guard_auth_runs_on_each_request_and_a_refusing_one_fails_the_batch(
+    serve: Callable[..., Recorder], tmp_path: Path
 ) -> None:
     srv = serve()
     calls: list[str] = []
@@ -1058,20 +962,19 @@ def test_a_guard_auth_runs_on_each_request_and_a_refusing_one_stays_on_the_pytho
         session.auth = guard
         return session
 
-    assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is not None
+    helper.session_spec(make(), urls=[f"{srv.url}/seg/0"])
     calls.clear()
-    python, native_files = both(make, [f"{srv.url}/seg/0", f"{srv.url}/seg/1"], tmp_path, monkeypatch)
-    assert python == native_files == [PAYLOAD, PAYLOAD]
-    # once on the Python path, and on the helper path once for the guard probe and once as build_job prepares it;
-    # the first URL once more for the hook probe
-    assert [calls.count(f"{srv.url}/seg/{i}") for i in (0, 1)] == [4, 3]
+    assert fetch(make, [f"{srv.url}/seg/0", f"{srv.url}/seg/1"], tmp_path) == [PAYLOAD, PAYLOAD]
+    # once for the guard probe and once as build_job prepares it; the first URL once more for the hook probe
+    assert [calls.count(f"{srv.url}/seg/{i}") for i in (0, 1)] == [3, 2]
     refuse = True
-    with caplog.at_level(logging.INFO, logger="boltcutter"):
-        assert helper.session_spec(make(), urls=[f"{srv.url}/seg/0"]) is None
-    assert "the auth function refused a request: account suspended" in caplog.text
+    hits = len(srv.hits)
+    with pytest.raises(PermissionError, match="^account suspended$"):
+        list(dl.requests([f"{srv.url}/seg/2"], tmp_path / "refused", "{i}.bin", session=make(), max_workers=1))
+    assert len(srv.hits) == hits
 
 
-def test_an_auth_that_signs_only_some_urls_stays_on_the_python_path_for_a_batch_with_one() -> None:
+def test_an_auth_that_signs_only_some_urls_fails_a_batch_with_one() -> None:
     def sign_media(request: Any) -> Any:
         if "/sig/" in str(request.url):
             request.headers["X-Sig"] = str(time.monotonic_ns())
@@ -1079,11 +982,11 @@ def test_an_auth_that_signs_only_some_urls_stays_on_the_python_path_for_a_batch_
 
     session = Session()
     session.auth = sign_media
-    assert helper.session_spec(session, urls=["https://cdn.example/seg/0"]) is not None
-    assert (
-        helper.session_spec(session, urls=["https://cdn.example/seg/0", {"url": "https://cdn.example/sig/1"}]) is None
-    )
-    assert helper.session_spec(session) is None
+    helper.session_spec(session, urls=["https://cdn.example/seg/0"])
+    with uncopyable("the auth function changes the request for a URL of the batch"):
+        helper.session_spec(session, urls=["https://cdn.example/seg/0", {"url": "https://cdn.example/sig/1"}])
+    with uncopyable("no batch URL to check the auth function on"):
+        helper.session_spec(session)
 
 
 def test_a_guard_auth_that_refuses_other_hosts_runs_on_the_helper_for_a_batch_on_its_host() -> None:
@@ -1094,10 +997,13 @@ def test_a_guard_auth_that_refuses_other_hosts_runs_on_the_helper_for_a_batch_on
 
     session = Session()
     session.auth = cdn_only
-    assert helper.session_spec(session, urls=["https://cdn.example/seg/0", "https://cdn.example/seg/1"]) is not None
+    assert (
+        helper.session_spec(session, urls=["https://cdn.example/seg/0", "https://cdn.example/seg/1"])["session"]
+        is session
+    )
 
 
-def test_a_session_class_that_overrides_how_it_sends_stays_on_the_python_path() -> None:
+def test_a_session_class_that_overrides_how_it_sends_fails_the_batch() -> None:
     from unshackle.core.service import TimeoutSession
 
     class Signed(Session):
@@ -1116,14 +1022,18 @@ def test_a_session_class_that_overrides_how_it_sends_stays_on_the_python_path() 
     wrapped = Session()
     wrapped.send = lambda request, **kwargs: Session.send(wrapped, request, **kwargs)  # type: ignore[method-assign]
     urls = ["https://cdn.example/seg/0"]
-    assert helper.session_spec(Signed(), urls=urls) is None
-    assert helper.session_spec(Tokened(), urls=urls) is None
-    assert helper.session_spec(Keeps(), urls=urls) is None
-    assert helper.session_spec(wrapped, urls=urls) is None
-    assert helper.session_spec(TimeoutSession(), urls=urls) is not None
+    for session, reason in (
+        (Signed(), "the HTTP session Signed overrides send()"),
+        (Tokened(), "the HTTP session Tokened overrides get()"),
+        (Keeps(), "the HTTP session Keeps overrides should_strip_auth()"),
+        (wrapped, "the HTTP session replaces send()"),
+    ):
+        with uncopyable(reason):
+            helper.session_spec(session, urls=urls)
+    helper.session_spec(TimeoutSession(), urls=urls)
 
 
-def test_an_rnet_session_that_wraps_how_it_sends_stays_on_the_python_path() -> None:
+def test_an_rnet_session_that_wraps_how_it_sends_fails_the_batch() -> None:
     class Sub(RnetSession):
         def request(self, method: str, url: str, **kwargs: Any) -> Any:
             return super().request(method, url, **kwargs)
@@ -1132,12 +1042,14 @@ def test_an_rnet_session_that_wraps_how_it_sends_stays_on_the_python_path() -> N
     inner = wrapped.request
     wrapped.request = lambda method, url, **kwargs: inner(method, url, **kwargs)  # type: ignore[method-assign]
     urls = ["https://cdn.example/seg/0"]
-    assert helper.session_spec(RnetSession(impersonate=rnet.Impersonate.Chrome131), urls=urls) is not None
-    assert helper.session_spec(Sub(impersonate=rnet.Impersonate.Chrome131), urls=urls) is None
-    assert helper.session_spec(wrapped, urls=urls) is None
+    helper.session_spec(RnetSession(impersonate=rnet.Impersonate.Chrome131), urls=urls)
+    with uncopyable("the HTTP session Sub overrides request()"):
+        helper.session_spec(Sub(impersonate=rnet.Impersonate.Chrome131), urls=urls)
+    with uncopyable("the HTTP session replaces request()"):
+        helper.session_spec(wrapped, urls=urls)
 
 
-def test_an_auth_that_reads_the_item_headers_or_the_cookies_stays_on_the_python_path() -> None:
+def test_an_auth_that_reads_the_item_headers_or_the_cookies_fails_the_batch() -> None:
     def sign_ranges(request: Any) -> Any:
         if "Range" in request.headers:
             request.headers["X-Sig"] = str(time.monotonic_ns())
@@ -1151,20 +1063,20 @@ def test_an_auth_that_reads_the_item_headers_or_the_cookies_stays_on_the_python_
 
     session = Session()
     session.auth = sign_ranges
-    assert helper.session_spec(session, urls=["https://cdn.example/seg/0"]) is not None
-    assert (
-        helper.session_spec(session, urls=[{"url": "https://cdn.example/f", "headers": {"Range": "bytes=0-9"}}]) is None
-    )
+    helper.session_spec(session, urls=["https://cdn.example/seg/0"])
+    with uncopyable("the auth function changes the request"):
+        helper.session_spec(session, urls=[{"url": "https://cdn.example/f", "headers": {"Range": "bytes=0-9"}}])
     session = Session()
     session.auth = csrf
-    assert helper.session_spec(session, urls=["https://cdn.example/seg/0"]) is not None
+    helper.session_spec(session, urls=["https://cdn.example/seg/0"])
     session.cookies.set("csrf", "tok123", domain="cdn.example")
-    assert helper.session_spec(session, urls=["https://cdn.example/seg/0"]) is None
+    with uncopyable("the auth function changes the request"):
+        helper.session_spec(session, urls=["https://cdn.example/seg/0"])
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
 def test_a_ca_folder_of_hashed_files_is_the_trust_store(
-    pki: SimpleNamespace, serve: Callable[..., Recorder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    pki: SimpleNamespace, serve: Callable[..., Recorder], tmp_path: Path
 ) -> None:
     openssl = shutil.which("openssl")
     if openssl is None:
@@ -1187,10 +1099,9 @@ def test_a_ca_folder_of_hashed_files_is_the_trust_store(
         session.verify = str(folder)
         return session
 
-    python, native_files = both(make, [f"{srv.url}/seg/0"], tmp_path, monkeypatch)
-
-    assert python == native_files == [PAYLOAD]
+    assert fetch(make, [f"{srv.url}/seg/0"], tmp_path) == [PAYLOAD]
 
 
-def test_an_impersonate_option_made_without_its_arguments_stays_on_the_python_path() -> None:
-    assert helper.session_spec(RnetSession(impersonate=rnet.ImpersonateOption.random())) is None
+def test_an_impersonate_option_made_without_its_arguments_fails_the_batch() -> None:
+    with uncopyable("the impersonate setting ImpersonateOption keeps no readable preset"):
+        helper.session_spec(RnetSession(impersonate=rnet.ImpersonateOption.random()))

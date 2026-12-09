@@ -1,7 +1,8 @@
-"""The boltcutter wrapper: what it copies from the HTTP session, when it stays off, and how it reads helper events."""
+"""The boltcutter wrapper: what it copies from the HTTP session, how it finds the binary, and how it reads its events."""
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import random
 import re
@@ -13,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock
 
+import click
 import pytest
 import requests.sessions
 import rnet
@@ -162,7 +164,6 @@ def test_netrc_and_the_environment_are_read_once_per_host_and_again_for_each_job
 ) -> None:
     session = Session()
     spec = helper.session_spec(session)
-    assert spec is not None
     merged = Mock(wraps=session.merge_environment_settings)
     monkeypatch.setattr(session, "merge_environment_settings", merged)
     looked_up = Mock(wraps=helper.get_netrc_auth)
@@ -183,21 +184,6 @@ def test_netrc_and_the_environment_are_read_once_per_host_and_again_for_each_job
     assert job["segments"][0]["proxy"] == "http://other-proxy.example:3128"
 
 
-@pytest.fixture
-def helper_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    binary = tmp_path / "boltcutter"
-    binary.write_bytes(b"")
-    monkeypatch.setattr(helper, "locate", lambda: binary)
-    monkeypatch.setattr(helper, "protocol", lambda path: helper.PROTOCOL)
-    monkeypatch.setattr(helper, "enabled", True)
-
-
-@pytest.mark.usefixtures("helper_on")
-def test_a_speed_limit_keeps_the_helper(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(helper.dl, "speed_limiter", object())
-    assert helper.usable_spec(Session()) is not None
-
-
 def chrome(**options: bool) -> Callable[[], RnetSession]:
     return lambda: RnetSession(impersonate=rnet.Impersonate.Chrome131, **options)
 
@@ -215,19 +201,59 @@ def test_the_job_keeps_the_http_version_of_the_session(
     session: Callable[[], object], versions: tuple[bool, bool], tmp_path: Path
 ) -> None:
     spec = helper.session_spec(session())
-    assert spec is not None
     job = helper.build_job([dict(url="https://cdn.example/0", save_path=tmp_path / "0")], spec, 1, False)
     assert (job["http1_only"], job["http2_only"]) == versions
 
 
-def test_the_native_downloader_is_off_unless_switched_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("spoken", "says"),
+    [
+        pytest.param(helper.PROTOCOL, None, id="job-protocol"),
+        pytest.param(helper.PROTOCOL - 1, f"speaks job protocol {helper.PROTOCOL - 1}", id="other-protocol"),
+        pytest.param(None, "gives no job protocol", id="no-protocol"),
+    ],
+)
+def test_binary_gives_the_binary_of_the_job_protocol_and_fails_in_one_line_for_another(
+    spoken: int | None, says: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     binary = tmp_path / "boltcutter"
     binary.write_bytes(b"")
     monkeypatch.setattr(helper, "locate", lambda: binary)
-    monkeypatch.setattr(helper, "protocol", lambda path: helper.PROTOCOL)
-    assert helper.binary() is None
-    monkeypatch.setattr(helper, "enabled", True)
-    assert helper.binary() == binary
+    monkeypatch.setattr(helper, "protocol", lambda path: spoken)
+    if says is None:
+        assert helper.binary() == binary
+        return
+    with pytest.raises(click.ClickException) as caught:
+        helper.binary()
+    assert caught.value.message == f"boltcutter {binary} {says}, unshackle needs {helper.PROTOCOL}"
+    assert categorize_exception(caught.value).error_code == APIErrorCode.DOWNLOAD_ERROR
+
+
+def test_binary_fails_in_one_line_when_no_binary_is_found(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(helper, "locate", lambda: None)
+    monkeypatch.setattr(helper.sysconfig, "get_path", lambda key: str(tmp_path / "scripts"))
+    with pytest.raises(click.ClickException) as caught:
+        helper.binary()
+    assert caught.value.message == f"No boltcutter binary in {tmp_path / 'scripts'}, the binaries folders or PATH"
+    assert "\n" not in caught.value.message
+    assert categorize_exception(caught.value).error_code == APIErrorCode.DOWNLOAD_ERROR
+
+
+def test_a_disk_error_event_is_a_coded_oserror_with_its_errno_and_no_url() -> None:
+    exc = helper.failure(
+        {"kind": "disk", "errno": errno.ENOSPC, "message": "No space left on device"}, "http://x/0.mp4"
+    )
+    assert isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+    assert "http://x" not in str(exc)
+    assert categorize_exception(exc).error_code == APIErrorCode.DOWNLOAD_ERROR
+
+
+def test_env_check_lists_no_boltcutter_of_another_job_protocol(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from unshackle.commands.env import get_dependencies
+
+    monkeypatch.setattr(helper, "locate", lambda: tmp_path / "boltcutter")
+    monkeypatch.setattr(helper, "protocol", lambda path: helper.PROTOCOL - 1)
+    assert next(d for d in get_dependencies() if d["name"] == "boltcutter")["binary"] is None
 
 
 @pytest.mark.parametrize(
@@ -343,8 +369,7 @@ def server() -> Iterator[RangeServer]:
 
 
 def fetch(srv: RangeServer, paths: list[Path], workers: int = 4) -> list[dict]:
-    spec = helper.usable_spec(Session())
-    assert spec is not None
+    spec = helper.session_spec(Session())
     url = f"http://127.0.0.1:{srv.server_address[1]}/file"
     items = [dict(url=url, save_path=path) for path in paths]
     return list(helper.requests(items, spec, workers, segmented=len(paths) > 1))

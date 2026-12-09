@@ -1,6 +1,6 @@
 """Completeness of a sequential download that the server serves in short pieces.
 
-``download()`` renames its ``.!dev`` partial into place and reports ``file_downloaded``
+boltcutter renames its ``.!dev`` partial into place and reports ``file_downloaded``
 only when the resource is whole. A host that caps every range answers an open-ended
 resume (``Range: bytes=N-``) with an honest short 206: the body matches the response's
 own ``Content-Length``, so the short-read check is satisfied while the file is still
@@ -28,9 +28,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from requests import Session
 
+# the package re-exports the `requests` function, shadowing the module of the same name
+from tests.downloaders.one_url import download
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 
-# the package re-exports the `requests` function, shadowing the module of the same name
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 
 TOTAL = 256 * 1024
@@ -90,7 +91,7 @@ class _ShortHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(TOTAL))
             self.end_headers()
             if mode == "halving":
-                # honest length, then cut: download() credits a resume and bounds the next request
+                # honest length, then cut: boltcutter credits a resume and bounds the next request
                 self.wfile.write(PAYLOAD[:CUT])
                 self.close_connection = True
                 return
@@ -153,7 +154,7 @@ def url(srv):
 
 
 def run(srv, save_path):
-    return list(dl.download(url=url(srv), save_path=save_path, session=Session(), segmented=True))
+    return list(download(url=url(srv), save_path=save_path, session=Session()))
 
 
 def assert_complete(save_path):

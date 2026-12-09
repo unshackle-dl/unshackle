@@ -83,15 +83,8 @@ run scripts/bench_downloader.py --fault-profile reset --segments 16 --workers 8 
 run scripts/bench_downloader.py --fault-profile stall --segments 16 --workers 8 --fast-timeouts
 run scripts/bench_downloader.py --fault-profile tail-slow --segments 32 --workers 8 --adaptive --fast-timeouts
 
-# 3. Multiprocess path (>=24 segments engages spawned children; strided chunk split).
-# big batch: at small sizes the fixed spawn cost drowns the throughput signal
-run scripts/bench_downloader.py --segments 128 --workers 8 --procs 2
-run scripts/bench_downloader.py --segments 128 --workers 8 --procs 4
-run scripts/bench_downloader.py --fault-stall 1 --fast-timeouts --segments 32 --workers 8 --procs 2 || true
-
 # 4. Hedge + slow tail (last segments crawl; hedging and striding bound the tail)
 run scripts/bench_downloader.py --fault-tail-slow 4 --fast-timeouts --segments 32 --workers 8
-run scripts/bench_downloader.py --fault-tail-slow 4 --fast-timeouts --segments 32 --workers 8 --procs 4
 run scripts/bench_downloader.py --fault-tail-slow 2 --fast-timeouts --adaptive --segments 16 --workers 8
 
 # 5. rnet session path (loopback through the TLS-fingerprint client's own read loop)

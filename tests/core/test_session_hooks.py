@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,12 +9,9 @@ from typing import Any
 
 import pytest
 import rnet
-from requests import Session
 
 from unshackle.core.downloaders import helper
 from unshackle.core.session import RnetResponse, RnetSession, resolve_impersonate
-
-dl = importlib.import_module("unshackle.core.downloaders.requests")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -98,13 +94,8 @@ def test_a_hook_that_raises_an_rnet_error_is_not_retried_by_the_session(base: st
     assert Handler.hits == ["/a"]
 
 
-def test_the_helper_takes_the_hooks_and_a_child_process_does_not() -> None:
+def test_the_helper_takes_the_hooks() -> None:
     session = RnetSession(impersonate=resolve_impersonate("Chrome131"))
     assert helper.rnet_spec(session)["hooks"] == []
-    assert dl.build_session_spec(session) is not None
     session.hooks["response"] = print
     assert helper.rnet_spec(session)["hooks"] == [print]
-    assert dl.build_session_spec(session) is None
-    hooked = Session()
-    hooked.hooks["response"].append(print)
-    assert dl.build_session_spec(hooked) is None

@@ -35,6 +35,14 @@ def test_a_retry_admits_the_same_job_as_its_create(server):
     assert spec.params["output_dir"] == str((server / "shows").resolve())
 
 
+def test_a_job_from_an_older_client_with_the_removed_downloader_keys_is_admitted_without_them(server):
+    from unshackle.commands.dl import dl
+    from unshackle.core.dl_options import cast_dl_params
+
+    spec = admit({"lang": ["en"], "native_downloader": True, "download_processes": 4})
+    assert not {"native_downloader", "download_processes"} & cast_dl_params(dl.cli, spec.params).keys()
+
+
 def test_a_retry_takes_the_server_defaults_of_today(server, monkeypatch):
     spec = admit({"lang": ["en"]})
     monkeypatch.setattr(handlers.config, "serve", {"workers": 9})

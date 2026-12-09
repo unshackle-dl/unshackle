@@ -1,16 +1,15 @@
-"""Run a segment batch through the native boltcutter binary instead of the in-process downloader.
+"""Run each download batch through the native boltcutter binary.
 
-The helper is a prototype, switched on with --native-downloader or the config key native_downloader in the dl block. It
-runs the boltcutter binary from the scripts folder of this environment, where uv sync installs it, else from the
-binaries folders or PATH. It keeps the rules of download(): the .!dev partial and resume, the range verdicts, the retry
-budget and the proxy, and splits a large single URL into ranged parallel parts as requests() does. A batch keeps the
-submission window, races a slow segment with a second request, and with adaptive on follows the worker target of
-AdaptiveWorkerController and its tail boost; it runs in one process, so it has no process fan-out. A process stays
-with its HTTP session and runs the next batch on the connections of the last one. Under a speed limit it asks this
-process for byte grants from the one TokenBucket. requests prepares each request of a requests session, so
-the URL, headers, auth, cookies and proxy are the ones requests would send; a redirect follows the limit and the cookie
-jar of the session kind. An HTTP session setting the helper cannot copy keeps the batch on the Python path. The helper
-sends events and this module writes the debug-log records of requests.py from them.
+unshackle runs the boltcutter binary from the scripts folder of this environment, where uv sync installs it, else from
+the binaries folders or PATH; a missing binary, or one of another job protocol, fails the run. boltcutter keeps the
+.!dev partial and resume, the range verdicts, the retry budget and the proxy, and splits a large single URL into
+ranged parallel parts. A batch keeps the submission window, races a slow segment with a second request, and with
+adaptive on follows its worker target and tail boost. A process stays with its HTTP session and runs the next batch on
+the connections of the last one. Under a speed limit it asks this process for byte grants from the one TokenBucket.
+requests prepares each request of a requests session, so the URL, headers, auth, cookies and proxy are the ones
+requests would send; a redirect follows the limit and the cookie jar of the session kind. An HTTP session setting
+boltcutter cannot copy fails the batch (Uncopyable). boltcutter sends events and this module writes the debug-log
+records from them.
 """
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
+import click
 import rnet
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -79,21 +79,9 @@ from unshackle.core.utils.sslciphers import SSLCiphers
 log = logging.getLogger("boltcutter")
 # the package re-exports a requests() function under the submodule's name
 dl = importlib.import_module("unshackle.core.downloaders.requests")
-enabled = False
 PROTOCOL = 7
 # rnet 2.4.2 stops at its tenth redirect, so its client follows nine
 RNET_REDIRECTS = 9
-
-
-def set_enabled(on: bool) -> None:
-    """Switch the native downloader on or off for this process; dl.result() is the one caller."""
-    global enabled
-    enabled = on
-
-
-@functools.cache
-def warn_missing() -> None:
-    log.warning("Native downloader is off: no boltcutter binary was found")
 
 
 @functools.cache
@@ -101,19 +89,6 @@ def protocol(path: Path) -> int | None:
     """The job protocol of the binary at path, or None for a binary older than the protocol check."""
     first = (binaries.probe_output(path, ["--protocol"]) or "").split()[:1]
     return int(first[0]) if first and first[0].isdigit() else None
-
-
-@functools.cache
-def warn_stale(path: Path) -> None:
-    spoken = protocol(path)
-    says = "gives no job protocol" if spoken is None else f"speaks job protocol {spoken}"
-    log.warning(f"Native downloader is off: {path} {says}, unshackle needs {PROTOCOL}")
-
-
-@functools.cache
-def tell_python(reason: str) -> None:
-    """Says once per reason, at the default log level, why a batch runs on the Python downloader."""
-    log.info(f"Native downloader: this batch uses the Python downloader ({reason})")
 
 
 def locate() -> Path | None:
@@ -129,41 +104,20 @@ def locate() -> Path | None:
     return other if other and (first is None or protocol(other) == PROTOCOL) else first
 
 
-def binary() -> Path | None:
-    """The helper binary, or None when the native downloader is off or the binary is missing."""
-    if not enabled:
-        return None
+def binary() -> Path:
+    """The boltcutter binary; raises a one-line ClickException when it is missing or speaks another job protocol."""
     path = locate()
     if path is None:
-        warn_missing()
-        return None
-    if protocol(path) != PROTOCOL:
-        warn_stale(path)
-        return None
-    return path
+        message = f"No boltcutter binary in {sysconfig.get_path('scripts')}, the binaries folders or PATH"
+    elif (spoken := protocol(path)) != PROTOCOL:
+        says = "gives no job protocol" if spoken is None else f"speaks job protocol {spoken}"
+        message = f"boltcutter {path} {says}, unshackle needs {PROTOCOL}"
+    else:
+        return path
+    raise coded(click.ClickException(message), APIErrorCode.DOWNLOAD_ERROR)
 
 
 ITEM_KEYS = {"url", "headers", "proxies"}
-
-
-def usable_spec(
-    session: Any | None,
-    headers: MutableMapping[str, str | bytes] | None = None,
-    cookies: MutableMapping[str, str] | CookieJar | None = None,
-    proxy: str | None = None,
-    urls: list[Any] | None = None,
-) -> dict[str, Any] | None:
-    """The HTTP session spec when the helper is on and can run a batch of urls on this session as the Python path would.
-
-    An item that passes download() a request argument other than its headers and proxies stays on the Python path.
-    """
-    if binary() is None:
-        return None
-    extra = next((set(u) - ITEM_KEYS for u in urls or () if isinstance(u, dict) and set(u) - ITEM_KEYS), None)
-    if extra:
-        tell_python(f"an item passes {', '.join(sorted(extra))}")
-        return None
-    return session_spec(session, headers, cookies, proxy, urls)
 
 
 def emulation_name(preset: str | None) -> str | None:
@@ -177,8 +131,10 @@ def emulation_name(preset: str | None) -> str | None:
 STATIC_AUTH = (HTTPBasicAuth, HTTPProxyAuth)
 
 
-class Uncopyable(Exception):
-    """A setting of the HTTP session that the helper cannot send as the Python path does."""
+class Uncopyable(click.ClickException):
+    """A setting of the HTTP session that boltcutter cannot send as the session would; it fails the batch in one line."""
+
+    error_code = APIErrorCode.DOWNLOAD_ERROR
 
 
 def session_spec(
@@ -187,22 +143,25 @@ def session_spec(
     cookies: MutableMapping[str, str] | CookieJar | None = None,
     proxy: str | None = None,
     urls: list[Any] | None = None,
-) -> dict[str, Any] | None:
-    """The job settings of the HTTP session, or None when the helper cannot send its requests as the Python path does.
+) -> dict[str, Any]:
+    """The job settings of the HTTP session for a batch of urls; raises Uncopyable for a setting boltcutter cannot send.
 
-    No HTTP session means the requests.Session that requests() builds from headers, cookies and proxy.
+    No HTTP session means the requests.Session that requests() builds from headers, cookies and proxy. An item with a
+    request argument other than its headers and proxies is Uncopyable too.
     """
-    if session is None:
-        session = dl.plain_session(headers, cookies, proxy, 1)
     try:
+        extra = next((set(u) - ITEM_KEYS for u in urls or () if isinstance(u, dict) and set(u) - ITEM_KEYS), None)
+        if extra:
+            raise Uncopyable(f"an item passes {', '.join(sorted(extra))}")
+        if session is None:
+            session = dl.plain_session(headers, cookies, proxy)
         if dl.is_requests_session(session):
             return requests_spec(session, urls)
         if dl.is_rnet_session(session):
             return rnet_spec(session)
         raise Uncopyable(f"{type(session).__name__} is not a requests or rnet session")
     except Uncopyable as e:
-        tell_python(str(e))
-        return None
+        raise Uncopyable(f"boltcutter cannot run the batch: {e}") from None
 
 
 REQUESTS_SEND_PATH = (
@@ -269,10 +228,7 @@ def requests_spec(session: Session, urls: list[Any] | None = None) -> dict[str, 
         )
         if not all(is_guard(auth, session, url, dict(headers), cookies) for url, headers in requests_of):
             raise Uncopyable(f"the auth {type(auth).__name__} changes the request for a URL of the batch")
-    try:
-        probe = session.prepare_request(Request("GET", min(batch, default="https://example.invalid/")))
-    except Exception as e:
-        raise Uncopyable(f"the session refused a request: {e}") from None
+    probe = session.prepare_request(Request("GET", min(batch, default="https://example.invalid/")))
     settings = session.merge_environment_settings(probe.url, {}, True, None, None)
     verify = settings["verify"]
     return dict(
@@ -325,11 +281,7 @@ def is_guard(
         return probe.url, dict(probe.headers), probe.body, {k: list(v) for k, v in probe.hooks.items()}
 
     before = state()
-    try:
-        after = auth(probe)
-    except Exception as e:
-        raise Uncopyable(f"the auth {type(auth).__name__} refused a request: {e}") from None
-    return after is probe and state() == before
+    return auth(probe) is probe and state() == before
 
 
 def client_identity(cert: str | tuple[str, str]) -> tuple[str, str]:
@@ -464,10 +416,10 @@ def build_job(
 ) -> dict[str, Any]:
     """The JSON job for the items: each has url and save_path, and may have headers or proxies.
 
-    Like requests() with an HTTP session, only the session gives headers, cookies and the proxy, each cookie scoped
-    to its own domain. The rnet session headers go once at job level; a segment carries only its own headers and
-    Cookie. A segment of a requests session carries the whole request that requests prepares for it.
-    One URL gets ranged parts under the gate of requests(); a speed limit asks for grants instead. The cookies of the
+    Only the HTTP session gives headers, cookies and the proxy, each cookie scoped to its own domain. The headers
+    of an rnet HTTP session go once at job level; a segment carries only its own headers and Cookie. A segment of
+    a requests session carries the whole request that requests prepares for it. One URL of more than one worker, with no Range
+    header and no file at its path, gets ranged parts; a speed limit asks for grants instead. The cookies of the
     HTTP session also go to the jar of the helper, which sends them on a redirect to another host.
     """
     tune = tuning()
@@ -613,7 +565,7 @@ def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[di
     jar = RequestsCookieJar()
     for cookie in spec.get("cookies") or ():
         jar.set_cookie(cookie)
-    # download() replaces a session-level Accept-Encoding with identity; only a per-request one stays
+    # a session-level Accept-Encoding becomes identity; only a per-request one stays
     base = {str(k): v for k, v in (spec.get("headers") or {}).items() if str(k).lower() != "accept-encoding"}
     base_cookie = any(k.lower() == "cookie" for k in base)
     session_proxy = spec.get("proxy") or None
@@ -672,7 +624,7 @@ def header_list(headers: dict[str, Any]) -> list[list[str]]:
 
 
 def failure(event: dict[str, Any], url: str | None = None) -> Exception:
-    """The exception download() would raise for the helper's error event on url."""
+    """The exception of the helper's error event on url."""
     kind = event.get("kind")
     message = str(event.get("message") or "segment download failed")
     exc: Exception
@@ -744,7 +696,7 @@ def hook_verdict(event: dict[str, Any], spec: dict[str, Any]) -> tuple[str, Exce
 
     The hooks run as dispatch_hook runs them, on the Response that the adapter would build for the request that
     boltcutter sent, or for an rnet session on the RnetResponse that RnetSession.request() would return. A hook that
-    raises gives retry, as a raise from the send of the Python downloader retries; a hook that returns a new response or
+    raises gives retry; a hook that returns a new response or
     reads a body the event does not carry gives stop. A status that an RnetSession retries gives go with no hook run,
     as RnetSession.request() raises on it before its hooks.
     """
@@ -893,8 +845,6 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
     A process goes back to the HTTP session only after a job that ended cleanly.
     """
     path = binary()
-    if path is None:
-        raise FileNotFoundError("boltcutter binary is missing")
     session = (spec or {}).get("session")
     format_speed = dl.format_speed
     paths = [Path(s["path"]) for s in job["segments"]]
@@ -1007,8 +957,10 @@ def requests(
 ) -> Generator[dict[str, Any], None, None]:
     """A batch through the helper, with the events of requests(); each item has url and save_path.
 
-    A segmented batch ends with its average speed, as the batch of requests() does.
+    A segmented batch ends with its average speed.
     """
+    if DOWNLOAD_CANCELLED.is_set():
+        raise DownloadCancelled()
     started = time.monotonic()
     total = 0
     try:
@@ -1016,7 +968,7 @@ def requests(
             total += event.get("written") or 0
             yield event
     except Exception:
-        # as requests(): a failed batch stops its siblings, a single file only fails itself
+        # a failed batch stops its siblings, a single file only fails itself
         if segmented:
             DOWNLOAD_CANCELLED.set()
         yield dict(downloaded="[red]FAILED")

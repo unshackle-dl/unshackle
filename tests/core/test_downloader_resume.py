@@ -1,6 +1,6 @@
 """Regression tests for downloader resume/completeness robustness.
 
-Each test drives the real ``download()`` generator against a local HTTP server
+Each test drives one URL through boltcutter against a local HTTP server
 that injects a specific fault the fault-injection benchmark surfaced:
 
 - truncated segment (clean FIN mid-body) must not finalize as complete
@@ -27,6 +27,8 @@ from requests import Session
 
 # the downloaders package re-exports a `requests` function that shadows this submodule
 # attribute, so fetch the real module object from sys.modules via importlib
+from tests.downloaders.one_url import download
+
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 
 
@@ -112,7 +114,7 @@ def test_truncated_segment_is_not_finalized(tmp_path: Path, monkeypatch: pytest.
     with _FaultServer(body) as srv:
         srv.truncate_first = 99  # every attempt under-delivers
         with pytest.raises((OSError, urllib3.exceptions.HTTPError)):
-            consume(dl.download(url=srv.url, save_path=save, session=Session(), segmented=True))
+            consume(download(url=srv.url, save_path=save, session=Session()))
     assert not save.exists(), "truncated segment must not be finalized as complete"
 
 
@@ -123,7 +125,7 @@ def test_interrupted_download_resumes_from_bytes_written(tmp_path: Path) -> None
     save = tmp_path / "file.bin"
     with _FaultServer(body) as srv:
         srv.truncate_first = 1  # first attempt delivers half then closes; retry completes
-        consume(dl.download(url=srv.url, save_path=save, session=Session()))
+        consume(download(url=srv.url, save_path=save, session=Session()))
     assert save.read_bytes() == body
     # attempt 1 had no Range; attempt 2 must resume partway in, not from 0 or past the end
     assert srv.ranges[0] is None
@@ -139,7 +141,7 @@ def test_resumes_from_preexisting_dev_partial(tmp_path: Path) -> None:
     tmp = save.with_name("file.bin.!dev")
     tmp.write_bytes(body[:1500])  # correct prefix the interrupted run flushed to disk
     with _FaultServer(body) as srv:
-        consume(dl.download(url=srv.url, save_path=save, session=Session()))
+        consume(download(url=srv.url, save_path=save, session=Session()))
     assert save.read_bytes() == body
     assert not tmp.exists()
     assert srv.ranges[0] == "bytes=1500-", f"expected resume from 1500, got {srv.ranges[0]}"
@@ -189,12 +191,6 @@ def test_byte_range_slice_segments_never_probed_or_boosted(tmp_path: Path, monke
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     host, port = httpd.server_address
 
-    probed: list[str] = []
-    real_probe = dl.probe_ranged
-    monkeypatch.setattr(
-        dl, "probe_ranged", lambda url, session, **kw: probed.append(url) or real_probe(url, session, **kw)
-    )
-
     url = f"http://{host}:{port}/media.mp4"
     urls = [{"url": url, "headers": {"Range": f"bytes={i * seg}-{(i + 1) * seg - 1}"}} for i in range(nseg)]
     try:
@@ -212,7 +208,7 @@ def test_byte_range_slice_segments_never_probed_or_boosted(tmp_path: Path, monke
         httpd.shutdown()
         httpd.server_close()
 
-    assert probed == [], "byte-range slice segments must never be range-probed"
+    assert barrier_count[0] == nseg, "byte-range slice segments must never be range-probed or split"
     for i in range(nseg):
         data = (tmp_path / f"seg_{i:02}.mp4").read_bytes()
         assert data == body[i * seg : (i + 1) * seg], f"segment {i} corrupted: got {len(data)} bytes"
@@ -226,6 +222,6 @@ def test_oversized_resume_416_restarts_clean(tmp_path: Path) -> None:
     tmp = save.with_name(f"{save.name}.!dev")
     tmp.write_bytes(b"X" * 4096)  # poisoned partial, bigger than the server's body
     with _FaultServer(body) as srv:
-        consume(dl.download(url=srv.url, save_path=save, session=Session()))
+        consume(download(url=srv.url, save_path=save, session=Session()))
     assert save.read_bytes() == body
     assert srv.ranges[0] is not None and "4096" in srv.ranges[0]  # first request over-ranged → 416

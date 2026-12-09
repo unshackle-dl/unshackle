@@ -17,6 +17,7 @@ import requests as rq
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from tests.downloaders.one_url import download
 from unshackle.core import service as service_module
 from unshackle.core import session as http_session
 from unshackle.core.config import config
@@ -224,13 +225,12 @@ def test_an_rnet_method_outside_the_retry_methods_is_recorded(server, debug_log)
 
 
 @pytest.mark.parametrize("make_session", SESSIONS)
-def test_segment_and_probe_requests_are_not_recorded(server, debug_log, tmp_path, make_session):
+def test_segment_requests_are_not_recorded(server, debug_log, tmp_path, make_session):
     session = make_session()
-    list(dl.download(url=f"{server.url}/segment", save_path=tmp_path / "seg.mp4", session=session))
-    dl.probe_ranged(f"{server.url}/probe", session)
+    list(download(url=f"{server.url}/segment", save_path=tmp_path / "seg.mp4", session=session))
     session.get(f"{server.url}/api")
 
-    assert server.hits.count("/segment") == 1 and server.hits.count("/probe") == 1
+    assert server.hits.count("/segment") == 1
     assert [e["request"]["path"] for e in records(debug_log)] == ["/api"]
 
 
@@ -515,7 +515,6 @@ def test_an_unrecorded_probe_keeps_the_session_attributes(server, debug_log):
     session = Own()
     record_requests(session)
     unrecorded(session, "get", f"{server.url}/probe")
-    dl.probe_ranged(f"{server.url}/segment", session)
     session.get(f"{server.url}/api")
 
     assert paths(debug_log) == ["/api"]

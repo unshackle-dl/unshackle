@@ -3,7 +3,6 @@
 A failure that carries an HTTP response keeps the normal MAX_ATTEMPTS budget.
 """
 
-import errno
 import importlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,9 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 import requests as rq
 
+from tests.downloaders.one_url import download
 from tests.downloaders.test_rnet_session_paths import SESSIONS
 from unshackle.core.constants import DOWNLOAD_CANCELLED
-from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.utilities import get_free_port
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
@@ -76,52 +75,17 @@ def serve():
 @pytest.mark.parametrize("make_session", SESSIONS)
 def test_no_response_failure_gets_the_outage_budget(tmp_path, make_session):
     port = get_free_port()
-    retried: list[Exception] = []
 
     with pytest.raises(Exception) as raised:
-        list(
-            dl.download(
-                url=f"http://127.0.0.1:{port}/a",
-                save_path=tmp_path / "a.bin",
-                session=make_session(),
-                on_retry=retried.append,
-            )
-        )
+        list(download(url=f"http://127.0.0.1:{port}/a", save_path=tmp_path / "a.bin", session=make_session()))
 
-    assert len(retried) == dl.OUTAGE_ATTEMPTS - 1
     assert any(f"gave up after {dl.OUTAGE_ATTEMPTS} failed attempts" in note for note in raised.value.__notes__)
-
-
-class _FullDisk:
-    def __init__(self, *args, **kwargs):
-        self.file = open(*args, **kwargs)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.file.close()
-
-    def write(self, data):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-
-def test_disk_full_is_not_retried(tmp_path, monkeypatch, serve):
-    server = serve(200)
-    monkeypatch.setattr(dl, "open", _FullDisk, raising=False)
-    with pytest.raises(OSError) as raised:
-        list(dl.download(url=server.url, save_path=tmp_path / "a.bin", session=rq.Session()))
-
-    assert raised.value.errno == errno.ENOSPC
-    assert server.requests == 1
-    assert dl.retries_exhausted(raised.value)
-    assert raised.value.error_code == APIErrorCode.DOWNLOAD_ERROR
 
 
 def test_status_failure_keeps_the_normal_budget(tmp_path, serve):
     server = serve(503)
     with pytest.raises(rq.HTTPError) as raised:
-        list(dl.download(url=server.url, save_path=tmp_path / "a.bin", session=rq.Session()))
+        list(download(url=server.url, save_path=tmp_path / "a.bin", session=rq.Session()))
 
     assert server.requests == dl.MAX_ATTEMPTS
     assert not hasattr(raised.value, "error_code")

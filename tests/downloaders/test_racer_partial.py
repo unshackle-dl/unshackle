@@ -7,7 +7,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from requests import Session
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 
@@ -112,42 +111,5 @@ def test_in_flight_segment_has_one_partial_name(server, tmp_path):
 
     assert not failure
     assert in_flight == {"000.bin.p.!dev", "001.bin.p.!dev"}
-    assert names(tmp_path) == {"000.bin", "001.bin"}
-    assert all((tmp_path / name).read_bytes() == BODY for name in ("000.bin", "001.bin"))
-
-
-@pytest.mark.parametrize("seed", [100, len(BODY)], ids=["partial", "complete"])
-def test_in_place_resumes_the_partial_and_keeps_its_name(server, tmp_path, seed):
-    partial = tmp_path / "000.bin.p.!dev"
-    partial.write_bytes(BODY[:seed])
-
-    events = list(dl.download(urls(server, 1)[0], partial, session=Session(), segmented=True, in_place=True))
-
-    assert server.ranges == [f"bytes={seed}-"]
-    assert [e["file_downloaded"] for e in events if "file_downloaded" in e] == [partial]
-    assert names(tmp_path) == {partial.name}
-    assert partial.read_bytes() == BODY
-
-
-def test_hedge_loser_leaves_no_file(server, tmp_path, monkeypatch):
-    real_download = dl.download
-    held: list[tuple[Path, set[str]]] = []
-
-    def slow_primary(**kwargs):
-        for event in real_download(**kwargs):
-            done = event.get("file_downloaded")
-            if done is not None and done.name == "001.bin.p.!dev":
-                held.append((done, names(tmp_path)))
-                wait_for((tmp_path / "001.bin").exists)
-            yield event
-
-    monkeypatch.setattr(dl, "HEDGE_MIN_WAIT", 0.0)
-    monkeypatch.setattr(dl, "download", slow_primary)
-    list(dl.requests(urls=urls(server, 2), output_dir=tmp_path, filename="{i:03d}.bin", max_workers=3))
-
-    assert held
-    done, seen = held[0]
-    assert done.name in seen
-    assert not any(".!dev.!dev" in name for name in seen)
     assert names(tmp_path) == {"000.bin", "001.bin"}
     assert all((tmp_path / name).read_bytes() == BODY for name in ("000.bin", "001.bin"))

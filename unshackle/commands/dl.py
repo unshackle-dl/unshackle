@@ -1179,15 +1179,6 @@ class dl:
         ),
     )
     @click.option(
-        "--download-processes",
-        type=int,
-        default=1,
-        help=(
-            "Split a track's segment downloads across this many processes to beat the single-interpreter "
-            "throughput cap. Only engages for large segment batches. Default 1 (single process)."
-        ),
-    )
-    @click.option(
         "--continue-downloads",
         is_flag=True,
         default=False,
@@ -1206,12 +1197,6 @@ class dl:
         help="Cap total download speed across all downloads combined, e.g. 500k, 5M, 1.5G or plain "
         "bytes/sec (5M = 5.0 MB/s; bytes, not bits). "
         "'off' disables a limit configured in the dl: config block.",
-    )
-    @click.option(
-        "--native-downloader",
-        is_flag=True,
-        default=False,
-        help="Download with the native boltcutter binary. A batch it cannot run uses the Python downloader.",
     )
     @click.option(
         "-o",
@@ -1643,13 +1628,11 @@ class dl:
         include_sample: bool,
         workers: int | None,
         adaptive_workers: bool,
-        download_processes: int,
         continue_downloads: bool,
         downloads: int,
         worst: bool,
         best_available: bool,
         speed_limit: str | float | None = None,
-        native_downloader: bool = False,
         split_audio: bool | None = None,
         merge_video: bool | None = None,
         real_video_bitrate: bool = False,
@@ -1725,7 +1708,8 @@ class dl:
 
         speed_limit_bps = parse_speed_limit(speed_limit)
         set_speed_limit(speed_limit_bps)
-        helper.set_enabled(native_downloader)
+        if not (list_ or list_titles or skip_dl):
+            helper.binary()
         if speed_limit_bps:
             self.log.info(f"Speed limit: {format_speed(speed_limit_bps)}")
 
@@ -2434,7 +2418,6 @@ class dl:
                             cdm=self.cdm,
                             max_workers=workers,
                             adaptive_workers=adaptive_workers,
-                            download_processes=download_processes,
                             progress=partial(without_skip_states, progress) if licence_only else progress,
                             on_segments=disk_check.add_segments if disk_check and not licence_only else None,
                             sample_decrypter=service.sample_decrypter(track),

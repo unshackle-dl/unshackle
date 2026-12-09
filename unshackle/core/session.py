@@ -67,7 +67,7 @@ def resolve_impersonate(browser: str) -> rnet.Impersonate:
 class ImpersonateOption(rnet.ImpersonateOption):
     """An rnet.ImpersonateOption that keeps its arguments, for which rnet has no getter.
 
-    It takes the place of rnet.ImpersonateOption, so the native downloader can read the option that a service builds.
+    It takes the place of rnet.ImpersonateOption, so boltcutter can read the option that a service builds.
     """
 
     def __init__(
@@ -928,20 +928,6 @@ class RnetSession:
             self.proxies.update(session_kwargs.pop("proxies"))
         if proxy_url:
             self.proxies.update({"all": proxy_url})
-
-    @property
-    def impersonate_name(self) -> str | None:
-        """Preset name (e.g. 'Chrome131') for rebuilding this HTTP session in another process.
-
-        rnet enums stringify as 'Impersonate.Chrome131'. Return the trailing name, or None
-        when no preset was set or the preset carries options (an rnet.ImpersonateOption);
-        then the HTTP session is not cheaply rebuildable across processes.
-        """
-        preset = self._client_kwargs.get("impersonate")
-        if not isinstance(preset, rnet.Impersonate):
-            return None
-        name = str(preset).rsplit(".", 1)[-1]
-        return name or None
 
     def ensure_client(self) -> rnet.BlockingClient:
         """Lazily make the rnet client on first use, flushing any buffered state."""

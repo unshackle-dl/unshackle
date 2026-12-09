@@ -246,7 +246,6 @@ def fetch_segments(
                         max_workers=ctx.max_workers,
                         session=session,
                         adaptive=ctx.adaptive_workers,
-                        processes=ctx.download_processes,
                         **skipping,
                     )
                 )

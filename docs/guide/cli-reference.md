@@ -238,12 +238,10 @@ Keep only certain track types, or skip certain track types.
 | Flag | Default | Description |
 |---|---|---|
 | `--workers` | downloader default | Per-track download threads. |
-| `--adaptive-workers` | off | Scale per-track segment workers dynamically (up to the `--workers` cap) based on measured CDN throughput and errors. Also applies with `--native-downloader`. |
-| `--download-processes` | `1` | Split a batch of 24 or more segments across this many download processes, which share the `--workers` threads. One process tops out at about 1.3 Gb/s; `2` reaches 2.5GbE line rate on a fast CDN. Ignored while a speed limit is set (`--speed-limit`, or the share of `global_speed_limit` that `serve` gives a job): the limit is one budget for every thread of the process, which child processes cannot share. Also ignored when the service HTTP session carries state a child process cannot rebuild, such as a custom TLS adapter or response hooks, and for a batch that the `--native-downloader` binary runs. |
+| `--adaptive-workers` | off | Scale per-track segment workers dynamically (up to the `--workers` cap) based on measured CDN throughput and errors. |
 | `--continue-downloads` | off | Keep completed segment files across runs and resume a previously failed download. One-off enable of the [`continue_downloads`](../reference/configuration/download.md#continue_downloads) config option. |
 | `--downloads` | `1` | Number of tracks downloaded concurrently. |
 | `--speed-limit` | unlimited | Cap total download speed across all threads and tracks, e.g. `500k`, `5M`, `1.5G` or plain bytes/sec. Values are bytes, not bits (`5M` = 5.0 MB/s). `off` disables a configured limit. |
-| `--native-downloader` | off | Download with the native `boltcutter` binary. A batch that it cannot run uses the Python downloader. See [`native_downloader`](../reference/configuration/download.md#dl). |
 | `--no-cache` | off | Bypass the title cache. |
 | `--reset-cache` | off | Clear the title cache. |
 | `--list` | off | List the tracks of each title, then stop before track selection. |
@@ -394,7 +392,7 @@ Prints a dependency table (Category / Tool / Status / Version / Required / Purpo
 
 | Category | Tools |
 |---|---|
-| Core | FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*, boltcutter |
+| Core | FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*, boltcutter* |
 | DRM | shaka-packager*, mp4decrypt |
 | HDR | dovi_tool, HDR10Plus_tool |
 | Subtitle | SubtitleEdit, CCExtractor |

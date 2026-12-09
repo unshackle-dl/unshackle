@@ -1,16 +1,16 @@
 import socket
-import sys
 import threading
 
 import pytest
 import requests as rq
 
-from unshackle.core.constants import DOWNLOAD_CANCELLED
-from unshackle.core.downloaders.requests import download
+from tests.downloaders import one_url
+from tests.downloaders.one_url import download
+from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders.requests import requests as requests_downloader
 
 # the package re-exports the `requests` function, shadowing the module of the same name
-downloader = sys.modules[download.__module__]
+downloader = one_url.dl
 
 BODY = b"".join(f"{i:05d} payload\n".encode() for i in range(500))
 CUT = len(BODY) // 2
@@ -136,7 +136,8 @@ def test_cancelled_download_stays_silent(tmp_path, server, monkeypatch):
     monkeypatch.setattr(downloader, "MAX_ATTEMPTS", 1)
     save_path = tmp_path / "0.mp4"
     DOWNLOAD_CANCELLED.set()
-    list(download(url=server.url, save_path=save_path, session=rq.Session()))
+    with pytest.raises(DownloadCancelled):
+        list(download(url=server.url, save_path=save_path, session=rq.Session()))
     assert not save_path.exists()
 
 
@@ -172,24 +173,6 @@ def test_resume_206_without_content_range_restarts_clean(tmp_path, server):
     list(download(url=server.url, save_path=save_path, session=rq.Session()))
     assert save_path.read_bytes() == BODY
     assert [r.get("range") for r in server.requests] == [None, f"bytes={CUT}-", None]
-
-
-@pytest.mark.parametrize("server", ["resume_whole_body_206"], indirect=True)
-def test_part_with_wrong_content_range_start_never_writes(tmp_path, server):
-    save_path = tmp_path / "0.mp4"
-    save_path.write_bytes(b"\x00" * len(BODY))
-    with pytest.raises(OSError):
-        list(
-            download(
-                url=server.url,
-                save_path=save_path,
-                session=rq.Session(),
-                part_offset=CUT,
-                part_end=len(BODY) - 1,
-            )
-        )
-    assert save_path.read_bytes() == b"\x00" * len(BODY)
-    assert len(server.requests) == downloader.MAX_ATTEMPTS
 
 
 @pytest.mark.parametrize("server", ["resume_whole_body_206"], indirect=True)

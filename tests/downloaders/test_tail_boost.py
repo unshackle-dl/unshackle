@@ -1,6 +1,6 @@
 """Tail-boost success-path invariants.
 
-Pins the tail-boost engage path in ``requests()``: when only a few segments remain
+Pins the tail-boost engage path of a batch: when only a few segments remain
 and workers would otherwise idle, each remaining segment is probed for range support
 and split into intra-segment byte-range parts written into a pre-truncated ``.tp.!dev``
 target, finalized by the last part worker via os.replace. The invariants:
@@ -19,9 +19,8 @@ Determinism: with ``max_workers`` < segment count <= 2*max_workers and adaptive=
 the leading ``max_workers`` segments submit upfront and the trailing few stay in
 ``remaining`` (the tail top-up only releases boost-declined indices). The controller
 starts at the cap and never grows, so as soon as two leaders finish the spare workers
-outnumber the tail and ``tail_boost_engages`` fires. Module timing/size constants are
-lowered via monkeypatch; the whole batch runs in-process (threads), so the patched
-values are seen by the workers.
+outnumber the tail and the tail boost fires. Module timing/size constants are
+lowered via monkeypatch; boltcutter reads them from the job that the batch sends.
 """
 
 import importlib
@@ -29,6 +28,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from requests import HTTPError
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 
@@ -177,8 +177,10 @@ def test_tail_boost_permanent_part_failure_still_fails_the_batch(server, tmp_pat
     server.deny_offset_ranges = True  # every part window past the first is a 403
     monkeypatch.setattr(dl, "RETRY_WAIT", 0.01)
 
-    with pytest.raises(dl.TailPartFailed):
+    with pytest.raises(HTTPError) as raised:
         run(server, tmp_path, seg_urls(server))
+
+    assert dl.permanent_status(raised.value) == 403
 
     assert boost_engaged(server), "tail boost never engaged; the permanent-failure rule is untested"
     # a 4xx will not get better on the normal path either, so the boosted tail segments

@@ -149,8 +149,8 @@ You can read it *and rewrite* it before you fetch tracks. A service that fetches
     `RnetSession`, each hook runs once on the response that a request returns, with no
     keyword arguments. rnet follows redirects itself, so a hook sees only the final
     response, and a status that the HTTP session retries reaches no hook. Use a hook to
-    check or refuse a response. Do not replace `request()`: the native downloader cannot
-    copy that HTTP session.
+    check or refuse a response. Do not replace `request()`: `boltcutter` cannot copy
+    that HTTP session, and each download of the service fails.
 
 !!! note "Keep requests on the proxy"
     unshackle warns about a request from service code that does not use the proxy of the run.

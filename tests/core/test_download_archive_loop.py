@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+import click
 import pytest
 import requests
 
@@ -164,6 +165,33 @@ def test_second_run_skips_and_force_downloads(run):
     forced = run(force=True)
     assert len(run.downloads) > count
     assert forced.completed_files and not forced.already_present
+
+
+@pytest.mark.parametrize("protocol", [None, 6], ids=["missing", "other_protocol"])
+def test_a_run_without_a_usable_boltcutter_stops_in_one_line_before_any_download(run, monkeypatch, tmp_path, protocol):
+    from unshackle.core.downloaders import helper
+
+    binary = tmp_path / "boltcutter"
+    monkeypatch.setattr(helper, "locate", lambda: None if protocol is None else binary)
+    monkeypatch.setattr(helper, "protocol", lambda path: protocol)
+    with pytest.raises(click.ClickException) as stop:
+        run()
+    assert "\n" not in stop.value.format_message() and "boltcutter" in stop.value.format_message()
+    assert not run.downloads
+    run(skip_dl=True)
+
+
+def test_a_batch_that_boltcutter_cannot_run_fails_in_one_line_without_a_traceback(run, monkeypatch):
+    import unshackle.commands.dl as module
+    from unshackle.core.downloaders import helper
+
+    def uncopyable(*a, **k):
+        raise helper.Uncopyable("boltcutter cannot run the batch: an item passes data")
+
+    monkeypatch.setattr(module, "download_tracks_in_passes", uncopyable)
+    monkeypatch.setattr(module.console, "print_exception", lambda *a, **k: pytest.fail("printed a traceback"))
+    failed = run()
+    assert failed.failure_lines(failed.download_error)[1] == "   boltcutter cannot run the batch: an item passes data"
 
 
 def test_new_best_quality_downloads_instead_of_skipping(run):

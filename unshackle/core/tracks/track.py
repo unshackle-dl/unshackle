@@ -396,7 +396,6 @@ class DownloadContext:
     proxy: str | None = None
     max_workers: int | None = None
     adaptive_workers: bool = False
-    download_processes: int = 1
     license_widevine: Callable | None = None
     cdm: object | None = None
     on_segments: Callable[["Track", list[Any]], None] | None = None
@@ -737,7 +736,6 @@ class Track:
         no_proxy_download: bool = False,
         proxy_download: str | None = None,
         adaptive_workers: bool = False,
-        download_processes: int = 1,
         on_segments: Callable[["Track", list[Any]], None] | None = None,
         sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None,
         fairplay_bridge: bool = False,
@@ -818,7 +816,6 @@ class Track:
                 proxy=proxy,
                 max_workers=max_workers,
                 adaptive_workers=adaptive_workers,
-                download_processes=download_processes,
                 license_widevine=prepare_drm,
                 cdm=cdm,
                 on_segments=on_segments,

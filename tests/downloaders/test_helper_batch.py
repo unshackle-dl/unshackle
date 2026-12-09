@@ -1,5 +1,5 @@
-"""The boltcutter binary runs a segment batch as requests() does: hedged tail segments, the adaptive worker target, the
-tail boost and the debug-log records.
+"""The boltcutter binary runs a segment batch: hedged tail segments, the adaptive worker target, the tail boost and the
+debug-log records.
 
 Each server orders the batch with events and deadlines: it holds a request until the helper has done the step under test.
 """
@@ -115,7 +115,7 @@ def small_tail(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def run(srv: Segments, count: int, out: Path, workers: int, adaptive: bool = False) -> list[dict[str, Any]]:
-    """The batch of count segments through requests(), on whichever path is switched on."""
+    """The batch of count segments through requests()."""
     urls = srv.urls(count)
     return list(dl.requests(urls, out, "{i}.bin", session=Session(), max_workers=workers, adaptive=adaptive))
 
@@ -163,16 +163,12 @@ def test_a_slow_segment_is_raced_and_the_loser_leaves_nothing(
     assert_complete(tmp_path, 4, srv.size, events)
 
 
-@pytest.mark.parametrize("native_path", [False, True], ids=["python", "boltcutter"])
+@pytest.mark.usefixtures("native")
 def test_a_segment_that_answers_404_fails_the_batch_with_its_url(
-    segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_path: bool
+    segments: Callable[[int], Segments], tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(helper, "enabled", native_path)
-    if native_path and helper.binary() is None:
-        pytest.skip("no boltcutter binary of the job protocol")
     srv = segments(1 << 10)
     srv.hook = lambda handler, index, nth: index == 1 and handler.answer(404)
-    monkeypatch.setattr(dl, "MAX_ATTEMPTS", 1)
     DOWNLOAD_CANCELLED.clear()
     try:
         with pytest.raises(HTTPError) as caught:
@@ -200,16 +196,10 @@ def test_a_segment_whose_connection_is_refused_fails_the_batch_with_its_url(
     assert " for url: http://127.0.0.1:" in str(caught.value)
 
 
-@pytest.mark.parametrize("native_path", [False, True], ids=["python", "boltcutter"])
+@pytest.mark.usefixtures("native")
 def test_a_racer_partial_of_an_earlier_run_resumes_from_its_length(
-    segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_path: bool
+    segments: Callable[[int], Segments], tmp_path: Path
 ) -> None:
-    if native_path:
-        monkeypatch.setattr(helper, "enabled", True)
-        if helper.binary() is None:
-            pytest.skip("no boltcutter binary of the job protocol")
-    else:
-        monkeypatch.setattr(helper, "enabled", False)
     srv = segments(64 << 10)
     half = srv.size // 2
     (tmp_path / "0.bin.p.!dev").write_bytes(payload(0, srv.size)[:half])
@@ -333,24 +323,26 @@ class Records:
 
 
 @pytest.mark.usefixtures("native")
-def test_the_helper_writes_the_segment_retry_record_of_the_python_path(
+def test_the_helper_writes_the_segment_retry_record(
     segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(dl, "MAX_ATTEMPTS", 2)
     monkeypatch.setattr(dl, "RETRY_WAIT", 0.01)
     srv = segments(4 << 10)
     srv.hook = lambda handler, index, nth: index == 1 and nth % 2 == 0 and handler.answer(503)
-    recorded = []
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        calls: list[tuple[Any, ...]] = []
-        for module in (dl, helper):
-            monkeypatch.setattr(module, "log_event", lambda *args, calls=calls, **kwargs: calls.append((args, kwargs)))
-        run(srv, 3, tmp_path / str(native_on), workers=2)
-        recorded.append(calls)
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(helper, "log_event", lambda *args, **kwargs: calls.append((args, kwargs)))
+    run(srv, 3, tmp_path, workers=2)
 
-    assert recorded[1] == recorded[0]
-    assert len(recorded[0]) == 1
+    assert calls == [
+        (
+            ("segment_retry",),
+            dict(
+                message="503 Service Unavailable, retry 1/1 in 0.0s",
+                context={"file": "1.bin.p.!dev", "failures": 1, "resumes": 0},
+            ),
+        )
+    ]
 
 
 @pytest.mark.usefixtures("native")
@@ -358,32 +350,37 @@ def test_the_helper_writes_the_segment_retry_record_of_the_python_path(
     ("count", "refuse"),
     [pytest.param(3, 1, id="batch"), pytest.param(1, 0, id="ranged-one-url")],
 )
-def test_the_helper_writes_the_debug_log_records_of_the_python_path(
+def test_the_helper_writes_the_debug_log_records(
     count: int,
     refuse: int,
     segments: Callable[[int], Segments],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A batch with one segment refused, and one URL whose ranged parts are refused, on each path."""
+    """A batch with one segment refused, and one URL whose ranged parts are refused."""
     srv = segments(256 << 10)
     srv.hook = lambda handler, index, nth: (
         index == refuse and handler.headers.get("Range") != "bytes=0-0" and handler.answer(403)
     )
-    recorded = []
-    for native_on in (False, True):
-        monkeypatch.setattr(helper, "enabled", native_on)
-        records = Records()
-        monkeypatch.setattr(dl, "get_debug_logger", lambda records=records: records)
-        with pytest.raises(Exception, match="403"):
-            run(srv, count, tmp_path / str(native_on), workers=4)
-        DOWNLOAD_CANCELLED.clear()
-        recorded.append(
-            [(op, {k: v for k, v in context.items() if k != "output_dir"}) for op, context in records.records]
-        )
+    records = Records()
+    monkeypatch.setattr(dl, "get_debug_logger", lambda: records)
+    with pytest.raises(Exception, match="403"):
+        run(srv, count, tmp_path, workers=4)
+    DOWNLOAD_CANCELLED.clear()
 
-    assert recorded[1] == recorded[0]
-    operations = [op for op, _ in recorded[0]]
-    assert operations == (
-        ["downloader_start", "downloader_failed"] if count > 1 else ["downloader_start", "ranged_parallel_failed"]
+    start = dict(
+        url_count=count,
+        first_url=srv.urls(count)[0],
+        output_dir=str(tmp_path),
+        filename="{i}.bin",
+        max_workers=4,
+        has_proxy=False,
+        session_type="Session",
+        adaptive=False,
     )
+    failed = (
+        ("downloader_failed", dict(url_count=count, output_dir=str(tmp_path)))
+        if count > 1
+        else ("ranged_parallel_failed", dict(error="HTTPError", status=403, action="raise"))
+    )
+    assert records.records == [("downloader_start", start), failed]

@@ -1,6 +1,6 @@
 """Downloader hardening invariants.
 
-Pins the adaptive start-at-cap wiring, the tail-probe gate for small segments,
+Pins the tail-probe gate for small segments,
 and the byte-range-slice protections: a server ignoring an item's Range (200
 instead of 206) must fail the attempt rather than corrupt the merge, a retried
 slice must be rewritten whole instead of resumed with a clobbered Range, and
@@ -9,10 +9,7 @@ media requests must ask for identity encoding.
 
 import importlib
 import threading
-from datetime import UTC, datetime, timedelta
-from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
 
 import pytest
 import requests
@@ -28,7 +25,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         server = self.server
         with server.lock:
-            server.requests.append(dict(self.headers))
+            server.requests.append({k.title(): v for k, v in self.headers.items()})
             nth = len(server.requests)
         if nth <= server.fail_429_first:
             self.send_response(429)
@@ -81,29 +78,11 @@ def run(srv, tmp_path, urls, **kwargs):
     return sorted(tmp_path.glob("seg_*.bin"))
 
 
-def test_adaptive_controller_starts_at_cap(server, tmp_path, monkeypatch):
-    seen = {}
-    real = dl.AdaptiveWorkerController
-
-    def recorder(*args, **kw):
-        ctl = real(*args, **kw)
-        seen["cap"], seen["start"] = ctl.cap, ctl.target
-        return ctl
-
-    monkeypatch.setattr(dl, "AdaptiveWorkerController", recorder)
-    files = run(server, tmp_path, [{"url": url(server)} for _ in range(8)], max_workers=4, adaptive=True)
-    assert len(files) == 8
-    assert seen == {"cap": 4, "start": 4}
-
-
-def test_small_segments_never_probed(server, tmp_path, monkeypatch):
-    def no_probe(*args, **kw):
-        raise AssertionError("tail boost probed a small-segment batch")
-
-    monkeypatch.setattr(dl, "probe_ranged", no_probe)
+def test_small_segments_never_probed(server, tmp_path):
     files = run(server, tmp_path, [{"url": url(server)} for _ in range(30)], max_workers=4, adaptive=True)
     assert len(files) == 30
     assert all(f.read_bytes() == PARENT for f in files)
+    assert len(server.requests) == 30, "the tail boost probed or split a small segment"
 
 
 def test_range_item_ignored_by_server_fails_not_corrupts(server, tmp_path, monkeypatch):
@@ -128,31 +107,6 @@ def test_range_item_retry_rewrites_slice(server, tmp_path, monkeypatch):
     assert len(ranges) >= 2
 
 
-def exc_with_headers(headers):
-    exc = Exception("boom")
-    exc.response = SimpleNamespace(headers=headers)
-    return exc
-
-
-def test_retry_sleep_honors_http_date_retry_after():
-    when = format_datetime(datetime.now(UTC) + timedelta(seconds=10), usegmt=True)
-    assert 5 <= dl.retry_sleep(exc_with_headers({"Retry-After": when}), 1) <= 10
-
-
-def test_retry_sleep_exponential_backoff_with_jitter():
-    # no response on the failure: exponential from RETRY_WAIT with up to 10% jitter
-    for attempts, base in ((1, dl.RETRY_WAIT), (2, dl.RETRY_WAIT * 2), (3, dl.RETRY_WAIT * 4)):
-        assert base <= dl.retry_sleep(Exception("reset"), attempts) <= base * 1.1
-    assert dl.retry_sleep(Exception("reset"), 30) == 60.0  # capped
-
-
-def test_retry_sleep_honors_retry_after_on_wrapped_cause():
-    # RnetSession raises MaxRetriesError whose __cause__ HTTPError carries the response
-    exc = Exception("max retries exceeded")
-    exc.__cause__ = exc_with_headers({"Retry-After": "3"})
-    assert dl.retry_sleep(exc, 1) == 3.0
-
-
 def test_transient_429_with_retry_after_does_not_abort_track(server, tmp_path, monkeypatch):
     # a short rate-limit window must retry the segment, not kill the whole batch
     dl.DOWNLOAD_CANCELLED.clear()
@@ -166,7 +120,7 @@ def test_transient_429_with_retry_after_does_not_abort_track(server, tmp_path, m
 
 
 def test_session_retry_does_not_nest_inside_an_attempt(server, tmp_path, monkeypatch):
-    # a service session mounts urllib3 Retry with a 429 forcelist; download() owns segment
+    # a service session mounts urllib3 Retry with a 429 forcelist; boltcutter owns segment
     # retries, so the two must not multiply (MAX_ATTEMPTS requests, not MAX_ATTEMPTS x 6)
     from requests import Session
     from requests.adapters import HTTPAdapter, Retry

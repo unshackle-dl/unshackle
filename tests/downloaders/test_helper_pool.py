@@ -117,9 +117,7 @@ def batch(srv: KeepAlive, spec: dict[str, Any], out: Path, count: int = 2) -> li
 
 
 def spec_of(session: Any) -> dict[str, Any]:
-    spec = helper.usable_spec(session)
-    assert spec is not None
-    return spec
+    return helper.session_spec(session)
 
 
 def pids(session: Any) -> list[int]:

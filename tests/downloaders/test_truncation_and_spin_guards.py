@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from requests import Session
 
+from tests.downloaders.one_url import download
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
@@ -130,14 +131,14 @@ def server(monkeypatch):
 
 
 def run(srv, save_path, **kwargs):
-    """Drain download() on a daemon thread, giving back (events, error)."""
+    """Drain a one-URL download on a daemon thread, giving back (events, error)."""
     url = f"http://127.0.0.1:{srv.server_address[1]}/seg.mp4"
     events: list = []
     errors: list = []
 
     def go() -> None:
         try:
-            events.extend(dl.download(url=url, save_path=save_path, session=Session(), **kwargs))
+            events.extend(download(url=url, save_path=save_path, session=Session(), **kwargs))
         except BaseException as exc:  # noqa: BLE001 - the deadline assert reports it
             errors.append(exc)
 
@@ -169,7 +170,7 @@ def test_short_byte_range_slice_is_not_a_finished_segment(server, tmp_path):
     server.mode = "short_slice"
     save_path = tmp_path / "seg.mp4"
 
-    _, error = run(server, save_path, headers={"Range": f"bytes=0-{SLICE_END}"}, segmented=True)
+    _, error = run(server, save_path, headers={"Range": f"bytes=0-{SLICE_END}"})
 
     assert_bounded(server, error, save_path)
 
@@ -179,7 +180,7 @@ def test_whole_byte_range_slice_still_finalizes(server, tmp_path):
     server.mode = "good_slice"
     save_path = tmp_path / "seg.mp4"
 
-    _, error = run(server, save_path, headers={"Range": f"bytes=0-{SLICE_END}"}, segmented=True)
+    _, error = run(server, save_path, headers={"Range": f"bytes=0-{SLICE_END}"})
 
     assert error is None
     assert save_path.read_bytes() == PAYLOAD[: SLICE_END + 1]
@@ -190,7 +191,7 @@ def test_unknown_total_206_resumes_instead_of_finalizing_short(server, tmp_path)
     server.mode = "star206"
     save_path = tmp_path / "seg.mp4"
 
-    _, error = run(server, save_path, segmented=True)
+    _, error = run(server, save_path)
 
     assert error is None
     assert save_path.read_bytes() == PAYLOAD
@@ -259,7 +260,7 @@ def test_unknown_length_body_with_real_bytes_still_finalizes(server, tmp_path):
     server.mode = "chunked200"
     save_path = tmp_path / "seg.mp4"
 
-    events, error = run(server, save_path, segmented=True)
+    events, error = run(server, save_path)
 
     assert error is None
     assert save_path.read_bytes() == PAYLOAD

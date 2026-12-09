@@ -18,8 +18,12 @@ from unshackle.core.temp import TASK_PREFIX, is_stale
 
 def get_dependencies() -> list[dict]:
     """Binary dependency inventory shared by `env check` and the API env check."""
-    from unshackle.core.downloaders.helper import locate
+    from unshackle.core.downloaders.helper import binary
 
+    try:
+        boltcutter: Path | None = binary()
+    except click.ClickException:
+        boltcutter = None
     deps = [
         {
             "name": "FFmpeg",
@@ -51,9 +55,9 @@ def get_dependencies() -> list[dict]:
         },
         {
             "name": "boltcutter",
-            "binary": locate(),
-            "required": False,
-            "desc": "Native downloader",
+            "binary": boltcutter,
+            "required": True,
+            "desc": "Downloader",
             "cat": "Core",
         },
         {

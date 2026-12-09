@@ -53,7 +53,6 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 | `downloads` | int | `1` | Tracks downloaded concurrently. |
 | `workers` | int | *(downloader default)* | Threads per track. |
 | `speed_limit` | str | *(unlimited)* | Total download speed cap across all downloads combined, e.g. `500k`, `5M`, `1.5G` or plain bytes/sec. Values are bytes, not bits (`5M` = 5.0 MB/s). |
-| `native_downloader` | bool | `false` | Download with the native `boltcutter` binary, which the install script and `uv sync` install on most systems ([boltcutter](../../getting-started/installation.md#boltcutter)). Some settings of an HTTP session keep a batch on the Python downloader; the notes below this table say what the binary copies and when a batch uses the Python downloader. The CLI flag is `--native-downloader`. |
 | `slow` | str | *(unset)* | Inter-title delay, e.g. `"20-40"`. |
 | `best_available` | bool | `false` | Warn instead of failing when a requested resolution, range, video language, or audio language is missing, or when one DRM system does not license under `--all-drm`. The CLI flag is `--best-available`, also spelled `--warn-only`. |
 | `skip_missing` | bool | `false` | Skip a title that misses a required language (`require_audio`, `require_video`, `require_subs`) or a track that a filter asks for, and continue with the next title. A run with one title, or a run that skips every title, still fails. The CLI flag is `--skip-missing`. For REST API jobs, set it in the [`serve`](services.md#serve) block. |
@@ -62,43 +61,38 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 | `proxy` | str | *(unset)* | Default proxy URI or 2-letter country. |
 | `no_folder` | bool | `false` | Do not create a per-title folder. |
 
-!!! note "What the native downloader copies"
-    unshackle looks for the binary in the scripts folder of its Python environment, then in the binaries folders, then on PATH, and takes a binary of its job protocol first. Without the binary, or with a binary of another job protocol, every batch uses the Python downloader.
+!!! note "How unshackle runs boltcutter"
+    unshackle downloads every batch with the `boltcutter` binary ([boltcutter](../../getting-started/installation.md#boltcutter)). It looks for the binary in the scripts folder of its Python environment, then in the binaries folders, then on PATH, and takes a binary of its job protocol first. Without the binary, or with only a binary of another job protocol, the run stops with one line before the first download. A REST API job stops in the same way.
 
     - The binary sends each request as the HTTP session would. From a requests session it takes each request as requests prepares it, with query params, auth, cookies, the proxy from the environment, the CA bundle or a folder of CA certificates with OpenSSL hash names, and the client certificate of the session, over HTTP/1.1. For the first request and for each redirect hop it takes the adapter that requests mounts for that URL. From an `SSLCiphers` adapter it takes the cipher list, the security level and the client certificate, and from another adapter the default TLS settings. From an rnet session it takes the browser preset and the fields of an `ImpersonateOption`, the headers, cookies, proxy, CA bundle, timeouts and HTTP version.
     - The cookies that a server sets go back into the HTTP session.
     - It follows redirects as the HTTP session does: `max_redirects` of a requests session with the cookies of each new host, and nine for an rnet session.
     - It refuses a certificate below the OpenSSL security level of the HTTP session.
-    - It runs the response hooks of a requests session on each response, each redirect hop included, before it reads the body. A hook gets the status, the headers, the request that `boltcutter` sent, and the body of an error response (status 400 or higher) up to 1 MiB. A hook that raises fails the request, and the request is tried again as the Python downloader tries it. When the tries run out, the batch fails with the exception of the hook.
-    - It runs the response hooks of an rnet session on the final response of each request, as `RnetSession` runs them. The rnet client follows the redirects, so a hook sees no redirect hop. A status that the rnet session retries reaches no hook. A hook of an rnet session gets the response cookies before it runs, as in-process rnet stores them before its hooks.
-    - It runs a segment batch as the Python downloader does, with hedged tail segments, the adaptive worker count and tail boost of `--adaptive-workers`, and the same debug-log records. It splits a large single file into ranged parallel parts and keeps to `speed_limit`. URL attachments download in the same way as tracks.
+    - It runs the response hooks of a requests session on each response, each redirect hop included, before it reads the body. A hook gets the status, the headers, the request that `boltcutter` sent, and the body of an error response (status 400 or higher) up to 1 MiB. A hook that raises fails the request, and `boltcutter` tries the request again. When the tries run out, the batch fails with the exception of the hook.
+    - It runs the response hooks of an rnet session on the final response of each request, as `RnetSession` runs them. The rnet client follows the redirects, so a hook sees no redirect hop. A status that the rnet session retries reaches no hook. A hook of an rnet session gets the response cookies before it runs, as `RnetSession` stores them before its hooks.
+    - It runs a segment batch with hedged tail segments, the adaptive worker count and tail boost of `--adaptive-workers`, and debug-log records. It splits a large single file into ranged parallel parts and keeps to `speed_limit`. URL attachments download in the same way as tracks.
     - One `boltcutter` process runs the batches of an HTTP session one after another, so a batch reuses the connections that the batch before it left open. A failed or cancelled batch ends its process, and the processes of an HTTP session end with it or when unshackle exits.
 
-!!! note "What the native downloader does not copy"
-    These differences from the Python downloader stay with `native_downloader`:
-
-    - `--download-processes` has no effect on a batch that `boltcutter` runs.
-    - The progress speed counts bytes as they arrive. The Python downloader counts finished segments.
+!!! note "Where boltcutter differs from the HTTP session"
     - The order of the cookies in a Cookie header can differ from the order that requests uses.
     - A requests session reads the proxy again for each redirect hop. `boltcutter` keeps the proxy of the first request.
     - A requests session picks the adapter of a redirect hop by the URL with the default port when the `Location` header gives one, such as `:443`. `boltcutter` removes a default port before it picks the adapter.
-    - In-process rnet ignores a cookie that a redirect hop sets when the HTTP session holds a cookie for that host. `boltcutter` sends it.
+    - An rnet session ignores a cookie that a redirect hop sets when the HTTP session holds a cookie for that host. `boltcutter` sends it.
     - The Python cookie jar sends a cookie of the domain `localhost` only to the subdomains of `localhost`. `boltcutter` sends it only to `localhost`.
     - The security-level check of a certificate runs after the response arrives, so the request has already gone out. A weak root that only the local CA bundle holds is not checked.
     - The ClientHello of an `SSLCiphers` adapter has no `DHE-RSA-CHACHA20-POLY1305` suite, because BoringSSL does not have it.
-    - `boltcutter` does not check that the file name of a certificate in a CA folder matches the hash of the certificate. A CA folder with no hashed certificate file fails the batch at once with an `OSError`; the Python downloader fails it with an `SSLError` after its retries.
-    - A response hook that returns a new response fails the batch with one line that names the hook. The Python downloader uses the new response.
-    - A response hook that reads the body of a response below status 400, or an error body over 1 MiB, fails the batch with one line that names the hook. The Python downloader reads each body.
-    - The response hooks run one at a time in the unshackle process, and each response waits for them. The Python downloader runs them in its download threads.
+    - `boltcutter` does not check that the file name of a certificate in a CA folder matches the hash of the certificate. A CA folder with no hashed certificate file fails the batch at once with an `OSError`.
+    - A response hook that returns a new response fails the batch with one line that names the hook.
+    - A response hook that reads the body of a response below status 400, or an error body over 1 MiB, fails the batch with one line that names the hook.
+    - The response hooks run one at a time in the unshackle process, and each response waits for them.
     - The `reason` that a response hook reads is the standard phrase of the status, not the phrase that the server sent.
     - A response hook of an rnet session reads the HTTP version as `HTTP/1.1`. The cookies of its response keep only the name, the value, the domain, the path and the Secure flag.
-    - On Windows, `boltcutter` tries a refused rename again for about 0.6 seconds when another program holds the file open. The Python downloader fails the segment at once.
+    - On Windows, `boltcutter` tries a refused rename again for about 0.6 seconds when another program holds the file open.
 
-!!! note "When a batch uses the Python downloader"
-    A batch uses the Python downloader when the binary cannot send its requests as the HTTP session would:
+!!! note "When a batch fails before it starts"
+    A batch fails before its first request when `boltcutter` cannot send its requests as the HTTP session would:
 
     - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.
-    - An auth that refuses to prepare a request for a URL of the batch, or a session that cannot prepare one.
     - A session, or a session class, that replaces a method on the way a request is sent: `send`, `request`, `get` or `get_adapter`, or a redirect method of a requests session such as `rebuild_auth` or `should_strip_auth`. To check or refuse a response, add a response hook to `session.hooks["response"]` instead.
     - An adapter of another type on any prefix of the HTTP session.
     - An `SSLCiphers` adapter with a client certificate that unshackle cannot read again, that `boltcutter` cannot use, or that differs from the client certificate of the session. `boltcutter` uses RSA keys, ECDSA keys on P-256, P-384 and P-521, and Ed25519 keys.
@@ -106,7 +100,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     - A batch item that gives a request argument other than its headers and proxies.
     - An HTTP session that is not a requests or rnet session, an rnet `ImpersonateOption` with no readable preset, or an rnet `verify` value that is not a boolean or a path.
 
-    unshackle logs the reason once, in one line: `Native downloader: this batch uses the Python downloader (<reason>)`.
+    The download fails with one line that gives the reason: `boltcutter cannot run the batch: <reason>`. A REST API job reports it as `DOWNLOAD_ERROR`.
 
 !!! note "`no` and `yes` are language tags"
     YAML reads a bare `no` as `false` and a bare `yes` as `true`. unshackle puts both back to

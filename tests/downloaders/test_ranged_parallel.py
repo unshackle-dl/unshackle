@@ -5,21 +5,10 @@ Pins the byte-range fan-out that splits one large file across parts:
 - a range-capable server above the size threshold is split into several byte
   windows, the parts merge byte-identical, and the ``.!dev`` control marker is
   removed on success;
-- a ranged part that receives a 200 (server ignored the Range) fails after
-  retries rather than writing a wrong-length body into the pre-truncated file;
-- that failure sets only the ranged download's LOCAL abort event, never the
-  process-global DOWNLOAD_CANCELLED (which would poison sibling tracks);
-- ``probe_ranged`` parses the Content-Range total on a 206 and declines a 200
-  or a content-encoded 206;
 - the public single-URL path falls back to a sequential download only when the
-  server does not really support ranges, and re-raises a 4xx instead of paying
-  MAX_ATTEMPTS a second time from byte 0;
-- the split plan is worker-driven: every worker gets a part, down to a 4 MiB floor
-  that stops a large worker count cutting a file into slivers.
-
-Tests 2/3 exercise ``dispatch_parts`` directly: the public path swallows a
-range-support failure and falls back, so the raise that the invariant guarantees
-is only observable at the dispatch layer.
+  server does not really support ranges, without touching the process-global
+  DOWNLOAD_CANCELLED, and re-raises a 4xx instead of paying MAX_ATTEMPTS a second
+  time from byte 0.
 """
 
 import importlib
@@ -27,7 +16,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from requests import HTTPError, Session
+from requests import HTTPError
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 
@@ -131,55 +120,6 @@ def test_ranged_parallel_merges_byte_identical(server, tmp_path, monkeypatch):
     assert not files[0].with_name(files[0].name + ".!dev").exists()
 
 
-def test_ranged_part_requires_206(server, tmp_path, monkeypatch):
-    server.mode = "probe_only_206"
-    monkeypatch.setattr(dl, "RETRY_WAIT", 0.01)
-    save_path = tmp_path / "seg_0000.bin"
-    gen = dl.dispatch_parts(
-        url=url(server),
-        save_path=save_path,
-        session=Session(),
-        total_size=len(PAYLOAD),
-        max_workers=4,
-    )
-    with pytest.raises(IOError, match="expected 206 for ranged part"):
-        for _ in gen:
-            pass
-    # not finalized: the control marker survives (completed=False) and the target
-    # is still the pre-truncated zero-fill, never the served bytes
-    assert save_path.with_name(save_path.name + ".!dev").exists()
-    assert save_path.read_bytes() != PAYLOAD
-
-
-def test_ranged_part_failure_stays_local(server, tmp_path, monkeypatch):
-    server.mode = "probe_only_206"
-    monkeypatch.setattr(dl, "RETRY_WAIT", 0.01)
-    dl.DOWNLOAD_CANCELLED.clear()
-    save_path = tmp_path / "seg_0000.bin"
-    gen = dl.dispatch_parts(
-        url=url(server),
-        save_path=save_path,
-        session=Session(),
-        total_size=len(PAYLOAD),
-        max_workers=4,
-    )
-    with pytest.raises(IOError, match="expected 206 for ranged part"):
-        for _ in gen:
-            pass
-    # a failed part rides the local abort event; the global cancel must stay clear
-    assert not dl.DOWNLOAD_CANCELLED.is_set()
-
-
-def test_probe_ranged_parses_content_range(server):
-    session = Session()
-    server.mode = "range"
-    assert dl.probe_ranged(url(server), session) == (len(PAYLOAD), True)
-    server.mode = "always_200"
-    assert dl.probe_ranged(url(server), session) == (0, False)
-    server.mode = "gzip_probe"
-    assert dl.probe_ranged(url(server), session) == (0, False)
-
-
 def test_permanent_part_failure_is_not_retried_sequentially(server, tmp_path, monkeypatch):
     server.mode = "deny_parts"
     monkeypatch.setattr(dl, "RETRY_WAIT", 0.01)
@@ -205,6 +145,8 @@ def test_range_unsupported_falls_back_to_sequential(server, tmp_path, monkeypatc
     assert len(files) == 1
     assert files[0].read_bytes() == PAYLOAD
     assert not files[0].with_name(files[0].name + ".!dev").exists()
+    # a failed part rides the local abort of the ranged download; the global cancel stays clear
+    assert not dl.DOWNLOAD_CANCELLED.is_set()
 
 
 def test_permanent_status_unwraps_causes():
@@ -216,43 +158,3 @@ def test_permanent_status_unwraps_causes():
     wrapped = RuntimeError("max retries")
     wrapped.__cause__ = HTTPError(response=_Resp(404))
     assert dl.permanent_status(wrapped) == 404
-
-
-BIG = bytes((i * 13 + 7) % 256 for i in range(8 * 1024 * 1024))
-
-
-_REAL_SPLIT = dl.split_ranges
-
-
-class _SplitStop(Exception):
-    """Ends dispatch_parts once the split plan is known, before any request is made."""
-
-
-def plan_split(monkeypatch, tmp_path, total_size, max_workers):
-    """The (size, max_parts, part_target, parts) that dispatch_parts asks split_ranges for."""
-    record: list = []
-
-    def spy(size, max_parts, part_target):
-        # _REAL_SPLIT, not dl.split_ranges: a second call in one test would otherwise
-        # chain through the previous spy and raise before recording
-        record.append((size, max_parts, part_target, _REAL_SPLIT(size, max_parts, part_target)))
-        raise _SplitStop
-
-    monkeypatch.setattr(dl, "split_ranges", spy)
-    gen = dl.dispatch_parts(
-        url="http://127.0.0.1:1/unreachable",
-        save_path=tmp_path / "planned.bin",
-        session=Session(),
-        total_size=total_size,
-        max_workers=max_workers,
-    )
-    with pytest.raises(_SplitStop):
-        next(gen)
-    return record[0]
-
-
-def test_part_floor_caps_sliver_count(tmp_path, monkeypatch):
-    # below the 4 MiB floor a part's handshake costs more than its transfer
-    _, _, target, parts = plan_split(monkeypatch, tmp_path, 16 * 1024 * 1024, 64)
-    assert target == 4 * 1024 * 1024
-    assert len(parts) == 4

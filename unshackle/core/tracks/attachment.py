@@ -146,7 +146,6 @@ class Attachment:
             config.directories.temp / f"{crc32(self.url.encode('utf8')):08x}_{self.file_name or 'attachment'}"
         )
         try:
-            # one worker keeps the one sequential download that download() made
             name = download_path.name.replace("{", "{{").replace("}", "}}")
             for _ in requests(self.url, download_path.parent, name, session=session, max_workers=1):
                 pass

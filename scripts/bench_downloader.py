@@ -214,7 +214,7 @@ class SegmentHandler(http.server.BaseHTTPRequestHandler):
 
 
 def run_batch(
-    urls: list[str], out_dir: Path, workers: int, session: Any | None, adaptive: bool = False, procs: int = 1
+    urls: list[str], out_dir: Path, workers: int, session: Any | None, adaptive: bool = False
 ) -> tuple[float, list[float], BaseException | None]:
     """Download one batch through the real code path.
 
@@ -234,7 +234,6 @@ def run_batch(
             session=session,
             # only pass when set so the script also runs against checkouts without the flag
             **({"adaptive": True} if adaptive else {}),
-            **({"processes": procs} if procs > 1 else {}),
         ):
             if "file_downloaded" in event:
                 completions.append(time.perf_counter() - start)
@@ -335,7 +334,6 @@ def sweep(
     server: SegmentServer | None,
     expected_bytes: bytes | None,
     adaptive: bool = False,
-    procs: int = 1,
 ) -> list[Row]:
     rows: list[Row] = []
     with tempfile.TemporaryDirectory(prefix="dlbench_") as root_str:
@@ -346,7 +344,7 @@ def sweep(
                 if server is not None:
                     server.reset()
                 out_dir = Path(tempfile.mkdtemp(prefix="run_", dir=root))
-                secs, comps, err, strays, locked, pool_threads = run_batch(urls, out_dir, w, session, adaptive, procs)
+                secs, comps, err, strays, locked, pool_threads = run_batch(urls, out_dir, w, session, adaptive)
                 bad = incomplete_segments(out_dir, len(urls), expected_bytes)
                 samples.append(
                     (secs, comps, downloaded_mib(out_dir), bad, err is not None, strays, locked, pool_threads)
@@ -468,22 +466,6 @@ def print_fault_report(rows: list[FaultRow], runs: int, segments: int, profile: 
         )
 
 
-def _procs_notice(procs: int, n_urls: int, session: Any | None) -> None:
-    """Warn loudly when --procs cannot engage, so a run is never mistaken for a multiprocess test."""
-    if procs <= 1:
-        return
-    if n_urls < dl_mod.MP_MIN_SEGMENTS:
-        console.print(
-            f"[yellow]--procs {procs} will NOT engage: {n_urls} segments < MP_MIN_SEGMENTS "
-            f"({dl_mod.MP_MIN_SEGMENTS}); the single-process path runs instead[/]"
-        )
-    elif dl_mod.build_session_spec(session) is None:
-        console.print(
-            f"[yellow]--procs {procs} will NOT engage: session not rebuildable in child processes; "
-            f"the single-process path runs instead[/]"
-        )
-
-
 def run_fault_mode(
     profile_name: str,
     segments: int,
@@ -492,7 +474,6 @@ def run_fault_mode(
     runs: int,
     session: Any | None,
     adaptive: bool,
-    procs: int,
     seed: int,
 ) -> None:
     """Start a FaultServer in-process, sweep worker counts, and report reliability + overhead.
@@ -508,7 +489,7 @@ def run_fault_mode(
     urls = [f"http://{host}:{port}/seg/{i}" for i in range(segments)]
     console.print(
         f"[cyan]Fault mode:[/] profile={profile_name} seed={seed} "
-        f"{segments} x {seg_size / MIB:.2f} MiB, impersonate={getattr(session, 'impersonate_name', None) or 'none'}"
+        f"{segments} x {seg_size / MIB:.2f} MiB, session={type(session).__name__ if session else 'none'}"
     )
 
     rows: list[FaultRow] = []
@@ -520,9 +501,7 @@ def run_fault_mode(
                 for _ in range(runs):
                     server.reset_counters()
                     out_dir = Path(tempfile.mkdtemp(prefix="run_", dir=root))
-                    secs, _comps, err, strays, locked, pool_threads = run_batch(
-                        urls, out_dir, w, session, adaptive, procs
-                    )
+                    secs, _comps, err, strays, locked, pool_threads = run_batch(urls, out_dir, w, session, adaptive)
                     missing, corrupt = fault_integrity(out_dir, segments, seg_size)
                     stats = server.stats()
                     samples.append(
@@ -625,7 +604,6 @@ def run_fault_mode(
 )
 @click.option("--impersonate", help="rnet browser preset (e.g. Chrome131); uses RnetSession in either mode.")
 @click.option("--adaptive", is_flag=True, help="Use the adaptive worker controller (max_workers becomes the cap).")
-@click.option("--procs", default=1, show_default=True, help="Fan segments across N processes (multiprocess path).")
 @click.option(
     "--no-read1", is_flag=True, help="A/B: force racers back to blocking full-chunk reads (pre-fix behavior)."
 )
@@ -653,7 +631,6 @@ def main(
     urls_file: str | None,
     impersonate: str | None,
     adaptive: bool,
-    procs: int,
     no_read1: bool,
     fault_profile: str | None,
     seed: int,
@@ -675,15 +652,13 @@ def main(
     total = segments
     expected_bytes: bytes | None = None  # synthetic reference buffer; None in real-URL mode
 
-    if fast_timeouts:  # bench-only: patched globals are read at call time inside download()
+    if fast_timeouts:  # bench-only: build_job reads the patched globals at call time
         fast = {"READ_TIMEOUT": 2, "RETRY_WAIT": 1, "HEDGE_MIN_WAIT": 1.0}
         saved = {k: getattr(dl_mod, k) for k in fast}
         for k, v in fast.items():
             setattr(dl_mod, k, v)
         saved_network = config.network
         config.network = {**config.network, "read_timeout": fast["READ_TIMEOUT"]}
-        # --procs children are spawned fresh and would otherwise keep the real timeouts
-        os.environ["UNSHACKLE_DL_TIMING_OVERRIDES"] = ",".join(f"{k}={v}" for k, v in fast.items())
 
     if part_size_mib and hasattr(dl_mod, "RANGE_PARALLEL_PART_SIZE"):
         saved["RANGE_PARALLEL_PART_SIZE"] = dl_mod.RANGE_PARALLEL_PART_SIZE
@@ -707,8 +682,7 @@ def main(
                 console.print("[yellow]--urls-file ignored in --fault-profile mode[/]")
             if any(faults.values()):
                 console.print("[yellow]--fault-* flags ignored in --fault-profile mode (use the profile knobs)[/]")
-            _procs_notice(procs, segments, session)
-            run_fault_mode(fault_profile, segments, seg_size, worker_counts, runs, session, adaptive, procs, seed)
+            run_fault_mode(fault_profile, segments, seg_size, worker_counts, runs, session, adaptive, seed)
             return
         if urls_file:
             if any(faults.values()):
@@ -717,7 +691,6 @@ def main(
             if not urls:
                 raise click.ClickException("--urls-file contained no URLs")
             total = len(urls)
-            _procs_notice(procs, len(urls), session)
             console.print(f"[cyan]URL-file mode:[/] {len(urls)} URLs, impersonate={impersonate or 'none'}")
         else:
             # deterministic shared buffer; generated once, served for every segment, and
@@ -729,14 +702,13 @@ def main(
             host, port = str(server.server_address[0]), int(server.server_address[1])
             urls = [f"http://{host}:{port}/seg/{i}" for i in range(segments)]
             active = {k: v for k, v in faults.items() if v}
-            _procs_notice(procs, segments, session)
             console.print(
                 f"[cyan]Synthetic mode:[/] {segments} x {seg_size / MIB:.2f} MiB "
                 f"(latency={latency_ms}ms, rate={rate_kib or 'unbounded'} KiB/s, "
                 f"faults={active or 'none'}, fast_timeouts={fast_timeouts}, impersonate={impersonate or 'none'})"
             )
 
-        rows = sweep(urls, worker_counts, runs, session, server, expected_bytes, adaptive, procs)
+        rows = sweep(urls, worker_counts, runs, session, server, expected_bytes, adaptive)
         print_report(rows, runs, total)
 
         failed = {row[0]: row[6] for row in rows if row[6]}
@@ -754,7 +726,6 @@ def main(
             setattr(dl_mod, k, v)
         if saved_network is not None:
             config.network = saved_network
-        os.environ.pop("UNSHACKLE_DL_TIMING_OVERRIDES", None)
 
 
 if __name__ == "__main__":

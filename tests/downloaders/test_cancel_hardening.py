@@ -1,18 +1,7 @@
 """Cancel/abort hardening for the downloader.
 
-Pins three teardown-safety invariants:
-
-- ``dispatch_parts`` must NOT finalize when the process-global ``DOWNLOAD_CANCELLED``
-  fires mid-download: part workers return silently keeping partials, so every future
-  completes without error, and finalizing would strip the ``.!dev`` control file and
-  pass off a hole-filled pre-truncated file as complete on the next run.
-- A worker parked in the retry backoff wait (which can reach MAX_BACKOFF) must wake and
-  exit as soon as the batch abort is set, instead of sleeping out the full delay and
-  stalling shutdown or the merge.
-- A segment batch that starts with a cross-track cancel set, or meets one mid-flight, must
-  end by raising ``DownloadCancelled`` in adaptive mode as well as fixed. Adaptive's tail
-  window holds back boost candidates, and the cancel keeps ``seg_done`` short, so without
-  the raise it busy-loops forever on a batch it will never finish.
+A segment batch that starts with a cross-track cancel set must end by raising ``DownloadCancelled``, in adaptive
+mode as well as fixed, with no request and no file.
 """
 
 import importlib
@@ -20,7 +9,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from requests import Session
 
 from unshackle.core.constants import DownloadCancelled
 
@@ -95,33 +83,6 @@ def clear_cancel():
 def url(server: _Server) -> str:
     host, port = server.server_address
     return f"http://{host}:{port}/seg.bin"
-
-
-def test_dispatch_parts_does_not_finalize_on_global_cancel(server, tmp_path):
-    server.gate = threading.Event()
-    save_path = tmp_path / "big.bin"
-
-    def cancel_when_started() -> None:
-        assert server.started.wait(timeout=10)
-        dl.DOWNLOAD_CANCELLED.set()
-        server.gate.set()
-
-    canceller = threading.Thread(target=cancel_when_started)
-    canceller.start()
-    events = list(
-        dl.dispatch_parts(
-            url=url(server),
-            save_path=save_path,
-            session=Session(),
-            total_size=len(BODY),
-            max_workers=2,
-        )
-    )
-    canceller.join(timeout=10)
-
-    assert not any("file_downloaded" in ev for ev in events)
-    # the control file must survive so the next run restarts instead of trusting the file
-    assert save_path.with_name(f"{save_path.name}.!dev").exists()
 
 
 @pytest.mark.parametrize("adaptive", [False, True])

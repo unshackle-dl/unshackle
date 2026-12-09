@@ -69,7 +69,6 @@ def download_track(track: AnyTrack, ctx: DownloadContext, session: AnySession) -
             max_workers=ctx.max_workers,
             session=dl_session,
             adaptive=ctx.adaptive_workers,
-            processes=ctx.download_processes,
         ):
             if not status_update.get("file_downloaded"):
                 downloaded = status_update.get("downloaded")

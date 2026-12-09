@@ -1,15 +1,15 @@
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import requests as rq
 
+from tests.downloaders import one_url
+from tests.downloaders.one_url import download
 from unshackle.core.constants import DOWNLOAD_CANCELLED
-from unshackle.core.downloaders.requests import download
 
 # the package re-exports the `requests` function, shadowing the module of the same name
-downloader = sys.modules[download.__module__]
+downloader = one_url.dl
 
 BODY = bytes(range(256)) * 256  # 64 KiB
 CUT_AFTER = 10 * 1024

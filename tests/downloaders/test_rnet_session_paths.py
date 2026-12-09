@@ -1,4 +1,4 @@
-"""Downloader transport tests that send real requests through both session types.
+"""Download tests that send real requests through boltcutter with both session types.
 
 Each case runs against a loopback server with a plain requests.Session and with a real RnetSession, so an rnet
 upgrade that changes how a cut body, a read timeout or a Retry-After header surfaces fails here.
@@ -6,11 +6,13 @@ upgrade that changes how a cut body, a read timeout or a Retry-After header surf
 
 import importlib
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import requests as rq
 
+from tests.downloaders.one_url import download
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.session import RnetSession
 
@@ -99,7 +101,7 @@ def server(monkeypatch):
 @pytest.mark.parametrize("make_session", SESSIONS)
 def test_cut_body_resumes_with_range(tmp_path, server, make_session):
     save_path = tmp_path / "0.mp4"
-    list(dl.download(url=f"{server.url}/cut", save_path=save_path, session=make_session()))
+    list(download(url=f"{server.url}/cut", save_path=save_path, session=make_session()))
 
     assert save_path.read_bytes() == BODY
     assert server.hits[0][1] is None
@@ -108,39 +110,21 @@ def test_cut_body_resumes_with_range(tmp_path, server, make_session):
 
 
 @pytest.mark.parametrize("make_session", SESSIONS)
-def test_retry_after_header_sets_the_wait(tmp_path, server, make_session, monkeypatch):
-    real = dl.retry_sleep
-    waits: list[float] = []
-
-    def spy(exc, attempts):
-        waits.append(real(exc, attempts))
-        return 0
-
-    monkeypatch.setattr(dl, "retry_sleep", spy)
+def test_retry_after_header_sets_the_wait(tmp_path, server, make_session):
     save_path = tmp_path / "0.mp4"
-    list(dl.download(url=f"{server.url}/busy", save_path=save_path, session=make_session()))
+    started = time.monotonic()
+    list(download(url=f"{server.url}/busy", save_path=save_path, session=make_session()))
+    waited = time.monotonic() - started
 
     assert save_path.read_bytes() == BODY
     assert len(server.hits) == 2
-    assert waits == [1.0]
-
-
-@pytest.mark.parametrize("make_session", SESSIONS)
-def test_transport_body_reads_headers_in_any_case(server, make_session):
-    body = dl.transport_for(make_session()).get(f"{server.url}/plain", headers={"Range": "bytes=0-9"})
-    try:
-        assert body.status_code == 206
-        assert body.header("content-range") == body.header("CONTENT-RANGE") == f"bytes 0-9/{len(BODY)}"
-        assert body.content_length == 10
-        assert b"".join(body.chunks(4, None)) == BODY[:10]
-    finally:
-        body.close()
+    assert waited >= 0.9, "the retry waits the 1 s of Retry-After, not the zero backoff"
 
 
 def test_complete_file_is_reported_without_a_request(tmp_path, server):
     save_path = tmp_path / "0.mp4"
     save_path.write_bytes(b"x" * 10)
-    events = list(dl.download(url=f"{server.url}/plain", save_path=save_path, session=rq.Session()))
+    events = list(download(url=f"{server.url}/plain", save_path=save_path, session=rq.Session()))
 
     assert server.hits == []
     assert save_path.read_bytes() == b"x" * 10
@@ -152,7 +136,7 @@ def test_legacy_layout_restarts_clean(tmp_path, server):
     save_path.write_bytes(b"partial")
     marker = save_path.with_name(save_path.name + ".!dev")
     marker.write_bytes(b"")
-    list(dl.download(url=f"{server.url}/plain", save_path=save_path, session=rq.Session()))
+    list(download(url=f"{server.url}/plain", save_path=save_path, session=rq.Session()))
 
     assert save_path.read_bytes() == BODY
     assert not marker.exists()

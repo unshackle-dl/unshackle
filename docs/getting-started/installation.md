@@ -248,6 +248,7 @@ These must be present for core downloading, decryption, and muxing to work:
 | MKVToolNix | `mkvmerge` | Muxing downloaded tracks into a final MKV |
 | mkvpropedit | `mkvpropedit` | Editing MKV metadata after muxing |
 | shaka-packager | `shaka-packager` / `packager` | Decrypting DRM-protected content (the default decryptor) |
+| boltcutter | `boltcutter` | Downloading every track and URL attachment, installed with unshackle on most systems ([boltcutter](#boltcutter)) |
 
 !!! warning "shaka-packager is the default decryptor"
     unshackle decrypts with shaka-packager unless you explicitly configure a
@@ -268,7 +269,6 @@ download. For example, `dovi_tool` only matters if you download Dolby Vision vid
 | Tool | Binary looked up | Why it is needed |
 | --- | --- | --- |
 | Bento4 (`mp4decrypt`) | `mp4decrypt` | Alternative DRM decryptor to shaka-packager |
-| boltcutter | `boltcutter` | The native downloader of `--native-downloader`, installed with unshackle on most systems ([boltcutter](#boltcutter)) |
 | MP4Box (GPAC) | `MP4Box` | Muxing DTS:X Profile 2 (DTS-UHD) and MPEG-H audio, and 3D video; remuxing AC-4, MPEG-H and DTS-UHD music; trimming the coder delay of AAC files in a paged container |
 | dovi_tool | `dovi_tool` | Dolby Vision metadata handling |
 | HDR10Plus_tool | `hdr10plus_tool` | HDR10+ metadata handling |
@@ -296,8 +296,8 @@ download. For example, `dovi_tool` only matters if you download Dolby Vision vid
 
 ### boltcutter
 
-`boltcutter` is the binary of the
-[native downloader](../reference/configuration/download.md#dl). The install
+`boltcutter` is the binary that
+[downloads every track](../reference/configuration/download.md#dl). The install
 script and `uv sync` install it into the Python environment of unshackle on
 these systems:
 
@@ -311,14 +311,14 @@ these systems:
 
 On another system, build `boltcutter` from its repository, as its
 [README](https://github.com/unshackle-dl/boltcutter#readme) tells you. Then put
-the binary in a `binaries` folder or on your `PATH`. Without it,
-`--native-downloader` uses the Python downloader.
+the binary in a `binaries` folder or on your `PATH`. Without it, a download
+stops before it starts.
 
 unshackle looks for `boltcutter` in the scripts folder of its Python
 environment first, then in the [usual places](#external-tools-on-your-path).
 When it finds two binaries, the one of the job protocol of unshackle comes
-first. With only a binary of another job protocol, unshackle logs a warning and
-uses the Python downloader.
+first. With only a binary of another job protocol, a download stops before it
+starts, and the error names the job protocol of the binary.
 
 To check it, run [`unshackle env check`](#examine-the-external-dependencies):
 it shows `boltcutter`.

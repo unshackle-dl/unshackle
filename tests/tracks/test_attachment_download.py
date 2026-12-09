@@ -59,7 +59,7 @@ def server():
 @pytest.fixture(autouse=True)
 def temp_and_no_wait(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(config.directories, "temp", tmp_path)
-    monkeypatch.setattr(downloader, "retry_sleep", lambda exc, attempts: 0)
+    monkeypatch.setattr(downloader, "RETRY_WAIT", 0)
 
 
 def url(srv, path: str = "/images/thumb.jpg") -> str:
@@ -73,10 +73,7 @@ class Recorder(requests.Session):
         super().__init__()
         self.proxies = proxies or {}
         self.got: list[str] = []
-
-    def get(self, url, **kwargs):  # type: ignore[override]
-        self.got.append(url)
-        return super().get(url, **kwargs)
+        self.hooks["response"].append(lambda response, **_: self.got.append(response.url))
 
 
 def test_url_attachment_defers_download() -> None:

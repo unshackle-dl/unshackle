@@ -1,15 +1,13 @@
 """The boltcutter binary runs the response hooks of a requests session on each response, each redirect hop included,
 and those of an RnetSession on the final response of each request.
 
-Each test runs a batch through requests() on the Python downloader and through the helper, and compares what the hooks
-saw and how the batch ended.
+Each test runs a batch through requests() and checks what the hooks saw and how the batch ended.
 """
 
 from __future__ import annotations
 
 import gzip
 import importlib
-import logging
 import random
 import threading
 from collections.abc import Callable, Iterator
@@ -30,7 +28,6 @@ from unshackle.core.session import RnetResponse, RnetSession
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 DEADLINE = 20.0
-PYTHON_PATH = "Native downloader: this batch uses the Python downloader"
 
 
 def payload(path: str, size: int = 48 << 10) -> bytes:
@@ -100,31 +97,23 @@ def origin() -> Iterator[Callable[[], Origin]]:
         srv.server_close()
 
 
-@pytest.fixture(params=[False, True], ids=["python", "boltcutter"])
-def native_path(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[bool]:
-    """The batch on the Python downloader, or on the helper with a check that the helper ran it; two tries per request."""
+@pytest.fixture
+def two_tries(native: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The batch on boltcutter with two tries per request, and a check that boltcutter ran it."""
     runs: list[object] = []
-    if request.param:
-        request.getfixturevalue("native")
-        run = helper.run
+    run = helper.run
 
-        def counted(*args: Any, **kwargs: Any) -> Any:
-            runs.append(args)
-            return run(*args, **kwargs)
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        runs.append(args)
+        return run(*args, **kwargs)
 
-        monkeypatch.setattr(helper, "run", counted)
-    else:
-        monkeypatch.setattr(helper, "enabled", False)
+    monkeypatch.setattr(helper, "run", counted)
     monkeypatch.setattr(dl, "MAX_ATTEMPTS", 2)
     monkeypatch.setattr(dl, "RETRY_WAIT", 0.05)
     DOWNLOAD_CANCELLED.clear()
-    caplog = request.getfixturevalue("caplog")
-    with caplog.at_level(logging.INFO, logger="boltcutter"):
-        yield request.param
+    yield
     DOWNLOAD_CANCELLED.clear()
-    if request.param:
-        assert runs, "the helper ran no batch"
-        assert not [r for r in caplog.records if r.getMessage().startswith(PYTHON_PATH)]
+    assert runs, "boltcutter ran no batch"
 
 
 def batch(session: Session | RnetSession, urls: list[str], out: Path, workers: int = 2) -> list[dict[str, Any]]:
@@ -151,7 +140,7 @@ def files(out: Path) -> dict[str, bytes]:
 
 
 def test_a_hook_that_raises_on_a_403_of_an_api_host_fails_the_batch_with_its_exception(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     media, api = origin(), origin()
     api.routes["/seg/1"] = (403, {"Content-Type": "application/json"}, b'{"error": "geo"}')
@@ -178,7 +167,7 @@ def test_a_hook_that_raises_on_a_403_of_an_api_host_fails_the_batch_with_its_exc
     assert files(tmp_path / "b") == {"0.bin": payload("/seg/3"), "1.bin": payload("/seg/4")}
 
 
-def test_a_media_host_403_keeps_its_http_error(origin: Callable[[], Origin], tmp_path: Path, native_path: bool) -> None:
+def test_a_media_host_403_keeps_its_http_error(origin: Callable[[], Origin], tmp_path: Path, two_tries: None) -> None:
     media = origin()
     media.routes["/seg/1"] = (403, {}, b"denied")
     session = Session()
@@ -189,7 +178,7 @@ def test_a_media_host_403_keeps_its_http_error(origin: Callable[[], Origin], tmp
 
 
 def test_a_hook_that_reads_the_403_body_raises_its_own_exception(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     srv.routes["/seg/1"] = (403, {"Content-Type": "text/plain; charset=utf-8"}, "account suspended \u2014 bye".encode())
@@ -205,9 +194,7 @@ def test_a_hook_that_reads_the_403_body_raises_its_own_exception(
     assert caught.value.message == "Suspended: account suspended \u2014 bye"
 
 
-def test_a_hook_sees_each_redirect_hop_in_order(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
-) -> None:
+def test_a_hook_sees_each_redirect_hop_in_order(origin: Callable[[], Origin], tmp_path: Path, two_tries: None) -> None:
     srv, other = origin(), origin()
     srv.routes["/seg/0"] = (302, {"Location": other.url("/hop")}, b"")
     other.routes["/hop"] = (301, {"Location": "/final", "Set-Cookie": "k=v; Path=/"}, b"")
@@ -229,8 +216,8 @@ def test_a_hook_sees_each_redirect_hop_in_order(
     assert files(tmp_path) == {"0.bin": payload("/final"), "1.bin": payload("/seg/1")}
 
 
-def test_a_hook_that_returns_nothing_leaves_every_file_as_the_python_path_writes_it(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+def test_a_hook_that_returns_nothing_leaves_every_file_as_the_server_sends_it(
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     calls: list[str] = []
@@ -243,7 +230,7 @@ def test_a_hook_that_returns_nothing_leaves_every_file_as_the_python_path_writes
 
 
 def test_a_hook_that_raises_once_is_retried_after_the_retry_after_of_its_response(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool, monkeypatch: pytest.MonkeyPatch
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     srv = origin()
     srv.routes["/seg/1"] = (200, {"Retry-After": "0.4"}, payload("/seg/1"))
@@ -255,8 +242,7 @@ def test_a_hook_that_raises_once_is_retried_after_the_retry_after_of_its_respons
             raise HTTPError("not yet", response=r)
 
     calls: list[tuple[Any, ...]] = []
-    for module in (dl, helper):
-        monkeypatch.setattr(module, "log_event", lambda *args, **kwargs: calls.append((args, kwargs["message"])))
+    monkeypatch.setattr(helper, "log_event", lambda *args, **kwargs: calls.append((args, kwargs["message"])))
     session = Session()
     session.hooks["response"].append(once)
     batch(session, [srv.url("/seg/0"), srv.url("/seg/1")], tmp_path)
@@ -266,7 +252,7 @@ def test_a_hook_that_raises_once_is_retried_after_the_retry_after_of_its_respons
 
 
 def test_a_hook_sees_the_range_of_each_request_of_a_ranged_file(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool, monkeypatch: pytest.MonkeyPatch
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for name, value in dict(
         RANGE_PARALLEL_MIN_SIZE=64 << 10, RANGE_PARALLEL_MIN_PART_SIZE=32 << 10, RANGE_PARALLEL_PART_SIZE=64 << 10
@@ -334,7 +320,7 @@ def test_a_cancel_while_boltcutter_waits_for_a_verdict_ends_it(
 
 
 def test_an_rnet_hook_that_returns_nothing_sees_the_final_response_of_each_request(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv, other = origin(), origin()
     srv.routes["/seg/0"] = (302, {"Location": other.url("/final")}, b"")
@@ -350,7 +336,7 @@ def test_an_rnet_hook_that_returns_nothing_sees_the_final_response_of_each_reque
 
 
 def test_an_rnet_hook_that_raises_on_a_403_of_an_api_host_fails_the_batch_with_its_exception(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     media, api = origin(), origin()
     api.routes["/seg/1"] = (403, {"Content-Type": "application/json"}, b'{"error": "geo"}')
@@ -374,7 +360,7 @@ def test_an_rnet_hook_that_raises_on_a_403_of_an_api_host_fails_the_batch_with_i
 
 
 def test_an_rnet_hook_that_reads_the_403_body_raises_its_own_exception(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     srv.routes["/seg/1"] = (403, {"Content-Type": "text/plain; charset=utf-8"}, "account suspended \u2014 bye".encode())
@@ -391,7 +377,7 @@ def test_an_rnet_hook_that_reads_the_403_body_raises_its_own_exception(
 
 
 def test_an_rnet_hook_that_stores_a_refusal_raises_it_on_every_later_response(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     media, api = origin(), origin()
     api.routes["/seg/1"] = (403, {}, b"refused")
@@ -436,7 +422,7 @@ def test_an_rnet_hook_that_returns_a_new_response_fails_the_batch_in_one_line(
 
 
 def test_an_rnet_hook_does_not_run_on_a_status_the_session_retries(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     srv.routes["/seg/1"] = (503, {}, b"busy")
@@ -450,7 +436,7 @@ def test_an_rnet_hook_does_not_run_on_a_status_the_session_retries(
 
 
 def test_an_rnet_hook_reads_a_compressed_403_body_decoded(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     body = gzip.compress(b'{"error": "geo"}', mtime=0)
@@ -466,7 +452,7 @@ def test_an_rnet_hook_reads_a_compressed_403_body_decoded(
 
 
 def test_an_rnet_hook_sees_the_cookie_its_response_set_in_the_session(
-    origin: Callable[[], Origin], tmp_path: Path, native_path: bool
+    origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     srv.routes["/seg/0"] = (200, {"Set-Cookie": "k=v; Path=/"}, payload("/seg/0"))
