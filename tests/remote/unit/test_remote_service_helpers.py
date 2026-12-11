@@ -150,6 +150,18 @@ def test_match_track_by_attributes_matches_probed_hdr10p_to_local_hdr10() -> Non
     assert match_track(remote, [sdr, hdr10]) is hdr10
 
 
+@pytest.mark.parametrize("kind", ["cc", "sdh", ""])
+def test_match_track_keeps_cc_sdh_and_plain_subtitles_apart(kind: str) -> None:
+    def subtitle(id_: str, kind: str) -> Subtitle:
+        return deserialize_subtitle(
+            {"id": id_, "codec": "WebVTT", "language": "en", "sdh": kind == "sdh", "cc": kind == "cc"}
+        )
+
+    local = [subtitle(f"l-{k}", k) for k in ("", "sdh", "cc")]
+    matched = match_track(subtitle("z", kind), local)
+    assert matched is not None and matched.id == f"l-{kind}"
+
+
 def test_build_title_episode() -> None:
     info = {
         "type": "episode",

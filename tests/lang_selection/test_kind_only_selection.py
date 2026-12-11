@@ -143,12 +143,25 @@ def run(
     return None
 
 
-@pytest.mark.parametrize("flag", ["audio_description_only", "forced_subs_only"])
-def test_a_single_title_with_no_such_track_exits(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, flag: str
+def test_a_single_title_with_no_ad_track_exits(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    assert run(monkeypatch, caplog, {1: {}}, **{flag: True}) == 1
+    assert run(monkeypatch, caplog, {1: {}}, audio_description_only=True) == 1
     assert "Skipping" not in caplog.text
+
+
+def test_fso_downloads_a_title_with_no_forced_track(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    no_subs = {"video": ["v"], "audio": ["a"], "subs": []}
+    assert run(monkeypatch, caplog, {1: {}}, forced_subs_only=True) == no_subs
+    sink: list[dict] = []
+    assert (
+        run(monkeypatch, caplog, {1: {}, 2: {"forced": True}}, forced_subs_only=True, progress_sink=sink.append)
+        == no_subs
+    )
+    assert "Skipping" not in caplog.text
+    assert not any("skipped_titles" in event for event in sink)
 
 
 def test_a_multi_title_run_skips_the_title_and_continues(

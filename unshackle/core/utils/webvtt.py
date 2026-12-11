@@ -95,14 +95,35 @@ def rebase_webvtt(text: str, offset_ms: int, segment_ms: int = 0) -> str:
     return shift_webvtt(text, -offset_ms)
 
 
+def timestamp(ms: int) -> str:
+    return f"{ms // 3_600_000:02}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+
+
 def shift_webvtt(text: str, delta_ms: int) -> str:
     """Add delta_ms to every cue time, clamped at 0."""
 
     def shift(ts: str) -> str:
-        ms = max(timestamp_ms(ts) + delta_ms, 0)
-        return f"{ms // 3_600_000:02}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+        return timestamp(max(timestamp_ms(ts) + delta_ms, 0))
 
     return CUE_TIMES.sub(lambda m: f"{m[1]}{shift(m[2])}{m[3]}{shift(m[4])}", text)
+
+
+def trim_webvtt(text: str, low_ms: int, high_ms: int) -> str:
+    """Keep the cues that overlap low_ms to high_ms, cut to that window and moved to start at zero.
+
+    Cue settings and the other blocks (header, STYLE, REGION, NOTE) stay as they are.
+    """
+
+    def cut(m: re.Match[str]) -> str:
+        start, end = (timestamp(min(max(timestamp_ms(t), low_ms), high_ms) - low_ms) for t in (m[2], m[4]))
+        return f"{m[1]}{start}{m[3]}{end}"
+
+    blocks = [
+        CUE_TIMES.sub(cut, block)
+        for block in re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n").strip("\n"))
+        if not (cue := CUE_TIMES.search(block)) or (timestamp_ms(cue[4]) > low_ms and timestamp_ms(cue[2]) < high_ms)
+    ]
+    return "\n\n".join(blocks) + "\n"
 
 
 def webvtt_block_offsets(texts: list[str], bounds_ms: list[int]) -> list[int]:

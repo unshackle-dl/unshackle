@@ -438,6 +438,6 @@ def match_track(remote_track: Track, local_tracks: list) -> Track | None:
             if same_bitrate(lt.bitrate, remote_track.bitrate):
                 return lt
         elif isinstance(remote_track, Subtitle):
-            if lt.forced == remote_track.forced and lt.sdh == remote_track.sdh:
+            if (lt.forced, lt.sdh, lt.cc) == (remote_track.forced, remote_track.sdh, remote_track.cc):
                 return lt
     return None

@@ -1205,8 +1205,9 @@ async def download(request: web.Request) -> web.Response:
                 type: boolean
                 default: false
                 description: >-
-                  Download forced subtitle tracks and no other subtitle tracks. Implies `forced_subs`. Not valid with
-                  `no_subs`, `video_only`, `audio_only` or `chapters_only`.
+                  Download forced subtitle tracks and no other subtitle tracks. Implies `forced_subs`. A title with no
+                  forced subtitle track downloads without subtitles; `require_subs` fails a title with no forced track
+                  in its languages. Not valid with `no_subs`, `video_only`, `audio_only` or `chapters_only`.
               forced_s_lang:
                 type: array
                 items:

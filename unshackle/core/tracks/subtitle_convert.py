@@ -19,13 +19,14 @@ import logging
 import math
 import re
 from collections.abc import Mapping
-from itertools import pairwise
+from itertools import pairwise, product
 from pathlib import Path
 from typing import Any, Protocol
 
 import pycaption
 import pysubs2
-from subby import CommonIssuesFixer, SAMIConverter, WebVTTConverter, WVTTConverter
+from pycaption.geometry import Layout, UnitEnum, VerticalAlignmentEnum
+from subby import CommonIssuesFixer, SAMIConverter, WebVTTConverter
 
 from unshackle.core import binaries
 from unshackle.core.tracks.subtitle import Subtitle
@@ -36,7 +37,7 @@ log = logging.getLogger("subtitle")
 Codec = Subtitle.Codec
 
 # SubtitleEdit (and the cross-platform seconv port) /convert format names.
-# Shared by SubtitleEditBackend, strip_hearing_impaired and reverse_rtl so the map lives once.
+# Shared by SubtitleEditBackend and strip_hearing_impaired so the map lives once.
 SUBTITLE_EDIT_FORMATS: dict[Codec, str] = {
     Codec.SubRip: "subrip",
     Codec.SubStationAlpha: "substationalpha",
@@ -47,11 +48,33 @@ SUBTITLE_EDIT_FORMATS: dict[Codec, str] = {
     Codec.MicroDVD: "microdvd",
 }
 
+
+class WebVTTWriter(pycaption.WebVTTWriter):
+    """A WebVTTWriter that leaves a cue of a bottom-aligned region that ends in the lower half at the bottom.
+
+    pycaption puts a cue at the top of its region whatever tts:displayAlign says, and reads a missing one as bottom.
+    """
+
+    def _convert_positioning(self, layout: Layout | None) -> str:
+        origin, extent = (layout.origin, layout.extent) if layout else (None, None)
+        if (
+            layout
+            and origin
+            and extent
+            and layout.alignment
+            and layout.alignment.vertical == VerticalAlignmentEnum.BOTTOM
+            and origin.y.unit == extent.vertical.unit == UnitEnum.PERCENT
+            and origin.y.value + extent.vertical.value > 50
+        ):
+            layout = Layout(extent=extent, padding=layout.padding, alignment=layout.alignment)
+        return str(super()._convert_positioning(layout))
+
+
 # pycaption can only WRITE these three formats.
 PYCAPTION_WRITERS = {
     Codec.SubRip: pycaption.SRTWriter,
     Codec.TimedTextMarkupLang: pycaption.DFXPWriter,
-    Codec.WebVTT: pycaption.WebVTTWriter,
+    Codec.WebVTT: WebVTTWriter,
 }
 
 PYSUBS2_FORMATS: dict[Codec, str] = {
@@ -81,7 +104,6 @@ def subtitleedit_args(
     output_folder: Path | None = None,
     convert_colors: bool = False,
     remove_hi: bool = False,
-    reverse_rtl: bool = False,
 ) -> list[str]:
     """
     Assemble a SubtitleEdit batch-convert command in 5.x (seconv ``--flags``) or 4.x
@@ -89,7 +111,7 @@ def subtitleedit_args(
 
     Both name the output ``<input-stem>.<format-ext>``. ``output_folder`` steers placement
     (a bare ``--output-filename`` resolves against the cwd, not the input dir). Overwrite is
-    always set so re-runs and in-place transforms (SDH/RTL) do not fail on an existing file.
+    always set so re-runs and in-place transforms (SDH) do not fail on an existing file.
     """
     if not is_seconv(binary):
         args = [str(binary), "/convert", str(src), fmt, "/encoding:utf8", "/overwrite"]
@@ -99,8 +121,6 @@ def subtitleedit_args(
             args.append("/ConvertColorsToDialog")
         if remove_hi:
             args.append("/RemoveTextForHI")
-        if reverse_rtl:
-            args.append("/ReverseRtlStartEnd")
         return args
 
     args = [str(binary), str(src), fmt, "--encoding:utf-8", "--overwrite"]
@@ -110,8 +130,6 @@ def subtitleedit_args(
         args.append("--convert-colors-to-dialog")
     if remove_hi:
         args.append("--remove-text-for-hi")
-    if reverse_rtl:
-        args.append("--reverse-rtl-start-end")
     return args
 
 
@@ -178,6 +196,8 @@ class SubtitleEditBackend:
             if produced is None:
                 raise FileNotFoundError(f"SubtitleEdit produced no output for {src.name} -> {target.name}")
             produced.replace(out)
+        if source == Codec.WebVTT and target in SUBSTATION:
+            layer_zero(out)
 
 
 class Pysubs2Backend:
@@ -202,17 +222,19 @@ class Pysubs2Backend:
 
 
 class SubbyBackend:
-    """subby: purpose-built for streaming subs. WebVTT/fVTT/SAMI -> SRT + CommonIssuesFixer cleanup."""
+    """subby: purpose-built for streaming subs. WebVTT/SAMI -> SRT + CommonIssuesFixer cleanup.
+
+    fVTT is left to pycaption: subby times a sample that holds several cues one after the other.
+    """
 
     name = "subby"
-    reads = frozenset({Codec.WebVTT, Codec.fVTT, Codec.SAMI})
-    # Native SRT output; non-SRT targets re-encoded from the SRT intermediate via pycaption.
-    writes = frozenset({Codec.SubRip, Codec.TimedTextMarkupLang, Codec.WebVTT})
     converters = {
         Codec.WebVTT: WebVTTConverter,
-        Codec.fVTT: WVTTConverter,
         Codec.SAMI: SAMIConverter,
     }
+    reads = frozenset(converters)
+    # Native SRT output; non-SRT targets re-encoded from the SRT intermediate via pycaption.
+    writes = frozenset({Codec.SubRip, Codec.TimedTextMarkupLang, Codec.WebVTT})
 
     def is_available(self) -> bool:
         return True
@@ -241,7 +263,7 @@ class SubbyBackend:
 
 
 class PycaptionBackend:
-    """pycaption: last resort. Flattens positioning/italics (devine #39), so ranked last."""
+    """pycaption: first for TTML, which it reads through Subtitle.parse with its timing and div fixes; last otherwise."""
 
     name = "pycaption"
     reads = frozenset(
@@ -256,18 +278,60 @@ class PycaptionBackend:
         return source in self.reads and target in self.writes
 
     def rank(self, source: Codec, target: Codec) -> int:
-        return 9
+        return 1 if source == Codec.TimedTextMarkupLang else 9
 
     def convert(self, source: Codec, src: Path, target: Codec, out: Path) -> None:
+        out.write_text(self.write(source, src, target), encoding="utf8")
+
+    @staticmethod
+    def write(source: Codec, src: Path, target: Codec) -> str:
         caption_set = Subtitle.parse(src.read_bytes(), source)
         Subtitle.merge_same_cues(caption_set)
         if target == Codec.WebVTT:
             Subtitle.filter_unwanted_cues(caption_set)
-        out.write_text(PYCAPTION_WRITERS[target]().write(caption_set), encoding="utf8")
+        return str(PYCAPTION_WRITERS[target]().write(caption_set))
+
+
+class SrtRouteBackend:
+    """WebVTT or TTML to SSA/ASS through SRT, and TTML to SRT through WebVTT.
+
+    pysubs2 alone drops WebVTT line: and TTML italics and regions, and pycaption writes no position in SRT. TTML goes to
+    WebVTT with pycaption, subby writes SRT with {\\an8} on a top cue, and pysubs2 writes SSA/ASS from that SRT. Bold and
+    underline go through subby as SSA/ASS tags, as subby drops <b> and <u>. The route skips CommonIssuesFixer, which
+    joins a top and a bottom cue of the same time into one top cue.
+    """
+
+    name = "srt-route"
+    pairs = frozenset(
+        {(Codec.TimedTextMarkupLang, Codec.SubRip), *product((Codec.WebVTT, Codec.TimedTextMarkupLang), SUBSTATION)}
+    )
+
+    def is_available(self) -> bool:
+        return True
+
+    def can_convert(self, source: Codec, target: Codec) -> bool:
+        return (source, target) in self.pairs
+
+    def rank(self, source: Codec, target: Codec) -> int:
+        return 1
+
+    def convert(self, source: Codec, src: Path, target: Codec, out: Path) -> None:
+        if source == Codec.TimedTextMarkupLang:
+            text = PycaptionBackend.write(source, src, Codec.WebVTT)
+        else:
+            text = src.read_text(encoding="utf-8-sig")
+        if target == Codec.SubRip:
+            WebVTTConverter().from_string(text).save(out, encoding="utf8")
+            return
+        text = re.sub(r"<(/?)([bu])>", lambda m: f"{{\\{m[2]}{0 if m[1] else 1}}}", text)
+        srt = WebVTTConverter().from_string(text).export()
+        subs = pysubs2.SSAFile.from_string(srt, format_="srt", keep_unknown_html_tags=True)
+        subs.save(str(out), format_=PYSUBS2_FORMATS[target], encoding="utf-8")
 
 
 REGISTRY: list[SubtitleBackend] = [
     SubtitleEditBackend(),
+    SrtRouteBackend(),
     SubbyBackend(),
     Pysubs2Backend(),
     PycaptionBackend(),
@@ -286,6 +350,16 @@ def resolve_backends(source: Codec, target: Codec, *, pin: str | None = None) ->
 
 # Formats with no entity syntax of their own. WebVTT and TTML keep theirs escaped.
 PLAIN_TEXT_TARGETS: frozenset[Codec] = frozenset({Codec.SubRip, Codec.SubStationAlpha, Codec.SubStationAlphav4})
+
+
+def layer_zero(out: Path) -> None:
+    """Put every Dialogue of an SSA/ASS file on layer 0.
+
+    SubtitleEdit gives each WebVTT cue its own layer, and libass skips collision detection between layers, so
+    overlapping cues draw over each other.
+    """
+    text = out.read_text(encoding="utf8")
+    out.write_text(re.sub(r"(?m)^Dialogue:\s*\d+,", "Dialogue: 0,", text), encoding="utf8")
 
 
 def decode_entities(out: Path) -> None:

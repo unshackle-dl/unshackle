@@ -433,6 +433,7 @@ class ImportService(TitleSource):
         HLS/URL: rebuild from the stored per-track dicts, since the variant is re-fetched from
         track.url at download time and a master playlist can hand out a new token on every fetch.
         An export from another tool with no manifest gets all its tracks from its file rows.
+        A stripped copy that an older export holds is left out, since the run makes its own from strip_sdh.
         A DRM system of the title that this version does not know stops the title (``title_drm_dicts``).
         """
         title_id = str(title.id)
@@ -565,6 +566,7 @@ class ImportService(TitleSource):
             except Exception as e:
                 self.log.warning(f"Skipping attachment '{attachment.get('name')}': {e}")
 
+        tracks.drop({f"{s.id}_stripped" for s in tracks.subtitles if s.kind == "sdh"})
         self.tracks_by_title[title_id] = tracks
         return tracks
 

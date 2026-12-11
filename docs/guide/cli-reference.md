@@ -127,7 +127,7 @@ unshackle dl -w S01-S03 -v H.265 -a EC3 SERVICE TITLE-ID
 | `--skip-existing` | off | Skip a resolved video variant recorded in the completion archive. Does not verify that files still exist. |
 | `--force` | off | Bypass the completion archive check for this run; does not change overwrite behaviour. |
 | `-fs`, `--forced-subs` | off | Include forced subtitle tracks. Without it, unshackle drops them. |
-| `-fso`, `--forced-subs-only` | off | Keep only forced subtitle tracks; drop the other subtitles. Implies `-fs`. |
+| `-fso`, `--forced-subs-only` | off | Keep only forced subtitle tracks; drop the other subtitles. Implies `-fs`. A title with no forced track downloads without subtitles; `--require-subs` fails a title with no forced track in its languages. |
 | `-fsl`, `--forced-s-lang` | none | Language(s) wanted for forced subtitles; implies `-fs`. A `-` prefix excludes. Independent of `--s-lang`: `-sl all -fsl en` keeps every full subtitle and only the English forced track. |
 | `--exact-lang` | off | A tag without a region selects only the variant it means and never falls back to another: `-l es` does not select `es-419`. A tag with a region, such as `es-419`, is always exact. Applies to selection and to sort order. |
 | `--sub-format` | - | Output subtitle format, converted only when necessary: a subtitle codec name or value, case-insensitive (`SRT`, `VTT`/`webvtt`, `ASS`, `SSA`, `TTML`, `SMI`, ...), or `original` to keep the source format. |

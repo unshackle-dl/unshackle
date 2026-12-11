@@ -93,7 +93,7 @@ def test_dts_uhd_audio_routes_the_mux_to_mp4(tmp_path: Path, monkeypatch: pytest
     command = captured[0].args
     assert command[:2] == ["MP4Box", "-for-test"]
     assert command[-2:] == ["-new", str(out)]
-    assert f"{tmp_path / 'a.mp4'}:lang=en" in command
+    assert f"{tmp_path / 'a.mp4'}:lang=en:group=1:tkhd=enable,movie,preview" in command
     # the child must not inherit the terminal that the live progress tree is drawing on
     assert captured[0].kwargs["stdout"] is subprocess.PIPE
     assert captured[0].kwargs["stderr"] is subprocess.STDOUT
@@ -165,7 +165,7 @@ def test_mp4_subtitles_get_the_script_their_region_implies(tmp_path: Path, monke
 
     tracks.mux("Title", delete=False, output_path=tmp_path / "out.muxed.mkv")
     command = captured[0].args
-    assert f"{tmp_path / 's.vtt'}:lang=zh-Hant-TW:tkhd=enable,movie,preview:ID=-1" in command
+    assert f"{tmp_path / 's.vtt'}:lang=zh-Hant-TW:ID=-1:group=3:tkhd=movie,preview" in command
     assert any(arg.endswith("=Chinese (Traditional)") for arg in command)
 
 

@@ -357,10 +357,16 @@ DTS:X Profile 1 is DTS-HD Master Audio and muxes to MKV as usual.
 
 An MP4 title loses:
 
-- the default, forced, hearing-impaired and original track flags
+- the forced, hearing-impaired and original track flags
 - attachments, such as subtitle fonts
 - SubStation Alpha (`.ass`) subtitles
 - container tags (`mkvpropedit`)
+
+The audio tracks of an MP4 title share one alternate group, and the subtitle tracks share another.
+In each group, unshackle enables only the track that gets the default flag in MKV. When MKV flags
+more than one audio track, unshackle enables the first, and when MKV flags none, it enables the first
+audio track. unshackle chooses the subtitle track from the subtitles that the MP4 keeps. When no
+subtitle track gets the default flag, unshackle disables all subtitle tracks.
 
 ### Audio Vivid output
 
@@ -418,12 +424,12 @@ Set `default_subtitle_type` to give the subtitle default to a different type. `d
 A few muxing behaviors are automatic and not configurable:
 
 - The output has no encoding date: mkvmerge gets `--no-date` and MP4Box gets `-for-test`.
-- Descriptive audio gets the visually-impaired flag. SDH subtitles get the hearing-impaired flag. Forced subtitles get the forced flag.
+- Descriptive audio gets the visually-impaired flag. SDH and CC subtitles get the hearing-impaired flag. Forced subtitles get the forced flag.
 - unshackle writes the chapters from the title's chapter list (see [Chapters](#chapters-naming) below).
 
 The `--no-mux` flag skips muxing entirely and writes the individual track files, each with a track-type suffix, into the same output/folder structure. An audio track in an MP4 container gets the `.m4a` extension. A track that shaka-packager decrypts has its date set to 1970-01-01; other tracks keep the date of the source file.
 
-Two output files of one title never get the same name. When a name is already in use, the second file gets the separator of the output template and a number, starting at 2. For example, an audio-description track in the same language and codec as the main audio is saved as `<name>.en.AAC.2.m4a`. With `--split-audio`, a muxed file whose name is already on disk first gets the name of its audio codec.
+Two output files of one title never get the same name. When a name is already in use, the second file gets the separator of the output template and a number, starting at 2. For example, an audio-description track in the same language and codec as the main audio is saved as `<name>.en.AAC.2.m4a`. With `--split-audio`, a muxed file whose name is already on disk first gets the name of its audio codec. Subtitle sidecar files get the number before the language instead; see [Muxed vs. sidecar output](subtitles.md#muxed-vs-sidecar-output).
 
 ## Sample files
 

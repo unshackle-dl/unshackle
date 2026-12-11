@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import math
@@ -178,6 +179,11 @@ def remux_vvc(source: Path) -> Path:
         output.unlink(missing_ok=True)
         raise RuntimeError(f"FFmpeg wrote H.266 as {codec}, muxing H.266 needs FFmpeg 8.0 or later")
     return output
+
+
+MP4_AUDIO_GROUP = 1
+MP4_SUBTITLE_GROUP = 3
+MP4_UNSUPPORTED_SUBTITLES = (".ass", ".ssa")
 
 
 def mp4_track_count(moov: bytes | None) -> int:
@@ -794,13 +800,27 @@ class Tracks:
         """The earliest ``sample_start`` of the video and audio tracks, which a sample mux uses as time zero."""
         return min((t.sample_start for t in (*self.videos, *self.audio)), default=0.0)
 
+    def muxable_subtitles(self) -> list[Subtitle]:
+        """The subtitles to mux: mkvmerge and MP4Box refuse a file with no text, so one is left out with a warning."""
+        kept = []
+        for st in self.subtitles:
+            if st.path and st.path.exists() and not st.path.read_bytes().removeprefix(codecs.BOM_UTF8).strip():
+                logging.getLogger("Tracks").warning(
+                    f"Subtitle {st.get_track_name() or st.language} has no text, leaving it out of the mux"
+                )
+            else:
+                kept.append(st)
+        return kept
+
     def _mux_mp4(
         self,
         title: str,
         delete: bool = True,
         progress: partial | None = None,
-        skip_subtitles: bool = False,
+        subtitles: Sequence[Subtitle] | None = None,
         output_path: Path | None = None,
+        default_subtitle: Subtitle | None = None,
+        default_audio: Audio | None = None,
     ) -> tuple[Path, int, list[str]]:
         """
         Multiplex the Tracks into an MP4 Container with MP4Box.
@@ -810,7 +830,9 @@ class Tracks:
         forced, hearing-impaired and original flags, holds no attachments at all, and leaves
         out a subtitle it has no format for rather than mangling it. Losing those beats
         shipping audio no player can name or a 3D film as 2D. ``-for-test`` drops the dates and
-        the GPAC version tag; ``tkhd`` restores the flags it clears on a non-MP4 input.
+        the GPAC version tag; ``tkhd`` restores the flags it clears on a non-MP4 input. The audio and the
+        subtitles each share one alternate group, in which the mux enables only ``default_audio`` and
+        ``default_subtitle``: the MP4 form of the Matroska default flag.
 
         Returns the same (path, returncode, errors) shape as the Matroska mux.
         """
@@ -827,10 +849,10 @@ class Tracks:
         cleaned: list[Path] = []
         track_id = 0
 
-        for track in [*self.videos, *self.audio, *([] if skip_subtitles else self.subtitles)]:
+        for track in [*self.videos, *self.audio, *(self.subtitles if subtitles is None else subtitles)]:
             if not track.path or not track.path.exists():
                 raise ValueError(f"{track.__class__.__name__} Track must be downloaded before muxing...")
-            if isinstance(track, Subtitle) and track.path.suffix.lower() in (".ass", ".ssa"):
+            if isinstance(track, Subtitle) and track.path.suffix.lower() in MP4_UNSUPPORTED_SUBTITLES:
                 log_event(
                     "mux_mp4_subtitle_skipped",
                     level="WARNING",
@@ -847,7 +869,16 @@ class Tracks:
 
             delay = round((track.sample_start - sample_base) * 1000) if config.sample else 0
             moov = read_top_level_box(source, b"moov")
-            flags = "" if moov else ":tkhd=enable,movie,preview:ID=-1"
+            if isinstance(track, (Audio, Subtitle)):
+                group, default = (
+                    (MP4_AUDIO_GROUP, default_audio)
+                    if isinstance(track, Audio)
+                    else (MP4_SUBTITLE_GROUP, default_subtitle)
+                )
+                enable = "enable," if track is default else ""
+                flags = f"{'' if moov else ':ID=-1'}:group={group}:tkhd={enable}movie,preview"
+            else:
+                flags = "" if moov else ":tkhd=enable,movie,preview:ID=-1"
             only = f"#{'video' if isinstance(track, Video) else 'audio'}" if track.data.get("own_stream_only") else ""
             cl.extend(
                 ["-add", f"{source}{only}:lang={track.mux_language}{flags}" + (f":delay={delay}" if delay else "")]
@@ -1023,38 +1054,6 @@ class Tracks:
                     video.needs_repack = True
                     video.data["audio_language"] = lang_code
 
-        if any(v.stereo for v in self.videos) or any(
-            at.path and at.path.exists() and has_mp4_only_audio_entry(at.path) for at in self.audio
-        ):
-            return self._mux_mp4(
-                title=title,
-                delete=delete,
-                progress=progress,
-                skip_subtitles=skip_subtitles,
-                output_path=output_path,
-            )
-
-        if not binaries.MKVToolNix:
-            raise RuntimeError("MKVToolNix (mkvmerge) is required for muxing but was not found")
-
-        cl = [
-            str(binaries.MKVToolNix),
-            "--no-date",  # remove dates from the output for security
-        ]
-
-        sample_base = self.sample_base
-
-        def sample_sync(start: float) -> list[str]:
-            shift = round((start - sample_base) * 1000)
-            return ["--sync", f"-1:{shift}"] if config.sample and shift else []
-
-        if config.sample:
-            start, end = (seconds - sample_base for seconds in config.sample)
-            cl.extend(["--split", f"parts:{start:.3f}s-{end:.3f}s"])
-
-        if config.muxing.get("set_title", True):
-            cl.extend(["--title", title])
-
         default_language = config.muxing.get("default_language") or {}
         # mux() runs after every track is downloaded, so a typo here must not discard the title
         preferred_video_lang = valid_language(default_language.get("video"))
@@ -1078,13 +1077,56 @@ class Tracks:
                 subtitle_types.append(kind)
             else:
                 logging.getLogger("Tracks").warning("%r is not a subtitle type, ignoring it", value)
-        preferred_subtitle_idx = (
-            None
-            if skip_subtitles
-            else self.default_subtitle_index(
-                self.subtitles, preferred_subtitle_lang, subtitle_types, default_audio_lang
+
+        def default_flags(subtitles: Sequence[Subtitle]) -> list[bool]:
+            idx = self.default_subtitle_index(subtitles, preferred_subtitle_lang, subtitle_types, default_audio_lang)
+            return [
+                i == idx
+                if idx is not None
+                else bool(st.forced and default_audio_lang and is_close_match(st.language, [default_audio_lang]))
+                for i, st in enumerate(subtitles)
+            ]
+
+        subtitles = [] if skip_subtitles else self.muxable_subtitles()
+        if any(v.stereo for v in self.videos) or any(
+            at.path and at.path.exists() and has_mp4_only_audio_entry(at.path) for at in self.audio
+        ):
+            mp4_subtitles = [
+                st for st in subtitles if not (st.path and st.path.suffix.lower() in MP4_UNSUPPORTED_SUBTITLES)
+            ]
+            return self._mux_mp4(
+                title=title,
+                delete=delete,
+                progress=progress,
+                subtitles=subtitles,
+                output_path=output_path,
+                default_audio=default_audio,
+                default_subtitle=next(
+                    (st for st, default in zip(mp4_subtitles, default_flags(mp4_subtitles), strict=True) if default),
+                    None,
+                ),
             )
-        )
+
+        if not binaries.MKVToolNix:
+            raise RuntimeError("MKVToolNix (mkvmerge) is required for muxing but was not found")
+
+        cl = [
+            str(binaries.MKVToolNix),
+            "--no-date",  # remove dates from the output for security
+        ]
+
+        sample_base = self.sample_base
+
+        def sample_sync(start: float) -> list[str]:
+            shift = round((start - sample_base) * 1000)
+            return ["--sync", f"-1:{shift}"] if config.sample and shift else []
+
+        if config.sample:
+            start, end = (seconds - sample_base for seconds in config.sample)
+            cl.extend(["--split", f"parts:{start:.3f}s-{end:.3f}s"])
+
+        if config.muxing.get("set_title", True):
+            cl.extend(["--title", title])
 
         remuxed: list[Path] = []
         for i, vt in enumerate(self.videos):
@@ -1190,17 +1232,12 @@ class Tracks:
                 ]
             )
 
-        if not skip_subtitles:
-            for i, st in enumerate(self.subtitles):
+        if subtitles:
+            subtitle_defaults = default_flags(subtitles)
+            for i, st in enumerate(subtitles):
                 if not st.path or not st.path.exists():
                     raise ValueError("Text Track must be downloaded before muxing...")
                 events.emit(events.Types.TRACK_MULTIPLEX, track=st)
-                if preferred_subtitle_idx is not None:
-                    default = i == preferred_subtitle_idx
-                else:
-                    default = bool(
-                        st.forced and default_audio_lang and is_close_match(st.language, [default_audio_lang])
-                    )
                 cl.extend(
                     [
                         "--track-name",
@@ -1212,9 +1249,9 @@ class Tracks:
                         "--forced-track",
                         f"0:{st.forced}",
                         "--default-track",
-                        f"0:{default}",
+                        f"0:{subtitle_defaults[i]}",
                         "--hearing-impaired-flag",
-                        f"0:{st.sdh}",
+                        f"0:{st.kind == 'sdh'}",
                         "--original-flag",
                         f"0:{st.is_original_lang}",
                         "--compression",

@@ -523,10 +523,10 @@ unshackle dl --sub-format srt EXAMPLE 81234567
 ```
 
 !!! note "SDH stripping happens by default"
-    When a subtitle track carries the SDH flag (for the deaf/hard-of-hearing) and there
+    When a subtitle track carries the SDH or CC flag (for the deaf/hard-of-hearing) and there
     is no plain same-language subtitle, unshackle makes a stripped, non-SDH track
     automatically. The `subtitle.strip_sdh` config option controls this behaviour
-    (default on).
+    (default on). Set it to `replace` to keep only plain subtitles, with no SDH or CC track.
 
 ## Selecting episodes and tracks
 
@@ -730,9 +730,12 @@ gives the `*-only` and `no-*` flags, `-ad` and `-ado` for descriptive audio, and
       descriptive track is not in the original language. Select the language with `-al`.
     - A flag that drops the same tracks is an error, for example `-ado` with `--no-audio`
       or `-fso` with `-A`.
-    - A title with no track of that kind stops a run of one title. A run of more than one
-      title skips that title with a warning and continues. The run fails when it skips
-      every title.
+    - Under `-ado`, a title with no descriptive track stops a run of one title. A run of
+      more than one title skips that title with a warning and continues. The run fails when
+      it skips every title.
+    - Under `-fso`, a title with no forced track downloads its video and audio without
+      subtitles, with a warning. With `-S` it has no track left and unshackle skips it as
+      above. `--require-subs` fails a title that has no forced track in a required language.
     - unshackle reads the kind from the manifest or from the service. A track that
       neither of them marks as descriptive or forced does not match.
 
@@ -787,7 +790,9 @@ By default, `mkvmerge` muxes the tracks of a movie or an episode into a single M
     `--sample` downloads only the segments that hold the window, and `mkvmerge` cuts the output
     to the window. The cut starts at the first video keyframe in the window, so a sample can be
     some seconds short. unshackle downloads each subtitle track in full and then keeps only the
-    cues of the window.
+    cues of the window. A WebVTT track keeps its cue settings (`line:`, `position:`, `align:`).
+    A subtitle file with no text left, such as an SRT track with no cue in the window, stays out
+    of the mux, with a warning.
 
     The run stops before the download starts in two conditions: a service gives a video or
     audio track as one file with no segments and no segment index, or the title ends before the

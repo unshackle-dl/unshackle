@@ -19,7 +19,7 @@ def test_strip_webvtt_cue_classes():
     # class list dropped, the styling tag itself kept
     assert "<i>class</i> <b>on</b> <u>styling</u>" in out
     # WebVTT-only tags go, their text stays
-    assert "voice jp \u6f22\u304b\u3093" in out
+    assert "voice jp \u6f22(\u304b\u3093)" in out
     assert "kara timing short" in out
 
 
@@ -60,3 +60,14 @@ def test_filter_subs_converts_before_stripping(tmp_path, monkeypatch):
     text = sub.path.read_text(encoding="utf8")
     assert "MUSIC PLAYING" not in text
     assert "Plain dialogue stays." in text
+
+
+def test_cue_identifiers_go_and_a_last_payload_line_like_one_stays():
+    text = (
+        "WEBVTT\n\nQ0\n00:00:01.000 --> 00:00:02.000\nTake the\nA1\n\n"
+        "00:00:03.000 --> 00:00:04.000\nNext\n\nQ2\n\n00:00:05.000 --> 00:00:06.000\nLast\n"
+    )
+    assert Subtitle.sanitize_webvtt_cue_identifiers(text) == (
+        "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nTake the\nA1\n\n"
+        "00:00:03.000 --> 00:00:04.000\nNext\n\n\n00:00:05.000 --> 00:00:06.000\nLast\n"
+    )

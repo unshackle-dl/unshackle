@@ -51,7 +51,7 @@ def generated_dv_ranges(
 class Skip:
     """The title has no track the selection asks for.
 
-    A kind-only miss (-ado, -fso, no track left) skips without --skip-missing; the caller decides the rest.
+    A kind-only miss (-ado, no track left) skips without --skip-missing; the caller decides the rest.
     """
 
     reason: str
@@ -482,13 +482,14 @@ class TrackSelection:
                         )
 
                 if keep_subtitles:
+                    had_subtitles = bool(title.tracks.subtitles)
                     # fsl, not self.forced_s_lang: unresolvable orig must keep all forced, not drop them
                     if fsl:
                         fsl_tags = matched_language_tags(
                             fsl, [x.language for x in title.tracks.subtitles if x.forced], self.exact_lang
                         )
                         title.tracks.select_subtitles(lambda x: not x.forced or str(x.language) in fsl_tags)
-                        if not any(x.forced for x in title.tracks.subtitles):
+                        if not self.forced_subs_only and not any(x.forced for x in title.tracks.subtitles):
                             log.warning(
                                 f"No forced subtitle tracks matched --forced-s-lang ({', '.join(self.forced_s_lang)})"
                             )
@@ -504,8 +505,8 @@ class TrackSelection:
                         title.tracks.select_subtitles(lambda x: not (x.forced and str(x.language) in drop))
                     if self.forced_subs_only:
                         title.tracks.select_subtitles(lambda x: x.forced)
-                        if not title.tracks.subtitles:
-                            return Skip("There's no forced subtitle track for the selected languages.", kind_only=True)
+                        if had_subtitles and not title.tracks.subtitles:
+                            log.warning("No forced subtitle track for the selected languages")
 
             if keep_audio and self.audio_description_only:
                 title.tracks.select_audio(lambda x: x.descriptive)

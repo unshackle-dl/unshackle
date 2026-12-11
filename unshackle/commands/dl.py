@@ -67,7 +67,7 @@ from unshackle.core.export_writer import ExportWriter
 from unshackle.core.launch import LaunchKeys, launch, load_service_config
 from unshackle.core.music.renderer import MusicRenderer
 from unshackle.core.mux_step import mux_title
-from unshackle.core.placement import SAMPLE_DIR, Placement, sample_name
+from unshackle.core.placement import SAMPLE_DIR, Placement, sample_name, sidecar_language
 from unshackle.core.providers.tvdb import SEASON_TYPES
 from unshackle.core.proxies.resolve import (
     is_loopback,
@@ -91,6 +91,7 @@ from unshackle.core.tracks.selection import Kept, Skip, TrackSelection, generate
 from unshackle.core.tracks.subtitle_convert import PYCAPTION_WRITERS, SUBSTATION, build_ass_style
 from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_data_reference_indexes
 from unshackle.core.utilities import (
+    FONT_SUFFIXES,
     find_font_with_fallbacks,
     get_debug_logger,
     get_system_fonts,
@@ -165,6 +166,74 @@ def convert_scc(subtitle: Subtitle, sub_format: Subtitle.Codec | str | None) -> 
     if subtitle.path and not subtitle.path.read_text("utf8").strip():
         logging.getLogger("Subtitle").warning(f"SCC subtitle {subtitle.language} has no CC1 captions")
     return target
+
+
+def add_stripped_copies(tracks: Tracks, subtitles: Iterable[Subtitle]) -> list[Subtitle]:
+    """
+    Add a plain copy of each SDH or CC subtitle whose language variant has no plain track, and return the copies.
+
+    The caller strips each copy. An SDH track goes before a CC track, so it gives the copy.
+    """
+    copies: list[Subtitle] = []
+    plain_langs = [x.language for x in tracks.subtitles if x.kind == "normal"]
+    for subtitle in sorted(subtitles, key=lambda x: x.cc):
+        if subtitle.kind != "sdh" or matching_languages(subtitle.language, plain_langs, exact=True):
+            continue
+        plain_langs.append(subtitle.language)
+        plain = deepcopy(subtitle)
+        plain.id += "_stripped"
+        plain.sdh = plain.cc = False
+        plain.data["stripped_copy"] = True
+        if subtitle.path:
+            plain.path = subtitle.path.with_stem(f"{subtitle.path.stem}_stripped")
+            shutil.copy2(subtitle.path, plain.path)
+        tracks.add(plain)
+        copies.append(plain)
+    return copies
+
+
+def strip_or_drop(tracks: Tracks, subtitles: Iterable[Subtitle], log: logging.Logger) -> None:
+    """Strip SDH from each subtitle still in ``tracks``; one that fails is left out with a warning.
+
+    A failed track is left out because its text would go out unstripped.
+    """
+    for subtitle in [s for s in subtitles if s in tracks.subtitles]:
+        try:
+            subtitle.strip_hearing_impaired()
+        except Exception as e:  # noqa: BLE001
+            tracks.subtitles.remove(subtitle)
+            if subtitle.path:
+                subtitle.path.unlink(missing_ok=True)
+            log.warning(
+                f"Could not strip SDH from {subtitle.id}, leaving it out: {next(iter(str(e).splitlines()), repr(e))}"
+            )
+
+
+def replace_sdh_tracks(tracks: Tracks, subtitles: Iterable[Subtitle]) -> list[Subtitle]:
+    """
+    Drop each SDH or CC subtitle whose language variant has a plain track, make the rest plain, and return those.
+
+    A plain track covers only its own variant, as -sl selects them: a plain en-GB does not cover en-US SDH.
+    The caller strips each one returned.
+    """
+    cleaned: list[Subtitle] = []
+    plain_langs = [x.language for x in tracks.subtitles if x.kind == "normal"]
+    for subtitle in [x for x in subtitles if x.kind == "sdh"]:
+        if matching_languages(subtitle.language, plain_langs, exact=True):
+            tracks.subtitles.remove(subtitle)
+        else:
+            plain_langs.append(subtitle.language)
+            subtitle.data["sdh_source"] = {"sdh": subtitle.sdh, "cc": subtitle.cc}
+            subtitle.sdh = subtitle.cc = False
+            cleaned.append(subtitle)
+    return cleaned
+
+
+def prepare_strip(tracks: Tracks, subtitles: Iterable[Subtitle], strip_sdh: bool | str) -> list[Subtitle]:
+    """The subtitles to strip under the strip_sdh value: the replaced tracks, the stripped copies, or none."""
+    if strip_sdh == "replace":
+        return replace_sdh_tracks(tracks, subtitles)
+    return add_stripped_copies(tracks, subtitles) if strip_sdh else []
 
 
 def subtitle_look(
@@ -532,8 +601,7 @@ class dl:
             return None
         family_dir = Path(config.directories.fonts, font_name)
         if family_dir.exists():
-            fonts = list(family_dir.glob("*.*tf"))
-            return fonts[0] if fonts else None
+            return next((path for path in family_dir.iterdir() if path.suffix.lower() in FONT_SUFFIXES), None)
         return None
 
     def prepare_temp_font(self, font_name: str, matched_font: Path, system_fonts: dict[str, Path]) -> Path:
@@ -548,10 +616,9 @@ class dl:
         Returns:
             Path to temp font file
         """
-        matched_name = next((name for name, path in system_fonts.items() if path == matched_font), None)
-
-        if matched_name and matched_name.lower() != font_name.lower():
-            self.log.info(f"Using '{matched_name}' as fallback for '{font_name}'")
+        names = [name for name, path in system_fonts.items() if path == matched_font]
+        if names and font_name.lower() not in (name.lower() for name in names):
+            self.log.info(f"Using '{names[0]}' as fallback for '{font_name}'")
 
         safe_name = font_name.replace(" ", "_").replace("/", "_")
         temp_path = config.directories.temp / f"font_{safe_name}{matched_font.suffix}"
@@ -578,6 +645,7 @@ class dl:
 
         font_count = 0
         missing_fonts = []
+        attached: set[Path] = set()
 
         for font_name in set(font_names):
             if custom_font := self.find_custom_font(font_name):
@@ -586,6 +654,9 @@ class dl:
                 continue
 
             if system_font := find_font_with_fallbacks(font_name, system_fonts):
+                if system_font in attached:
+                    continue
+                attached.add(system_font)
                 temp_path = self.prepare_temp_font(font_name, system_font, system_fonts)
                 title.tracks.add(Attachment(path=temp_path, name=f"{font_name} ({system_font.stem})"))
                 font_count += 1
@@ -615,9 +686,10 @@ class dl:
         output_dir: Path,
         target_codec: Subtitle.Codec | None = None,
         source_path: Path | None = None,
+        taken: Collection[Path] = (),
     ) -> Path:
-        """Make the sidecar path: {base}.{lang}[.forced][.sdh].{ext}"""
-        lang_suffix = str(subtitle.language) if subtitle.language else "und"
+        """Make the sidecar path: {base}[.N].{lang}[.forced][.sdh].{ext}, with N from 2 when the path is in ``taken``."""
+        lang_suffix = sidecar_language(subtitle.language)
         forced_suffix = ".forced" if subtitle.forced else ""
         sdh_suffix = ".sdh" if (subtitle.sdh or subtitle.cc) else ""
 
@@ -625,8 +697,13 @@ class dl:
         if not target_codec and not subtitle.codec and source_path and source_path.suffix:
             extension = source_path.suffix.lstrip(".")
 
-        filename = f"{base_filename}.{lang_suffix}{forced_suffix}{sdh_suffix}.{extension}"
-        return output_dir / filename
+        tail = f"{lang_suffix}{forced_suffix}{sdh_suffix}.{extension}"
+        path = output_dir / f"{base_filename}.{tail}"
+        n = 2
+        while path in taken:
+            path = output_dir / f"{base_filename}.{n}.{tail}"
+            n += 1
+        return path
 
     def output_subtitle_sidecars(
         self,
@@ -663,7 +740,7 @@ class dl:
                 target_codec = Subtitle.Codec.from_mime(sidecar_format)
 
             sidecar_path = self.generate_sidecar_subtitle_path(
-                subtitle, base_filename, output_dir, target_codec, source_path=source_path
+                subtitle, base_filename, output_dir, target_codec, source_path=source_path, taken=created_paths
             )
 
             if not target_codec or subtitle.codec == target_codec:
@@ -2011,6 +2088,11 @@ class dl:
             "generate_dv": generate_dv,
         }
 
+        strip_sdh = config.subtitle.get("strip_sdh", True)
+        if strip_sdh not in (True, False, "replace"):
+            self.log.warning(f"subtitle.strip_sdh {strip_sdh!r} is not true, false or replace, using true")
+            strip_sdh = True
+
         selection = TrackSelection(
             quality=quality,
             vcodec=vcodec,
@@ -2077,8 +2159,8 @@ class dl:
         def skip_title(title: Any, reason: str, kind_only: bool = False) -> None:
             """Skip a title that has no track the selection asks for, and report it to the API job.
 
-            Only a kind-only miss (-ado, -fso, no track left) skips without --skip-missing; any other miss
-            stops the run. A run with one title always stops, because it has nothing else to download.
+            Only a kind-only Skip skips without --skip-missing; any other miss stops the run. A run with one
+            title always stops, because it has nothing else to download.
             """
             if wanted_total <= 1 or not (kind_only or skip_missing):
                 stop = f"{title}: {reason}"
@@ -2196,6 +2278,7 @@ class dl:
                                 "language": str(s.language) if s.language else None,
                                 "forced": s.forced,
                                 "sdh": s.sdh,
+                                "cc": s.cc,
                             }
                             for s in title.tracks.subtitles
                         ],
@@ -2208,23 +2291,7 @@ class dl:
                 codecs = map(SUBTITLE_CODEC.convert, dedupe_codecs)
                 title.tracks.dedupe_subtitle_codecs([c for c in codecs if isinstance(c, Subtitle.Codec)])
 
-            # a plain track covers an SDH track only when it is the same variant, as -sl selects them,
-            # so en-US SDH is stripped next to a plain en-GB: -sl en-US would otherwise keep only the SDH
-            if config.subtitle.get("strip_sdh", True):
-                plain_langs = [x.language for x in title.tracks.subtitles if not x.sdh and not x.forced]
-                for subtitle in title.tracks.subtitles:
-                    if subtitle.sdh and not matching_languages(subtitle.language, plain_langs, exact=True):
-                        plain_langs.append(subtitle.language)
-                        non_sdh_sub = deepcopy(subtitle)
-                        non_sdh_sub.id += "_stripped"
-                        non_sdh_sub.sdh = False
-                        title.tracks.add(non_sdh_sub)
-                        events.subscribe(
-                            events.Types.TRACK_MULTIPLEX,
-                            lambda track, sub_id=non_sdh_sub.id: (
-                                (track.strip_hearing_impaired()) if track.id == sub_id else None
-                            ),
-                        )
+            to_strip = prepare_strip(title.tracks, title.tracks.subtitles, strip_sdh)
 
             if real_video_bitrate:
                 with console.status("Probing real video bitrates...", spinner="dots"):
@@ -2549,15 +2616,13 @@ class dl:
                 subtitle_output_mode = config.subtitle.get("output_mode", "mux")
                 sidecar_format = config.subtitle.get("sidecar_format", "srt")
                 skip_subtitle_mux = subtitle_output_mode == "sidecar" and (title.tracks.videos or title.tracks.audio)
-                sidecar_subtitles: list[Subtitle] = []
+                sidecar_output = subtitle_output_mode in ("sidecar", "both") and not no_mux
                 sidecar_original_paths: dict[str, Path] = {}
                 sidecar_files: dict[Path | None, list[Path]] = {}
-                if subtitle_output_mode in ("sidecar", "both") and not no_mux:
-                    sidecar_subtitles = [s for s in title.tracks.subtitles if s.path and s.path.exists()]
-                    if sidecar_format == "original":
-                        config.directories.temp.mkdir(parents=True, exist_ok=True)
-                        for subtitle in sidecar_subtitles:
-                            assert subtitle.path is not None
+                if sidecar_output and sidecar_format == "original":
+                    config.directories.temp.mkdir(parents=True, exist_ok=True)
+                    for subtitle in title.tracks.subtitles:
+                        if subtitle.path and subtitle.path.exists():
                             original_path = (
                                 config.directories.temp / f"sidecar_original_{subtitle.id}{subtitle.path.suffix}"
                             )
@@ -2590,6 +2655,7 @@ class dl:
                         for subtitle in title.tracks.subtitles:
                             if subtitle.path and subtitle.path.exists():
                                 subtitle.trim(*sample)
+                    strip_or_drop(title.tracks, to_strip, self.log)
                     for (src, dst), count in sub_conversions.items():
                         log_event(
                             "subtitle_convert",
@@ -2653,6 +2719,14 @@ class dl:
                                     if has_manifest_cc and video_track.closed_captions[0].get("language")
                                     else title.language or video_track.language
                                 )
+                                if strip_sdh == "replace" and matching_languages(
+                                    cc_lang, [s.language for s in title.tracks.subtitles if not s.forced], exact=True
+                                ):
+                                    self.log.info(
+                                        f"Skipped the Closed Captions of Video track {video_track_n + 1}: "
+                                        f"a {cc_lang} subtitle is already there"
+                                    )
+                                    continue
                                 track_id = f"ccextractor-{video_track.id}"
                                 cc = video_track.ccextractor(
                                     track_id=track_id,
@@ -2661,17 +2735,18 @@ class dl:
                                     language=cc_lang,
                                     original=False,
                                 )
-                                if cc:
-                                    cc.cc = True
-                                    title.tracks.add(cc)
-                                    self.log.info(f"Extracted a Closed Caption from Video track {video_track_n + 1}")
-                                else:
-                                    self.log.info(f"No Closed Captions were found in Video track {video_track_n + 1}")
                             except OSError:
                                 self.log.error(
                                     "Cannot extract Closed Captions as the ccextractor executable was not found..."
                                 )
                                 break
+                            if not cc:
+                                self.log.info(f"No Closed Captions were found in Video track {video_track_n + 1}")
+                                continue
+                            cc.cc = True
+                            title.tracks.add(cc)
+                            self.log.info(f"Extracted a Closed Caption from Video track {video_track_n + 1}")
+                            strip_or_drop(title.tracks, prepare_strip(title.tracks, [cc], strip_sdh), self.log)
 
                 # Now repack the decrypted tracks
                 if progress_sink and any(getattr(t, "needs_repack", False) for t in title.tracks):
@@ -2736,6 +2811,9 @@ class dl:
                         self.completed_files.append(final_path)
                         self.log.debug(f"Saved: {final_path.name}")
                 elif isinstance(title, (Movie, Episode)):
+                    sidecar_subtitles = (
+                        [s for s in title.tracks.subtitles if s.path and s.path.exists()] if sidecar_output else []
+                    )
                     try:
                         outputs, mux_sidecars = mux_title(
                             title,
@@ -2782,6 +2860,9 @@ class dl:
                                 final_path.unlink()
                             shutil.move(muxed_path, final_path)
                         self.completed_files.append(final_path)
+                        self.completed_files.extend(
+                            p for p in sidecar_files.get(muxed_path, []) if p not in self.completed_files
+                        )
                         for kept in kept_audio:
                             assert kept.path is not None
                             kept_path = placement.track_file(

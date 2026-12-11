@@ -43,7 +43,7 @@ def registry(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "win32")
     (tmp_path / "machine").mkdir()
     monkeypatch.setattr(utilities, "WINDOWS_FONTS_DIR", tmp_path / "machine")
-    monkeypatch.setattr(utilities, "extract_font_family", lambda path: None)
+    monkeypatch.setattr(utilities, "extract_font_families", lambda path: {})
     return hives
 
 
@@ -67,7 +67,7 @@ def test_per_user_fonts_are_found(registry, tmp_path):
 def test_a_font_is_found_by_the_family_name_in_its_file(registry, tmp_path, monkeypatch):
     user = font(tmp_path / "user/My Font - Bold.ttf")
     registry[HKCU] = [("MyFont-Bold (TrueType)", str(user))]
-    monkeypatch.setattr(utilities, "extract_font_family", lambda path: "My Font")
+    monkeypatch.setattr(utilities, "extract_font_families", lambda path: {"My Font": 0})
 
     fonts = utilities.get_windows_fonts()
     assert fonts == {"MyFont-Bold": user, "My Font": user}

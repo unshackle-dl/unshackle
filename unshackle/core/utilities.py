@@ -14,7 +14,7 @@ import time
 import traceback
 import unicodedata
 import zlib
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from fractions import Fraction
 from functools import cache
@@ -309,12 +309,12 @@ def plain_subtitle_tags(tokens: Sequence[str], subtitles: Sequence[Any], exact: 
     """
     The non-forced subtitle tags the -sl tokens select.
 
-    Each token is matched against the plain tracks before the SDH ones, so an SDH track cannot win
+    Each token is matched against the plain tracks before the SDH and CC ones, so an SDH track cannot win
     the string-equal preference over the plain variant: -sl en with plain en-US and SDH en takes
     en-US. An SDH track then joins when it is the same variant as a chosen tag.
     """
-    plain = [x.language for x in subtitles if not x.forced and not x.sdh]
-    sdh = [x.language for x in subtitles if not x.forced and x.sdh]
+    plain = [x.language for x in subtitles if x.kind == "normal"]
+    sdh = [x.language for x in subtitles if x.kind == "sdh"]
     tags: set[str] = set()
     for token in tokens:
         tags |= matching_languages(token, plain, exact) or matching_languages(token, sdh, exact)
@@ -762,15 +762,11 @@ def get_extension(value: str | Path | ParseResult) -> str | None:
     return None
 
 
-def extract_font_family(font_path: Path) -> str | None:
-    """
-    Extract font family name from TTF/OTF file using fontTools.
+def extract_font_families(font_path: Path) -> dict[str, int]:
+    """Each family name of a TTF/OTF font or of the fonts in a TTC/OTC collection, with the distance of its face from
+    a regular upright one (0 for Regular, higher for bold, light and italic faces); empty when the file is unreadable.
 
-    Args:
-        font_path: Path to the font file
-
-    Returns:
-        Font family name if successfully extracted, None otherwise
+    The English name comes first. The other Windows names of the family count too, as libass matches each of them.
     """
     # Suppress verbose fontTools logging during font table parsing
     import io
@@ -782,30 +778,41 @@ def extract_font_family(font_path: Path) -> str | None:
     stderr_backup = sys.stderr
     sys.stderr = io.StringIO()
 
+    families: dict[str, int] = {}
     try:
-        font = ttLib.TTFont(font_path, lazy=True)
-        name_table = font["name"]
-
-        # Try to get family name (nameID 1) for Windows platform (platformID 3)
-        # This matches the naming convention used in Windows registry
-        for record in name_table.names:
-            if record.nameID == 1 and record.platformID == 3:
-                return record.toUnicode()
-
-        # Fallback to other platforms if Windows name not found
-        for record in name_table.names:
-            if record.nameID == 1:
-                return record.toUnicode()
-
+        if font_path.suffix.lower() in (".ttc", ".otc"):
+            fonts = ttLib.TTCollection(font_path, lazy=True).fonts
+        else:
+            fonts = [ttLib.TTFont(font_path, lazy=True)]
+        for font in fonts:
+            style = font["head"].macStyle
+            weight = font["OS/2"].usWeightClass if "OS/2" in font else (700 if style & 1 else 400)
+            distance = abs(weight - 400) + (1000 if style & 2 else 0)
+            names = font["name"]
+            windows = (r.toUnicode() for r in names.names if r.nameID == 1 and r.platformID == 3)
+            for family in (names.getDebugName(1), *windows):
+                if family:
+                    families[family] = min(distance, families.get(family, distance))
     except Exception:
         pass
     finally:
         sys.stderr = stderr_backup
 
-    return None
+    return families
 
 
 WINDOWS_FONTS_DIR = Path(r"C:\Windows\Fonts")
+FONT_SUFFIXES = frozenset({".ttf", ".otf", ".ttc", ".otc"})
+
+
+def add_font_families(fonts: dict[str, Path], files: Iterable[Path]) -> None:
+    """Key each font file by the family names inside it, the face nearest to Regular first; no key is replaced."""
+    faces = sorted(
+        ((distance, family, path) for path in files for family, distance in extract_font_families(path).items()),
+        key=lambda face: face[0],
+    )
+    for _, family, path in faces:
+        fonts.setdefault(family, path)
 
 
 def get_windows_fonts() -> dict[str, Path]:
@@ -835,32 +842,15 @@ def get_windows_fonts() -> dict[str, Path]:
                 if not isinstance(filename, str):
                     continue
                 path = Path(WINDOWS_FONTS_DIR, filename)
-                if path.suffix.lower() in {".ttf", ".otf", ".ttc"} and path.is_file():
+                if path.suffix.lower() in FONT_SUFFIXES and path.is_file():
                     fonts.setdefault(name.replace(" (TrueType)", ""), path)
-    for path in dict.fromkeys(fonts.values()):
-        if family := extract_font_family(path):
-            fonts.setdefault(family, path)
+    add_font_families(fonts, dict.fromkeys(fonts.values()))
     return fonts
 
 
-def scan_font_directory(font_dir: Path, fonts: dict[str, Path], log: logging.Logger) -> None:
-    """
-    Scan a single directory for fonts.
-
-    Args:
-        font_dir: Directory to scan
-        fonts: Dictionary to fill with found fonts
-        log: Logger instance for error reporting
-    """
-    font_files = list(font_dir.rglob("*.ttf")) + list(font_dir.rglob("*.otf"))
-
-    for font_file in font_files:
-        try:
-            if family_name := extract_font_family(font_file):
-                if family_name not in fonts:
-                    fonts[family_name] = font_file
-        except Exception as e:
-            log.debug(f"Failed to process {font_file}: {e}")
+def scan_font_directory(font_dir: Path, fonts: dict[str, Path]) -> None:
+    """Add the fonts under a directory to ``fonts``."""
+    add_font_families(fonts, (path for path in font_dir.rglob("*") if path.suffix.lower() in FONT_SUFFIXES))
 
 
 def get_unix_fonts() -> dict[str, Path]:
@@ -878,6 +868,9 @@ def get_unix_fonts() -> dict[str, Path]:
         Path("/usr/local/share/fonts"),
         Path.home() / ".fonts",
         Path.home() / ".local/share/fonts",
+        Path("/System/Library/Fonts"),
+        Path("/Library/Fonts"),
+        Path.home() / "Library/Fonts",
     ]
 
     for font_dir in font_dirs:
@@ -885,7 +878,7 @@ def get_unix_fonts() -> dict[str, Path]:
             continue
 
         try:
-            scan_font_directory(font_dir, fonts, log)
+            scan_font_directory(font_dir, fonts)
         except Exception as e:
             log.warning(f"Failed to scan {font_dir}: {e}")
     return fonts

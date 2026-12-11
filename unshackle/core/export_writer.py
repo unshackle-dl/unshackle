@@ -16,7 +16,7 @@ from unshackle.core.drm import own_kids
 from unshackle.core.export_name import ExportNamer, move_export, plural, title_label
 from unshackle.core.manifests.snapshot import capture
 from unshackle.core.titles import Title_T
-from unshackle.core.tracks import Audio, Subtitle, Video
+from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.track import Track
 
 if TYPE_CHECKING:
@@ -47,10 +47,14 @@ class ExportWriter:
         system without ``to_dict``/``content_keys`` (e.g. ClearKey) - the export still
         records the track, manifest, chapter and attachment info. unshackle's full track
         dicts, title meta and manifest snapshot go under ``x-unshackle`` for its own importer.
+        A subtitle goes in as the service gave it: a stripped copy is left out, since the importer
+        makes its own from its strip_sdh setting, and a track that strip_sdh replace made plain keeps its SDH flags.
         """
+        if track.data.get("stripped_copy"):
+            return
         if str(title.id) not in self.snapshots:
             try:
-                fresh = capture(title.tracks)
+                fresh = capture(self.service_tracks(title))
                 self.snapshots[str(title.id)] = fresh if any(fresh.values()) else None
             except Exception as e:
                 self.log.warning(f"Not saving the manifest of {title.id} in {self.path}: {e!r}")
@@ -78,7 +82,7 @@ class ExportWriter:
                 doc.add(entry)
 
             tracks_map = entry.ext("unshackle").setdefault("tracks", {})
-            track_dict = tracks_map.setdefault(str(track.id), track.to_dict())
+            track_dict = tracks_map.setdefault(str(track.id), {**track.to_dict(), **track.data.get("sdh_source", {})})
             unwanted = (track.data.get("hls") or {}).get("unwanted_segments")
             if unwanted:
                 track_dict["unwanted_segments"] = unwanted
@@ -184,10 +188,15 @@ class ExportWriter:
         if keys:
             self.log.warning("The export holds content keys: keep it private")
 
+    @staticmethod
+    def service_tracks(title: Title_T) -> Tracks:
+        """The title's tracks without the stripped copies that strip_sdh added."""
+        return title.tracks.filter(lambda t: not t.data.get("stripped_copy"))
+
     def _entry(self, title: Title_T) -> mediaexport.Entry:
         """A mediaexport entry for ``title``: manifests, chapters, a small track list, no keys yet."""
         meta = wire.stamp_service_flags(wire.title_to_meta(title), self.source)
-        all_tracks = [*title.tracks.videos, *title.tracks.audio, *title.tracks.subtitles]
+        all_tracks = list(self.service_tracks(title))
         primary_url = title.tracks.manifest_url or next(
             (str(t.url) for t in all_tracks if t.descriptor != Video.Descriptor.URL), ""
         )
@@ -243,6 +252,7 @@ class ExportWriter:
                 row.update(channels=str(t.channels) if t.channels else "", atmos=t.atmos, descriptive=t.descriptive)
             elif isinstance(t, Subtitle):
                 row.update(sdh=t.sdh, forced=t.forced, cc=t.cc)
+                row.update(t.data.get("sdh_source", {}))
             if t.descriptor == Video.Descriptor.URL:
                 row["url"] = str(t.url)
             rows.append({k: v for k, v in row.items() if v not in (None, "")})

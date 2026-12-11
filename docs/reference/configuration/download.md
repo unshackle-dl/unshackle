@@ -275,10 +275,10 @@ in or writes them as sidecar files. See [Subtitles](../../guide/subtitles.md) fo
 
 | Sub-key | Type | Default | Description |
 |---------|------|---------|-------------|
-| `strip_sdh` | bool | `true` | Strip SDH/CC cues (hearing-impaired annotations) into a clean track. |
+| `strip_sdh` | bool or str | `true` | `true` adds a stripped copy of an SDH or CC track when its language has no plain track, and keeps the SDH or CC track too. `replace` removes the SDH and CC tracks of a language that has a plain track, and turns one SDH or CC track into a stripped plain track for a language that has none. Forced tracks stay. `false` makes no stripped copy. A different value, `null` included, gives a warning and acts as `true`. Read [Automatic SDH stripping](../../guide/subtitles.md#automatic-sdh-stripping). |
 | `sdh_method` | str | `"auto"` | The engine that strips SDH cues: `auto`, `subby`, `subtitleedit` or `filter-subs`. See [SDH engines](#sdh-engines). |
 | `preserve_formatting` | bool | `true` | Pass WebVTT cue text through as written. `false` re-encodes it through pycaption, which merges identical cues but flattens styling. unshackle removes WebVTT-only cue markup either way. |
-| `convert_before_strip` | bool | `true` | Convert a subtitle that is not SRT to SRT before `filter-subs` strips SDH cues, also when `filter-subs` runs as the fallback of another engine. With `false`, `filter-subs` leaves a subtitle that is not SRT as it is. |
+| `convert_before_strip` | bool | `true` | Convert a subtitle that is not SRT to SRT before `subby` (under `sdh_method: auto` or `subby`) or `filter-subs` strips SDH cues, also when `filter-subs` runs as the fallback of another engine. With `false`, a subtitle that is not SRT stays as it is. |
 | `conversion_method` | str | `"auto"` | The first conversion backend to try: `auto`, `subtitleedit`, `subby`, `pysubs2` or `pycaption`. `auto` ranks the backends for each conversion. A named backend goes first, and unshackle uses the others only when it cannot convert the pair. See [Conversion backends](#conversion-backends). |
 | `output_mode` | str | `"mux"` | `mux` embeds subtitles in the MKV; `sidecar` writes separate files; `both` writes sidecars and still muxes. |
 | `sidecar_format` | str | `"srt"` | Format for sidecar files when `output_mode` is `sidecar` or `both`. |
@@ -304,8 +304,8 @@ gives `filter-subs`.
 
 | `sdh_method` | Engine that runs | Lyric lines (`♪ ... ♪`) |
 | --- | --- | --- |
-| `auto` | `subby` for an SRT track. For any other format, SubtitleEdit when you install it and `conversion_method` is `auto` or `subtitleedit`, otherwise `filter-subs`. | Kept, unless the fallback reaches `filter-subs`. |
-| `subby` | `subby`, but only for a track that is already SRT. Any other format falls through to `filter-subs`. | Kept for SRT, removed otherwise. |
+| `auto` | `subby` for an SRT track. For any other format, SubtitleEdit when you install it and `conversion_method` is `auto` or `subtitleedit`. Otherwise unshackle converts the track to SRT and strips it with `subby`. `filter-subs` runs only when `subby` fails. | Kept, unless the fallback reaches `filter-subs`. |
+| `subby` | `subby`. unshackle converts a track that is not SRT to SRT first. `filter-subs` runs only when `subby` fails on such a track. | Kept, unless the fallback reaches `filter-subs`. |
 | `subtitleedit` | SubtitleEdit when you install it, otherwise `filter-subs`. | Kept with SubtitleEdit, removed without it. |
 | `filter-subs` | `filter-subs` always. | Removed. |
 
@@ -316,7 +316,7 @@ gives `filter-subs`.
 | `subtitleedit` | Highest fidelity; keeps positioning and italics | SubtitleEdit installed |
 | `subby` | SRT output with clean-up | - |
 | `pysubs2` | Best fidelity for styled SSA/ASS | - (pure Python, always available) |
-| `pycaption` | Last-resort fallback; flattens styling | - |
+| `pycaption` | TTML input; elsewhere a last-resort fallback that flattens styling | - |
 
 What each backend keeps of the styling is in
 [What each backend preserves](../../guide/subtitles.md#what-each-backend-preserves).

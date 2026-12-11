@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Sequence
 from enum import Enum
 from functools import partial
 from io import BytesIO
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,7 @@ import pycaption
 from construct import Container
 from langcodes import Language
 from pycaption import Caption, CaptionList, CaptionNode, WebVTTReader
+from pycaption.base import DEFAULT_LANGUAGE_CODE
 from pycaption.geometry import Layout
 from pymp4.parser import MP4
 from subby import CommonIssuesFixer, SAMIConverter, SDHStripper
@@ -27,13 +29,38 @@ from unshackle.core.session import AnySession
 from unshackle.core.tracks.track import Track
 from unshackle.core.utilities import PYMP4_LOCK, try_ensure_utf8, with_script
 from unshackle.core.utils.subprocess import run_tool
-from unshackle.core.utils.webvtt import merge_segmented_webvtt, rebase_webvtt
+from unshackle.core.utils.webvtt import merge_segmented_webvtt, rebase_webvtt, trim_webvtt
 
 if TYPE_CHECKING:
     import pysubs2
 
 # silence srt library INFO logging
 logging.getLogger("srt").setLevel(logging.ERROR)
+
+
+class TtmlReader(pycaption.DFXPReader):
+    """A DFXPReader that keeps the cues of every div in time order; pycaption keeps only the last div of a language."""
+
+    def read(self, content: str) -> pycaption.CaptionSet:
+        document = self._get_dfxp_parser_class()(content, read_invalid_positioning=self.read_invalid_positioning)
+        captions: dict[str, CaptionList] = {}
+        for p in document.find_all("p"):
+            div = p.find_parent("div")
+            if div and p.get_text().strip() and (caption := self._convert_p_tag_to_caption(p)):
+                lang = next((e["xml:lang"] for e in p.parents if e.has_attr("xml:lang")), DEFAULT_LANGUAGE_CODE)
+                captions.setdefault(lang, CaptionList(layout_info=div.layout_info)).append(caption)
+        for caption_list in captions.values():
+            caption_list.sort(key=lambda c: c.start)
+        styles = {
+            id_: self._convert_style(style)
+            for style in document.find_all("style")
+            if (id_ := style.attrs.get("xml:id") or style.attrs.get("id"))
+            and "region" not in [parent.name for parent in style.parents]
+        }
+        caption_set = pycaption.CaptionSet(captions, styles=styles)
+        if caption_set.is_empty():
+            raise pycaption.exceptions.CaptionReadNoCaptions("empty caption file")
+        return caption_set
 
 
 class Subtitle(Track):
@@ -374,11 +401,17 @@ class Subtitle(Track):
 
     @staticmethod
     def append_cue(kept: CaptionList, caption: Caption) -> None:
-        """Append caption to kept, or extend the last cue that a segment boundary cut and caption carries on."""
-        if kept and kept[-1].end == caption.start and kept[-1].get_text() == caption.get_text():
-            kept[-1].end = caption.end
-        else:
-            kept.append(caption)
+        """Append caption to kept, or extend the cue that a segment or sample boundary cut and caption carries on.
+
+        The cue to extend ends where caption starts; cues that overlap caption are looked past.
+        """
+        for cue in reversed(kept):
+            if cue.end == caption.start and cue.get_text() == caption.get_text():
+                cue.end = caption.end
+                return
+            if cue.end < caption.start:
+                break
+        kept.append(caption)
 
     @staticmethod
     def first_cue_start(caption_set: pycaption.CaptionSet) -> int | None:
@@ -435,8 +468,8 @@ class Subtitle(Track):
         """
         Reduce a cue payload to the markup every target format shares: ``<i>``, ``<b>``
         and ``<u>`` without their class list. It removes class spans (``<c.foo>``),
-        ``<v>``, ``<lang>``, ``<ruby>``/``<rt>`` and karaoke timestamps
-        (``<00:00:01.000>``).
+        ``<v>``, ``<lang>``, ``<rp>`` and karaoke timestamps (``<00:00:01.000>``), and
+        writes ruby as ``base(reading)``, as subby does.
 
         A class only selects a CSS ``::cue`` rule that no player receives, so it never
         carries styling, but it does break rendering. FFmpeg's SubRip reader treats a tag
@@ -450,7 +483,8 @@ class Subtitle(Track):
         text = re.sub(r"</?c(?:\.[^\s>]*)?(?:\s[^>]*)?>", "", text)
         text = re.sub(r"(</?)([ibu])\.[^\s>]*", r"\1\2", text)
         text = re.sub(r"</?(?:v|lang)(?:\.[^\s>]*)?(?:\s[^>]*)?>", "", text)
-        text = re.sub(r"</?(?:ruby|rt)>", "", text)
+        text = re.sub(r"<rt>([^<]*)</rt>", r"(\1)", text)
+        text = re.sub(r"</?ruby>|<rp>[^<]*</rp>", "", text)
         return re.sub(r"<\d{2,}:\d{2}(?::\d{2})?\.\d{3}>", "", text)
 
     @staticmethod
@@ -478,6 +512,14 @@ class Subtitle(Track):
         return re.sub(r"(-\d+:\d+:\d+\.\d+)", "00:00:00.000", text)
 
     @staticmethod
+    def is_cue_identifier(lines: list[str], i: int) -> bool:
+        """Whether line ``i`` is a cue identifier: a ``CUE_ID_PATTERN`` line that starts a block before a timing line."""
+        if not Subtitle.CUE_ID_PATTERN.match(lines[i].strip()) or (i and lines[i - 1].strip()):
+            return False
+        timing = next((line.strip() for line in lines[i + 1 :] if line.strip()), "")
+        return "-->" in timing or bool(Subtitle.TIMING_START_PATTERN.match(timing))
+
+    @staticmethod
     def has_webvtt_cue_identifiers(text: str) -> bool:
         """
         Examine WebVTT text for cue identifiers that need removal.
@@ -489,16 +531,7 @@ class Subtitle(Track):
             True if the text has cue identifiers, False otherwise
         """
         lines = text.split("\n")
-
-        for i, line in enumerate(lines):
-            line = line.strip()
-            if Subtitle.CUE_ID_PATTERN.match(line):
-                j = i + 1
-                while j < len(lines) and not lines[j].strip():
-                    j += 1
-                if j < len(lines) and ("-->" in lines[j] or Subtitle.TIMING_START_PATTERN.match(lines[j].strip())):
-                    return True
-        return False
+        return any(Subtitle.is_cue_identifier(lines, i) for i in range(len(lines)))
 
     @staticmethod
     def sanitize_webvtt_cue_identifiers(text: str) -> str:
@@ -516,28 +549,8 @@ class Subtitle(Track):
         Returns:
             Sanitized WebVTT text with cue identifiers removed
         """
-        if not Subtitle.has_webvtt_cue_identifiers(text):
-            return text
-
         lines = text.split("\n")
-        sanitized_lines = []
-
-        i = 0
-        while i < len(lines):
-            line = lines[i].strip()
-
-            if Subtitle.CUE_ID_PATTERN.match(line):
-                j = i + 1
-                while j < len(lines) and not lines[j].strip():
-                    j += 1
-                if j < len(lines) and ("-->" in lines[j] or Subtitle.TIMING_START_PATTERN.match(lines[j].strip())):
-                    i += 1
-                    continue
-
-            sanitized_lines.append(lines[i])
-            i += 1
-
-        return "\n".join(sanitized_lines)
+        return "\n".join(line for i, line in enumerate(lines) if not Subtitle.is_cue_identifier(lines, i))
 
     @staticmethod
     def parse_vtt_time(t: str) -> int:
@@ -846,15 +859,18 @@ class Subtitle(Track):
             elif codec == Subtitle.Codec.TimedTextMarkupLang:
                 text = try_ensure_utf8(data).decode("utf8")
                 text = re.sub(r"(?i)^[^<]*<\?xml\s[^>]*>", "", text)
-                text = text.replace("tt:", "")
+                text = re.sub(r"<[^>]*>", lambda m: re.sub(r"(?<=[<\s/])tt:", "", m[0]), text)
+                # pycaption reads no viewport unit and no negative size
                 text = re.sub(
-                    r"tts:(?:extent|origin|padding)=(\"[^\"]*\"|'[^']*')",
-                    lambda m: re.sub(r"(?<=\d)[vr][wh]\b", "%", m[0]),
+                    r"tts:(\w+)\s*=\s*(\"[^\"]*\"|'[^']*')",
+                    lambda m: re.sub(
+                        r"-(\d+(?:\.\d+)?)(px|em|%|c|pt)",
+                        r"0\2",
+                        re.sub(r"(?<=\d)[vr][wh]\b", "%", m[0]) if m[1] in ("extent", "origin", "padding") else m[0],
+                    ),
                     text,
                 )
-                # negative size values aren't allowed in TTML/DFXP spec, replace with 0
-                text = re.sub(r"-(\d+(?:\.\d+)?)(px|em|%|c|pt)", r"0\2", text)
-                caption_set = pycaption.DFXPReader().read(text)
+                caption_set = TtmlReader().read(Subtitle.ttml_times_to_ms(text))
             elif codec == Subtitle.Codec.fVTT:
                 caption_lists = defaultdict(pycaption.CaptionList)
                 caption_list, language = Subtitle.merge_segmented_wvtt(data)
@@ -891,6 +907,62 @@ class Subtitle(Track):
                 del caption_set._captions[language]
 
         return caption_set
+
+    @staticmethod
+    def ttml_times_to_ms(text: str) -> str:
+        """Rewrite each begin, end and dur of a TTML document to whole milliseconds on the document timeline.
+
+        pycaption reads no tick time, counts frames at 30 fps and ignores the begin of a parent element.
+        """
+        root = re.search(r"<tt\b[^>]*>", text)
+
+        def rate(name: str) -> float | None:
+            found = root and re.search(rf"\s[\w.-]+:{name}\s*=\s*[\"']\s*([\d.]+)(?:\s+([\d.]+))?\s*[\"']", root[0])
+            try:
+                return (found and float(found[1]) / float(found[2] or 1)) or None
+            except (ValueError, ZeroDivisionError):
+                return None
+
+        frame_rate = rate("frameRate")
+        fps = (frame_rate or 30) * (rate("frameRateMultiplier") or 1)
+        sub_frame_rate = rate("subFrameRate") or 1
+        tick_rate = rate("tickRate") or (fps * sub_frame_rate if frame_rate else 1)
+        units = {"h": 3600, "m": 60, "s": 1, "ms": 0.001, "f": 1 / fps, "t": 1 / tick_rate}
+
+        def seconds(value: str) -> float | None:
+            if clock := re.fullmatch(r"\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)(?::(\d+)(?:\.(\d+))?)?\s*", value):
+                h, m, s, frames, sub_frames = clock.groups()
+                frame_part = (int(frames or 0) + int(sub_frames or 0) / sub_frame_rate) / fps
+                return int(h) * 3600 + int(m) * 60 + float(s) + frame_part
+            offset = re.fullmatch(r"\s*(\d+(?:\.\d+)?)(h|ms|m|s|f|t)\s*", value)
+            return float(offset[1]) * units[offset[2]] if offset else None
+
+        begins = [0.0]
+
+        def retime(tag: re.Match[str]) -> str:
+            if tag[2] not in ("body", "div", "p", "span"):
+                return tag[0]
+            if tag[1]:
+                if len(begins) > 1:
+                    begins.pop()
+                return tag[0]
+            parent = begins[-1]
+
+            def to_ms(attribute: re.Match[str]) -> str:
+                value = seconds(attribute[4])
+                if value is None:
+                    return attribute[0]
+                if attribute[2] != "dur":
+                    value += parent
+                return f"{attribute[1]}{attribute[3]}{round(value * 1000)}ms{attribute[3]}"
+
+            if not tag[3]:
+                begin = re.search(r"\sbegin\s*=\s*[\"']([^\"']*)", tag[0])
+                own = seconds(begin[1]) if begin else None
+                begins.append(parent + (own or 0))
+            return re.sub(r"(\s(begin|end|dur)\s*=\s*)([\"'])([^\"']*)\3", to_ms, tag[0])
+
+        return re.sub(r"<!--.*?-->|<(/?)([\w:.-]+)(?:\s[^>]*?)?(/?)>", retime, text, flags=re.DOTALL)
 
     @staticmethod
     def sanitize_broken_webvtt(text: str) -> str:
@@ -1009,10 +1081,12 @@ class Subtitle(Track):
         saw_wvtt_box = False
         timescale = None
         language = None
+        trex_duration = trex_size = None
 
         # media:
         # > tfhd
         default_duration = None
+        default_size = None
         # > tfdt
         saw_tfdt_box = False
         base_time = 0
@@ -1043,18 +1117,20 @@ class Subtitle(Track):
             if box.type == b"wvtt":
                 saw_wvtt_box = True
 
+            if box.type == b"trex":
+                trex_duration, trex_size = box.default_sample_duration, box.default_sample_size
+
             # media
             if box.type == b"styp":
                 # styp opens a new segment, so reset per-segment fragment state
-                default_duration = None
                 saw_tfdt_box = False
                 base_time = 0
                 saw_trun_box = False
                 samples = []
 
             if box.type == b"tfhd":
-                if box.flags.default_sample_duration_present:
-                    default_duration = box.default_sample_duration
+                default_duration = box.default_sample_duration or trex_duration
+                default_size = box.default_sample_size or trex_size
 
             if box.type == b"tfdt":
                 saw_tfdt_box = True
@@ -1074,52 +1150,53 @@ class Subtitle(Track):
                 if not saw_trun_box:
                     raise ValueError("The TRUN box was not found in the Segmented WebVTT.")
 
+                sizes = [sample.sample_size or default_size or 0 for sample in samples]
                 with PYMP4_LOCK:
-                    vttc_boxes = MP4.parse_stream(BytesIO(box.data))
-                current_time = base_time + period_start
+                    if all(sizes) and sum(sizes) == len(box.data):
+                        sample_boxes = [
+                            list(MP4.parse_stream(BytesIO(box.data[start : start + size])))
+                            for start, size in zip(accumulate(sizes, initial=0), sizes, strict=False)
+                        ]
+                    else:
+                        sample_boxes = [[vttc] for vttc in MP4.parse_stream(BytesIO(box.data))]
+                decode_time = base_time + period_start
 
-                for sample, vttc_box in zip(samples, vttc_boxes, strict=False):
-                    duration = sample.sample_duration or default_duration
-                    if sample.sample_composition_time_offsets:
-                        current_time += sample.sample_composition_time_offsets
-
-                    start_time = current_time
-                    end_time = current_time + (duration or 0)
-                    current_time = end_time
-
-                    if vttc_box.type == b"vtte":
-                        # vtte is a vttc that's empty, skip
-                        continue
-
-                    layout: Layout | None = None
-                    nodes: list[CaptionNode] = []
-
-                    for cue_box in vttc_box.children:
-                        if cue_box.type == b"vsid":
+                for sample, vttc_boxes in zip(samples, sample_boxes, strict=False):
+                    duration = sample.sample_duration or default_duration or 0
+                    start_time = decode_time + (sample.sample_composition_time_offsets or 0)
+                    end_time = start_time + duration
+                    decode_time += duration
+                    for vttc_box in vttc_boxes:
+                        if vttc_box.type != b"vttc":
                             continue
-                        if cue_box.type == b"sttg":
-                            layout = Layout(webvtt_positioning=cue_box.settings)
-                        elif cue_box.type == b"payl":
-                            nodes.extend(
-                                [
-                                    node
-                                    for line in cue_box.cue_text.split("\n")
-                                    for node in [
-                                        CaptionNode.create_text(WebVTTReader()._decode(line)),
-                                        CaptionNode.create_break(),
+                        layout: Layout | None = None
+                        nodes: list[CaptionNode] = []
+                        for cue_box in vttc_box.children:
+                            if cue_box.type == b"vsid":
+                                continue
+                            if cue_box.type == b"sttg":
+                                layout = Layout(webvtt_positioning=cue_box.settings)
+                            elif cue_box.type == b"payl":
+                                nodes.extend(
+                                    [
+                                        node
+                                        for line in cue_box.cue_text.split("\n")
+                                        for node in [
+                                            CaptionNode.create_text(WebVTTReader()._decode(line)),
+                                            CaptionNode.create_break(),
+                                        ]
                                     ]
-                                ]
-                            )
-                            nodes.pop()
+                                )
+                                nodes.pop()
 
-                    if nodes:
-                        caption = Caption(
-                            start=start_time * 1_000_000 / timescale,
-                            end=end_time * 1_000_000 / timescale,
-                            nodes=nodes,
-                            layout_info=layout,
-                        )
-                        Subtitle.append_cue(captions, caption)
+                        if nodes:
+                            caption = Caption(
+                                start=start_time * 1_000_000 / timescale,
+                                end=end_time * 1_000_000 / timescale,
+                                nodes=nodes,
+                                layout_info=layout,
+                            )
+                            Subtitle.append_cue(captions, caption)
 
         return captions, language
 
@@ -1143,19 +1220,23 @@ class Subtitle(Track):
     def trim(self, start: float, end: float) -> bool:
         """Keep the cues between ``start`` and ``end`` seconds and move them to start at zero.
 
-        Returns False and leaves the file whole when pysubs2 cannot read or write its format.
+        WebVTT is cut as text, so the cue settings stay. Returns False and leaves the file whole
+        when pysubs2 cannot read or write its format.
         """
         import pysubs2
 
         low, high = round(start * 1000), round(end * 1000)
         try:
-            subs = pysubs2.load(str(self.path), encoding="utf-8")
-            subs.events = [event for event in subs.events if event.end > low and event.start < high]
-            for event in subs.events:
-                event.start = max(event.start, low) - low
-                event.end = min(event.end, high) - low
-            subs.save(str(self.path))
-        except (pysubs2.exceptions.Pysubs2Error, UnicodeDecodeError):
+            if self.codec == Subtitle.Codec.WebVTT and self.path:
+                self.path.write_text(trim_webvtt(self.path.read_text("utf8"), low, high), "utf8")
+            else:
+                subs = pysubs2.load(str(self.path), encoding="utf-8")
+                subs.events = [event for event in subs.events if event.end > low and event.start < high]
+                for event in subs.events:
+                    event.start = max(event.start, low) - low
+                    event.end = min(event.end, high) - low
+                subs.save(str(self.path))
+        except (pysubs2.exceptions.Pysubs2Error, UnicodeDecodeError, NotImplementedError):
             return False
         self.sample_start = start
         return True
@@ -1165,8 +1246,8 @@ class Subtitle(Track):
         Remove the SDH captions.
 
         The 'sdh_method' setting in config gives the SDH stripping method:
-        - 'auto' (default): Tries subby first, then SubtitleEdit, then filter-subs
-        - 'subby': Uses subby's SDHStripper
+        - 'auto' (default): subby for SRT; otherwise SubtitleEdit, or SRT conversion and subby; filter-subs last
+        - 'subby': subby, after SRT conversion of a non-SRT track
         - 'subtitleedit': Uses SubtitleEdit when available
         - 'filter-subs': Uses subtitle-filter library
         """
@@ -1174,29 +1255,19 @@ class Subtitle(Track):
             raise ValueError("You must download the subtitle track first.")
 
         sdh_method = config.subtitle.get("sdh_method", "auto")
+        was_srt = self.codec == Subtitle.Codec.SubRip
 
-        if sdh_method == "subby" and self.codec == Subtitle.Codec.SubRip:
-            fixer = CommonIssuesFixer()
-            stripper = SDHStripper()
-            srt, _ = fixer.from_file(self.path)
-            stripped, status = stripper.from_srt(srt)
-            if status is True:
-                stripped.save(self.path)
+        if sdh_method == "subby" and was_srt:
+            self.strip_with_subby()
             return
         elif sdh_method == "subtitleedit" and binaries.SubtitleEdit:
             pass  # Continue to SubtitleEdit section below
-        elif sdh_method == "auto":
-            if self.codec == Subtitle.Codec.SubRip:
-                try:
-                    fixer = CommonIssuesFixer()
-                    stripper = SDHStripper()
-                    srt, _ = fixer.from_file(self.path)
-                    stripped, status = stripper.from_srt(srt)
-                    if status is True:
-                        stripped.save(self.path)
-                    return
-                except Exception as e:  # Fall through to other methods
-                    logging.getLogger("Subtitle").debug(f"subby SDH strip failed, falling back: {e!r}")
+        elif sdh_method == "auto" and was_srt:
+            try:
+                self.strip_with_subby()
+                return
+            except Exception as e:  # Fall through to other methods
+                logging.getLogger("Subtitle").debug(f"subby SDH strip failed, falling back: {e!r}")
 
         conversion_method = config.subtitle.get("conversion_method", "auto")
         use_subtitleedit = sdh_method == "subtitleedit" or (
@@ -1218,61 +1289,54 @@ class Subtitle(Track):
             )
         else:
             styled_codec = self.codec if self.ass_style else None
-            if config.subtitle.get("convert_before_strip", True) and self.codec != Subtitle.Codec.SubRip:
-                # Filter reads SRT only; force the (possibly lossy) conversion so content and
+            if config.subtitle.get("convert_before_strip", True) and not was_srt:
+                # subby and filter-subs read SRT only; force the (possibly lossy) conversion so content and
                 # codec label stay in sync. convert() relabels path/codec only on real conversion.
                 self.convert(Subtitle.Codec.SubRip, forced=True)
 
-            try:
-                sub = Subtitles(self.path)
+            if sdh_method in ("auto", "subby") and not was_srt and self.codec == Subtitle.Codec.SubRip:
                 try:
-                    sub.filter(
-                        rm_fonts=True, rm_ast=True, rm_music=True, rm_effects=True, rm_names=True, rm_author=True
-                    )
-                except ValueError as e:
-                    if "too many values to unpack" in str(e):
-                        # Retry without name removal if the error is due to multiple colons in time references
-                        # This can happen with lines like "at 10:00 and 2:00"
-                        sub = Subtitles(self.path)
-                        sub.filter(
-                            rm_fonts=True, rm_ast=True, rm_music=True, rm_effects=True, rm_names=False, rm_author=True
-                        )
-                    else:
-                        raise
-                sub.save()
-            except OSError as e:
-                if "is not valid subtitle file" in str(e):
-                    log = logging.getLogger("Subtitle")
-                    log.warning(f"Failed to strip SDH from {self.path.name}, keeping it as is: {e}")
-                else:
-                    raise
+                    self.strip_with_subby()
+                except Exception as e:
+                    logging.getLogger("Subtitle").debug(f"subby SDH strip failed, falling back: {e!r}")
+                    self.strip_with_filter_subs()
+            else:
+                self.strip_with_filter_subs()
             if styled_codec and self.codec != styled_codec and self.path.read_text("utf-8", errors="replace").strip():
                 self.convert(styled_codec)
 
-    def reverse_rtl(self) -> None:
-        """
-        Reverse RTL (Right to Left) Start/End on Captions.
-        Use this to fix the positioning of sentence-ending characters.
-        """
-        if not self.path or not self.path.exists():
-            raise ValueError("You must download the subtitle track first.")
+    def strip_with_subby(self) -> None:
+        """Strip SDH from this SRT file with subby."""
+        assert self.path is not None
+        srt, _ = CommonIssuesFixer().from_file(self.path)
+        stripped, status = SDHStripper().from_srt(srt)
+        if status is True:
+            stripped.save(self.path)
 
-        if not binaries.SubtitleEdit:
-            raise OSError("SubtitleEdit executable not found...")
-
-        from unshackle.core.tracks.subtitle_convert import SUBTITLE_EDIT_FORMATS, subtitleedit_args
-
-        assert self.codec is not None
-        output_format = SUBTITLE_EDIT_FORMATS.get(self.codec, self.codec.name.lower())
-
-        run_tool(
-            "SubtitleEdit",
-            subtitleedit_args(
-                binaries.SubtitleEdit, self.path, output_format, output_folder=self.path.parent, reverse_rtl=True
-            ),
-            "SubtitleEdit reverse RTL",
-            format=output_format,
-        )
+    def strip_with_filter_subs(self) -> None:
+        """Strip SDH from this SRT file with filter-subs, which also removes speaker names."""
+        assert self.path is not None
+        try:
+            sub = Subtitles(self.path)
+            try:
+                sub.filter(rm_fonts=True, rm_ast=True, rm_music=True, rm_effects=True, rm_names=True, rm_author=True)
+            except ValueError as e:
+                if "too many values to unpack" in str(e):
+                    # Retry without name removal if the error is due to multiple colons in time references
+                    # This can happen with lines like "at 10:00 and 2:00"
+                    sub = Subtitles(self.path)
+                    sub.filter(
+                        rm_fonts=True, rm_ast=True, rm_music=True, rm_effects=True, rm_names=False, rm_author=True
+                    )
+                else:
+                    raise
+            sub.save()
+        except OSError as e:
+            if "is not valid subtitle file" in str(e):
+                log = logging.getLogger("Subtitle")
+                log.warning(f"Failed to strip SDH from {self.path.name}, keeping it as is: {e}")
+            else:
+                raise
 
 
 __all__ = ("Subtitle",)

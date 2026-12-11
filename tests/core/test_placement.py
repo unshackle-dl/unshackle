@@ -62,11 +62,12 @@ def test_two_kept_tracks_beside_one_output_get_two_paths(tmp_path: Path) -> None
     assert names == ["Some.Movie.2026.en.AAC.m4a", "Some.Movie.2026.en.AAC.2.m4a"]
 
 
-def test_names_that_do_not_collide_keep_their_form(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["sdh", "cc"])
+def test_names_that_do_not_collide_keep_their_form(tmp_path: Path, kind: str) -> None:
     place = placement(tmp_path)
     video = Video(id_="v", url="https://x.example/v", codec=Video.Codec.HEVC, language="en")
     video.path = tmp_path / "v.mp4"
-    subtitle = Subtitle(id_="s", url="https://x.example/s", codec=Subtitle.Codec.WebVTT, language="en", sdh=True)
+    subtitle = Subtitle(id_="s", url="https://x.example/s", codec=Subtitle.Codec.WebVTT, language="en", **{kind: True})
     subtitle.path = tmp_path / "s.vtt"
     tracks = [video, audio(tmp_path / "a.mp4", "a"), subtitle]
     names = [place.track_file(tmp_path, t, MediaInfo(AAC_MP4)).name for t in tracks]

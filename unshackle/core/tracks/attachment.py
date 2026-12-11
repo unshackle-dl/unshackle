@@ -24,6 +24,7 @@ SIGNATURE_MIME = (
     (b"\xff\xd8\xff", "image/jpeg"),
     (b"OTTO", "application/vnd.ms-opentype"),
     (b"\x00\x01\x00\x00", "application/x-truetype-font"),
+    (b"ttcf", "application/x-truetype-font"),
 )
 
 
