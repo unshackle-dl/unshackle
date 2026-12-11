@@ -2672,6 +2672,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.is_cue_identifier" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;is_cue_identifier
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.Subtitle.has_webvtt_cue_identifiers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2771,6 +2782,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.ttml_times_to_ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;ttml_times_to_ms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.Subtitle.sanitize_broken_webvtt" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2859,10 +2881,21 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#unshackle.core.tracks.Subtitle.reverse_rtl" class="md-nav__link">
+  <a href="#unshackle.core.tracks.Subtitle.strip_with_subby" class="md-nav__link">
     <span class="md-ellipsis">
       
-        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;reverse_rtl
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_with_subby
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.strip_with_filter_subs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_with_filter_subs
       
     </span>
   </a>
@@ -3442,6 +3475,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;default_subtitle_index
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Tracks.muxable_subtitles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;muxable_subtitles
       
     </span>
   </a>
@@ -4522,6 +4566,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.is_cue_identifier" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;is_cue_identifier
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.Subtitle.has_webvtt_cue_identifiers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4621,6 +4676,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.ttml_times_to_ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;ttml_times_to_ms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.Subtitle.sanitize_broken_webvtt" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4709,10 +4775,21 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#unshackle.core.tracks.Subtitle.reverse_rtl" class="md-nav__link">
+  <a href="#unshackle.core.tracks.Subtitle.strip_with_subby" class="md-nav__link">
     <span class="md-ellipsis">
       
-        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;reverse_rtl
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_with_subby
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.strip_with_filter_subs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_with_filter_subs
       
     </span>
   </a>
@@ -5292,6 +5369,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;default_subtitle_index
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Tracks.muxable_subtitles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;muxable_subtitles
       
     </span>
   </a>
@@ -7663,7 +7751,8 @@ A cue carried in from before the offset starts at 0; this method drops a cue tha
 
     <div class="doc doc-contents ">
 
-        <p>Append caption to kept, or extend the last cue that a segment boundary cut and caption carries on.</p>
+        <p>Append caption to kept, or extend the cue that a segment or sample boundary cut and caption carries on.</p>
+<p>The cue to extend ends where caption starts; cues that overlap caption are looked past.</p>
 
 
     </div>
@@ -7735,8 +7824,8 @@ that starts before the previous fragment does marks the stream as timed that way
 
         <p>Reduce a cue payload to the markup every target format shares: <code>&lt;i&gt;</code>, <code>&lt;b&gt;</code>
 and <code>&lt;u&gt;</code> without their class list. It removes class spans (<code>&lt;c.foo&gt;</code>),
-<code>&lt;v&gt;</code>, <code>&lt;lang&gt;</code>, <code>&lt;ruby&gt;</code>/<code>&lt;rt&gt;</code> and karaoke timestamps
-(<code>&lt;00:00:01.000&gt;</code>).</p>
+<code>&lt;v&gt;</code>, <code>&lt;lang&gt;</code>, <code>&lt;rp&gt;</code> and karaoke timestamps (<code>&lt;00:00:01.000&gt;</code>), and
+writes ruby as <code>base(reading)</code>, as subby does.</p>
 <p>A class only selects a CSS <code>::cue</code> rule that no player receives, so it never
 carries styling, but it does break rendering. FFmpeg's SubRip reader treats a tag
 name as a tag only while it matches <code>[0-9a-zA-Z_/]</code>. The dot fails that test, so
@@ -7849,6 +7938,30 @@ every cue by it during conversion.</p>
           </tr>
       </tbody>
     </table>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.tracks.Subtitle.is_cue_identifier" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">is_cue_identifier</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-staticmethod"><code>staticmethod</code></small>
+  </span>
+
+<a href="#unshackle.core.tracks.Subtitle.is_cue_identifier" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">is_cue_identifier</span><span class="p">(</span><span class="n">lines</span><span class="p">,</span> <span class="n">i</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Whether line <code>i</code> is a cue identifier: a <code>CUE_ID_PATTERN</code> line that starts a block before a timing line.</p>
 
 
     </div>
@@ -8368,6 +8481,31 @@ names case-insensitively, and prefers a mixed-case spelling over an all-lowercas
 <div class="doc doc-object doc-function">
 
 
+<h3 id="unshackle.core.tracks.Subtitle.ttml_times_to_ms" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">ttml_times_to_ms</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-staticmethod"><code>staticmethod</code></small>
+  </span>
+
+<a href="#unshackle.core.tracks.Subtitle.ttml_times_to_ms" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">ttml_times_to_ms</span><span class="p">(</span><span class="n">text</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Rewrite each begin, end and dur of a TTML document to whole milliseconds on the document timeline.</p>
+<p>pycaption reads no tick time, counts frames at 30 fps and ignores the begin of a parent element.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="unshackle.core.tracks.Subtitle.sanitize_broken_webvtt" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">sanitize_broken_webvtt</span>
 
@@ -8582,7 +8720,8 @@ A track that ends before the window keeps only its last segment.</p>
     <div class="doc doc-contents ">
 
         <p>Keep the cues between <code>start</code> and <code>end</code> seconds and move them to start at zero.</p>
-<p>Returns False and leaves the file whole when pysubs2 cannot read or write its format.</p>
+<p>WebVTT is cut as text, so the cue settings stay. Returns False and leaves the file whole
+when pysubs2 cannot read or write its format.</p>
 
 
     </div>
@@ -8604,8 +8743,8 @@ A track that ends before the window keeps only its last segment.</p>
 
         <p>Remove the SDH captions.</p>
 <p>The 'sdh_method' setting in config gives the SDH stripping method:
-- 'auto' (default): Tries subby first, then SubtitleEdit, then filter-subs
-- 'subby': Uses subby's SDHStripper
+- 'auto' (default): subby for SRT; otherwise SubtitleEdit, or SRT conversion and subby; filter-subs last
+- 'subby': subby, after SRT conversion of a non-SRT track
 - 'subtitleedit': Uses SubtitleEdit when available
 - 'filter-subs': Uses subtitle-filter library</p>
 
@@ -8617,18 +8756,37 @@ A track that ends before the window keeps only its last segment.</p>
 <div class="doc doc-object doc-function">
 
 
-<h3 id="unshackle.core.tracks.Subtitle.reverse_rtl" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">reverse_rtl</span>
+<h3 id="unshackle.core.tracks.Subtitle.strip_with_subby" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">strip_with_subby</span>
 
 
-<a href="#unshackle.core.tracks.Subtitle.reverse_rtl" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">reverse_rtl</span><span class="p">()</span>
+<a href="#unshackle.core.tracks.Subtitle.strip_with_subby" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">strip_with_subby</span><span class="p">()</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
 
-        <p>Reverse RTL (Right to Left) Start/End on Captions.
-Use this to fix the positioning of sentence-ending characters.</p>
+        <p>Strip SDH from this SRT file with subby.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.tracks.Subtitle.strip_with_filter_subs" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">strip_with_filter_subs</span>
+
+
+<a href="#unshackle.core.tracks.Subtitle.strip_with_filter_subs" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">strip_with_filter_subs</span><span class="p">()</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Strip SDH from this SRT file with filter-subs, which also removes speaker names.</p>
 
 
     </div>
@@ -10181,6 +10339,26 @@ resolutions get a base only when a DV track can give it an RPU, or with <code>ge
 <p><code>language</code> limits the choice to the tracks it asks for. With no <code>types</code>, or no track
 of a listed type, the first track in <code>language</code> is the answer. With no <code>language</code>, a
 forced track counts only in <code>audio_language</code>, because it adds to that audio alone.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.tracks.Tracks.muxable_subtitles" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">muxable_subtitles</span>
+
+
+<a href="#unshackle.core.tracks.Tracks.muxable_subtitles" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">muxable_subtitles</span><span class="p">()</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The subtitles to mux: mkvmerge and MP4Box refuse a file with no text, so one is left out with a warning.</p>
 
 
     </div>

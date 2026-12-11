@@ -2672,6 +2672,10 @@ format-appropriate clean-up to make a single, valid file:</p>
   output format, unshackle automatically converts any plain TTML track to WebVTT before
   muxing (the closest lossless equivalent). Boxed <code>fTTML</code> is likewise unwrapped to TTML
   first.</li>
+<li><strong>TTML timing</strong>: when unshackle reads a TTML file itself, it reads tick and frame times
+  with the <code>ttp:tickRate</code>, <code>ttp:frameRate</code>, <code>ttp:frameRateMultiplier</code> and
+  <code>ttp:subFrameRate</code> of the document, and adds the <code>begin</code> of the <code>body</code> and <code>div</code> that
+  hold a cue. Each cue of a boxed WebVTT sample gets the time of that sample.</li>
 <li><strong>SCC for muxing</strong>: Matroska cannot carry SCC, and no later step can read it. Before
   muxing, unshackle converts an SCC track straight to the <code>--sub-format</code> you request
   when that is SRT, WebVTT or TTML, and to SRT in all other cases (no <code>--sub-format</code>,
@@ -2725,8 +2729,14 @@ It implies <code>-fs</code>, and <code>--s-lang</code> and <code>-fsl</code> sti
 <div class="language-shell highlight"><span class="filename">Only the English forced track</span><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--s-lang<span class="w"> </span>en<span class="w"> </span>--forced-subs-only<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
 </span></code></pre></div>
 <p><code>-fso</code> does not drop video or audio. Add <code>-S</code> for a subtitle-only download. A title with
-no forced track stops a run of one title. A run of more than one title skips that title
-with a warning, and fails when it skips every title.</p>
+no forced track in the selected languages downloads without subtitles, with a warning. With <code>-S</code>,
+that title has no track left, so unshackle skips it. To fail a title that has no forced track in a
+language, add <code>--require-subs</code> with that language: under <code>-fso</code> it counts only forced tracks.</p>
+<div class="language-shell highlight"><span class="filename">Forced subtitles where an episode has them, no other subtitles</span><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1"># a season where only some episodes have a forced track</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>-fso<span class="w"> </span>-sl<span class="w"> </span>en<span class="w"> </span>-w<span class="w"> </span>S01<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
+</span></code></pre></div>
+<div class="language-shell highlight"><span class="filename">Fail each episode that has no English forced track</span><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>-fso<span class="w"> </span>-sl<span class="w"> </span>en<span class="w"> </span>--require-subs<span class="w"> </span>en<span class="w"> </span>-w<span class="w"> </span>S01<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
+</span></code></pre></div>
 <h2 id="track-types-forced-sdh-and-cc">Track types: forced, SDH, and CC<a class="headerlink" href="#track-types-forced-sdh-and-cc" title="Permanent link">&para;</a></h2>
 <p>Every subtitle track carries flags describing what kind of captions it holds. These
 flags drive selection, sort order, output filenames, and the Matroska track flags.</p>
@@ -2744,7 +2754,8 @@ flags drive selection, sort order, output filenames, and the Matroska track flag
 <p class="admonition-title">SDH and CC are treated together for sorting and stripping</p>
 <p>unshackle orders subtitles from fewest to most captions: <strong>Forced → Normal → SDH/CC</strong>.
 For hearing-impaired handling, unshackle groups SDH and CC tracks as the "most
-captions" variant.</p>
+captions" variant. Both get the Matroska hearing-impaired flag, and a sidecar or
+<code>--no-mux</code> file of either has <code>.sdh</code> in its name.</p>
 <p>By default this type order is the primary sort, so all forced tracks come first, then
 all normal tracks, then all SDH/CC tracks, each block sorted by language. To keep each
 language next to its own variants instead, set
@@ -2762,7 +2773,7 @@ it probes the track for these captions and, when it finds them, extracts them in
 (<code>--no-subs</code>) or video (<code>--no-video</code> / <code>--video-only</code> semantics), and it requires the
 CCExtractor tool on your <code>PATH</code>.</p>
 <h2 id="automatic-sdh-stripping">Automatic SDH stripping<a class="headerlink" href="#automatic-sdh-stripping" title="Permanent link">&para;</a></h2>
-<p>When a language has an SDH track but <strong>no</strong> plain (non-SDH, non-forced) track, unshackle
+<p>When a language has an SDH or CC track but <strong>no</strong> plain (non-SDH, non-forced) track, unshackle
 can make a clean non-SDH version for you by stripping the hearing-impaired cues:
 sound effects, speaker labels, music notes, and similar. This is on by default and
 controlled by the <a href="../../reference/configuration/download/#subtitle"><code>strip_sdh</code></a> config key.</p>
@@ -2770,29 +2781,53 @@ controlled by the <a href="../../reference/configuration/download/#subtitle"><co
 <code>--s-lang</code>. A plain track covers an SDH track only when it is the same variant: <code>en</code> and
 <code>en-US</code> cover each other, but a plain <code>en-GB</code> track does not stop a stripped <code>en</code> or <code>en-US</code>
 copy. When unshackle creates a stripped
-copy, it keeps the original SDH track as well, so you end up with both.</p>
+copy, it keeps the original SDH or CC track as well, so you end up with both. unshackle strips
+the copy after the download, so the muxed track, a sidecar file and a <code>--no-mux</code> file all get
+the stripped text. A sidecar with <code>sidecar_format: original</code> keeps the source text.</p>
+<p>To get only plain subtitles, set <code>strip_sdh: replace</code>. Then the file has no SDH or CC track:</p>
+<ul>
+<li>When a language has a plain track, unshackle removes the SDH and CC tracks of that language.</li>
+<li>When a language has no plain track, unshackle keeps one SDH or CC track as a plain track. It
+  strips the hearing-impaired cues after the download, so the muxed track, a sidecar file and a
+  <code>--no-mux</code> file all get the stripped text. A sidecar with <code>sidecar_format: original</code> is the
+  exception: it keeps the source text.</li>
+<li>Forced tracks stay as they are.</li>
+<li>Closed captions that unshackle extracts from the video are left out when the language already
+  has a subtitle track that is not forced. Otherwise unshackle adds them as a plain track and
+  strips them.</li>
+</ul>
+<p>With <code>true</code>, closed captions that unshackle extracts from the video also get a stripped copy
+when the language has no plain track.
+The <code>--list</code> output shows the tracks after this step.</p>
+<p>When the strip of a track fails, unshackle leaves that track out of the output and logs a warning
+with the track ID.</p>
+<p>An <code>--export</code> file holds each SDH or CC track as the service gives it, and no stripped copy.
+<code>unshackle import</code> makes the stripped tracks again from its own <code>strip_sdh</code> value.</p>
 <p>The <a href="../../reference/configuration/download/#sdh-engines"><code>sdh_method</code></a> config key selects the stripping engine
 itself. Every engine removes sound effects, speaker labels and font tags. The engines differ
 on lyric lines and on the formats that they read.</p>
-<p>Pick <code>filter-subs</code> when you want lyrics gone as well. Pick <code>subby</code> or install
-SubtitleEdit when you want to read along with the songs.</p>
+<p>Pick <code>filter-subs</code> when you want lyrics gone as well. Keep <code>auto</code> or install SubtitleEdit when
+you want to read along with the songs. For CC tracks, which are often all caps, keep <code>auto</code> or
+install SubtitleEdit: <code>filter-subs</code> reads all-caps text before a colon as a speaker label and
+removes it, so <code>MEET ME AT 10:00</code> becomes <code>00</code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Why <code>convert_before_strip</code> exists</p>
-<p><code>subby</code> and <code>filter-subs</code> read only SRT. unshackle gives <code>subby</code> only a track that is
-already SRT, and sends any other track to <code>filter-subs</code>. This is the reason for
-<a href="../../reference/configuration/download/#subtitle"><code>convert_before_strip</code></a>: <code>filter-subs</code>
-needs the subtitle converted to SRT first, or the hearing-impaired cues stay in the file.</p>
+<p><code>subby</code> and <code>filter-subs</code> read only SRT. Under <code>subby</code>, and under <code>auto</code> without SubtitleEdit,
+unshackle converts a track that is not SRT to SRT and strips it with <code>subby</code>. <code>filter-subs</code>
+runs only when <code>subby</code> fails. This is the reason for
+<a href="../../reference/configuration/download/#subtitle"><code>convert_before_strip</code></a>: both engines
+need the subtitle converted to SRT first, or the hearing-impaired cues stay in the file.</p>
 </div>
 <h2 id="converting-subtitle-formats">Converting subtitle formats<a class="headerlink" href="#converting-subtitle-formats" title="Permanent link">&para;</a></h2>
 <p>By default unshackle keeps each subtitle in its downloaded format (only auto-converting
 TTML to WebVTT for muxing, as noted above). To force a specific output format, use
 <code>--sub-format</code>:</p>
-<div class="language-shell highlight"><span class="filename">Convert every subtitle to SRT</span><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--s-lang<span class="w"> </span>en,es<span class="w"> </span>--sub-format<span class="w"> </span>srt<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
+<div class="language-shell highlight"><span class="filename">Convert every subtitle to SRT</span><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--s-lang<span class="w"> </span>en,es<span class="w"> </span>--sub-format<span class="w"> </span>srt<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
 </span></code></pre></div>
 <p><code>--sub-format</code> accepts the common format names and aliases, including <code>srt</code>, <code>vtt</code>,
 <code>ssa</code>, <code>ass</code>, and <code>ttml</code>. Pass <code>original</code> to explicitly keep the source format and skip
 all conversion:</p>
-<div class="language-shell highlight"><span class="filename">Keep whatever the service delivered</span><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--sub-format<span class="w"> </span>original<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="s1">'https://www.example.com/...'</span>
+<div class="language-shell highlight"><span class="filename">Keep whatever the service delivered</span><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--sub-format<span class="w"> </span>original<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="s1">'https://www.example.com/...'</span>
 </span></code></pre></div>
 <p>Conversion only runs when the source format differs from the target, so
 <code>--sub-format srt</code> on a track that is already SRT is a no-op.</p>
@@ -2843,7 +2878,7 @@ styling that survives. <code>—</code> means that the backend cannot convert th
 <td>WebVTT → ASS</td>
 <td>italic, bold, underline, position</td>
 <td>italic, bold, underline</td>
-<td>—</td>
+<td>italic, bold, underline, position (1)</td>
 <td>—</td>
 </tr>
 <tr>
@@ -2874,8 +2909,30 @@ styling that survives. <code>—</code> means that the backend cannot convert th
 <td>—</td>
 <td>—</td>
 </tr>
+<tr>
+<td>TTML → SRT</td>
+<td>italic, bold, underline</td>
+<td><em>(strips all)</em></td>
+<td>italic, position (2)</td>
+<td><em>(strips all)</em></td>
+</tr>
+<tr>
+<td>TTML → WebVTT</td>
+<td>italic, bold, underline</td>
+<td><em>(strips all)</em></td>
+<td>—</td>
+<td>italic, bold, underline, position</td>
+</tr>
+<tr>
+<td>TTML → ASS</td>
+<td>italic, bold, underline</td>
+<td><em>(strips all)</em></td>
+<td>italic, bold, underline, position (2)</td>
+<td>—</td>
+</tr>
 </tbody>
 </table>
+<p>(1) <code>subby</code> writes SRT, then <code>pysubs2</code> writes ASS. (2) <code>pycaption</code> writes WebVTT first.</p>
 <p>Reading the table:</p>
 <ul>
 <li><strong>Keep the original</strong>: leaving <code>--sub-format</code> unset (or set to <code>original</code>) does not
@@ -2885,22 +2942,29 @@ styling that survives. <code>—</code> means that the backend cannot convert th
 <li><strong><code>subtitleedit</code></strong> (SubtitleEdit / <code>seconv</code>): the best choice for anything → SRT. It
   is the only backend that carries colour, and it embeds <code>{\an8}</code> tags to preserve
   positioning. When writing TTML or WebVTT from ASS it flattens inline styling to plain
-  text and keeps only positioning, so avoid it there.</li>
+  text and keeps only positioning, so avoid it there. After WebVTT → SSA/ASS, unshackle
+  puts every cue on layer 0, so that overlapping cues do not draw over each other.</li>
 <li><strong><code>pysubs2</code></strong>: keeps inline italic/underline on every pair, and bold except when
   writing SRT or WebVTT. It never carries positioning or colour. SSA/ASS is its native
   model, which makes it the best pick for SSA↔ASS.</li>
-<li><strong><code>subby</code></strong>: reads only WebVTT/fVTT/SAMI (never ASS), and it is best for → SRT, where
+<li><strong><code>subby</code></strong>: reads only WebVTT/SAMI (never ASS), and it is best for → SRT, where
   it uniquely converts WebVTT cue settings into <code>{\an8}</code> positioning. Its
   <code>CommonIssuesFixer</code> may also drop near-duplicate cues.</li>
-<li><strong><code>pycaption</code></strong>: removes all styling. Last-resort fallback only.</li>
+<li><strong><code>pycaption</code></strong>: removes all styling from WebVTT and SRT input. From TTML it keeps
+  italic, bold, underline and the region position in WebVTT output. It also reads TTML tick and frame
+  times and the cues of every <code>div</code>, which <code>pysubs2</code> does not.</li>
 </ul>
+<p>WebVTT and TTML → SSA/ASS go through SRT: <code>subby</code> writes the SRT with <code>{\an8}</code> on each top
+cue, then <code>pysubs2</code> writes SSA/ASS from it. TTML → SRT takes the same route and stops at the
+SRT. TTML goes to WebVTT with <code>pycaption</code> first. <code>pysubs2</code> alone moves a WebVTT top cue to the
+bottom and drops TTML italics. A WebVTT download writes ruby text as <code>base(reading)</code>, as <code>subby</code> does.</p>
 <div class="admonition tip">
 <p class="admonition-title">What <code>auto</code> picks</p>
-<p><code>auto</code> prefers <code>subtitleedit</code> first when you install it, then falls back to <code>subby</code>
-for → SRT and <code>pysubs2</code> otherwise. The one exception comes from the table above:
+<p><code>auto</code> prefers <code>subtitleedit</code> first when you install it. Without it, <code>auto</code> picks
+the route through SRT for WebVTT or TTML → SSA/ASS and for TTML → SRT, <code>pycaption</code> for
+TTML → WebVTT, <code>subby</code> for other → SRT and <code>pysubs2</code> otherwise. The one exception comes from the table above:
 for ASS/SSA → TTML or WebVTT it picks <code>pysubs2</code> even when SubtitleEdit is
-installed, since SubtitleEdit flattens inline styling on those pairs. Most installs
-do not ship SubtitleEdit, so in practice <code>auto</code> means <code>subby</code> (→ SRT) or <code>pysubs2</code>.
+installed, since SubtitleEdit flattens inline styling on those pairs.
 Install <a href="#subtitle-configuration">SubtitleEdit / <code>seconv</code></a> if you need colour or the
 highest → SRT fidelity.</p>
 </div>
@@ -2962,23 +3026,23 @@ additionally) write them as separate sidecar files next to the video, controlled
 <div class="tabbed-set tabbed-alternate" data-tabs="1:3"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">mux (default)</label><label for="__tabbed_1_2">sidecar</label><label for="__tabbed_1_3">both</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
-<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nt">subtitle</span><span class="p">:</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span><span class="nt">output_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mux</span>
+<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nt">subtitle</span><span class="p">:</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span><span class="nt">output_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mux</span>
 </span></code></pre></div>
 <p>unshackle embeds the subtitles in the Matroska file. It writes nothing separately.</p>
 </div>
 <div class="tabbed-block">
-<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nt">subtitle</span><span class="p">:</span>
-</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span><span class="nt">output_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sidecar</span>
-</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="nt">sidecar_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">srt</span>
+<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="nt">subtitle</span><span class="p">:</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span><span class="nt">output_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sidecar</span>
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span><span class="nt">sidecar_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">srt</span>
 </span></code></pre></div>
 <p>unshackle writes the subtitles as standalone files and does <strong>not</strong> mux them into
 the video (when there is a video or audio track to sit beside).</p>
 </div>
 <div class="tabbed-block">
-<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nt">subtitle</span><span class="p">:</span>
-</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span><span class="nt">output_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">both</span>
-</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span><span class="nt">sidecar_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">srt</span>
+<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nt">subtitle</span><span class="p">:</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="w">  </span><span class="nt">output_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">both</span>
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">  </span><span class="nt">sidecar_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">srt</span>
 </span></code></pre></div>
 <p>unshackle muxes the subtitles into the video <strong>and</strong> writes them as sidecar files.</p>
 </div>
@@ -2986,18 +3050,33 @@ the video (when there is a video or audio track to sit beside).</p>
 </div>
 <p>unshackle names sidecar files after the output file, with the language and flags encoded
 in the name, so players and media managers can match them automatically:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>Show.S01E01.1080p.WEB.en.srt
-</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>Show.S01E01.1080p.WEB.en.forced.srt
-</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>Show.S01E01.1080p.WEB.en.sdh.srt
+<div class="language-text highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>Show.S01E01.1080p.WEB.en.srt
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>Show.S01E01.1080p.WEB.en.forced.srt
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>Show.S01E01.1080p.WEB.en.sdh.srt
 </span></code></pre></div>
-<p>The pattern is <code>{base}.{language}[.forced][.sdh].{extension}</code>. The
+<p>The pattern is <code>{base}[.N].{language}[.forced][.sdh].{extension}</code>. The
 <a href="../../reference/configuration/download/#subtitle"><code>sidecar_format</code></a> config key sets the sidecar file format. Use
 a format name like <code>srt</code> or <code>vtt</code>, or <code>original</code> to keep each subtitle in its downloaded
 format.</p>
+<p>The language is the language subtag alone: <code>en-US</code> and <code>en-GB</code> both give <code>en</code>, and <code>es-ES</code>
+gives <code>es</code>. Jellyfin reads a region tag such as <code>en-US</code> as no language. A region or script tag
+stays only where it changes the language and Jellyfin reads it: <code>pt-BR</code>, <code>es-419</code>, <code>es-MX</code>, <code>fr-CA</code>,
+<code>zh-Hans</code>, <code>zh-Hant</code>, <code>zh-CN</code>, <code>zh-TW</code> and <code>zh-HK</code>. The Matroska language tag of a muxed
+track does not change.</p>
+<p>When two subtitles get the same name, the second file gets the number 2 before the language,
+the third gets 3, and so on. The first subtitle in the track order keeps the plain name:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>Show.S01E01.1080p.WEB.en.srt
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>Show.S01E01.1080p.WEB.2.en.srt
+</span></code></pre></div>
+<div class="admonition note">
+<p class="admonition-title">Kodi and region tags</p>
+<p>Kodi splits a sidecar name at each <code>.</code>, <code>-</code> and space, and reads the language from the
+end. It reads <code>pt-BR</code> as Breton, <code>fr-CA</code> as Catalan and <code>zh-TW</code> as Twi.</p>
+</div>
 <h2 id="custom-font-and-style">Custom font and style<a class="headerlink" href="#custom-font-and-style" title="Permanent link">&para;</a></h2>
 <p>Services mostly deliver WebVTT, which players draw in their own plain font. To use a font
 of your choice, unshackle converts the subtitles to ASS and gives them one style:</p>
-<div class="language-shell highlight"><span class="filename">Convert to ASS in a custom font</span><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--sub-font<span class="w"> </span><span class="s2">"Noto Sans"</span><span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
+<div class="language-shell highlight"><span class="filename">Convert to ASS in a custom font</span><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--sub-font<span class="w"> </span><span class="s2">"Noto Sans"</span><span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
 </span></code></pre></div>
 <p><code>--sub-font</code> sets only the font name. The rest of the look comes from
 <a href="../../reference/configuration/download/#subtitle"><code>subtitle.ass_style</code></a>, a mapping of style fields. A field takes its
@@ -3005,12 +3084,12 @@ of your choice, unshackle converts the subtitles to ASS and gives them one style
 (<code>primarycolor</code>) or its ASS name (<code>PrimaryColour</code>). Give sizes and margins for a 1080-line
 picture. unshackle writes a 1080-line canvas in the shape of the video, and the player scales
 it to the screen, so the text has the same size on a 720p, 1080p or 2160p video.</p>
-<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nt">subtitle</span><span class="p">:</span>
-</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span><span class="nt">ass_style</span><span class="p">:</span>
-</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">    </span><span class="nt">fontname</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Noto Sans</span>
-</span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="w">    </span><span class="nt">fontsize</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">72</span>
-</span><span id="__span-13-5"><a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="w">    </span><span class="nt">primarycolor</span><span class="p">:</span><span class="w"> </span><span class="s">"&amp;H00FFFFFF"</span>
-</span><span id="__span-13-6"><a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">    </span><span class="nt">marginv</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">60</span>
+<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="nt">subtitle</span><span class="p">:</span>
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span><span class="nt">ass_style</span><span class="p">:</span>
+</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="w">    </span><span class="nt">fontname</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Noto Sans</span>
+</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="w">    </span><span class="nt">fontsize</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">72</span>
+</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a><span class="w">    </span><span class="nt">primarycolor</span><span class="p">:</span><span class="w"> </span><span class="s">"&amp;H00FFFFFF"</span>
+</span><span id="__span-16-6"><a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a><span class="w">    </span><span class="nt">marginv</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">60</span>
 </span></code></pre></div>
 <p>The fields you leave out keep these defaults: <code>fontname: Arial</code>, <code>fontsize: 72</code>, <code>bold: true</code>,
 <code>outline: 3.6</code>, <code>shadow: 1.5</code>, <code>backcolor: "&amp;HA0000000"</code>, <code>marginl: 100</code>, <code>marginr: 100</code> and
@@ -3044,20 +3123,23 @@ attaches it to the MKV, as described below.</p>
 <h2 id="fonts-for-styled-subtitles">Fonts for styled subtitles<a class="headerlink" href="#fonts-for-styled-subtitles" title="Permanent link">&para;</a></h2>
 <p>Styled SSA/ASS subtitles reference specific fonts by name. When unshackle muxes such a
 subtitle it scans it for the fonts it uses and attaches the matching font files to the
-Matroska output so the styling renders correctly on playback. If a referenced font is
+Matroska output so the styling renders correctly on playback. On Linux and macOS it finds
+installed TTF, OTF, TTC and OTC files. A collection (TTC or OTC) can hold several families, and
+unshackle attaches the file once for all of them. When a family has several files, unshackle
+attaches the Regular face. If a referenced font is
 not available locally, unshackle logs the missing font names and suggests installing the
 relevant font packages.</p>
 <h2 id="subtitle-configuration">Subtitle configuration<a class="headerlink" href="#subtitle-configuration" title="Permanent link">&para;</a></h2>
 <p>You can set defaults for all of the behaviour above in the <code>subtitle</code> block of your
 <a href="../../getting-started/configuration-file/">configuration file</a>:</p>
-<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nt">subtitle</span><span class="p">:</span>
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span><span class="nt">strip_sdh</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">  </span><span class="nt">preserve_formatting</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="w">  </span><span class="nt">conversion_method</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">auto</span>
-</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="w">  </span><span class="nt">sdh_method</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">auto</span>
-</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a><span class="w">  </span><span class="nt">convert_before_strip</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-</span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="w">  </span><span class="nt">output_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mux</span>
-</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a><span class="w">  </span><span class="nt">sidecar_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">srt</span>
+<div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="nt">subtitle</span><span class="p">:</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">  </span><span class="nt">strip_sdh</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="w">  </span><span class="nt">preserve_formatting</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="w">  </span><span class="nt">conversion_method</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">auto</span>
+</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="w">  </span><span class="nt">sdh_method</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">auto</span>
+</span><span id="__span-17-6"><a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a><span class="w">  </span><span class="nt">convert_before_strip</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</span><span id="__span-17-7"><a id="__codelineno-17-7" name="__codelineno-17-7" href="#__codelineno-17-7"></a><span class="w">  </span><span class="nt">output_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mux</span>
+</span><span id="__span-17-8"><a id="__codelineno-17-8" name="__codelineno-17-8" href="#__codelineno-17-8"></a><span class="w">  </span><span class="nt">sidecar_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">srt</span>
 </span></code></pre></div>
 <p>The <a href="../../reference/configuration/download/#subtitle"><code>subtitle</code> reference</a> lists every config key of the block, with its type, default and values.</p>
 <h3 id="which-settings-to-change">Which settings to change<a class="headerlink" href="#which-settings-to-change" title="Permanent link">&para;</a></h3>
@@ -3085,11 +3167,15 @@ only when you want something the defaults do not do:</p>
 </tr>
 <tr>
 <td>Lyric lines kept</td>
-<td><code>sdh_method: subby</code>, or install SubtitleEdit</td>
+<td><code>sdh_method: auto</code> (the default), or install SubtitleEdit</td>
 </tr>
 <tr>
 <td>No stripped copies made at all</td>
 <td><code>strip_sdh: false</code></td>
+</tr>
+<tr>
+<td>Only plain subtitles, with no SDH or CC track in the file</td>
+<td><code>strip_sdh: replace</code></td>
 </tr>
 <tr>
 <td>One copy of each subtitle when the service sends the same one in several codecs</td>
@@ -3110,8 +3196,8 @@ only when you want something the defaults do not do:</p>
   markup in the file: <a href="#cue-markup-and-html-entities">cue markup normalisation</a> runs
   either way.</li>
 <li><strong><code>convert_before_strip</code></strong> applies to SDH stripping, not to your output format. It
-  converts the working copy to SRT so <code>filter-subs</code> can read it. Turning it
-  off makes <code>filter-subs</code> a no-op on anything that is not already SRT.</li>
+  converts the working copy to SRT so <code>subby</code> and <code>filter-subs</code> can read it. Turning it
+  off leaves the SDH cues in anything that is not already SRT.</li>
 </ul>
 <div class="admonition tip">
 <p class="admonition-title">SubtitleEdit is optional but recommended</p>
@@ -3140,8 +3226,6 @@ knowing when working with subtitle tracks in code:</p>
   <code>RuntimeError</code> if all attempts fail.</li>
 <li><strong><code>strip_hearing_impaired()</code></strong>: removes SDH cues using the engine selected by
   <code>config.subtitle["sdh_method"]</code>.</li>
-<li><strong><code>reverse_rtl()</code></strong>: fixes right-to-left sentence-ending positioning with SubtitleEdit
-  (requires the binary).</li>
 <li><strong><code>parse(data, codec)</code></strong>: the central parser, returning a <code>pycaption.CaptionSet</code>. It
   handles the boxed DASH formats, SAMI, and the WebVTT repair helpers.</li>
 <li><strong><code>extract_fonts(text)</code></strong>: returns the set of font names referenced by an ASS/SSA

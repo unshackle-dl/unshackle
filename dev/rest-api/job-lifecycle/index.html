@@ -2817,13 +2817,13 @@ for a moment before completing. On success the manager sets it to exactly <code>
 episodes sequentially. As each new episode begins, <code>progress</code> and the track counts
 (<code>completed_tracks</code> / <code>total_tracks</code>) <strong>reset to zero</strong> and count up again for that
 episode alone. The top-level bar therefore tracks the <em>current</em> episode, not the
-batch as a whole. To derive true overall completion, compare the growing
+batch as a whole. To derive true overall completion, compare the media files in the growing
 <code>output_files</code> array against <code>parameters.wanted</code> rather than trusting <code>progress</code>.</p>
 </div>
 <h2 id="terminal-states-in-detail">Terminal states in detail<a class="headerlink" href="#terminal-states-in-detail" title="Permanent link">&para;</a></h2>
 <h3 id="completed">Completed<a class="headerlink" href="#completed" title="Permanent link">&para;</a></h3>
 <p>A <code>completed</code> job has its <code>output_files</code> populated with the paths of the muxed
-results, and <code>progress</code> is <code>100</code>. This is the state you want.</p>
+results, each followed by its sidecar files (subtitle sidecars and kept audio), and <code>progress</code> is <code>100</code>. This is the state you want.</p>
 <h3 id="failed">Failed<a class="headerlink" href="#failed" title="Permanent link">&para;</a></h3>
 <p>A <code>failed</code> job carries the error. <code>error_message</code> is the short human message,
 <code>error_code</code> is one of the API's structured error codes (for example <code>NETWORK_ERROR</code>,

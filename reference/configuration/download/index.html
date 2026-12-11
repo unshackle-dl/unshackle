@@ -2823,9 +2823,9 @@ in or writes them as sidecar files. See <a href="../../../guide/subtitles/">Subt
 <tbody>
 <tr>
 <td><code>strip_sdh</code></td>
-<td>bool</td>
+<td>bool or str</td>
 <td><code>true</code></td>
-<td>Strip SDH/CC cues (hearing-impaired annotations) into a clean track.</td>
+<td><code>true</code> adds a stripped copy of an SDH or CC track when its language has no plain track, and keeps the SDH or CC track too. <code>replace</code> removes the SDH and CC tracks of a language that has a plain track, and turns one SDH or CC track into a stripped plain track for a language that has none. Forced tracks stay. <code>false</code> makes no stripped copy. A different value, <code>null</code> included, gives a warning and acts as <code>true</code>. Read <a href="../../../guide/subtitles/#automatic-sdh-stripping">Automatic SDH stripping</a>.</td>
 </tr>
 <tr>
 <td><code>sdh_method</code></td>
@@ -2843,7 +2843,7 @@ in or writes them as sidecar files. See <a href="../../../guide/subtitles/">Subt
 <td><code>convert_before_strip</code></td>
 <td>bool</td>
 <td><code>true</code></td>
-<td>Convert a subtitle that is not SRT to SRT before <code>filter-subs</code> strips SDH cues, also when <code>filter-subs</code> runs as the fallback of another engine. With <code>false</code>, <code>filter-subs</code> leaves a subtitle that is not SRT as it is.</td>
+<td>Convert a subtitle that is not SRT to SRT before <code>subby</code> (under <code>sdh_method: auto</code> or <code>subby</code>) or <code>filter-subs</code> strips SDH cues, also when <code>filter-subs</code> runs as the fallback of another engine. With <code>false</code>, a subtitle that is not SRT stays as it is.</td>
 </tr>
 <tr>
 <td><code>conversion_method</code></td>
@@ -2916,13 +2916,13 @@ gives <code>filter-subs</code>.</p>
 <tbody>
 <tr>
 <td><code>auto</code></td>
-<td><code>subby</code> for an SRT track. For any other format, SubtitleEdit when you install it and <code>conversion_method</code> is <code>auto</code> or <code>subtitleedit</code>, otherwise <code>filter-subs</code>.</td>
+<td><code>subby</code> for an SRT track. For any other format, SubtitleEdit when you install it and <code>conversion_method</code> is <code>auto</code> or <code>subtitleedit</code>. Otherwise unshackle converts the track to SRT and strips it with <code>subby</code>. <code>filter-subs</code> runs only when <code>subby</code> fails.</td>
 <td>Kept, unless the fallback reaches <code>filter-subs</code>.</td>
 </tr>
 <tr>
 <td><code>subby</code></td>
-<td><code>subby</code>, but only for a track that is already SRT. Any other format falls through to <code>filter-subs</code>.</td>
-<td>Kept for SRT, removed otherwise.</td>
+<td><code>subby</code>. unshackle converts a track that is not SRT to SRT first. <code>filter-subs</code> runs only when <code>subby</code> fails on such a track.</td>
+<td>Kept, unless the fallback reaches <code>filter-subs</code>.</td>
 </tr>
 <tr>
 <td><code>subtitleedit</code></td>
@@ -2963,7 +2963,7 @@ gives <code>filter-subs</code>.</p>
 </tr>
 <tr>
 <td><code>pycaption</code></td>
-<td>Last-resort fallback; flattens styling</td>
+<td>TTML input; elsewhere a last-resort fallback that flattens styling</td>
 <td>-</td>
 </tr>
 </tbody>

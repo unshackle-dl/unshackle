@@ -3677,10 +3677,10 @@ and <code>-fsl</code> still select the languages.</p>
 </span></code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">SDH stripping happens by default</p>
-<p>When a subtitle track carries the SDH flag (for the deaf/hard-of-hearing) and there
+<p>When a subtitle track carries the SDH or CC flag (for the deaf/hard-of-hearing) and there
 is no plain same-language subtitle, unshackle makes a stripped, non-SDH track
 automatically. The <code>subtitle.strip_sdh</code> config option controls this behaviour
-(default on).</p>
+(default on). Set it to <code>replace</code> to keep only plain subtitles, with no SDH or CC track.</p>
 </div>
 <h2 id="selecting-episodes-and-tracks">Selecting episodes and tracks<a class="headerlink" href="#selecting-episodes-and-tracks" title="Permanent link">&para;</a></h2>
 <p>For series, several flags control which episodes unshackle downloads. The same flags
@@ -3870,9 +3870,12 @@ video and audio. Add <code>-A</code> or <code>-S</code> for that.</p>
   descriptive track is not in the original language. Select the language with <code>-al</code>.</li>
 <li>A flag that drops the same tracks is an error, for example <code>-ado</code> with <code>--no-audio</code>
   or <code>-fso</code> with <code>-A</code>.</li>
-<li>A title with no track of that kind stops a run of one title. A run of more than one
-  title skips that title with a warning and continues. The run fails when it skips
-  every title.</li>
+<li>Under <code>-ado</code>, a title with no descriptive track stops a run of one title. A run of
+  more than one title skips that title with a warning and continues. The run fails when
+  it skips every title.</li>
+<li>Under <code>-fso</code>, a title with no forced track downloads its video and audio without
+  subtitles, with a warning. With <code>-S</code> it has no track left and unshackle skips it as
+  above. <code>--require-subs</code> fails a title that has no forced track in a required language.</li>
 <li>unshackle reads the kind from the manifest or from the service. A track that
   neither of them marks as descriptive or forced does not match.</li>
 </ul>
@@ -3913,7 +3916,9 @@ each track with both Widevine and PlayReady, see
 <p><code>--sample</code> downloads only the segments that hold the window, and <code>mkvmerge</code> cuts the output
 to the window. The cut starts at the first video keyframe in the window, so a sample can be
 some seconds short. unshackle downloads each subtitle track in full and then keeps only the
-cues of the window.</p>
+cues of the window. A WebVTT track keeps its cue settings (<code>line:</code>, <code>position:</code>, <code>align:</code>).
+A subtitle file with no text left, such as an SRT track with no cue in the window, stays out
+of the mux, with a warning.</p>
 <p>The run stops before the download starts in two conditions: a service gives a video or
 audio track as one file with no segments and no segment index, or the title ends before the
 window starts.</p>
