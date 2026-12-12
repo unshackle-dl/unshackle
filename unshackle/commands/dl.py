@@ -2495,7 +2495,6 @@ class dl:
                             download_processes=download_processes,
                             progress=partial(without_skip_states, progress) if licence_only else progress,
                             on_segments=disk_check.add_segments if disk_check and not licence_only else None,
-                            sample_decrypter=service.sample_decrypter(track),
                             fairplay_bridge=service.fairplay_bridge() is not None,
                         )
                         if self.export and not licence_only:

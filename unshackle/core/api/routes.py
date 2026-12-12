@@ -70,7 +70,6 @@ from unshackle.core.api.handlers import (
     session_info_handler,
     session_keys_handler,
     session_license_handler,
-    session_samples_handler,
     session_segment_filter_handler,
     session_segments_handler,
     session_titles_handler,
@@ -80,7 +79,6 @@ from unshackle.core.api.handlers import (
 )
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.api.session_channel import close_channels
-from unshackle.core.drm import cbcs
 from unshackle.core.remote_protocol import (
     BAD_KEY_ROUTE,
     CHANNEL_ROUTE,
@@ -88,7 +86,6 @@ from unshackle.core.remote_protocol import (
     KEYS_ROUTE,
     LICENSE_ROUTE,
     NO_HELP,
-    SAMPLES_ROUTE,
     SEARCH_ROUTE,
     SEGMENT_FILTER_ROUTE,
     SEGMENTS_ROUTE,
@@ -2662,56 +2659,6 @@ async def session_segment_filter(request: web.Request) -> web.Response:
 
 
 @api_handler
-async def session_samples(request: web.Request) -> web.Response:
-    """
-    Decrypt the samples of a track on the server.
-    ---
-    summary: Decrypt samples
-    description: >-
-      For a track the tracks response lists in sample_decrypt_tracks. An empty body asks how the
-      stsd entry decrypts: the JSON answer is its content key (hex) in key, or decrypter true. A
-      body of samples gets their plaintexts back in the same frame: a big-endian uint32 count,
-      one uint32 length per sample, then the samples, each ciphertext cut to whole AES blocks. The
-      body is application/octet-stream and is not in this schema, so the docs page cannot send it.
-      Needs the server_cdm grant for the service.
-    parameters:
-      - name: session_id
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: track_id
-        in: query
-        required: true
-        schema:
-          type: string
-      - name: entry
-        in: query
-        required: true
-        description: "1-based stsd sample entry index"
-        schema:
-          type: integer
-    responses:
-      '200':
-        description: "JSON key (hex) or decrypter: true, or a sample frame of plaintexts in order"
-      '403':
-        description: The API key has no server_cdm grant for the service
-      '404':
-        description: Remote session or track not found
-      '426':
-        description: CLIENT_OUTDATED when the client has not attached the remote session channel
-    """
-    frame = await request.clone(client_max_size=2 * cbcs.SAMPLE_BATCH_BYTES).read()
-    return await session_samples_handler(
-        request.match_info["session_id"],
-        request.query.get("track_id", ""),
-        request.query.get("entry", ""),
-        frame,
-        request,
-    )
-
-
-@api_handler
 @heartbeat
 @categorized
 async def session_license(request: web.Request) -> web.Response:
@@ -3712,7 +3659,6 @@ ROUTES: list[tuple[str, str, Handler, bool]] = [
     ("POST", TRACKS_ROUTE, session_tracks, True),
     ("POST", SEGMENTS_ROUTE, session_segments, True),
     ("POST", SEGMENT_FILTER_ROUTE, session_segment_filter, True),
-    ("POST", SAMPLES_ROUTE, session_samples, True),
     ("POST", LICENSE_ROUTE, session_license, True),
     ("POST", KEYS_ROUTE, session_keys, True),
     ("POST", BAD_KEY_ROUTE, session_bad_key, True),

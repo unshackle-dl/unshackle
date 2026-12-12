@@ -71,9 +71,6 @@ class EXAMPLE:
 
     def fairplay_bridge(self) -> None: ...
 
-    def decrypts_samples(self, track: Any) -> bool:
-        return False
-
     def get_chapters(self, title: Any) -> list:
         return []
 

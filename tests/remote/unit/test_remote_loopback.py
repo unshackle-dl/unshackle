@@ -93,9 +93,6 @@ class StubService:
     def get_chapters(self, title: Movie) -> Chapters:
         return Chapters()
 
-    def decrypts_samples(self, track: Any) -> bool:
-        return False
-
     def get_widevine_license(self, *, challenge: bytes, title: Movie, track: Any, **_: Any) -> bytes:
         """Make one call on the client's CDM, as a service with a CDM-based licence step does."""
         return json.dumps(self._input_bridge.request_cdm({"op": "close", "session": "EXAMPLE"})).encode()

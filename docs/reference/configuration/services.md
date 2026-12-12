@@ -275,8 +275,7 @@ selection. A client with no local CDM gets a remote session with no device. A do
 service gets a `FORBIDDEN` error, because a job has no client device. The server refuses the file at
 startup or reload when the map is not a map of lists, when it names a service that `server_cdm` does
 not cover, or when it names an id that is not a loaded plugin that licenses through the service.
-The `samples` route, which decrypts with the service's own decrypter and not with a server device, stays
-open to the `server_cdm` grant. A remote session keeps the served plugins of its create until it ends, as it
+A remote session keeps the served plugins of its create until it ends, as it
 keeps `server_vault`. Without `server_cdm_drm`, `server_cdm` works as before.
 
 `server_vault` lets a remote session that the client's own device licenses take content keys

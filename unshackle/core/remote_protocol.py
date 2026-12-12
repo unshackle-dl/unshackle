@@ -23,7 +23,6 @@ TITLES_ROUTE = SESSION_ROUTE + "/titles"
 TRACKS_ROUTE = SESSION_ROUTE + "/tracks"
 SEGMENTS_ROUTE = SESSION_ROUTE + "/segments"
 SEGMENT_FILTER_ROUTE = SESSION_ROUTE + "/segment_filter"
-SAMPLES_ROUTE = SESSION_ROUTE + "/samples"
 LICENSE_ROUTE = SESSION_ROUTE + "/license"
 KEYS_ROUTE = SESSION_ROUTE + "/keys"
 BAD_KEY_ROUTE = SESSION_ROUTE + "/keys/bad"
@@ -305,7 +304,6 @@ class TracksReply(TypedDict, total=False):
     session_cookies: dict[str, str]
     session_cookie_jar: list[dict[str, Any]]
     server_cdm_type: str
-    sample_decrypt_tracks: list[str]
     fairplay_bridge: bool
     carried_keyformats: list[str]
     license_first: bool

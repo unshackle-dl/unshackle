@@ -7,7 +7,6 @@ from abc import ABCMeta, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import partial
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
@@ -26,7 +25,6 @@ from unshackle.core.tracks import Chapters, Tracks
 from unshackle.core.utilities import declared_kwargs
 
 if TYPE_CHECKING:
-    from unshackle.core.drm.cbcs import SampleDecrypter
     from unshackle.core.remote_service import ServerVault
 
 
@@ -284,24 +282,6 @@ class TitleSource(metaclass=ABCMeta):
     def close(self) -> None:
         """Release what the source holds open once dl has finished every title."""
 
-    # Optional sample decryption
-
-    def decrypts_samples(self, track: AnyTrack) -> bool:
-        """Whether this service decrypts the cbcs file of `track` after the download, through `get_sample_decrypter`."""
-        return False
-
-    def get_sample_decrypter(self, track: AnyTrack, entry: int) -> bytes | SampleDecrypter:
-        """The content key, or a `cbcs.SampleDecrypter`, for `stsd` entry `entry` (1-based) of `track`.
-
-        unshackle calls this only for a track `decrypts_samples` names, before TRACK_DOWNLOADED. A remote session
-        runs it on the server, so a decrypter that needs a local process works for remote clients too.
-        """
-        raise NotImplementedError(f"{self.__class__.__name__} does not decrypt samples")
-
-    def sample_decrypter(self, track: AnyTrack) -> Callable[[int], bytes | SampleDecrypter] | None:
-        """`get_sample_decrypter` for `track`, when `decrypts_samples` names it."""
-        return partial(self.get_sample_decrypter, track) if self.decrypts_samples(track) else None
-
     # Optional Event methods
 
     def on_segment_downloaded(self, track: AnyTrack, segment: Path) -> None:
@@ -322,13 +302,13 @@ class TitleSource(metaclass=ABCMeta):
             track: The downloaded Track object.
         """
 
-    def on_track_decrypted(self, track: AnyTrack, drm: DRM_T | None, segment: Path | None = None) -> None:
+    def on_track_decrypted(self, track: AnyTrack, drm: DRM_T, segment: Path | None = None) -> None:
         """
         Called when a Track has finished decrypting.
 
         Parameters:
             track: The decrypted Track object.
-            drm: The DRM object it decrypted with. None for a track `get_sample_decrypter` decrypted.
+            drm: The DRM object it decrypted with.
             segment: The file that holds one decrypted key or discontinuity range of an HLS track; the merge deletes
                 it after the call. None for DASH and ISM tracks and for an HLS track that merged during the download.
         """

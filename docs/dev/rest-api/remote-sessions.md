@@ -28,7 +28,6 @@ in the wire form of `unshackle/core/wire.py`. To set up `dl --remote`, read
 | `POST` | `/api/session/{session_id}/tracks` | [The tracks, chapters and manifests of a title](#post-apisessionsession_idtracks). |
 | `POST` | `/api/session/{session_id}/segments` | [The URL, DRM, headers and cookies of the selected tracks](#post-apisessionsession_idsegments). |
 | `POST` | `/api/session/{session_id}/segment_filter` | [The HLS segments the service drops](#post-apisessionsession_idsegment_filter). |
-| `POST` | `/api/session/{session_id}/samples` | [Decrypt the samples of a track the service decrypts itself](#post-apisessionsession_idsamples). |
 | `POST` | `/api/session/{session_id}/license` | [A licence relay, a certificate, or the content keys of the server CDM](#post-apisessionsession_idlicense). |
 | `POST` | `/api/session/{session_id}/keys` | [Store the content keys the client proved](#post-apisessionsession_idkeys). |
 | `POST` | `/api/session/{session_id}/keys/bad` | [Report a server-vault content key that did not decrypt](#post-apisessionsession_idkeysbad). |
@@ -58,8 +57,8 @@ DELETE /api/session/{id}               → the end, with the changed cache files
   remote session that does not exist, or that ended, gets `404 SESSION_NOT_FOUND`.
 - **Errors.** A failure is the [standard error body](errors.md#the-standard-error-shape) with an
   `error_code` from `APIErrorCode`. The server never answers with a `5xx` status.
-- **Body size.** The create request and `POST /api/search` take a body of up to 8 MiB, the
-  `samples` route up to 16 MiB, and every other route up to 1 MiB.
+- **Body size.** The create request and `POST /api/search` take a body of up to 8 MiB, and every
+  other route up to 1 MiB.
 - **Older clients.** The server accepts only the current client flow. A create without
   `session_id` or with `cdm_relay`, and a service route of a remote session whose client never opened the remote session
   channel, get `426 CLIENT_OUTDATED`.
@@ -90,7 +89,7 @@ The login state (`AuthStatus`) tells where the login of a remote session stands:
 
 A prompt or a CDM call that waits for the client does not change the login state: it stays
 `authenticating` during that time. Each service route
-(`titles`, `tracks`, `segments`, `segment_filter`, `samples`, `license`, `keys`, `keys/bad`) answers
+(`titles`, `tracks`, `segments`, `segment_filter`, `license`, `keys`, `keys/bad`) answers
 `400 INVALID_INPUT` while the login state is `authenticating`, and `401 AUTH_FAILED` after a failed
 login.
 
@@ -342,7 +341,7 @@ check the route before a real run. `unshackle tunnel-test` calls it.
 ### `GET /api/session/{session_id}/channel`
 
 The remote session channel: a WebSocket that carries only the messages the server starts, and the client's
-answers. Titles, tracks, licences, samples, the segment filter, content key reports, the create and
+answers. Titles, tracks, licences, the segment filter, content key reports, the create and
 the delete stay HTTP requests. Pass `since=<seq>` to get only the log records after that sequence
 number.
 
@@ -369,8 +368,8 @@ stops reconnecting, and its next request finds the remote session gone. The serv
 The client opens the remote session channel right after the create answers, and keeps it open for the
 life of the remote session. When the channel drops, the client connects again with a backoff from 1 to
 30 seconds. A refused upgrade at the start ends the run with an error that names the host and the
-status. A service route (`titles`, `tracks`, `segments`, `segment_filter`, `samples`, `license`,
-`keys` and `keys/bad`) of a remote session whose client never opened the channel gets
+status. A service route (`titles`, `tracks`, `segments`, `segment_filter`, `license`, `keys`
+and `keys/bad`) of a remote session whose client never opened the channel gets
 `426 CLIENT_OUTDATED`.
 
 | Status | Error code | Meaning |
@@ -455,7 +454,6 @@ file on the server travels as base64, and the client writes it to its own temp d
       "session_cookie_jar": [ { "name": "sid", "value": "...", "domain": ".example.com", "path": "/", "secure": true } ],
       "server_cdm": false,
       "server_cdm_type": "widevine",
-      "sample_decrypt_tracks": [],
       "fairplay_bridge": false,
       "carried_keyformats": [],
       "license_first": false
@@ -471,7 +469,6 @@ The remote session fields (`TracksReply`):
 | `session_cookies` | The same cookies as names and values only. |
 | `server_cdm` | `true` in a server-CDM remote session. |
 | `server_cdm_type` | The DRM system that a server-CDM licence takes first for the tracks of this title. |
-| `sample_decrypt_tracks` | The IDs of the tracks that the service decrypts itself, through the `samples` route. |
 | `fairplay_bridge` | `true` when the service licenses FairPlay-only tracks through a bridge on the server. |
 | `carried_keyformats` | The `KEYFORMAT` values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions; a client-device remote session gets its served key formats in `server_keyformats` of the create response. |
 | `license_first` | The `LICENSE_FIRST` value of the service. When `true`, the client licenses every track of a title before any track downloads, as with `--license-first`. |
@@ -533,34 +530,6 @@ that lacks the route, makes the client keep every segment.
 | `400` | `INVALID_INPUT` | No `track_id`. |
 | `404` | `TRACK_NOT_FOUND` | An unknown track ID. |
 | `422` | `SERVICE_ERROR` | The playlist request or the filter failed. |
-
-### `POST /api/session/{session_id}/samples`
-
-Decrypt the samples of a track that the service decrypts itself after the download. The tracks
-response lists those track IDs in `sample_decrypt_tracks`. The client downloads the file, then sends
-the samples of each `stsd` sample entry here, and writes the plaintexts back in place. This is the one
-route that carries media bytes. The query string names the track and the 1-based entry:
-`?track_id=a-1&entry=2`.
-
-- An empty body asks how the entry decrypts. The JSON response is `{ "key": "<hex>" }`, which the
-  client then uses itself, or `{ "decrypter": true }`.
-- An `application/octet-stream` body is a sample frame: a big-endian `uint32` count, one `uint32`
-  length for each sample, then the samples. Each sample is a ciphertext cut to whole AES blocks. The
-  response is a frame of the same shape with the plaintexts in the same order.
-
-The client sends at most 8 MiB of samples in one request, and the route accepts a body of up to
-16 MiB. The server does not compress the frames. The route needs the `server_cdm` grant for the
-service, whatever the licensing mode, because the decrypter can use a process or an account of the
-server.
-
-| Status | Error code | Meaning |
-| --- | --- | --- |
-| `200` | - | The content key, `decrypter`, or the plaintext frame. |
-| `400` | `INVALID_INPUT` | No `track_id`, a bad `entry`, a malformed frame, or a track that the service does not decrypt. |
-| `403` | `FORBIDDEN` | The API key has no `server_cdm` grant for the service. |
-| `404` | `TRACK_NOT_FOUND` | An unknown track ID. |
-| `413` | - | The body is larger than 16 MiB. |
-| `422` | `SERVICE_ERROR` | The decrypter of the service failed. |
 
 ### `POST /api/session/{session_id}/license`
 

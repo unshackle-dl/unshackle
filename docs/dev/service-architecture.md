@@ -589,25 +589,6 @@ out FairPlay-only DASH tracks, because the bridge works for HLS only.
 A licence server that does not issue the content key refuses the challenge, and can flag the device. Test
 the route with a licence-only run (`--cdm-only --skip-dl`) before a service relies on it.
 
-### Decrypting a cbcs file yourself
-
-Some tracks cannot use the framework's decryption: a single cbcs file whose sample entries share
-a zero default KID, or a sample entry whose content key no CDM can license and only a separate
-process can use. For these, set no `drm` on the track and override two methods:
-
-- `decrypts_samples(track)` returns `True` for such a track.
-- `get_sample_decrypter(track, entry)` returns, for the 1-based `stsd` entry, the 16-byte
-  content key or a `cbcs.SampleDecrypter`. A `SampleDecrypter` gets the protected bytes of each sample of
-  one fragment, cut to whole AES blocks, and returns plaintexts of the same lengths. It handles
-  full-sample cbcs only, not pattern encryption.
-
-When the download of the track ends, unshackle calls `unshackle.core.drm.cbcs.decrypt_file`, and
-the progress row shows "Decrypting". `decrypt_file` writes the plaintext back in place and removes the
-protection boxes, so the muxer reads a clear file. Then your `on_track_decrypted` runs with `drm` set
-to `None`, and after it your `on_track_downloaded` runs and gets the clear file. In a remote session `get_sample_decrypter`
-runs on the server: the client sends the samples through the `samples` route, so a decrypter
-that needs a process on the server also works for a remote client.
-
 ### A playlist whose key tag unshackle cannot license
 
 A service that must choose the DRM system itself, or one that knows the key ID, puts the DRM object

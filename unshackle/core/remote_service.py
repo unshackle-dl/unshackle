@@ -47,7 +47,7 @@ from unshackle.core.config import config
 from unshackle.core.console import SyncLive, console
 from unshackle.core.constants import AnyTrack, DownloadCancelled, RunCancel
 from unshackle.core.credential import Credential
-from unshackle.core.drm import CustomDRM, cbcs, custom_drm, real_kids
+from unshackle.core.drm import CustomDRM, custom_drm, real_kids
 from unshackle.core.drm.cenc import PLACEHOLDER_KIDS
 from unshackle.core.drm.discovery import track_pssh
 from unshackle.core.launch import launch_keys
@@ -60,7 +60,6 @@ from unshackle.core.remote_protocol import (
     KEYS_ROUTE,
     LICENSE_ROUTE,
     NO_HELP,
-    SAMPLES_ROUTE,
     SEARCH_ROUTE,
     SEGMENT_FILTER_ROUTE,
     SEGMENTS_ROUTE,
@@ -367,20 +366,13 @@ class RemoteClient:
         endpoint: str,
         data: Mapping[str, Any] | None = None,
         expect: tuple[str, ...] = (),
-        body: bytes | None = None,
     ) -> dict[str, Any]:
         """Send one request and return its JSON body; an error outside ``expect`` exits, one inside it returns.
 
-        A raw ``body`` goes as ``application/octet-stream``, and a binary answer comes back under ``"body"``.
         A 401, or a JSON 403, with no error code is a rejected API key; a 403 page is a gateway block, such as a WAF.
         """
-        payload: dict[str, Any] = (
-            self.json_payload(data)
-            if body is None
-            else {"data": body, "headers": {"Content-Type": "application/octet-stream"}}
-        )
         try:
-            resp = self.send(method, endpoint, self.timeout, **payload)
+            resp = self.send(method, endpoint, self.timeout, **self.json_payload(data))
         except requests.ConnectionError as e:
             if isinstance(e.args[0] if e.args else None, urllib3.exceptions.ReadTimeoutError):
                 raise self.timed_out(endpoint) from None
@@ -396,8 +388,6 @@ class RemoteClient:
             raise RemoteError(
                 f"Request to remote server failed on {endpoint}: {type(e).__name__}", ClientErrorKind.UNKNOWN
             ) from None
-        if resp.status_code < 400 and "octet-stream" in resp.headers.get("Content-Type", ""):
-            return {"body": resp.content}
         try:
             detail = resp.json()
         except ValueError:
@@ -513,20 +503,6 @@ class RemoteClient:
 
     def get(self, endpoint: str) -> dict[str, Any]:
         return self.request("get", endpoint)
-
-
-def sample_batches(samples: list[bytes]) -> Iterator[list[bytes]]:
-    """Split samples into consecutive batches of at most cbcs.SAMPLE_BATCH_BYTES (a larger sample goes alone)."""
-    batch: list[bytes] = []
-    size = 0
-    for sample in samples:
-        if batch and size + len(sample) > cbcs.SAMPLE_BATCH_BYTES:
-            yield batch
-            batch, size = [], 0
-        batch.append(sample)
-        size += len(sample)
-    if batch:
-        yield batch
 
 
 def segment_uri_filter(uris: Iterable[Any]) -> Callable[[Any], bool]:
@@ -1023,7 +999,6 @@ class RemoteService(TitleSource):
         self.served_keys: set[tuple[UUID, str]] = set()
         self.server_vault = ServerVault(self)
         self._segment_filters: dict[str, Callable[[Any], bool]] = {}
-        self._sample_decrypt_tracks: set[str] = set()
         self._input_bridge: Any = None  # a serve relaying for a REST client sets one, as it does for a Service
         # what a login waiting on the user (a pair code, an approval link) last showed; None otherwise
         self.auth_notice: str | None = None
@@ -1562,7 +1537,6 @@ class RemoteService(TitleSource):
             tracks = apply_tracks_reply(result, title, self.session)
         session_fields = cast(TracksReply, result)
         self.server_cdm_type = session_fields.get("server_cdm_type", "widevine")
-        self._sample_decrypt_tracks.update(session_fields.get("sample_decrypt_tracks") or [])
         self._fairplay_bridge = bool(session_fields.get("fairplay_bridge"))
         served = self.licensing.served if self.licensing else frozenset()
         self.server_keyformats = frozenset(session_fields.get("carried_keyformats") or ()) | served
@@ -1578,32 +1552,6 @@ class RemoteService(TitleSource):
         self._chapters_by_title[title_id] = result.get("chapters", [])
 
         return tracks
-
-    def decrypts_samples(self, track: AnyTrack) -> bool:
-        return self.server_track_id(track.id) in self._sample_decrypt_tracks
-
-    def get_sample_decrypter(self, track: AnyTrack, entry: int) -> bytes | cbcs.SampleDecrypter:
-        """Ask the server how `entry` decrypts. A decrypter sends the samples to the server in batches."""
-
-        def samples(body: bytes) -> dict[str, Any]:
-            def call(sid: str | None) -> dict[str, Any]:
-                query = urlencode({"track_id": self.server_track_id(track.id), "entry": entry})
-                return self.client.request("post", SAMPLES_ROUTE.format(session_id=sid) + f"?{query}", body=body)
-
-            return self.track_call(call)
-
-        answer = samples(b"")
-        if answer.get("key"):
-            return bytes.fromhex(answer["key"])
-
-        def decrypt(batches: list[bytes]) -> list[bytes]:
-            plaintexts: list[bytes] = []
-            for batch in sample_batches(batches):
-                frame = samples(cbcs.pack_samples(batch))["body"]
-                plaintexts.extend(cbcs.unpack_samples(frame))
-            return plaintexts
-
-        return decrypt
 
     def remote_segment_filter(self, track_id: str) -> Callable[[Any], bool]:
         """The server's ``OnSegmentFilter`` result for one HLS track, fetched on first use.

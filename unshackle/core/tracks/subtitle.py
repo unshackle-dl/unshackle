@@ -24,7 +24,6 @@ from subtitle_filter import Subtitles
 
 from unshackle.core import binaries
 from unshackle.core.config import config
-from unshackle.core.drm.cbcs import SampleDecrypter
 from unshackle.core.session import AnySession
 from unshackle.core.tracks.track import Track
 from unshackle.core.utilities import PYMP4_LOCK, try_ensure_utf8, with_script
@@ -272,7 +271,6 @@ class Subtitle(Track):
         adaptive_workers: bool = False,
         download_processes: int = 1,
         on_segments: Callable[[Track, list[Any]], None] | None = None,
-        sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None,
         fairplay_bridge: bool = False,
     ) -> None:
         super().download(
@@ -286,7 +284,6 @@ class Subtitle(Track):
             adaptive_workers=adaptive_workers,
             download_processes=download_processes,
             on_segments=on_segments,
-            sample_decrypter=sample_decrypter,
             fairplay_bridge=fairplay_bridge,
         )
         if not self.path:

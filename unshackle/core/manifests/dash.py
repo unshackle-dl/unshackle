@@ -665,7 +665,7 @@ class DASH:
             track.drm = [clearkey]
 
         drm = track.get_drm_for_cdm(cdm)
-        unlicensable = not drm and not ctx.sample_decrypter
+        unlicensable = not drm
         if unlicensable and init_data and has_encrypted_entry(init_data):
             raise DASH.unsupported_systems(protections)
         license_drm(track, drm, ctx, track_kid, probe=lambda: track.get_key_id(url=segments[0][0], session=session))

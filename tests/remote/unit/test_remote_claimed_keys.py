@@ -503,7 +503,6 @@ def test_the_client_learns_the_carried_keyformats_only_from_a_server_that_licens
     service = service_of([])
     service.get_tracks = lambda title: Tracks()
     service.get_chapters = lambda title: []
-    service.decrypts_samples = lambda track: False
     service.LICENSE_FIRST = False
 
     async def tracks_reply() -> dict:
@@ -525,7 +524,6 @@ def test_the_client_learns_the_carried_keyformats_only_from_a_server_that_licens
     remote.server_draining = lambda: False
     remote.session = requests.Session()
     remote._tracks_by_title, remote._chapters_by_title, remote._title_alias = {}, {}, {}
-    remote._sample_decrypt_tracks = set()
     remote.get_tracks(SimpleNamespace(id="t1"))
 
     assert remote.server_keyformats == carried

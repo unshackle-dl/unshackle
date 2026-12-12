@@ -28,7 +28,6 @@ from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, DownloadCancelled
 from unshackle.core.downloaders.requests import requests
 from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
-from unshackle.core.drm.cbcs import SampleDecrypter
 from unshackle.core.drm.cenc import cenc_key, init_kid
 from unshackle.core.drm.verify import (
     children,
@@ -401,8 +400,6 @@ class DownloadContext:
     cdm: object | None = None
     on_segments: Callable[["Track", list[Any]], None] | None = None
     """Called by the HLS step with a track and its wanted media segments, before they download."""
-    sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None
-    """The service's key or `cbcs.SampleDecrypter` for a 1-based `stsd` entry, for a track it decrypts itself."""
     fairplay_bridge: bool = False
     """The service has a FairPlay bridge hook, so the HLS step may license a FairPlay-only track as PlayReady or Widevine."""
 
@@ -744,14 +741,13 @@ class Track:
         adaptive_workers: bool = False,
         download_processes: int = 1,
         on_segments: Callable[["Track", list[Any]], None] | None = None,
-        sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None,
         fairplay_bridge: bool = False,
     ) -> None:
         """Download and optionally Decrypt this Track, then emit TRACK_DOWNLOADED.
 
         For a URL-descriptor Video or Audio track with no `drm` set, unshackle probes the DRM from the
         track's init data and stores it on the track, so a service need not declare `drm` itself.
-        `sample_decrypter` and `fairplay_bridge` go on the DownloadContext.
+        `fairplay_bridge` goes on the DownloadContext.
         """
         from unshackle.core.manifests import DASH, HLS, ISM, url
         from unshackle.core.manifests.segment_pipeline import licensing
@@ -827,7 +823,6 @@ class Track:
                 license_widevine=prepare_drm,
                 cdm=cdm,
                 on_segments=on_segments,
-                sample_decrypter=sample_decrypter,
                 fairplay_bridge=fairplay_bridge,
             )
             if self.descriptor in manifest_parsers:

@@ -136,9 +136,6 @@ class StubService:
     def get_chapters(self, title):
         raise NotImplementedError
 
-    def decrypts_samples(self, track):
-        return False
-
     def fairplay_bridge(self):
         return None
 
@@ -203,7 +200,6 @@ def test_remote_get_tracks_scopes_server_cookies():
         _tracks_by_title={},
         _chapters_by_title={},
         _title_alias={},
-        _sample_decrypt_tracks=set(),
         _server_cdm_request=None,
         session=requests.Session(),
         service_tag="EXAMPLE",

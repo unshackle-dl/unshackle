@@ -129,9 +129,6 @@ def tracks_reply(client_plugins: Any) -> tuple[Any, Any]:
         def get_chapters(self, title: Any) -> list:
             return []
 
-        def decrypts_samples(self, track: Any) -> bool:
-            return False
-
     async def run() -> tuple[Any, Any]:
         store = store_mod.get_session_store()
         entry = await store.create(

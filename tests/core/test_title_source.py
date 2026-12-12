@@ -142,20 +142,6 @@ def test_only_a_service_saves_its_login_cookies(tmp_path: Path) -> None:
     assert an_import(tmp_path).login_cookies is None
 
 
-def test_a_source_that_decrypts_samples_hands_its_decrypter_for_the_track() -> None:
-    class Decrypting(ExampleService):
-        def decrypts_samples(self, track: Any) -> bool:
-            return track == "EXAMPLE"
-
-        def get_sample_decrypter(self, track: Any, entry: int) -> bytes:
-            return f"{track}:{entry}".encode()
-
-    svc = object.__new__(Decrypting)
-    decrypter = svc.sample_decrypter("EXAMPLE")  # type: ignore[arg-type]
-    assert decrypter is not None and decrypter(2) == b"EXAMPLE:2"
-    assert svc.sample_decrypter("OTHER") is None  # type: ignore[arg-type]
-
-
 def test_a_playready_stub_names_every_kid() -> None:
     stub = drm_stub("playready", KIDS)
     assert isinstance(stub, PlayReady)

@@ -32,7 +32,6 @@ from unshackle.core.remote_protocol import (
     BAD_KEY_ROUTE,
     KEYS_ROUTE,
     LICENSE_ROUTE,
-    SAMPLES_ROUTE,
     SEARCH_ROUTE,
     SEGMENT_FILTER_ROUTE,
     SEGMENTS_ROUTE,
@@ -81,7 +80,7 @@ class Faulty:
             RELEASE.wait(5)
         raise_fault(self.kind)
 
-    get_titles = get_tracks = get_chapters = get_widevine_license = decrypts_samples = fail
+    get_titles = get_tracks = get_chapters = get_widevine_license = fail
 
     def cancel(self) -> None:
         """End of the session: nothing to unblock."""
@@ -127,7 +126,6 @@ AUTHENTICATED_ROUTES = [
     BAD_KEY_ROUTE,
     KEYS_ROUTE,
 ]
-SAMPLES = fill(SAMPLES_ROUTE) + "?track_id=v1&entry=1"
 
 
 @dataclass
@@ -155,15 +153,13 @@ def generic_cases() -> dict[str, Case]:
             cases[f"{method} {route} not json"] = Case(method, path, "{not json")
             cases[f"{method} {route} not an object"] = Case(method, path, "[1]")
         if "{session_id}" in route and not route.startswith(handlers.DASHBOARD_PREFIX):
-            if route == SAMPLES_ROUTE:
-                path = SAMPLES
             body = BODIES.get(route) if method == "POST" else None
             cases[f"{method} {route} unknown session"] = Case(method, path, body)
             cases[f"{method} {route} wrong owner"] = Case(method, path, body, session=Faulty(), owner=OTHER_KEY)
             cases[f"{method} {route} plain before the handler's try"] = Case(
                 method, path, body, patch={"get_validated_session": Faulty().fail}
             )
-            if route in AUTHENTICATED_ROUTES + [SAMPLES_ROUTE]:
+            if route in AUTHENTICATED_ROUTES:
                 cases[f"{method} {route} not authenticated"] = Case(
                     method, path, body, session=Faulty(), status=AuthStatus.AUTHENTICATING
                 )
@@ -208,7 +204,6 @@ def fault_cases() -> dict[str, Case]:
         cases[f"segment filter {kind}"] = Case(
             "POST", fill(SEGMENT_FILTER_ROUTE), BODIES[SEGMENT_FILTER_ROUTE], session=Faulty(kind)
         )
-        cases[f"samples {kind}"] = Case("POST", SAMPLES, session=Faulty(kind))
         cases[f"bad key {kind}"] = Case(
             "POST",
             fill(BAD_KEY_ROUTE),

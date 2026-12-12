@@ -97,7 +97,6 @@ def test_the_wire_values_stay_pinned():
         "TRACKS_ROUTE": "/api/session/{session_id}/tracks",
         "SEGMENTS_ROUTE": "/api/session/{session_id}/segments",
         "SEGMENT_FILTER_ROUTE": "/api/session/{session_id}/segment_filter",
-        "SAMPLES_ROUTE": "/api/session/{session_id}/samples",
         "LICENSE_ROUTE": "/api/session/{session_id}/license",
         "KEYS_ROUTE": "/api/session/{session_id}/keys",
         "BAD_KEY_ROUTE": "/api/session/{session_id}/keys/bad",

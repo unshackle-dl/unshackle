@@ -387,38 +387,6 @@ def test_complete_track_passes_the_track_kid_and_flags_a_repack(tmp_path, seen, 
     assert track.needs_repack
 
 
-def test_complete_track_runs_the_service_sample_decrypter(tmp_path, seen, monkeypatch):
-    asked: list[int] = []
-
-    def decrypt_file(path, key_for):
-        key_for(None, SimpleNamespace(index=2))
-        path.write_bytes(b"clear:" + path.read_bytes())
-
-    monkeypatch.setattr(segment_pipeline.cbcs, "decrypt_file", decrypt_file)
-    ctx = make_ctx(tmp_path, sample_decrypter=lambda entry: asked.append(entry) or b"k" * 16)
-    ctx.save_path.write_bytes(b"merged")
-    track = SimpleNamespace(path=None, drm=None, needs_repack=False)
-
-    complete_track(track, ctx, None)  # type: ignore[arg-type]
-
-    assert asked == [2]
-    assert seen == [("decrypted", None)]
-    assert ctx.save_path.read_bytes() == b"clear:merged"
-    assert ctx.statuses == ["Decrypting", "Decrypted", "Downloaded"]
-    assert not track.needs_repack
-
-
-def test_complete_track_skips_the_sample_decrypter_after_a_cancel(tmp_path, seen):
-    ctx = make_ctx(tmp_path, sample_decrypter=lambda entry: pytest.fail("decrypter asked after a cancel"))
-    ctx.save_path.write_bytes(b"partial")
-    DOWNLOAD_CANCELLED.set()
-
-    complete_track(SimpleNamespace(path=None, drm=None), ctx, None)  # type: ignore[arg-type]
-
-    assert seen == []
-    assert ctx.save_path.read_bytes() == b"partial"
-
-
 def test_complete_track_without_drm_skips_the_decryption(tmp_path, seen):
     ctx = make_ctx(tmp_path)
     ctx.save_path.write_bytes(b"merged")
