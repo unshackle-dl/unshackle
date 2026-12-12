@@ -19,7 +19,7 @@ from unshackle.core.drm.verify import has_second_view
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.tracks.track import Track
 from unshackle.core.utilities import FPS, get_boxes, log_event
-from unshackle.core.utils.subprocess import log_tool_run, run_tool
+from unshackle.core.utils.subprocess import ToolFailed, log_tool_run, run_tool
 
 
 class Video(Track):
@@ -655,7 +655,8 @@ class Video(Track):
         """Return the CC track that CCExtractor extracts, or None when the video has no captions.
 
         CCExtractor reports no captions with exit 10. Version 0.93 exits 0 with an empty file when it cannot read
-        an MP4, so an empty file also counts as no captions.
+        an MP4, so an empty file also counts as no captions. A crash (a signal, or the internal-error exit 1000,
+        which POSIX reports as 232) counts as no captions on that file.
         """
         if not self.path:
             raise ValueError("You must download the track first.")
@@ -667,6 +668,7 @@ class Video(Track):
         ccextractor = binaries.CCExtractor
 
         no_captions = 10
+        internal_error = (1000, 1000 & 0xFF)
 
         def run_ccextractor(video_path: Path, fallback: str) -> bool:
             try:
@@ -674,18 +676,21 @@ class Video(Track):
                     "ccextractor",
                     [ccextractor, "-trim", "-nobom", "-noru", "-ru1", "-o", out_path, video_path],
                     "ccextractor",
-                    handled=(no_captions,),
+                    handled=(no_captions, *internal_error),
                 )
-            except subprocess.CalledProcessError as e:
+            except ToolFailed as e:
                 out_path.unlink(missing_ok=True)
                 if e.returncode < 0:
                     logging.getLogger("Video").warning(
                         f"ccextractor crashed (signal {-e.returncode}) on {video_path.name}; {fallback}"
                     )
-                    return out_path.exists()
-                if e.returncode != no_captions:
+                elif e.returncode in internal_error:
+                    logging.getLogger("Video").warning(
+                        f"ccextractor internal error (exit {e.returncode}) on {video_path.name}: {e.reason}; {fallback}"
+                    )
+                elif e.returncode != no_captions:
                     raise
-                return out_path.exists()
+                return False
             if out_path.exists() and not out_path.stat().st_size:
                 out_path.unlink()
             return out_path.exists()
