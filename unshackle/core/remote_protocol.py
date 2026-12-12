@@ -348,7 +348,8 @@ class LicenseReply(TypedDict, total=False):
     its init segments. ``drm_type`` names the CDM system that licensed, or for a plugin DRM its DRM type; ``drm_types``
     maps track id to either. ``failed_tracks`` maps the id of a track whose DRM only the server licenses, and which it
     could not license, to the one line that stops the client. ``key_ivs`` maps the id of a track whose ``keys`` hold a
-    stand-in KID (a ``SAMPLE-AES`` EXT-X-KEY tag with no init segment) to the IV the licence gave for each such KID, or None.
+    stand-in KID (of a ``SAMPLE-AES`` EXT-X-KEY tag with no init segment, or of a tag over an init segment with a
+    placeholder Key ID) to the IV the licence gave for each such KID, or None.
     """
 
     license: str | None

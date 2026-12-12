@@ -475,6 +475,10 @@ A `SAMPLE-AES` tag of an MPEG-TS or packed-audio track has no init segment: its 
 made from the URI of the tag, skips the key vaults, the run cache and the export, and core decrypts the segments
 with the content key.
 
+When the playlist has two or more key tags of the plugin, an init segment with a placeholder key ID, such as all
+zeros, gives each tag its own stand-in key ID. The merge then decrypts each span with the content key of its
+tag, and two tags never share one key ID.
+
 unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
 when `track.drm_preference` names the plugin id. A preference that names a plugin also turns off the
 [FairPlay bridge](#the-fairplay-bridge-hook) for that track.
@@ -485,7 +489,8 @@ licence step, the REST track list shows the DRM of the manifest for the track, o
 
 A plugin that licenses through the service sends its challenge to the service callback
 `get_<plugin id>_license`. The callback gets `challenge`, `title` and `track` as keyword arguments and
-returns the licence. The README of the plugin names the form of the licence:
+returns the licence. A callback that declares `uri` in its signature also gets the URI of the `EXT-X-KEY` tag
+that the DRM licenses. The README of the plugin names the form of the licence:
 
 ```python
 def get_example_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:

@@ -42,7 +42,7 @@ from unshackle.core.manifests import HLS
 from unshackle.core.manifests.hls_key_plan import HlsKeyPlan, served_drms, uri_kid
 from unshackle.core.plugins import DrmPlugin
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.title_source import KeyArrival
+from unshackle.core.title_source import KeyArrival, carry_plugin_licence
 from unshackle.core.tracks import Video
 from unshackle.core.tracks.track import DownloadContext, Track
 from unshackle.core.wire import reconstruct_drm, serialize_track_common
@@ -50,6 +50,7 @@ from unshackle.core.wire import reconstruct_drm, serialize_track_common
 pytestmark = pytest.mark.unit
 
 KEY, WRONG = "a5" * 16, "5a" * 16
+KEY_BYTES = bytes.fromhex(KEY)
 CLAIMED_KEY = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="claimed://asset-1",KEYFORMAT="com.example.claimed"'
 NONE_WITH_FORMAT = '#EXT-X-KEY:METHOD=NONE,KEYFORMAT="com.example.claimed"'
 OTHER_ASSET = CLAIMED_KEY.replace("asset-1", "asset-2")
@@ -343,16 +344,77 @@ def test_each_init_segment_under_the_one_claimed_tag_names_the_same_key_id(
     assert [(drm.kids, kid) for drm, kid in licensed] == [([KID], KID)]
 
 
-def test_two_claimed_tags_keep_the_stop_at_a_placeholder_tenc_key_id(claimed: None, tmp_path: Path) -> None:
-    plan = plan_of(playlist(("a.mp4", CLAIMED_KEY), ("pssh.mp4", CLAIMED_KEY.replace("asset-1", "asset-2"))), video())
-    licensed: list = []
-    ctx = licences(tmp_path, licensed)
+def one_init(*tags: str) -> str:
+    """A playlist with no discontinuity: one init segment, then one segment under each key tag of ``tags``."""
+    body = "".join(f"{tag}\n#EXTINF:2.0,\n{i}.m4s\n" for i, tag in enumerate(tags))
+    return f'#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI="zero.mp4"\n{body}#EXT-X-ENDLIST\n'
+
+
+TWO_TAGS = one_init(CLAIMED_KEY, OTHER_ASSET)
+STAND_INS = [uri_kid(key) for key in m3u8.loads(TWO_TAGS, uri="https://example.test/v.m3u8").keys]
+
+
+def test_two_claimed_tags_over_a_placeholder_init_key_id_get_one_licence_each_under_two_stand_in_key_ids(
+    claimed: None, tmp_path: Path
+) -> None:
+    """Both spans share one init segment whose Key ID is all zeros, so each tag takes the stand-in Key ID of its URI."""
+    plan = plan_of(TWO_TAGS, video())
+    assert plan.claimed == {} and STAND_INS[0] != STAND_INS[1]
+    licenced: list = []
+    step = by_uri({"claimed://asset-1": KEY, "claimed://asset-2": WRONG})
+    ctx = licences(tmp_path, [])
+    ctx.license_widevine = lambda drm, track_kid=None: (licenced.append((drm, track_kid)), step(drm))
 
     plan.license(ctx)
-    assert [kid for _, kid in licensed] == [KID]
+    plan.license_later(ctx)
+    plan.check_keys(ctx)
 
-    with pytest.raises(click.ClickException, match=STOP):
-        plan.license_later(ctx)
+    assert [(drm.kids[0], kid, drm.vaulted) for drm, kid in licenced] == [
+        (STAND_INS[0], STAND_INS[0], False),
+        (STAND_INS[1], STAND_INS[1], False),
+    ]
+
+
+def test_a_real_init_key_id_keeps_its_key_id_beside_a_tag_that_takes_the_stand_in(
+    claimed: None, tmp_path: Path
+) -> None:
+    plan = plan_of(playlist(("a.mp4", CLAIMED_KEY), ("pssh.mp4", OTHER_ASSET)), video())
+    licenced: list = []
+    step = by_uri({"claimed://asset-1": KEY, "claimed://asset-2": WRONG})
+    ctx = licences(tmp_path, [])
+    ctx.license_widevine = lambda drm, track_kid=None: (licenced.append((drm, track_kid)), step(drm))
+
+    plan.license(ctx)
+    plan.license_later(ctx)
+    plan.check_keys(ctx)
+
+    assert [(drm.kids[0], kid, drm.vaulted) for drm, kid in licenced] == [
+        (KID, KID, True),
+        (STAND_INS[1], STAND_INS[1], False),
+    ]
+
+
+def test_a_run_that_drops_the_span_of_one_tag_keys_the_other_by_its_stand_in(claimed: None, tmp_path: Path) -> None:
+    """A sample window or a filter leaves one span under the second tag: it takes the stand-in Key ID of that tag."""
+    plan = plan_of(TWO_TAGS, video(), skip=1)
+    licenced: list = []
+
+    plan.license(licences(tmp_path, licenced))
+    plan.license_later(licences(tmp_path, licenced))
+
+    assert [kid for _, kid in licenced] == [STAND_INS[1]]
+
+
+def test_a_stand_in_the_server_served_never_replaces_a_real_init_key_id(claimed: None) -> None:
+    """A client that holds a stand-in the server licensed for a tag keeps the real Key ID of an init segment under it."""
+    plan = plan_of(playlist(("a.mp4", CLAIMED_KEY), ("pssh.mp4", OTHER_ASSET)), video())
+    served = {kid: CustomDRM(PEER_KEYS.id, kids=[kid], vaulted=False) for kid in STAND_INS}
+    plan.served = served
+
+    assert [(plan.kid(plan.keys[span.start], span.init_section), span.init_section.uri) for span in plan.spans] == [
+        (KID, "a.mp4"),
+        (STAND_INS[1], "pssh.mp4"),
+    ]
 
 
 def test_a_method_none_tag_with_the_key_format_of_the_plugin_is_no_second_key_tag(
@@ -523,6 +585,33 @@ def test_the_plugin_gets_the_service_certificate_of_the_title_and_track(
 
     assert got == [certificate] and drm.content_keys == {KID: KEY}
     assert [sorted(call) for call in calls] == asked
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        pytest.param(
+            lambda challenge, title, track, **rest: (challenge, title, track, sorted(rest)), id="any-keywords"
+        ),
+        pytest.param(lambda challenge, title, track: (challenge, title, track, []), id="three-arguments"),
+    ],
+)
+def test_a_service_callback_that_does_not_declare_the_uri_gets_what_it_got(claimed: None, callback: Any) -> None:
+    got: list = []
+    service = SimpleNamespace(get_claimed_license=lambda **kw: got.append(callback(**kw)) or bytes.fromhex(KEY))
+    drm = CustomDRM("claimed", kids=[KID], data={"uri": "claimed://asset-1"})
+
+    assert carry_plugin_licence(service, drm, "the title", "the track") and drm.content_keys == {KID: KEY}
+    assert got == [(b"challenge claimed://asset-1", "the title", "the track", [])]
+
+
+def test_a_service_callback_that_declares_the_uri_gets_the_uri_of_the_key_tag(claimed: None) -> None:
+    got: list = []
+    service = SimpleNamespace(get_claimed_license=lambda challenge, title, track, uri: got.append(uri) or KEY_BYTES)
+    drm = CustomDRM("claimed", kids=[KID], data={"uri": "claimed://asset-1"})
+
+    assert carry_plugin_licence(service, drm, "the title", "the track") and drm.content_keys == {KID: KEY}
+    assert got == ["claimed://asset-1"]
 
 
 def test_a_vault_key_comes_before_the_service(claimed: None) -> None:
@@ -787,6 +876,69 @@ def test_a_claimed_licence_key_that_does_not_decode_a_span_stops_the_track_and_d
     assert not ctx.save_path.exists()
 
 
+def serve_two_tags(srv, keys: tuple[str, ...]) -> Video:
+    """One init segment with a placeholder Key ID and a claimed tag per key of ``keys`` on ``srv``; each segment is XORed with its key."""
+    srv.routes.update({"/zero.mp4": INITS["zero.mp4"], "/v.m3u8": TWO_TAGS.encode()})
+    for i, key in enumerate(keys):
+        srv.routes[f"/{i}.m4s"] = xor(PLAIN[i], bytes.fromhex(key))
+    return Video(id_="vid", url=f"{base(srv)}v.m3u8", language="en", descriptor=Track.Descriptor.HLS)
+
+
+CHALLENGES = [b"challenge claimed://asset-1", b"challenge claimed://asset-2"]
+
+
+@pytest.mark.parametrize(
+    ("served", "truth"),
+    [
+        pytest.param((KEY, WRONG), (KEY, WRONG), id="two-keys"),
+        pytest.param((KEY, KEY), (KEY, KEY), id="one-key"),
+        pytest.param((KEY, WRONG), (KEY, KEY), id="wrong-key"),
+    ],
+)
+def test_each_span_over_a_placeholder_init_decrypts_with_the_key_of_its_own_tag(
+    server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, served: tuple, truth: tuple
+) -> None:
+    """The decode check accepts each span only as the key of its own tag decrypts it, so one key for the whole file fails."""
+    track = serve_two_tags(server, served)
+    plain = [xor(INITS["zero.mp4"], bytes.fromhex(key)) + PLAIN[i] for i, key in enumerate(truth)]
+    monkeypatch.setattr(binaries, "FFMPEG", Path("ffmpeg"))
+    monkeypatch.setattr(verify, "kid_windows", lambda path: None)
+    monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda path, **kw: path.read_bytes() in plain)
+    answers = dict(zip(CHALLENGES, served, strict=True))
+    calls: list = []
+    keys = resolver(vaults_of(vault := MemoryVault()))
+    keys.service.get_claimed_license = lambda challenge, **kw: (
+        calls.append(challenge) or bytes.fromhex(answers[challenge])
+    )
+    monkeypatch.setattr(verify, "DECRYPT_HOOK", keys.decrypt_verified)
+    pushed: list = []
+    monkeypatch.setattr(
+        type(keys),
+        "server_vault",
+        property(lambda self: SimpleNamespace(add_keys=lambda *args: pushed.append(args[1]))),
+    )
+    ctx = make_ctx(tmp_path, "claimed.mp4")
+    ctx.license_widevine = keys.licence_for(track, SimpleNamespace(tracks=SimpleNamespace(videos=[track])), key_table())
+
+    try:
+        if served != truth:
+            with pytest.raises(
+                click.ClickException,
+                match=f"^The CLAIMED content key of KID {STAND_INS[1].hex} does not decrypt track vid$",
+            ):
+                HLS.download_track(track, ctx)
+            assert not ctx.save_path.exists()
+        else:
+            HLS.download_track(track, ctx)
+            assert track.path.read_bytes() == b"".join(plain)
+    finally:
+        keys.wait_vault_writes()
+
+    assert calls == CHALLENGES
+    assert vault.asked == [] and vault.added == {} and vault.told == [] and pushed == []
+    assert not any(kid in keys.LICENSE_KEY_CACHE for kid in STAND_INS)
+
+
 def test_a_claimed_rotation_licenses_each_tag_once_before_the_download_and_downloads(
     media: ThreadingHTTPServer, tmp_path: Path
 ) -> None:
@@ -805,17 +957,25 @@ def test_a_claimed_rotation_licenses_each_tag_once_before_the_download_and_downl
     assert track.path.exists() and not no_segment_requested(media)
 
 
-def test_a_later_claimed_tag_whose_init_names_no_key_id_cancels_the_run_before_the_download(
+def test_a_later_claimed_tag_over_an_init_that_names_no_key_id_downloads_by_its_stand_in(
     media: ThreadingHTTPServer, tmp_path: Path
 ) -> None:
-    track = serve(media, [("a.mp4", CLAIMED_KEY), ("zero.mp4", OTHER_ASSET)])
+    track = serve(media, [("a.mp4", CLAIMED_KEY), ("zero.mp4", OTHER_ASSET)], (KEY, WRONG))
+    licensed: list = []
+    licence = by_uri({"claimed://asset-1": KEY, "claimed://asset-2": WRONG})
     ctx = make_ctx(tmp_path, "claimed.mp4")
-    ctx.license_widevine = by_uri({"claimed://asset-1": KEY})
+    ctx.license_widevine = lambda drm, track_kid=None: (
+        licence(drm),
+        licensed.append((track_kid, no_segment_requested(media))),
+    )
 
-    with pytest.raises(click.ClickException, match=STOP):
-        HLS.download_track(track, ctx)
+    HLS.download_track(track, ctx)
 
-    assert DOWNLOAD_CANCELLED.is_set() and no_segment_requested(media)
+    assert licensed == [(KID, True), (STAND_INS[1], True)]
+    assert track.path.read_bytes() == b"".join(
+        xor(INITS[name], bytes.fromhex(key)) + PLAIN[i]
+        for i, (name, key) in enumerate([("a.mp4", KEY), ("zero.mp4", WRONG)])
+    )
 
 
 def test_an_init_key_id_that_the_drm_of_its_claimed_tag_does_not_hold_stops_before_the_download(

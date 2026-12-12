@@ -1427,20 +1427,21 @@ def close_debug_logger() -> None:
         debug_logger = None
 
 
-def declared_kwargs(fn: Callable[..., Any], kwargs: dict[str, Any]) -> dict[str, Any]:
+def declared_kwargs(fn: Callable[..., Any], kwargs: dict[str, Any], optional: Iterable[str] = ()) -> dict[str, Any]:
     """Keep only the arguments ``fn`` declares, so an extra one never raises TypeError.
 
     A service licence function that never asked for ``pssh`` or ``session_id`` must not fail
     on them. Filter only against a signature this function can read and call by keyword.
     Anything else, such as the licence function of a compiled service, gets every argument,
-    and ``call_licence`` drops each extra it rejects.
+    and ``call_licence`` drops each extra it rejects. A name in ``optional`` goes only to a
+    function that declares it: one with ``**kwargs`` or without a readable signature gets none.
     """
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
-        return kwargs
+        return {k: v for k, v in kwargs.items() if k not in optional}
     if "challenge" not in params or any(p.kind is p.VAR_KEYWORD for p in params.values()):
-        return kwargs
+        return {k: v for k, v in kwargs.items() if k not in optional}
     return {k: v for k, v in kwargs.items() if k in params}
 
 

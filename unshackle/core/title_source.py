@@ -64,8 +64,8 @@ class HeldKeys:
     any other came from a licence. The content keys go on a stub of ``system`` that names ``kids``, a FairPlay
     bridge stub when ``bridged``, or on the track's own DRM when ``own_drm`` and the track has one. A ``system`` that
     is not a CDM system is the DRM type of a keys-only DRM, which only the server licenses. ``file_key``
-    is the content key of a whole-file cipher. ``ivs`` maps each stand-in KID (a ``SAMPLE-AES`` key tag with no init
-    segment) to the IV its licence gave, or None.
+    is the content key of a whole-file cipher. ``ivs`` maps each stand-in KID (of a ``SAMPLE-AES`` key tag with no init
+    segment, or of a tag over an init segment with a placeholder Key ID) to the IV its licence gave, or None.
     """
 
     keys: dict[UUID, str] = field(default_factory=dict)
@@ -357,7 +357,8 @@ class TitleSource(metaclass=ABCMeta):
 def plugin_licence(source: Any, plugin_id: str) -> Callable[..., Any] | None:
     """The service callback ``get_<plugin_id>_license`` of ``source``, or None.
 
-    A DRM plugin that licenses through the service sends it ``challenge``, ``title`` and ``track``.
+    A DRM plugin that licenses through the service sends it ``challenge``, ``title`` and ``track``, and ``uri``
+    (the URI of its EXT-X-KEY tag) to a callback that declares it.
     """
     return getattr(source, f"get_{plugin_id}_license", None)
 
@@ -366,16 +367,22 @@ def plugin_licence(source: Any, plugin_id: str) -> Callable[..., Any] | None:
 class ServiceCarry:
     """What the licence of a plugin that licenses through the service gets: a call sends a challenge to
     ``get_<id>_license``, and ``certificate()`` returns the answer of ``get_<id>_service_certificate`` (DER
-    bytes or base64 text), or None when the service has no such callback."""
+    bytes or base64 text), or None when the service has no such callback.
+
+    ``uri`` is the URI attribute of the EXT-X-KEY tag the DRM licenses, as the playlist writes it. The callback gets
+    it only when it declares it.
+    """
 
     source: Any
     plugin_id: str
     title: Any
     track: Any
+    uri: str | None = None
 
     def __call__(self, challenge: bytes) -> Any:
         callback = getattr(self.source, f"get_{self.plugin_id}_license")
-        return callback(**declared_kwargs(callback, {"challenge": challenge, "title": self.title, "track": self.track}))
+        offered = {"challenge": challenge, "title": self.title, "track": self.track, "uri": self.uri}
+        return callback(**declared_kwargs(callback, offered, optional={"uri"}))
 
     def certificate(self) -> Any:
         callback = getattr(self.source, f"get_{self.plugin_id}_service_certificate", None)
@@ -386,7 +393,7 @@ def carry_plugin_licence(source: Any, drm: Any, title: Any, track: Any) -> bool:
     """License the plugin DRM ``drm`` through the service callback of its plugin; False when ``source`` has none."""
     if plugin_licence(source, drm.plugin_id) is None:
         return False
-    drm.license(ServiceCarry(source, drm.plugin_id, title, track))
+    drm.license(ServiceCarry(source, drm.plugin_id, title, track, drm.data.get("uri")))
     return True
 
 

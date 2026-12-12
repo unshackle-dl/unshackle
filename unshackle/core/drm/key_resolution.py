@@ -173,6 +173,7 @@ class ContentKeyResolver:
 
         With ``decrypt=False`` the downloader already decrypted the segments in place, so a
         failure can only flag and raise; the next run skips the flagged pair. A licensed plugin track also loses its output.
+        A DRM that is not ``vaulted`` has a stand-in KID: its content key reaches no ledger entry and no vault, whatever the decode says.
 
         After a decrypt that passes, the ledger gets the proven KIDs of ``track``: each licence key, and each
         vault key the decode check passed. A bridged track gives only the licence keys that the decode check decoded.
@@ -233,6 +234,7 @@ class ContentKeyResolver:
 
         by_plugin = plugin_licensed(drm)
         bridged = bool(getattr(drm, "bridged", False)) or by_plugin
+        vaulted = getattr(drm, "vaulted", True)
         backup = path.with_name(path.name + ".enc")
         backup.unlink(missing_ok=True)  # a killed run leaves one behind; its bytes may not match
         checking = bool((vault_kids() or bridged) and decrypt and binaries.FFMPEG)
@@ -281,8 +283,9 @@ class ContentKeyResolver:
             sourced = vault_kids()
             licensed = judged_kids({kid: None for kid in real_kids(drm) if kid in keys and kid not in sourced})
             if bad := failed_kids(licensed):
-                for kid in bad:
-                    self.vaults.flag_bad_key(kid, drop(kid), licence=True)
+                if vaulted:
+                    for kid in bad:
+                        self.vaults.flag_bad_key(kid, drop(kid), licence=True)
                 refuse(next(kid for kid in licensed if kid in bad))
             return set(licensed)
 
@@ -325,7 +328,8 @@ class ContentKeyResolver:
                     if not failed:
                         decoded = refuse_bad_licence_keys()
                         passed = kids if checked else {}
-                        self.vaults.proven(keys, proven_kids(passed, decoded), track, self.server_vault)
+                        if vaulted:
+                            self.vaults.proven(keys, proven_kids(passed, decoded), track, self.server_vault)
                         return
                 bad = {kid: drop(kid) for kid in {*failed, *stale}}
                 retry = backup.exists() and licence
@@ -388,14 +392,15 @@ class ContentKeyResolver:
         This is the one place that picks the DRM a server or export key goes on: the track's plugin DRM, its
         whole-file cipher, else a stub of the batch entry, a keys-only DRM for an entry of a plugin DRM type, or the
         track's own DRM when the entry keeps it. Each stand-in KID of the entry gets its own keys-only DRM that is not
-        vaulted, with the IV of its licence in its data.
+        vaulted, with the IV of its licence in its data; a plugin DRM of the track stays for its other keys.
         """
         for track in title.tracks:
             track_id = str(track.id)
             entry = batch.tracks.get(track_id, HeldKeys())
             if (custom := custom_drm(track)) is not None:
-                custom.content_keys.update(entry.keys)
-                continue
+                custom.content_keys.update({kid: key for kid, key in entry.keys.items() if kid not in entry.ivs})
+                if not entry.ivs:
+                    continue
             if (cipher := whole_file_cipher(track)) is not None:
                 if entry.file_key is not None:
                     try:
@@ -410,7 +415,7 @@ class ContentKeyResolver:
                     self.log.debug("Server CDM returned no content keys for track %s", track_log_label(track))
                 continue
             if entry.ivs:
-                track.drm = []
+                track.drm = [custom] if custom is not None else []
                 for kid, iv in entry.ivs.items():
                     stand_in = CustomDRM(
                         PEER_KEYS.id,

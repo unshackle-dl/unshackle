@@ -23,6 +23,7 @@ import requests
 
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
 from tests.core.test_claimed_key_tag import (  # noqa: F401
+    CHALLENGES,
     CLAIMED,
     CLAIMED_KEY,
     DECRYPTED,
@@ -30,12 +31,14 @@ from tests.core.test_claimed_key_tag import (  # noqa: F401
     KEY,
     NONE_WITH_FORMAT,
     PLAIN,
+    STAND_INS,
     WRONG,
     ZERO_INIT,
     certified,
     claimed,
     no_ffprobe,
     playlist,
+    serve_two_tags,
     server,
     zero_ffprobe,
 )
@@ -47,13 +50,14 @@ from tests.remote.sessions import session_entry
 from unshackle.core import plugins
 from unshackle.core.api import handlers
 from unshackle.core.drm import CustomDRM, decrypters, key_resolution, verify
+from unshackle.core.drm.custom import PEER_KEYS
 from unshackle.core.manifests import HLS
 from unshackle.core.remote_protocol import APIErrorCode, LicenseReply, LicensingMode, Licensor
 from unshackle.core.remote_service import key_batch
 from unshackle.core.title_source import KeyArrival
 from unshackle.core.tracks import Tracks, Video
 from unshackle.core.tracks.track import Track
-from unshackle.core.wire import build_tracks, drm_from_dict, serialize_drm, serialize_video_track
+from unshackle.core.wire import build_tracks, drm_from_dict, reconstruct_drm, serialize_drm, serialize_video_track
 
 pytestmark = pytest.mark.unit
 
@@ -357,6 +361,56 @@ def test_two_claimed_tags_that_give_one_init_key_id_two_keys_stop_the_track_with
 
     [failure] = reply["failed_tracks"].values()
     assert reply["keys"] == {} and failure.endswith(f"(vid): The FairPlay key tags give two keys for KID {KID.hex}")
+
+
+@pytest.mark.parametrize("wire", [False, True], ids=["no-drm", "drm-of-the-track-list"])
+def test_the_server_licenses_each_tag_over_a_placeholder_init_and_the_client_gets_two_keys_only_stand_ins(
+    server: Any,  # noqa: F811
+    shown: None,
+    shared_decrypter: list,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    wire: bool,
+) -> None:
+    """One init segment with a placeholder Key ID and two claimed tags: each content key crosses under the stand-in Key ID
+    of its tag, and the client without the plugin decrypts each span with the key of its own tag, also when its track
+    holds the DRM that the track list sent."""
+    served = (KEY, WRONG)
+    calls: list = []
+    answers = dict(zip(CHALLENGES, served, strict=True))
+    service = service_of(calls)
+    service.get_claimed_license = lambda **kw: calls.append(kw["challenge"]) or bytes.fromhex(answers[kw["challenge"]])
+    serve_two_tags(server, served)
+    entry = session_entry(service_instance=service, tracks={"vid": hls_video(server)})
+
+    reply = json.loads(handlers.license_response(BATCH, entry, "sess", None).text)
+
+    stand_ins = STAND_INS
+    assert reply["keys"] == {"vid": dict(zip((kid.hex for kid in stand_ins), served, strict=True))}
+    assert reply["key_ivs"] == {"vid": dict.fromkeys((kid.hex for kid in stand_ins), None)}
+    assert calls == [b"challenge claimed://asset-1", b"challenge claimed://asset-2"]
+
+    monkeypatch.setattr(plugins, "PLUGINS", {})
+    track = hls_video(server)
+    if wire:
+        track.drm = reconstruct_drm(serialize_drm(entry.tracks["vid"].drm))
+    title = one_title(track)
+    keys = resolver(vaults_of(vault := MemoryVault()))
+    keys.source = source = MemoryKeySource(batch=key_batch(reply, title.tracks, str, "widevine"))
+    keys.take_server_keys(title)  # type: ignore[arg-type]
+
+    assert [(held.kids[0].hex, held.key, held.vaulted, held.plugin) for held in track.drm[-2:]] == [
+        (stand_in.hex, key, False, PEER_KEYS) for stand_in, key in zip(stand_ins, served, strict=True)
+    ]
+    assert [held.key for held in track.drm] == [None] * wire + list(served)
+    plain = [xor(INITS["zero.mp4"], bytes.fromhex(key)) + PLAIN[i] for i, key in enumerate(served)]
+    monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda path, **kw: path.read_bytes() in plain)
+
+    assert download(track, keys, tmp_path, monkeypatch) == b"".join(plain)
+    assert shared_decrypter == [({stand_in: key}, "FairPlay") for stand_in, key in zip(stand_ins, served, strict=True)]
+    assert source.asked == [] and entry.served_keys == {}
+    assert vault.asked == [] and vault.added == {} and vault.told == []
+    assert not set(stand_ins) & set(keys.LICENSE_KEY_CACHE)
 
 
 def test_a_server_vault_answers_a_claimed_track_before_the_service(
