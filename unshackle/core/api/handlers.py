@@ -1153,9 +1153,12 @@ def choose_session_cdm(policy: KeyPolicy, service: str, data: dict[str, Any]) ->
     A client that sends ``server_cdm: false`` with a device licenses with that device, unless it also set
     one of the service's ``SERVER_DEVICE_OPTIONS``.
     When ``-q`` asks for more than the cap, the client's own device licenses, and a client with no device gets a refusal.
+    A ``server_cdm_drm`` entry for the service gives the remote session to the client's device, under the API key's cap.
     """
     if not policy.allows("server_cdm", service):
         return False, None
+    if policy.served_keyformats(service) is not None:
+        return False, policy.max_height(service)
     if data.get("server_cdm") is False and data.get("cdm_type"):
         if not server_device_requested(Services.load(service), data):
             return False, None
@@ -1169,7 +1172,10 @@ def session_licensing(policy: KeyPolicy, service: str, data: dict[str, Any]) -> 
     if use_server_cdm:
         return LicensingMode(Licensor.SERVER_CDM, max_height)
     if data.get("cdm_type"):
-        return LicensingMode(Licensor.CLIENT_DEVICE, max_height, policy.allows("server_vault", service))
+        served = policy.served_keyformats(service) or frozenset()
+        if served:
+            served &= carried_keyformats(Services.load(service))
+        return LicensingMode(Licensor.CLIENT_DEVICE, max_height, policy.allows("server_vault", service), served)
     return LicensingMode(Licensor.NO_DEVICE, max_height)
 
 

@@ -428,11 +428,21 @@ def test_a_licence_reply_that_names_a_drm_type_keeps_the_server_cdm_system() -> 
 
 
 @pytest.mark.parametrize(
-    ("licensor", "carried"), [(Licensor.SERVER_CDM, {"com.example.claimed"}), (Licensor.CLIENT_DEVICE, set())]
+    ("mode", "carried"),
+    [
+        (LicensingMode(Licensor.SERVER_CDM), {"com.example.claimed"}),
+        (LicensingMode(Licensor.CLIENT_DEVICE), set()),
+        (
+            LicensingMode(Licensor.CLIENT_DEVICE, None, True, frozenset({"com.example.claimed"})),
+            {"com.example.claimed"},
+        ),
+    ],
+    ids=["server-cdm", "client-device", "client-device-served"],
 )
 def test_the_client_learns_the_carried_keyformats_only_from_a_server_that_licenses(
-    monkeypatch: pytest.MonkeyPatch, shown: None, licensor: Licensor, carried: set
+    monkeypatch: pytest.MonkeyPatch, shown: None, mode: LicensingMode, carried: set
 ) -> None:
+    """A client-device session learns the key formats its server still licenses from the session create reply."""
     from unshackle.core.api import session_store
 
     monkeypatch.setattr(session_store.bus, "publish", lambda topic, data: None)
@@ -447,7 +457,7 @@ def test_the_client_learns_the_carried_keyformats_only_from_a_server_that_licens
         entry = await store.create(service_tag="EXAMPLE", service_instance=service, session_id="kf", owner_key=None)
         entry.presence.attached()
         entry.title_map = {"t1": "Title"}
-        entry.licensing = LicensingMode(licensor)
+        entry.licensing = mode
         try:
             return json.loads((await handlers.session_tracks_handler({"title_id": "t1"}, "kf")).body)
         finally:
@@ -455,6 +465,7 @@ def test_the_client_learns_the_carried_keyformats_only_from_a_server_that_licens
 
     reply = asyncio.run(tracks_reply())
     remote = remote_keys()
+    remote.licensing = LicensingMode.from_created(mode.created_fields())
     remote.client = SimpleNamespace(post=lambda *a, **kw: reply)
     remote.session_call = lambda call: call("kf")
     remote.server_draining = lambda: False

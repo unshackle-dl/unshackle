@@ -27,15 +27,17 @@ from unshackle.core.utils.redact import redact_all
 
 if TYPE_CHECKING:
     from unshackle.core.api.session_store import SessionEntry
+    from unshackle.core.plugins import DrmPlugin
     from unshackle.core.vaults import Vaults
 
 log = logging.getLogger("api")
 
 
-def live_licence_refusal(session: SessionEntry, track: Any) -> APIError | None:
+def live_licence_refusal(session: SessionEntry, track: Any, plugin: DrmPlugin | None = None) -> APIError | None:
     """Why the server CDM must not make a live licence for ``track`` in ``session``; None when it may.
 
-    Only a live licence spends the server's device, so a vault hit always passes.
+    Only a live licence spends the server's device, so a vault hit always passes. A ``plugin`` whose key tags the
+    session serves (``LicensingMode.served``) licenses as in a server-CDM session, under the cap.
     """
     licensing = session.licensing
     if licensing.server_device:
@@ -44,7 +46,7 @@ def live_licence_refusal(session: SessionEntry, track: Any) -> APIError | None:
             "This session runs on the server's device, so its keys come only from a vault.",
             details={"reason": "server_device"},
         )
-    if not licensing.server_cdm:
+    if not licensing.server_cdm and not (plugin and not licensing.served.isdisjoint(plugin.keyformats)):
         return licence_cap.capped_error(
             "This session licenses with your own device, so the server CDM makes no licence for it."
         )
@@ -509,7 +511,7 @@ def plugin_keys(
             sources.update(found)
         else:
             by_service = drm.plugin.licensing == "service"
-            if refusal := live_licence_refusal(session, track):
+            if refusal := live_licence_refusal(session, track, drm.plugin if by_service else None):
                 if by_service:
                     refusal.details["drm_type"] = drm.label
                 raise refusal

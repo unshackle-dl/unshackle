@@ -265,6 +265,20 @@ content key of a higher track when the service shares one content key between th
 accounts enabled, a client that reports a stronger device than it holds makes the server's
 account request those manifests; the licence server still refuses its challenge.
 
+`server_cdm_drm` limits the `server_cdm` grant of a service to DRM plugins that license through the
+service. Set it to a map of service tag to a list of plugin ids, for example `{EXAMPLE: [<plugin id>]}`.
+For a service in the map, the client's own device licenses the remote session, as with `server_vault`,
+and the server's Widevine and PlayReady devices make no licence for it. The server still licenses the
+`EXT-X-KEY` tags of the named plugins through the service, after its vault and under `server_cdm_max_height`,
+and it names their `KEYFORMAT` values in the create response, so the client keeps those tracks in the
+selection. A client with no local CDM gets a remote session with no device. A download job for the
+service gets a `FORBIDDEN` error, because a job has no client device. The server refuses the file at
+startup or reload when the map is not a map of lists, when it names a service that `server_cdm` does
+not cover, or when it names an id that is not a loaded plugin that licenses through the service.
+The `samples` route, which decrypts with the service's own decrypter and not with a server device, stays
+open to the `server_cdm` grant. A remote session keeps the served plugins of its create until it ends, as it
+keeps `server_vault`. Without `server_cdm_drm`, `server_cdm` works as before.
+
 `server_vault` lets a remote session that the client's own device licenses take content keys
 from the server vault. Set it to `true` for every service, or to a list of service tags. It is
 `false` unless the entry sets it, and `server_cdm` for a service implies it. The server looks up
@@ -421,6 +435,10 @@ serve:
       server_cdm: [EXAMPLE1]      # the server licenses only EXAMPLE1; EXAMPLE2 needs a local CDM
       server_accounts: [EXAMPLE1] # may authenticate EXAMPLE1 with one of the server's own accounts
       server_proxy: true          # this key may also use the server's proxy providers
+    b1c2d3e4:
+      server_cdm: [EXAMPLE1]
+      server_cdm_drm:             # the client's device licenses EXAMPLE1; the server licenses only
+        EXAMPLE1: [myplugin]      # the key tags of this plugin, through the service
     f3a4b5c6:
       services: [EXAMPLE1]
       server_vault: [EXAMPLE1]    # the client's device licenses; the server vault still serves keys

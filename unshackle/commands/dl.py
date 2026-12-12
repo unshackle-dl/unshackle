@@ -2960,7 +2960,7 @@ class dl:
         A selected video or audio track with no DRM that is FairPlay-only leaves the candidates and the selection runs
         again; each pass removes a track, so the loop ends. A FairPlay bridge hook keeps the HLS ones, as DASH has no
         bridge. So does an EXT-X-KEY tag that a DRM plugin licenses, unless the plugin needs a service callback that is
-        missing; over --remote the server names the tags its service licenses, and keeps only an fMP4 track that
+        missing; over --remote the server names the tags it licenses for the remote session, and keeps only an fMP4 track that
         decrypts whole with the content keys it sends, or an MPEG-TS or packed-audio track under its SAMPLE-AES tag.
         So does an identity SAMPLE-AES tag of an MPEG-TS or packed-audio playlist. An import has the keys of such a track in its export. A kind that loses each
         of its tracks skips the title.
@@ -2970,13 +2970,17 @@ class dl:
         claimants = [plugin for plugin in plugins.plugins().values() if plugin.keyformats]
         remote = service.key_source is not None
         carried = service.server_keyformats if remote else carried_keyformats(service)
-        uncarried = [p for p in claimants if p.licensing == "service" and not carried & set(p.keyformats)]
         own = {keyformat for p in claimants if p.licensing != "service" for keyformat in p.keyformats}
         claims, served_claims = (own, carried) if remote else (carried | own, frozenset())
-        reason = "DASH has no FairPlay bridge" if hook else f"{self.service} has no FairPlay bridge hook"
-        if uncarried and not hook:
-            labels = ", ".join(p.label if remote else f"get_{p.id}_license" for p in uncarried)
-            reason += f" and --remote cannot license {labels}" if remote else f" or {labels}"
+        if hook:
+            reason = "DASH has no FairPlay bridge"
+        elif remote:
+            reason = f"the server does not license this DRM for {self.service} in this remote session"
+        else:
+            reason = f"{self.service} has no FairPlay bridge hook"
+            uncarried = [p for p in claimants if p.licensing == "service" and not carried & set(p.keyformats)]
+            if uncarried:
+                reason += f" or {', '.join(f'get_{p.id}_license' for p in uncarried)}"
         served_only: set[str] = set()
 
         def prepare(track: AnyTrack) -> bool:
@@ -3006,9 +3010,11 @@ class dl:
             title.tracks = Tracks(candidates)
             title.tracks.videos = [video for video in title.tracks.videos if not probed.get(video.id)]
             title.tracks.audio = [audio for audio in title.tracks.audio if not probed.get(audio.id)]
+        left_out = [track for track in candidates if probed.get(track.id)]
         if served_only:
-            reason += " and --remote cannot decrypt the key tags of their playlists"
-        if left_out := [track for track in candidates if probed.get(track.id)]:
+            undecryptable = "--remote cannot decrypt the key tags of their playlists"
+            reason = undecryptable if {t.id for t in left_out} <= served_only else f"{reason}, or {undecryptable}"
+        if left_out:
             count = len(left_out)
             self.log.info(f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {reason}")
         if isinstance(outcome, Skip):

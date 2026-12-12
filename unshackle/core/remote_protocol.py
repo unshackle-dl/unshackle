@@ -179,6 +179,7 @@ class SessionCreated(TypedDict, total=False):
     server_cdm_max_height: int | None
     server_vault: bool
     server_device: bool
+    server_keyformats: list[str]
 
 
 class Licensor(StrEnum):
@@ -198,17 +199,22 @@ class Licensor(StrEnum):
 class LicensingMode:
     """Who licenses a remote session, its licence cap and its access to the server vault, fixed at session create.
 
-    Only a client-device session, lent or not, can read the server vault. On the wire it is the fields
-    ``server_cdm``, ``server_cdm_max_height``, ``server_vault`` and ``server_device``.
+    Only a client-device session, lent or not, can read the server vault. ``served`` names the EXT-X-KEY KEYFORMAT
+    values whose tags the server still licenses through the service in a client-device session with the server vault,
+    for an API key whose ``server_cdm_drm`` names the DRM plugins of the service. On the wire it is the fields
+    ``server_cdm``, ``server_cdm_max_height``, ``server_vault``, ``server_device`` and ``server_keyformats``.
     """
 
     licensor: Licensor
     max_height: int | None = None
     server_vault: bool = False
+    served: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.server_vault and not self.client_device:
             raise ValueError(f"A {self.licensor} session cannot read the server vault")
+        if self.served and not (self.licensor is Licensor.CLIENT_DEVICE and self.server_vault):
+            raise ValueError(f"A {self.licensor} session without the server vault has no server licence of a key tag")
 
     @classmethod
     def from_created(cls, reply: SessionCreated) -> LicensingMode:
@@ -218,22 +224,26 @@ class LicensingMode:
             return cls(Licensor.LENT_DEVICE, reply.get("server_cdm_max_height"), vault)
         if reply.get("server_cdm"):
             return cls(Licensor.SERVER_CDM, reply.get("server_cdm_max_height"))
-        return cls(Licensor.CLIENT_DEVICE, reply.get("server_cdm_max_height"), vault)
+        served = frozenset(reply.get("server_keyformats") or ()) if vault else frozenset()
+        return cls(Licensor.CLIENT_DEVICE, reply.get("server_cdm_max_height"), vault, served)
 
     def created_fields(self) -> SessionCreated:
-        """The licensing fields of the reply to a remote session creation."""
-        return SessionCreated(
+        """The licensing fields of the reply to a remote session creation; ``server_keyformats`` only when it serves some."""
+        fields = SessionCreated(
             server_cdm=self.server_cdm,
             server_cdm_max_height=self.max_height,
             server_vault=self.server_vault,
             server_device=self.server_device,
         )
+        if self.served:
+            fields["server_keyformats"] = sorted(self.served)
+        return fields
 
     def lent(self) -> LicensingMode:
-        """This client-device mode after the service took the server's device in its place."""
+        """This client-device mode after the service took the server's device in its place, which licenses nothing live."""
         if self.licensor is not Licensor.CLIENT_DEVICE:
             raise ValueError(f"A {self.licensor} session has no client device to lend the server's device")
-        return replace(self, licensor=Licensor.LENT_DEVICE)
+        return replace(self, licensor=Licensor.LENT_DEVICE, served=frozenset())
 
     @property
     def server_cdm(self) -> bool:

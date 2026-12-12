@@ -76,7 +76,7 @@ def test_over_remote_the_claimed_tracks_leave_with_one_line(
     ids = gate.run(monkeypatch, caplog, Remote())
 
     assert ids["video"] == ["1080"] and ids["audio"] == ["a"]
-    assert "Left out 2 FairPlay-only tracks: FAKE has no FairPlay bridge hook and --remote cannot license CLAIMED" in (
+    assert "Left out 2 FairPlay-only tracks: the server does not license this DRM for FAKE in this remote session" in (
         caplog.text
     )
 
@@ -122,10 +122,7 @@ def test_over_remote_a_claimed_track_the_client_cannot_decrypt_whole_leaves_at_s
 
     assert ids["video"] == ["1080"] and ids["audio"] == ["a"]
     assert (
-        caplog.text.count(
-            "Left out 2 FairPlay-only tracks: FAKE has no FairPlay bridge hook "
-            "and --remote cannot decrypt the key tags of their playlists"
-        )
+        caplog.text.count("Left out 2 FairPlay-only tracks: --remote cannot decrypt the key tags of their playlists")
         == 1
     )
 

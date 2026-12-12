@@ -1542,7 +1542,7 @@ async def download(request: web.Request) -> web.Response:
       '403':
         description: >-
           A gated parameter is not permitted, or the API key has its own cdm or
-          service_config entry for the service (FORBIDDEN), or the job goes above the
+          service_config entry for the service, or a server_cdm_drm entry for it (FORBIDDEN), or the job goes above the
           server_cdm_max_height of the API key (SERVER_CDM_CAPPED)
     """
     data = await json_body(request)
@@ -2415,6 +2415,14 @@ async def session_create(request: web.Request) -> web.Response:
                   description: |
                     True when the service runs on the server's own device. Every content key then comes
                     from a vault, and the server makes no live licence.
+                server_keyformats:
+                  type: array
+                  items:
+                    type: string
+                  description: |
+                    Only in a client-device remote session for an API key with server_cdm_drm for the
+                    service: the KEYFORMAT values of the HLS EXT-X-KEY tags that the server still licenses
+                    through the service
       '400':
         description: Invalid request
       '403':

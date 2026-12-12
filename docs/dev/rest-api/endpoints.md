@@ -489,7 +489,7 @@ profile, never a service's own `--profile` option.
 | `400` | `INVALID_INPUT` | Missing `service`/`title_id` or malformed JSON. |
 | `400` | `INVALID_PARAMETERS` | A parameter failed validation. |
 | `400` | `INVALID_SERVICE` | Unknown or disallowed service. |
-| `403` | `FORBIDDEN` | A gated parameter is not permitted. |
+| `403` | `FORBIDDEN` | A gated parameter is not permitted, or the API key has a `server_cdm_drm` entry for the service. |
 | `403` | `SERVER_CDM_CAPPED` | The API key has a `server_cdm_max_height` for the service, and the job has no `quality` at or under it, sets `best_available`, or has `HYBRID` in `range`. |
 
 ### `GET /api/download/jobs`
@@ -680,7 +680,7 @@ Enqueue a **new** job from the request that made a terminal job. The request goe
 | `409` | `CONFLICT` | Job is not in a terminal state. |
 | `400` | `INVALID_SERVICE` | Service is no longer allowed. |
 | `400` | `INVALID_PARAMETERS` | A parameter no longer passes the checks, for example an `output_dir` outside a moved downloads directory. |
-| `403` | `FORBIDDEN` | A gated parameter is no longer permitted. |
+| `403` | `FORBIDDEN` | A gated parameter is no longer permitted, or the API key now has a `server_cdm_drm` entry for the service. |
 | `403` | `SERVER_CDM_CAPPED` | The job is no longer inside the `server_cdm_max_height` of the API key. |
 
 ### `POST /api/download/jobs/{job_id}/priority`

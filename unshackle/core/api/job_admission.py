@@ -223,8 +223,8 @@ def check_plan(params: dict[str, Any]) -> None:
 def enforce_download_gates(params: dict[str, Any], request: web.Request | None = None) -> None:
     """Refuse a job that the caller's API key or the ``serve`` config does not allow, from its merged parameters.
 
-    A download job licenses with the server CDM, so the API key needs ``server_cdm`` for the service, and an API
-    key with its own device config for the service gets a refusal. Under ``server_cdm_max_height`` the job must set a quality at or
+    A download job licenses with the server CDM, so the API key needs ``server_cdm`` for the service, not narrowed by
+    ``server_cdm_drm``, and an API key with its own device config for the service gets a refusal. Under ``server_cdm_max_height`` the job must set a quality at or
     under the cap, no ``best_available`` and no HYBRID range. The proxy values pass :func:`api_proxy.admit`. A ``cdm``
     override needs ``serve.cdm_overrides`` (a device list, or ``true`` for any), and a ``credential`` needs
     ``serve.allow_job_credentials``.
@@ -235,6 +235,11 @@ def enforce_download_gates(params: dict[str, Any], request: web.Request | None =
         raise APIError(
             APIErrorCode.FORBIDDEN,
             "Download jobs license with the server CDM, which is not enabled for this API key on this service",
+        )
+    if service and policy.served_keyformats(service) is not None:
+        raise APIError(
+            APIErrorCode.FORBIDDEN,
+            f"Download jobs license with the server CDM, which server_cdm_drm limits to DRM plugins for {service}",
         )
     if service and policy.owns_identity(service):
         raise APIError(

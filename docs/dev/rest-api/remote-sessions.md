@@ -121,15 +121,24 @@ The create response gives the mode in four fields, and the client reads them bac
 | `server_device` | `false` | `false` | `true` | `false` |
 | `server_vault` | `false` | the grant | the grant | `false` |
 | `server_cdm_max_height` | the licence cap, or `null` | the licence cap, or `null` | the licence cap, or `null` | the licence cap, or `null` |
+| `server_keyformats` | absent | the served key formats, or absent | absent | absent |
 
-The client reads the no-device mode as the client-device mode.
+The client reads the no-device mode as the client-device mode. `server_keyformats` is present only in a
+client-device mode with `server_vault` for an API key whose `server_cdm_drm` names DRM plugins for the
+service: it lists the `KEYFORMAT` values of the HLS key tags that the server still licenses through the
+service, after its vault and under the licence cap. The list holds only the plugins that the service has a
+licence callback for. The client keeps the tracks of these tags in the
+selection and takes their content keys from the batch request of the server vault. A client with
+`--cdm-only` ignores the field. An older client ignores it and leaves the tracks out; an older server does
+not send it.
 
 The server picks the server CDM when the API key has the `server_cdm` grant for the service, unless
 the client sends `server_cdm: false` with a `cdm_type`, or `quality` asks for more than the licence
 cap with a `cdm_type`. Above the licence cap without a `cdm_type`, the server refuses the create
 with `403 SERVER_CDM_CAPPED`. A request that sets one of the service's `SERVER_DEVICE_OPTIONS` keeps the
-server CDM. Without the server CDM, a create with `cdm_type` gets the client-device mode, and any other
-create gets the no-device mode. A service
+server CDM. An API key with `server_cdm_drm` for the service never gets the server CDM: these rules,
+the licence cap check of the create and `SERVER_DEVICE_OPTIONS` do not apply to it. Without the server
+CDM, a create with `cdm_type` gets the client-device mode, and any other create gets the no-device mode. A service
 that calls `lend_server_device()` turns a client-device mode into the lent-device mode.
 
 The user's view of each mode is in [Who licenses the tracks](../../guide/remote-sessions.md#who-licenses-the-tracks).
@@ -464,7 +473,7 @@ The remote session fields (`TracksReply`):
 | `server_cdm_type` | The DRM system that a server-CDM licence takes first for the tracks of this title. |
 | `sample_decrypt_tracks` | The IDs of the tracks that the service decrypts itself, through the `samples` route. |
 | `fairplay_bridge` | `true` when the service licenses FairPlay-only tracks through a bridge on the server. |
-| `carried_keyformats` | The `KEYFORMAT` values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions. |
+| `carried_keyformats` | The `KEYFORMAT` values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions; a client-device remote session gets its served key formats in `server_keyformats` of the create response. |
 | `license_first` | The `LICENSE_FIRST` value of the service. When `true`, the client licenses every track of a title before any track downloads, as with `--license-first`. |
 
 | Status | Error code | Meaning |

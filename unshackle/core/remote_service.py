@@ -1296,7 +1296,9 @@ class RemoteService(TitleSource):
             raise RemoteError("The remote server sent malformed session: another session_id", ClientErrorKind.UNKNOWN)
         self.lifetime.adopt(create_data["session_id"])
         answer = LicensingMode.from_created(result)
-        self.adopt_session_cdm(replace(answer, server_vault=False) if cdm_only else answer, expected)
+        self.adopt_session_cdm(
+            replace(answer, server_vault=False, served=frozenset()) if cdm_only else answer, expected
+        )
         lent = bool(self.licensing and self.licensing.server_device)
         if cdm_only and lent:
             raise click.ClickException(
@@ -1354,10 +1356,15 @@ class RemoteService(TitleSource):
         self.licensing = answer
         if was_lent:
             return
+        if answer.served:
+            self.log.info(
+                f"The server licenses only DRM plugin key tags of {self.service_tag} for this API key; "
+                "your own device licenses the rest"
+            )
         if expected is False and answer.server_cdm:
             self.log.warning("The server CDM licenses this remote session, so your own device is not used")
             return
-        if expected and not answer.server_cdm and answer.max_height is None:
+        if expected and not answer.server_cdm and answer.max_height is None and not answer.served:
             self.report_local_fallback()
         if answer.max_height is None:
             return
@@ -1557,7 +1564,8 @@ class RemoteService(TitleSource):
         self.server_cdm_type = session_fields.get("server_cdm_type", "widevine")
         self._sample_decrypt_tracks.update(session_fields.get("sample_decrypt_tracks") or [])
         self._fairplay_bridge = bool(session_fields.get("fairplay_bridge"))
-        self.server_keyformats = frozenset(session_fields.get("carried_keyformats") or ())
+        served = self.licensing.served if self.licensing else frozenset()
+        self.server_keyformats = frozenset(session_fields.get("carried_keyformats") or ()) | served
         self.LICENSE_FIRST = bool(session_fields.get("license_first"))
 
         for track in [*tracks.videos, *tracks.audio, *tracks.subtitles]:

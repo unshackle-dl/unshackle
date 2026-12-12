@@ -659,6 +659,13 @@ merged file once. The README of each plugin gives its device files, its tools an
   that the client licenses, and for a track above the cap, the client licenses with its own plugin
   device. The plugin data can be bound to the device that the service on the server read, so a
   different client device can fail to read it.
+
+  An API key with [`server_cdm_drm`](../reference/configuration/services.md) for a service gets a
+  remote session that the client's device licenses, and the server licenses only the key tags of the
+  named plugins that license through the service. Without that grant, a client leaves a track that only
+  such a plugin licenses out of the selection with
+  `Left out 1 FairPlay-only track: the server does not license this DRM for EXAMPLE in this remote session`.
+  With `--cdm-only`, the client asks the server for no content key, so it leaves these tracks out too.
 - **Key tags:** a plugin can license the HLS `EXT-X-KEY` tags whose `KEYFORMAT` it names, in fMP4 tracks,
   and `SAMPLE-AES` tags in MPEG-TS and packed-audio tracks. An MPEG-TS or packed-audio track has no init
   segment, so its content key has no key ID: unshackle keeps it for the run only, never in a key vault, the
@@ -694,7 +701,7 @@ merged file once. The README of each plugin gives its device files, its tools an
   The client decrypts such a track whole, so an fMP4 track with a `METHOD=NONE` segment under an encrypted init segment also leaves
   the selection. The client decrypts with mp4decrypt or shaka-packager and needs no plugin. A track above the
   licence cap stops with one line, because the client cannot license it. In a remote session that the client's
-  device licenses, the client leaves such a track out. An import uses the content keys of its export.
+  device licenses, the client leaves such a track out, unless the API key has `server_cdm_drm` for the plugin. An import uses the content keys of its export.
 - **Export:** an export writes a plugin DRM under the plugin id, with the same fields as `--remote`.
   An import without the plugin stops with `Unknown DRM system '<id>' in the export`. For a plugin DRM that
   licenses through the service, the export writes its KIDs only, under its DRM type (for example `FairPlay`), or
