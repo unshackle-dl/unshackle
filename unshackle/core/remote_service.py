@@ -42,6 +42,7 @@ from rich.rule import Rule
 from rich.spinner import Spinner
 
 from unshackle.core import login, process_exit
+from unshackle.core.cdm.choice import SYSTEMS
 from unshackle.core.config import config
 from unshackle.core.console import SyncLive, console
 from unshackle.core.constants import AnyTrack, DownloadCancelled, RunCancel
@@ -895,7 +896,8 @@ def key_batch(reply: LicenseReply, tracks: Tracks, server_id: Callable[[Any], st
     """The KeyBatch of a batch licence ``reply`` to a request for the video and audio of ``tracks``.
 
     A stub names the KIDs of the track's own DRM that have a content key, else every KID of the reply; the stub of a
-    bridged track names its bridge KIDs.
+    bridged track names its bridge KIDs. A track that ``drm_types`` gives a plugin DRM type gets that type as its
+    ``system``, for a keys-only DRM, and the ``key_ivs`` of its stand-in KIDs that have a content key.
     """
     keys_by_track = reply.get("keys", {})
     file_keys = reply.get("file_keys", {})
@@ -903,6 +905,7 @@ def key_batch(reply: LicenseReply, tracks: Tracks, server_id: Callable[[Any], st
     server_type = reply.get("drm_type", drm_type)
     drm_types = reply.get("drm_types", {})
     bridge_kids = reply.get("bridge_kids", {})
+    key_ivs = reply.get("key_ivs", {})
     answered = set(reply.get("clear_tracks", [])) | set(reply.get("capped_tracks") or {})
     asked_ids = {server_id(track.id) for track in tracks.videos + tracks.audio}
     entries: dict[str, HeldKeys] = {}
@@ -927,6 +930,7 @@ def key_batch(reply: LicenseReply, tracks: Tracks, server_id: Callable[[Any], st
             kids=tuple(kids),
             bridged=bool(bridged),
             file_key=file_key,
+            ivs={UUID(hex=kid): iv for kid, iv in key_ivs.get(sid, {}).items() if kid in track_keys},
         )
     return KeyBatch(entries, frozenset(unanswered))
 
@@ -1553,6 +1557,7 @@ class RemoteService(TitleSource):
         self.server_cdm_type = session_fields.get("server_cdm_type", "widevine")
         self._sample_decrypt_tracks.update(session_fields.get("sample_decrypt_tracks") or [])
         self._fairplay_bridge = bool(session_fields.get("fairplay_bridge"))
+        self.server_keyformats = frozenset(session_fields.get("carried_keyformats") or ())
         self.LICENSE_FIRST = bool(session_fields.get("license_first"))
 
         for track in [*tracks.videos, *tracks.audio, *tracks.subtitles]:
@@ -1625,7 +1630,9 @@ class RemoteService(TitleSource):
 
         The server decides which CDM device to use and tells the client through server_cdm_type. A track the
         server refused goes to this machine's own device; a capped track this machine's device cannot license
-        waits in ``deferred_refusals``, so dl reads the local vaults before ``license_track`` raises it.
+        waits in ``deferred_refusals``, so dl reads the local vaults before ``license_track`` raises it, unless only the
+        server licenses it and it has no DRM yet, so no KID for a local vault. A track the server lists as failed stops
+        the title with its one line.
         """
         # track ids can repeat across titles, so a refusal for the last title must not carry over
         self.client_licensed.clear()
@@ -1646,6 +1653,7 @@ class RemoteService(TitleSource):
         self.log.debug(f"Requesting server CDM keys (server_cdm_type={drm_type})")
 
         capped: dict[str, Any] = {}
+        failed: dict[str, str] = {}
         batch = KeyBatch()
         try:
             with console.status("Retrieving Remote License...", spinner="dots"):
@@ -1663,6 +1671,7 @@ class RemoteService(TitleSource):
                     ),
                 )
             capped = resp.get("capped_tracks") or {}
+            failed = resp.get("failed_tracks") or {}
             batch = key_batch(resp, title.tracks, self.server_track_id, drm_type)
             for entry in batch.tracks.values():
                 self.served_keys.update(entry.keys.items())
@@ -1676,13 +1685,16 @@ class RemoteService(TitleSource):
             self.log.warning("Failed to resolve server CDM keys: %s", e)
 
         for track in title.tracks:
+            server_id = self.server_track_id(track.id)
+            if failure := failed.get(server_id):
+                raise coded(click.ClickException(failure), APIErrorCode.DRM_ERROR)
             # a lent-device miss still gets the local vaults, which dl reads before asking the server again
-            refusal = capped.get(self.server_track_id(track.id))
+            refusal = capped.get(server_id)
             if refusal is not None and refusal.get("reason") != "server_device":
                 try:
                     self.license_locally(track, refusal)
                 except click.ClickException as e:
-                    if not licensing.keys_from_server:
+                    if not licensing.keys_from_server or (refusal.get("drm_type") and not track.drm):
                         raise
                     self.deferred_refusals[str(track.id)] = e.message
                     self.log.debug(f"{e.message}; trying the local vaults first")
@@ -1694,7 +1706,8 @@ class RemoteService(TitleSource):
         """Hand a track the server CDM refused to license live, or failed to license (``why``), to this machine's device.
 
         dl then licenses it through the challenge relay. An HLS track with no DRM yet passes, as its
-        media playlist names the DRM and the downloader honours ``drm_preference``. On the server's device
+        media playlist names the DRM and the downloader honours ``drm_preference``, unless the refusal names the DRM
+        type of a DRM only the server licenses. On the server's device
         there is no such licence: the error names ``kid``, else each KID of ``drm`` with no content key.
         """
         from unshackle.core.cdm.detect import cdm_label, cdm_system, plugin_device
@@ -1728,7 +1741,13 @@ class RemoteService(TitleSource):
             else "The server CDM refused this track"
         )
         height = getattr(track, "height", None)
-        if (custom := custom_drm(track)) is not None:
+        custom = custom_drm(track)
+        if served := refusal.get("drm_type") or (custom and custom.plugin.licensing == "service" and custom.label):
+            raise coded(
+                click.ClickException(f"{why}, and only the server licenses the {served} DRM of {track}"),
+                APIErrorCode.DRM_ERROR,
+            )
+        if custom is not None:
             drm_class = custom.label
             if plugin_device(self.ctx.obj.cdm_for, custom.plugin_id) is None:
                 raise coded(
@@ -1899,7 +1918,8 @@ class RemoteService(TitleSource):
                     )
                 )
             if resp.get("error_code") != APIErrorCode.SERVER_CDM_CAPPED:
-                self.server_cdm_type = resp.get("drm_type", server_type)
+                if resp.get("drm_type") in SYSTEMS:
+                    self.server_cdm_type = resp["drm_type"]
                 licence = held_keys(resp.get("keys", {}), set(resp.get("vault_keys", [])))
                 self.served_keys.update(licence.keys.items())
         except DownloadCancelled:

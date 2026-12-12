@@ -19,9 +19,14 @@ def own_cipher(drm: Any) -> bool:
     return isinstance(drm, ClearKeyCTR) or (isinstance(drm, CustomDRM) and drm.plugin.media == "own")
 
 
-def device_licensed(drm: Any) -> TypeGuard[CustomDRM]:
-    """True for a plugin DRM that a plugin device licenses, which the server may license and the decode check judges."""
-    return isinstance(drm, CustomDRM) and drm.plugin.licensing == "local"
+def plugin_licensed(drm: Any) -> TypeGuard[CustomDRM]:
+    """True for a plugin DRM that a licence of this run fills, through a plugin device or the service."""
+    return isinstance(drm, CustomDRM) and drm.plugin.licensing in ("local", "service")
+
+
+def drm_type_name(drm: Any) -> str:
+    """The DRM type a log names for ``drm``: the label of a plugin DRM, else its class name."""
+    return drm.label if isinstance(drm, CustomDRM) else type(drm).__name__
 
 
 def held_key(drm: Any) -> bool:
@@ -40,6 +45,11 @@ def drop_null_keys(drm: Any) -> None:
 def real_kids(drm: Any) -> list[UUID]:
     """Return the KIDs a DRM object names, without the all-zero and test-pattern placeholders."""
     return [kid for kid in getattr(drm, "kids", None) or [] if kid not in PLACEHOLDER_KIDS]
+
+
+def vaulted_drms(track: Any) -> list[Any]:
+    """The DRMs of ``track`` whose content keys may reach the run cache and the vaults: all but a stand-in KID's."""
+    return [drm for drm in getattr(track, "drm", None) or [] if getattr(drm, "vaulted", True)]
 
 
 def own_kids(drm: Any) -> list[UUID]:
@@ -61,10 +71,12 @@ __all__ = (
     "DRM_T",
     "own_cipher",
     "held_key",
-    "device_licensed",
+    "plugin_licensed",
+    "drm_type_name",
     "whole_file_cipher",
     "drop_null_keys",
     "is_null_key",
     "real_kids",
+    "vaulted_drms",
     "own_kids",
 )

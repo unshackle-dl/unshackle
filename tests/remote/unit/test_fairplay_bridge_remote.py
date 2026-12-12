@@ -161,7 +161,7 @@ def test_the_server_builds_stubs_only_for_a_service_with_the_hook(monkeypatch: p
     session = session_entry(service_instance=SimpleNamespace(fairplay_bridge=lambda: hook), tracks={"vid": track})
     asked: list[bool] = []
 
-    def ensure(track: Any, session: Any = None, init_data: Any = None, bridge: bool = False) -> None:
+    def ensure(track: Any, session: Any = None, init_data: Any = None, bridge: bool = False, claims: Any = ()) -> None:
         asked.append(bridge)
 
     monkeypatch.setattr(server_keys, "ensure_track_drm", ensure)

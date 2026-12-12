@@ -448,6 +448,7 @@ file on the server travels as base64, and the client writes it to its own temp d
       "server_cdm_type": "widevine",
       "sample_decrypt_tracks": [],
       "fairplay_bridge": false,
+      "carried_keyformats": [],
       "license_first": false
     }
     ```
@@ -463,6 +464,7 @@ The remote session fields (`TracksReply`):
 | `server_cdm_type` | The DRM system that a server-CDM licence takes first for the tracks of this title. |
 | `sample_decrypt_tracks` | The IDs of the tracks that the service decrypts itself, through the `samples` route. |
 | `fairplay_bridge` | `true` when the service licenses FairPlay-only tracks through a bridge on the server. |
+| `carried_keyformats` | The `KEYFORMAT` values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions. |
 | `license_first` | The `LICENSE_FIRST` value of the service. When `true`, the client licenses every track of a title before any track downloads, as with `--license-first`. |
 
 | Status | Error code | Meaning |
@@ -597,16 +599,18 @@ answers only from the server vault.
 | `challenge` | The base64 CDM challenge (relay mode). |
 | `pssh` | A base64 PSSH. Server-CDM mode licenses this PSSH, but only when its KIDs are KIDs of the track. Relay mode gives it to the licence callback of the service as `pssh` (Widevine) or `pssh_b64` (PlayReady), the PSSH of the header that the challenge is for. A relay-mode PSSH that names a KID that the track does not carry goes to no callback. |
 | `kid` | The KID that the client found for the track, for the server vault lookup of a single track. |
-| `drm_type` | `widevine` (default), `playready`, or the id of a DRM plugin that both peers load. In server-CDM mode the server's `cdm` mapping for the service decides the DRM system, and the response `drm_type` names the system that licensed. A mapping with a device for each system takes the system of the device that the remote session loaded. With no mapping, the client's value decides when the track carries that system; else a system that the track carries decides, PlayReady first. A track whose DRM is a whole-file cipher takes `clearkeyctr` with no `pssh`: the service on the server licenses it. A track of a DRM plugin that licenses locally takes the plugin id with no `pssh` and `mode` `server_cdm`: the server answers in `keys` with the content key from a server vault or from a licence of its own plugin device, only in a server-CDM remote session, and only under the licence cap. |
+| `drm_type` | `widevine` (default), `playready`, or the id of a DRM plugin that both peers load. In server-CDM mode the server's `cdm` mapping for the service decides the DRM system, and the response `drm_type` names the system that licensed. A mapping with a device for each system takes the system of the device that the remote session loaded. With no mapping, the client's value decides when the track carries that system; else a system that the track carries decides, PlayReady first. A track whose DRM is a whole-file cipher takes `clearkeyctr` with no `pssh`: the service on the server licenses it. A track of a DRM plugin that licenses locally takes the plugin id with no `pssh` and `mode` `server_cdm`: the server answers in `keys` with the content key from a server vault or from a licence of its own plugin device, only in a server-CDM remote session, and only under the licence cap. A track of a DRM plugin that licenses through the service takes `cenckeys` in the same way: the server licenses it through the service callback, and the client never sends a challenge. |
 | `mode` | `proxy` (default) or `server_cdm`. |
 | `is_certificate` | `true` for a service certificate request (relay mode). |
 | `keys` (response) | KID to content key for `track_id`, or track ID to that map for `track_ids`. |
 | `vault_keys` (response) | The KIDs whose content key came from a server vault, not the CDM. The client proves such a content key with a decode before it trusts it. Absent when each content key came from the CDM. |
-| `capped_tracks` (response) | For a batch: the tracks above the licence cap, each with `reason` and `max_height`. They get no content keys, and the client licenses them with its own device. |
+| `capped_tracks` (response) | For a batch: the tracks above the licence cap, each with `reason` and `max_height`, and `drm_type` for a plugin DRM that only the server licenses. They get no content keys, and the client licenses them with its own device, or stops such a plugin track with one line. |
+| `failed_tracks` (response) | For a batch: each track of a plugin DRM that only the server licenses and that the server cannot license, with the one line that stops the client. Examples are an init segment that names no key ID and a failed service licence. When the `tenc` key ID of an init segment is all zeros and the playlist has exactly one key tag of the plugin, the server takes the key ID from its `pssh` boxes. |
 | `clear_tracks` (response) | The requested track IDs that carry no DRM, so they have no keys. Absent when each requested track is encrypted. |
 | `file_keys` (response) | The content keys of whole-file ciphers, by track ID. Absent when no requested track holds such a cipher. |
 | `bridge_kids` (response) | For a batch: the KIDs of the init segments of each FairPlay-only track that the server licensed through the FairPlay bridge, by track ID. The client needs the content key of each of these KIDs, or the download of that track stops. |
-| `drm_type` / `drm_types` (response) | The DRM system that licensed, for the request or for each track. The client takes it for its next call. |
+| `key_ivs` (response) | For a batch: by track ID, the IV hex string that the licence gave for each stand-in KID of the track, or `null` when it gave none. A stand-in KID is the KID that the server makes from the URI of a `SAMPLE-AES` key tag with no init segment (MPEG-TS, packed audio). The client decrypts those segments with the content key and this IV, and puts neither in a key vault or the run cache. The `IV` of the tag goes first. An older client ignores the field. |
+| `drm_type` / `drm_types` (response) | The DRM system that licensed, for the request or for each track, or the DRM type of a plugin DRM (for example `FairPlay`). The client takes a `widevine` or `playready` value for its next call. |
 
 | Status | Error code | Meaning |
 | --- | --- | --- |

@@ -28,7 +28,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("plugins")
 
 PACKAGE = "unshackle_drm_plugins"
-BUILT_IN = ("widevine", "playready", "clearkey", "clearkeycenc", "clearkeyctr")
+BUILT_IN = ("widevine", "playready", "clearkey", "clearkeycenc", "clearkeyctr", "cenckeys")
+DRM_TYPES = ("FairPlay",)
 ID = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -37,7 +38,15 @@ class DrmPlugin:
     """The facts and hooks of a DRM system that a plugin adds; core reads these in place of a class check.
 
     ``id`` names the system on the wire, in an export and in the CDM catalogue. ``licensing`` is "held" when
-    the DRM holds its content key from the start, or "local" when a plugin device licenses it. ``media`` "own" is a
+    the DRM holds its content key from the start, "local" when a plugin device licenses it, or "service" when the service
+    carries its challenge: ``licence`` then gets a ``ServiceCarry``, a callable that sends a challenge to the
+    service callback ``get_<id>_license`` and returns its answer; its ``certificate()`` returns the answer of the
+    optional service callback ``get_<id>_service_certificate``, or None. ``keyformats`` names the HLS EXT-X-KEY
+    KEYFORMAT values, in lower case, that the plugin licenses: such a tag of an fMP4 track gets a DRM of this plugin
+    with the init segment's KID. A SAMPLE-AES tag on MPEG-TS or packed audio gets a stand-in KID from its key URI instead, and core decrypts it with the
+    content key, not with ``decrypt``.
+    ``drm_type``, one of ``DRM_TYPES``, is the DRM type such a DRM shows in logs, the content-key tree and the REST track list;
+    it changes no licence or decryption. ``media`` "own" is a
     cipher that is not CENC: no KID to probe and no fragment to check. ``mode`` "segment" decrypts each
     segment as it lands, several at once, then calls ``finish`` on the merged file; "track" decrypts the merged file once.
     ``decrypt`` writes only its destination path, whatever its name.
@@ -57,7 +66,7 @@ class DrmPlugin:
 
     id: str
     label: str
-    licensing: Literal["held", "local"]
+    licensing: Literal["held", "local", "service"]
     media: Literal["cenc", "own"]
     mode: Literal["segment", "track"]
     decrypt: Callable[[CustomDRM, Path, Path], None]
@@ -71,11 +80,13 @@ class DrmPlugin:
     finish: Callable[[CustomDRM, Path, Any], bool] | None = None
     version: str = ""
     device_facts: tuple[str, ...] = ()
+    keyformats: tuple[str, ...] = ()
+    drm_type: str | None = None
 
     def __post_init__(self) -> None:
-        if not ID.fullmatch(self.id) or self.id in BUILT_IN:
+        if not ID.fullmatch(self.id):
             raise ValueError(f"Bad DRM plugin id {self.id!r}")
-        if self.licensing not in ("held", "local") or self.media not in ("cenc", "own"):
+        if self.licensing not in ("held", "local", "service") or self.media not in ("cenc", "own"):
             raise ValueError(f"Bad licensing or media of DRM plugin {self.id!r}")
         if self.mode not in ("segment", "track"):
             raise ValueError(f"Bad mode of DRM plugin {self.id!r}")
@@ -83,6 +94,14 @@ class DrmPlugin:
             raise ValueError(f"DRM plugin {self.id!r} needs both device_suffix and load_device, or neither")
         if (self.devices is not None or self.default_device or self.device_facts) and not self.device_suffix:
             raise ValueError(f"DRM plugin {self.id!r} has devices but no device_suffix")
+        if self.licensing == "service" and self.licence is None:
+            raise ValueError(f"DRM plugin {self.id!r} licenses through the service but has no licence")
+        if self.keyformats and (self.licensing == "held" or self.media != "cenc"):
+            raise ValueError(f"DRM plugin {self.id!r} names key formats but holds its key or has no CENC media")
+        if any(not k or k != k.lower() or k == "identity" for k in self.keyformats):
+            raise ValueError(f"Bad key formats of DRM plugin {self.id!r}")
+        if self.drm_type is not None and (self.drm_type not in DRM_TYPES or not self.keyformats):
+            raise ValueError(f"Bad DRM type of DRM plugin {self.id!r}")
 
 
 PLUGINS: dict[str, DrmPlugin] | None = None
@@ -106,6 +125,12 @@ def plugins() -> dict[str, DrmPlugin]:
 def get(plugin_id: Any) -> DrmPlugin | None:
     """The plugin with the id ``plugin_id``, or None."""
     return plugins().get(plugin_id) if isinstance(plugin_id, str) else None
+
+
+def claiming(keyformat: str | None) -> DrmPlugin | None:
+    """The loaded plugin that licenses the EXT-X-KEY KEYFORMAT ``keyformat``, or None."""
+    wanted = (keyformat or "").lower()
+    return next((plugin for plugin in plugins().values() if wanted in plugin.keyformats), None) if wanted else None
 
 
 def load_folder(folder: Path) -> dict[str, DrmPlugin]:
@@ -155,6 +180,8 @@ def load_plugin(path: Path) -> DrmPlugin:
         plugin = getattr(module, "PLUGIN", None)
         if not isinstance(plugin, DrmPlugin):
             raise TypeError(f"{path.name} sets no PLUGIN of type DrmPlugin")
+        if plugin.id in BUILT_IN:
+            raise ValueError(f"Bad DRM plugin id {plugin.id!r}")
     except BaseException:
         for loaded in [key for key in sys.modules if key == name or key.startswith(name + ".")]:
             del sys.modules[loaded]
@@ -162,4 +189,4 @@ def load_plugin(path: Path) -> DrmPlugin:
     return plugin
 
 
-__all__ = ("DrmPlugin", "get", "load_folder", "load_plugin", "plugins")
+__all__ = ("DRM_TYPES", "DrmPlugin", "claiming", "get", "load_folder", "load_plugin", "plugins")

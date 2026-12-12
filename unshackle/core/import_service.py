@@ -14,13 +14,16 @@ import mediaexport
 import requests
 from langcodes import tag_is_valid
 
+from unshackle.core import plugins
 from unshackle.core.config import config
 from unshackle.core.constants import AnyTrack
 from unshackle.core.credential import Credential
 from unshackle.core.drm import ClearKey, real_kids
 from unshackle.core.drm.cenc import drm_stub
+from unshackle.core.drm.custom import PEER_KEYS, CustomDRM
 from unshackle.core.drm.discovery import drm_from_init_segment
 from unshackle.core.manifests import DASH, HLS, ISM, MissingLanguageError, snapshot
+from unshackle.core.manifests.hls_keys import uri_key
 from unshackle.core.proxies.resolve import REGION_QUERY
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.remote_service import resolve_proxy_arg, segment_uri_filter
@@ -82,28 +85,24 @@ def hls_audio_language(manifest: HLS) -> str | None:
 def hls_playlist_kids(track: Any, session: requests.Session | None = None) -> set[UUID] | None:
     """Return the KIDs that the Widevine and PlayReady keys of the track's media playlist name.
 
-    Return None when the playlist has no key or only AES-128 keys: the download gets an AES-128
-    key from its URI, so such a track takes no exported content key. An empty set means that
+    Return None when the playlist has no EXT-X-KEY tag, or only AES-128 and identity SAMPLE-AES tags: the download
+    gets the content key of such a tag from its URI, so such a track takes no exported content key. An empty set means that
     the track is encrypted but names no KID that unshackle can read.
     """
     http = session or requests.Session()
     try:
         playlist = m3u8.loads(track.playlist_text(http), uri=str(track.url))
-        keys = [k for k in playlist.keys if k is not None and k.method != "NONE"]
+        keys = [k for k in playlist.keys if k is not None and k.method != "NONE" and not uri_key(k)]
     except Exception as e:
         log.warning(f"Cannot read the media playlist of {track.id} for its KIDs: {e!r}")
         return None
     kids: set[UUID] = set()
     for key in keys:
-        if key.method == "AES-128":
-            continue
         try:
             kids.update(real_kids(HLS.get_drm_or_probe(key, playlist, track, probe_session=http)))
         except Exception as e:
             log.debug(f"Skipping HLS key {key.keyformat or key.method} of {track.id}: {e!r}")
-    if kids or any(k.method != "AES-128" for k in keys):
-        return kids
-    return None
+    return kids if keys else None
 
 
 def content_period_filter(manifest: Any, kept: Any, title: Any) -> Callable[[Any], bool] | None:
@@ -725,8 +724,11 @@ class ImportService(TitleSource):
 
         stub_kids = list(keys) or sorted(row_kids or [])
         if drm_obj is None and stub_kids:
-            drm_obj = drm_stub(systems[0].lower() if systems else "widevine", stub_kids)
-            drm_obj.bridged = any(d.get("bridged") for d in drm_dicts)
+            if systems and systems[0] in (PEER_KEYS.id, *plugins.DRM_TYPES):
+                drm_obj = CustomDRM(PEER_KEYS.id, kids=stub_kids, drm_type=systems[0])
+            else:
+                drm_obj = drm_stub(systems[0].lower() if systems else "widevine", stub_kids)
+                drm_obj.bridged = any(d.get("bridged") for d in drm_dicts)
 
         if drm_obj is None:
             return None

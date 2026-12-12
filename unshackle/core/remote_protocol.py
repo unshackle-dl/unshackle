@@ -286,7 +286,10 @@ class TracksRequest(TypedDict):
 
 
 class TracksReply(TypedDict, total=False):
-    """The remote session fields of a tracks reply, beside the title, tracks and chapters in the form of ``core.wire``."""
+    """The remote session fields of a tracks reply, beside the title, tracks and chapters in the form of ``core.wire``.
+
+    ``carried_keyformats`` names the EXT-X-KEY KEYFORMAT values whose tags the server licenses for the remote session.
+    """
 
     session_headers: dict[str, str]
     session_cookies: dict[str, str]
@@ -294,6 +297,7 @@ class TracksReply(TypedDict, total=False):
     server_cdm_type: str
     sample_decrypt_tracks: list[str]
     fairplay_bridge: bool
+    carried_keyformats: list[str]
     license_first: bool
 
 
@@ -331,7 +335,10 @@ class LicenseReply(TypedDict, total=False):
     track gets no content keys: ``capped_tracks`` holds its refusal details, ``reason`` and ``max_height``.
     ``file_keys`` maps track id to the content key the server licensed for a track's whole-file cipher.
     ``bridge_kids`` maps the id of a FairPlay-only track that the server licensed through the bridge to the KIDs of
-    its init segments.
+    its init segments. ``drm_type`` names the CDM system that licensed, or for a plugin DRM its DRM type; ``drm_types``
+    maps track id to either. ``failed_tracks`` maps the id of a track whose DRM only the server licenses, and which it
+    could not license, to the one line that stops the client. ``key_ivs`` maps the id of a track whose ``keys`` hold a
+    stand-in KID (a ``SAMPLE-AES`` EXT-X-KEY tag with no init segment) to the IV the licence gave for each such KID, or None.
     """
 
     license: str | None
@@ -343,6 +350,8 @@ class LicenseReply(TypedDict, total=False):
     drm_type: str
     drm_types: dict[str, str]
     capped_tracks: dict[str, dict[str, Any]]
+    failed_tracks: dict[str, str]
+    key_ivs: dict[str, dict[str, str | None]]
 
 
 class BadKeyReport(TypedDict):

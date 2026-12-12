@@ -29,6 +29,16 @@ def keyformat(key: m3u8.model.Key) -> str:
     return (key.keyformat or "identity").lower()
 
 
+def identity_sample_aes(key: m3u8.model.Key) -> bool:
+    """Whether `key` is SAMPLE-AES whose URI serves the content key itself (KEYFORMAT identity)."""
+    return key.method == "SAMPLE-AES" and keyformat(key) == "identity"
+
+
+def uri_key(key: m3u8.model.Key) -> bool:
+    """Whether the URI of `key` serves the content key itself: AES-128, or identity SAMPLE-AES."""
+    return key.method == "AES-128" or identity_sample_aes(key)
+
+
 def by_keyformat(keys: list[m3u8.model.Key]) -> dict[str, list[m3u8.model.Key]]:
     """`keys` grouped by `keyformat`, in the order of the first tag of each group."""
     groups: dict[str, list[m3u8.model.Key]] = {}

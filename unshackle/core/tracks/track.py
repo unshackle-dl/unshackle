@@ -6,7 +6,7 @@ import struct
 import subprocess
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from copy import copy
 from dataclasses import dataclass
 from enum import Enum
@@ -21,7 +21,7 @@ from langcodes import Language
 from requests import Session
 from requests.adapters import HTTPAdapter, Retry
 
-from unshackle.core import binaries
+from unshackle.core import binaries, plugins
 from unshackle.core.cdm.choice import SYSTEMS
 from unshackle.core.cdm.detect import cdm_system, is_playready_cdm
 from unshackle.core.config import config
@@ -648,21 +648,26 @@ class Track:
     @property
     def drm_preference(self) -> str | None:
         """
-        DRM system this track must license with, one of the names in DRM_PREFERENCE_TYPES.
+        DRM system this track must license with, one of the names in DRM_PREFERENCE_TYPES or a DRM plugin id.
 
         None (the default) lets the loaded CDM choose. Set it when the manifest advertises more
-        than one DRM system but only one of them licenses this track.
+        than one DRM system but only one of them licenses this track. A plugin id reads as None while no
+        plugin of that id is loaded.
         """
-        return self._drm_preference
+        if self._drm_preference in DRM_PREFERENCE_TYPES or plugins.get(self._drm_preference):
+            return self._drm_preference
+        return None
 
     @drm_preference.setter
     def drm_preference(self, value: str | None) -> None:
         if value is None:
             self._drm_preference = None
             return
-        if not isinstance(value, str) or value.lower() not in DRM_PREFERENCE_TYPES:
+        if not isinstance(value, str) or not (
+            value.lower() in DRM_PREFERENCE_TYPES or plugins.ID.fullmatch(value.lower())
+        ):
             raise ValueError(
-                f"Expected drm_preference to be one of {sorted(DRM_PREFERENCE_TYPES)} or None, not {value!r}"
+                f"Expected drm_preference to be one of {sorted(DRM_PREFERENCE_TYPES)}, a plugin id or None, not {value!r}"
             )
         self._drm_preference = value.lower()
 
@@ -693,8 +698,8 @@ class Track:
 
     def prefers_playready(self, cdm: object | None) -> bool:
         """Whether to try PlayReady before Widevine. The track's preference wins over the loaded CDM."""
-        if self._drm_preference:
-            return DRM_PREFERENCE_TYPES[self._drm_preference] is PlayReady
+        if wanted := DRM_PREFERENCE_TYPES.get(self._drm_preference or ""):
+            return wanted is PlayReady
         return is_playready_cdm(cdm)
 
     def pssh_order(self, cdm: object | None) -> tuple[type[Widevine] | type[PlayReady], ...]:
@@ -929,8 +934,7 @@ class Track:
         if not self.drm:
             return None
 
-        if self._drm_preference:
-            wanted = DRM_PREFERENCE_TYPES[self._drm_preference]
+        if wanted := DRM_PREFERENCE_TYPES.get(self._drm_preference or ""):
             for drm in self.drm:
                 if isinstance(drm, wanted):
                     return drm
@@ -1027,11 +1031,14 @@ class Track:
             text = utf8_text(response)
         return text
 
-    def load_drm_from_playlist(self, session: Any = None, bridge: bool = False) -> bool:
+    def load_drm_from_playlist(self, session: Any = None, bridge: bool = False, claims: Collection[str] = ()) -> bool:
         """Load the Widevine and PlayReady DRM of the EXT-X-KEY and EXT-X-SESSION-KEY tags of this track's playlist.
 
         It skips a tag that gives no DRM, and raises ValueError when the fetch fails or when every such tag fails.
-        With ``bridge`` it builds both stubs for the key IDs that ``HLS.get_bridge_kids`` finds when no tag gives a DRM.
+        When no tag gives a DRM, the plugin that claims the first tag whose KEYFORMAT is in ``claims`` gets its
+        ``served_drms``, which raise a coded ClickException for a track the server cannot license; else, with
+        ``bridge``, the key IDs that ``HLS.get_bridge_kids`` finds go on both stubs. The bridge goes first unless
+        ``drm_preference`` names that plugin.
         """
         if self.drm:
             self.needs_drm_loading = False
@@ -1040,6 +1047,7 @@ class Track:
         import m3u8
 
         from unshackle.core.manifests.hls import HLS
+        from unshackle.core.manifests.hls_keys import keyformat
 
         session = self.session or session or run_proxy.fallback_session()
         try:
@@ -1061,11 +1069,20 @@ class Track:
                 error = e
         if error and not drm_list:
             raise ValueError(f"Failed to load DRM from playlist for track {self.id}: {error}")
-        if bridge and not drm_list:
+        claimed = None if drm_list else next((key for key in keys if key and keyformat(key) in claims), None)
+        plugin = plugins.claiming(claimed.keyformat) if claimed else None
+        if plugin and bridge and self.drm_preference != plugin.id:
+            plugin = None
+        if not drm_list and (plugin or bridge):
+            from unshackle.core.manifests.hls_key_plan import served_drms
+
             segments = [
                 s for s in playlist.segments if not (callable(self.OnSegmentFilter) and self.OnSegmentFilter(s))
             ]
-            if kids := HLS.get_bridge_kids(playlist, segments, self, HLS.init_reader(playlist, session)):
+            read_init = HLS.init_reader(playlist, session)
+            if plugin:
+                drm_list = served_drms(playlist, segments, self, plugin, read_init)
+            elif kids := HLS.get_bridge_kids(playlist, segments, self, read_init):
                 drm_list = [HLS.bridge_stub(system, kids) for system in SYSTEMS]
         if drm_list:
             self.drm = drm_list

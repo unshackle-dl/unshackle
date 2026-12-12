@@ -27,11 +27,11 @@ from m3u8 import M3U8
 from pywidevine.pssh import PSSH as WV_PSSH
 from requests import Session
 
-from unshackle.core import binaries
+from unshackle.core import binaries, plugins
 from unshackle.core.cdm.detect import cdm_type_stub, is_playready_cdm, is_widevine_cdm
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, AnyTrack
-from unshackle.core.drm import DRM_T, ClearKey, CustomDRM, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, ClearKey, CustomDRM, PlayReady, Widevine, drm_type_name
 from unshackle.core.drm.cenc import (
     PLACEHOLDER_KIDS,
     PLAYREADY_ID,
@@ -44,11 +44,12 @@ from unshackle.core.drm.cenc import (
     key_data,
     key_system,
 )
+from unshackle.core.drm.sample_aes import SampleAES
 from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import decrypt_track
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
-from unshackle.core.manifests.hls_keys import ReadInit, key_spans, keyformat
+from unshackle.core.manifests.hls_keys import KeySpan, ReadInit, identity_sample_aes, key_spans, keyformat
 from unshackle.core.manifests.segment_pipeline import (
     append_segment,
     check_decrypted,
@@ -694,10 +695,7 @@ class HLS:
             progress(downloaded="[yellow]SKIPPED")
             return
 
-        if (bridged_drm := plan.bridged) and (
-            missing := [kid for kid in bridged_drm.kids if kid not in bridged_drm.content_keys]
-        ):
-            raise bridged_drm.Exceptions.CEKNotFound(f"No content key for KID {missing[0].hex} of track {track.id}")
+        plan.check_keys(ctx)
 
         single_init = plan.single_init(wanted_segments)
         use_segment_decrypt = (
@@ -778,7 +776,7 @@ class HLS:
                 "track_type": track.__class__.__name__,
                 "total_segments": total_segments,
                 "has_drm": bool(session_drm),
-                "drm_type": session_drm.__class__.__name__ if session_drm else None,
+                "drm_type": drm_type_name(session_drm) if session_drm else None,
                 "save_path": str(save_path),
             },
         )
@@ -826,6 +824,8 @@ class HLS:
         # no explicit IV (RFC 8216 §5.2), where each segment's IV is its sequence number.
         media_sequence_start = getattr(master, "media_sequence", None) or 0
         encryption_data: tuple[m3u8.Key | None, DRM_T] | None = None
+        # the first segment a key decrypts: clear segments before it stay as they are for the merge
+        keyed_from = 0
         if session_drm:
             encryption_data = (plan.first, session_drm)
 
@@ -877,7 +877,12 @@ class HLS:
             assert encryption_data is not None
             drm = encryption_data[1]
             first_segment_i = next(
-                (int(file.stem) for file in sorted(segment_save_dir.iterdir()) if file.stem.isdigit()), None
+                (
+                    int(file.stem)
+                    for file in sorted(segment_save_dir.iterdir())
+                    if file.stem.isdigit() and int(file.stem) >= keyed_from
+                ),
+                None,
             )
             last_segment_i = max(0, i - int(not include_this_segment))
             if first_segment_i is None or first_segment_i > last_segment_i:
@@ -923,7 +928,11 @@ class HLS:
                 # AES-128 with no explicit IV: each segment's IV is its media sequence
                 # number (RFC 8216 §5.2). Without this the engine used a zero IV and the
                 # output decrypted to garbage.
-                seq_iv = isinstance(drm, ClearKey) and not (key_obj and key_obj.iv)
+                seq_iv = (
+                    isinstance(drm, ClearKey)
+                    and not (isinstance(drm, SampleAES) and drm.licence_iv)
+                    and not (key_obj and key_obj.iv)
+                )
                 for file in files:
                     if seq_iv and isinstance(drm, ClearKey) and file.stem.isdigit():
                         download_i = int(file.stem)
@@ -1013,6 +1022,8 @@ class HLS:
                 if key is None:
                     encryption_data = (None, session_drm) if isinstance(session_drm, CustomDRM) else None
                 elif not encryption_data or encryption_data[0] != key:
+                    if not encryption_data:
+                        keyed_from = i
                     previous = encryption_data[1] if encryption_data else None
                     encryption_data = (key, plan.switch(ctx, key, previous, map_data))
 
@@ -1288,8 +1299,8 @@ class HLS:
         A track's drm_preference wins over the CDM. If the playlist has no EXT-X-KEY entry
         for it, the CDM decides as usual.
         """
-        if drm_preference:
-            if DRM_PREFERENCE_TYPES[drm_preference] is PlayReady:
+        if wanted := DRM_PREFERENCE_TYPES.get(drm_preference or ""):
+            if wanted is PlayReady:
                 preferred = [k for k in keys if key_system(k) == PLAYREADY_ID]
             else:
                 preferred = [k for k in keys if key_system(k) == WIDEVINE_ID]
@@ -1390,11 +1401,13 @@ class HLS:
         return None
 
     @staticmethod
-    def get_supported_key(keys: list[m3u8.model.SessionKey | m3u8.model.Key]) -> m3u8.Key | None:
+    def get_supported_key(keys: list[m3u8.model.SessionKey | m3u8.model.Key], fmp4: bool = False) -> m3u8.Key | None:
         """
         Get the first DRM system unshackle can use from the given `EXT-X-KEY` entries.
 
-        Note that unshackle chooses the DRM systems in an opinionated order.
+        Note that unshackle chooses the DRM systems in an opinionated order. A tag whose KEYFORMAT a loaded DRM plugin
+        names comes only when unshackle can use no other tag. An identity SAMPLE-AES tag is usable only on segments with
+        no init segment (`fmp4` false): MPEG-TS and packed audio.
 
         Returns None if one of the DRM systems is method=NONE. Then every segment from
         that point on is plain text, until another DRM system that is not method=NONE
@@ -1406,19 +1419,25 @@ class HLS:
             return None
 
         unsupported_systems = []
+        claimed = None
         for key in keys:
             if not key:
                 continue
             # TODO: Add a way to specify which supported key system to use
-            # TODO: Add support for 'SAMPLE-AES', 'AES-CTR', 'AES-CBC', 'ClearKey'
+            # TODO: Add support for 'AES-CTR', 'AES-CBC', 'ClearKey'
             elif key.method == "AES-128":
                 return key
             elif cenc_key(key):
                 return key
+            elif identity_sample_aes(key) and not fmp4:
+                return key
+            elif plugins.claiming(key.keyformat):
+                claimed = claimed or key
             else:
                 unsupported_systems.append(key.method + (f" ({key.keyformat})" if key.keyformat else ""))
-        else:
-            raise NotImplementedError(f"None of the key systems are supported: {', '.join(unsupported_systems)}")
+        if claimed:
+            return claimed
+        raise NotImplementedError(f"None of the key systems are supported: {', '.join(unsupported_systems)}")
 
     @staticmethod
     def get_bridge_kids(manifest: M3U8, segments: list[Any], track: Track, read_init: ReadInit) -> list[UUID]:
@@ -1426,8 +1445,7 @@ class HLS:
 
         A real first Key ID adds each other real tenc Key ID once, in playlist order. Empty when `only_unsupported_keys`
         is false of `manifest`, or when the init segment changes with no EXT-X-DISCONTINUITY: the merge splits there
-        only on a changed EXT-X-KEY. The pssh boxes count only in a one-key playlist, as `get_stitched_kids` reads them:
-        an all-zero tenc takes any content key.
+        only on a changed EXT-X-KEY.
         """
         keyed = [span for span in key_spans(manifest, segments) if span.init_section and HLS.encrypts(span.keys)]
         if not keyed or not HLS.only_unsupported_keys(manifest):
@@ -1439,14 +1457,26 @@ class HLS:
         for span in keyed:
             if span.init_section not in init_sections:
                 init_sections.append(span.init_section)
-        if one_key and len(init_sections) > 1:
-            kids = HLS.get_stitched_kids(init_sections, track, read_init)
-        else:
-            kid = HLS.get_track_kid_from_init(track, read_init, init_sections[0], pssh=one_key)
-            if kid is None or kid in PLACEHOLDER_KIDS:
-                return []
-            kids = [kid, *HLS.get_later_kids(init_sections[1:], track, read_init)]
+        kids = HLS.tag_kids(init_sections, track, read_init, one_key)
         return [] if not kids or kids[0] in PLACEHOLDER_KIDS else list(dict.fromkeys(kids))
+
+    @staticmethod
+    def tag_kids(
+        init_sections: list[m3u8.model.InitializationSection], track: Track, read_init: ReadInit, one_key: bool
+    ) -> list[UUID]:
+        """The Key IDs of `init_sections`: that of the first, then of each other in playlist order.
+
+        The first gives its real tenc Key ID, else, only with `one_key`, the one Key ID that its pssh boxes name: an
+        all-zero tenc takes any content key, so the pssh boxes of an init segment name the key of a track only in a
+        playlist with one key URI. With `one_key` and several init segments, `get_stitched_kids` reads them. Empty
+        when the first names none.
+        """
+        if one_key and len(init_sections) > 1:
+            return HLS.get_stitched_kids(init_sections, track, read_init)
+        kid = HLS.get_track_kid_from_init(track, read_init, init_sections[0], pssh=one_key)
+        if kid is None or kid in PLACEHOLDER_KIDS:
+            return []
+        return [kid, *HLS.get_later_kids(init_sections[1:], track, read_init)]
 
     @staticmethod
     def get_stitched_kids(
@@ -1514,12 +1544,18 @@ class HLS:
         if not keys or not all(key.method in ("SAMPLE-AES", "SAMPLE-AES-CTR") and not cenc_key(key) for key in keys):
             return False
         spans = key_spans(manifest, manifest.segments)
-        clear_inits = [span.init_section for span in spans if any(key.method == "NONE" for key in span.keys if key)]
-        return all(
-            span.init_section not in clear_inits and any(keyformat(key) != "identity" for key in span.keys if key)
-            for span in spans
-            if HLS.encrypts(span.keys)
+        return not HLS.clear_shares_init(spans) and all(
+            any(keyformat(key) != "identity" for key in span.keys if key) for span in spans if HLS.encrypts(span.keys)
         )
+
+    @staticmethod
+    def clear_shares_init(spans: list[KeySpan]) -> bool:
+        """Whether a METHOD=NONE span shares its init segment with an encrypted span.
+
+        A decrypter that reads the encrypted init segment treats the clear samples as encrypted.
+        """
+        clear_inits = [span.init_section for span in spans if any(key.method == "NONE" for key in span.keys if key)]
+        return any(span.init_section in clear_inits for span in spans if HLS.encrypts(span.keys))
 
     @staticmethod
     def encrypts(keys: list[m3u8.model.Key]) -> bool:
@@ -1564,7 +1600,7 @@ class HLS:
             session = run_proxy.fallback_session()
 
         drm: DRM_T
-        # TODO: Add support for 'SAMPLE-AES', 'AES-CTR', 'AES-CBC', 'ClearKey'
+        # TODO: Add support for 'AES-CTR', 'AES-CBC', 'ClearKey'
         if key.method == "AES-128":
             drm = ClearKey.from_m3u_key(key, session)
         elif key.method == "ISO-23001-7":

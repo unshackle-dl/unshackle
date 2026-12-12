@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import os
+import shutil
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,9 @@ class CustomDRM:
 
     It holds the plugin id, its label, KIDs, a display id, the content keys and the plugin's own JSON
     ``data``; never a callable or a path. A plugin id that no loaded plugin has stops the track. With no ``kids``
-    given, the plugin reads them from ``data``.
+    given, the plugin reads them from ``data``. ``vaulted`` is false when the KID only stands in for a key URI, so
+    no vault looks up or stores its content key. ``PEER_KEYS`` is the built-in keys-only DRM that a remote client
+    and an import get for a DRM that only the service licenses; ``drm_type`` keeps the DRM type it shows.
     """
 
     class Exceptions:
@@ -36,16 +40,21 @@ class CustomDRM:
         label: str | None = None,
         display_id: str | None = None,
         data: dict[str, Any] | None = None,
+        vaulted: bool = True,
+        drm_type: str | None = None,
     ) -> None:
-        found = plugins.get(plugin)
+        found = PEER_KEYS if plugin == PEER_KEYS.id else plugins.get(plugin)
         if found is None:
             raise coded(click.ClickException(f"No DRM plugin {plugin!r} is installed"), APIErrorCode.DRM_ERROR)
         self.plugin: DrmPlugin = found
-        self.label: str = label or found.label
+        peer_type = drm_type if found is PEER_KEYS and drm_type in plugins.DRM_TYPES else None
+        self.drm_type: str | None = found.drm_type or peer_type
+        self.label: str = self.drm_type or label or found.label
         self.kids: list[UUID] = [kid if isinstance(kid, UUID) else UUID(hex=str(kid)) for kid in kids]
         self.display_id: str | None = display_id
         self.data: dict[str, Any] = data or {}
         self.content_keys: dict[UUID, str] = {}
+        self.vaulted = vaulted
         if not self.kids and found.kids is not None:
             self.kids = list(found.kids(self))
 
@@ -68,6 +77,25 @@ class CustomDRM:
         if self.plugin.licence is None:
             raise coded(click.ClickException(f"The {self.label} plugin has no licence"), APIErrorCode.DRM_ERROR)
         self.plugin.licence(self, cdm)
+
+    @property
+    def served_only(self) -> bool:
+        """Whether only the peer that runs the service licenses this CENC DRM, so another peer gets its keys only."""
+        return self.plugin.licensing == "service" and self.plugin.media == "cenc" and self.plugin is not PEER_KEYS
+
+    def keys_only(self) -> CustomDRM:
+        """This DRM as a peer that does not run the service gets it: a CENC DRM that the service licenses becomes a
+        keys-only DRM with its KIDs, label and DRM type; any other stays as it is."""
+        if not self.served_only:
+            return self
+        return CustomDRM(
+            PEER_KEYS.id,
+            kids=self.kids,
+            label=self.label,
+            display_id=self.display_id,
+            vaulted=self.vaulted,
+            drm_type=self.drm_type,
+        )
 
     def wire_data(self) -> dict[str, Any]:
         """The part of ``data`` that the plugin lets a peer and an export carry."""
@@ -102,9 +130,58 @@ class CustomDRM:
         return drm_to_dict(self)
 
 
+def decrypt_with_keys(drm: CustomDRM, src: Path, dst: Path) -> None:
+    """Decrypt the CENC file ``src`` into ``dst`` with the shared decrypter and the content keys of ``drm``."""
+    from unshackle.core.drm import decrypters
+    from unshackle.core.drm.cenc import drm_stub
+
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+    cenc = drm_stub("widevine", [kid.hex for kid in drm.kids or drm.content_keys])
+    cenc.content_keys.update(drm.content_keys)
+    decrypters.decrypt_cenc(cenc, dst, drm.label)
+
+
+def licensed_by_the_server(drm: CustomDRM, carry: Any) -> None:
+    """A keys-only DRM gets its content keys from the peer that runs the service, never from a licence here."""
+    raise coded(
+        click.ClickException(f"Only the peer that runs the service licenses the {drm.label} DRM"),
+        APIErrorCode.DRM_ERROR,
+    )
+
+
+PEER_KEYS = DrmPlugin(
+    id="cenckeys",
+    label="CENC",
+    licensing="service",
+    media="cenc",
+    mode="track",
+    decrypt=decrypt_with_keys,
+    licence=licensed_by_the_server,
+)
+
+
+def not_over_remote(label: str, track_id: Any) -> click.ClickException:
+    """The coded stop of a DRM that only the machine running the service licenses, over --remote or in an import."""
+    return coded(
+        click.ClickException(f"Cannot license the {label} DRM of track {track_id} over --remote or an import"),
+        APIErrorCode.DRM_ERROR,
+    )
+
+
+def wrong_key(name: str, kid: UUID, track_id: Any) -> click.ClickException:
+    """The coded stop of a track that the `name` content key of `kid` does not decrypt."""
+    return coded(
+        click.ClickException(f"The {name} content key of KID {kid.hex} does not decrypt track {track_id}"),
+        APIErrorCode.DRM_ERROR,
+    )
+
+
 def custom_drm(track: Any) -> CustomDRM | None:
     """The plugin DRM of a track, with or without a content key."""
     return next((d for d in getattr(track, "drm", None) or [] if isinstance(d, CustomDRM)), None)
 
 
-__all__ = ("CustomDRM", "custom_drm")
+__all__ = ("PEER_KEYS", "CustomDRM", "custom_drm", "not_over_remote")

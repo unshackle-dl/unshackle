@@ -32,6 +32,7 @@ from unshackle.core import plugins
 from unshackle.core.config import config
 from unshackle.core.constants import AUDIO_CODEC_MAP, DYNAMIC_RANGE_MAP, VIDEO_CODEC_MAP
 from unshackle.core.drm import ClearKeyCENC, ClearKeyCTR, CustomDRM, PlayReady, Widevine
+from unshackle.core.drm.custom import PEER_KEYS
 from unshackle.core.manifests import HLS
 from unshackle.core.manifests.snapshot import restore, restore_playlists, shared_url
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -372,7 +373,8 @@ def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
     result = []
     for drm in drm_list:
         if isinstance(drm, CustomDRM):
-            result.append({"type": drm.plugin_id, **custom_fields(drm)})
+            shown = drm.keys_only()
+            result.append({"type": shown.plugin_id, **custom_fields(shown)})
             continue
         drm_info = {}
         drm_class = drm.__class__.__name__
@@ -418,14 +420,17 @@ def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
 
 
 def reconstruct_drm(drm_list: list | None) -> list:
-    """Reconstruct DRM objects from the REST form. A type this client does not know stops the title."""
+    """Reconstruct DRM objects from the REST form. A type this client does not know stops the title.
+
+    A keys-only entry (``PEER_KEYS``) needs no plugin: the server licenses it and sends its content keys.
+    """
     if not drm_list:
         return []
     result: list[Any] = []
     for drm_info in drm_list:
         drm_type = drm_info.get("type", "")
         if drm_type not in KNOWN_DRM_TYPES:
-            if plugins.get(drm_type) is None:
+            if drm_type != PEER_KEYS.id and plugins.get(drm_type) is None:
                 raise coded(
                     click.ClickException(f"Unknown DRM type {drm_type!r} from the server"), APIErrorCode.DRM_ERROR
                 )
@@ -467,8 +472,13 @@ def pssh_drm(system: str, pssh_b64: str, kids: list[str] | None) -> Widevine | P
 
 
 def custom_fields(drm: CustomDRM) -> dict[str, Any]:
-    """The fields of a plugin DRM that the wire and the export carry: never a content key, a callable or a path."""
+    """The fields of a plugin DRM that the wire and the export carry: never a content key, a callable or a path.
+
+    ``drm_type`` is for display only; the plugin id in the type or system field routes the entry.
+    """
     fields: dict[str, Any] = {"kids": [kid.hex for kid in drm.kids], "label": drm.label}
+    if drm.drm_type:
+        fields["drm_type"] = drm.drm_type
     if drm.display_id:
         fields["display_id"] = drm.display_id
     if data := drm.wire_data():
@@ -485,6 +495,7 @@ def custom_from_dict(plugin_id: str, data: dict[str, Any]) -> CustomDRM:
         label=data.get("label"),
         display_id=data.get("display_id"),
         data=sent if isinstance(sent, dict) else None,
+        drm_type=data.get("drm_type"),
     )
     drm.data = drm.wire_data()
     return drm
@@ -493,10 +504,13 @@ def custom_from_dict(plugin_id: str, data: dict[str, Any]) -> CustomDRM:
 def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC | CustomDRM) -> dict[str, Any]:
     """A DRM in the export form: its system, PSSH, KIDs and the FairPlay bridged mark.
 
-    The export keeps the content keys once at title level, not here. A plugin DRM entry holds what it holds on the wire.
+    The export keeps the content keys once at title level, not here. A plugin DRM entry holds what it holds on the wire;
+    a keys-only entry names its DRM type as the system, when it has one.
     """
     if isinstance(drm, CustomDRM):
-        return {"system": drm.plugin_id, **custom_fields(drm)}
+        shown = drm.keys_only()
+        system = shown.drm_type if shown.plugin is PEER_KEYS and shown.drm_type else shown.plugin_id
+        return {"system": system, **custom_fields(shown)}
     if isinstance(drm, ClearKeyCENC):
         data: dict[str, Any] = {
             "system": "ClearKeyCENC",
@@ -530,7 +544,7 @@ def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC |
     if system == "ClearKeyCENC":
         drm: Widevine | PlayReady | ClearKeyCENC | CustomDRM = ClearKeyCENC(kids=kids, laurl=data.get("laurl"))
     elif system not in EXPORT_SYSTEMS:
-        drm = custom_from_dict(system, data)
+        drm = custom_from_dict(PEER_KEYS.id if system in plugins.DRM_TYPES else system, data)
     elif data.get("bridged"):
         drm = HLS.bridge_stub(system.lower(), [UUID(hex=kid) for kid in kids])
     elif not pssh_b64:
@@ -545,8 +559,11 @@ def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC |
 
 
 def export_system(system: Any) -> str:
-    """The system of an export-form DRM entry: a built-in one or a plugin id; any other stops the track."""
-    if system not in EXPORT_SYSTEMS and plugins.get(system) is None:
+    """The system of an export-form DRM entry: a built-in one, a DRM type of a keys-only entry or a plugin id.
+
+    Any other stops the track.
+    """
+    if system not in (*EXPORT_SYSTEMS, *plugins.DRM_TYPES, PEER_KEYS.id) and plugins.get(system) is None:
         raise coded(click.ClickException(f"Unknown DRM system {system!r} in the export"), APIErrorCode.DRM_ERROR)
     return str(system)
 

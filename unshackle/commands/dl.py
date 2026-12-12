@@ -57,7 +57,7 @@ from unshackle.core.downloaders import (
     retries_exhausted,
     set_speed_limit,
 )
-from unshackle.core.drm import held_key, own_cipher, verify
+from unshackle.core.drm import drm_type_name, held_key, own_cipher, verify
 from unshackle.core.drm.discovery import fairplay_only
 from unshackle.core.drm.key_resolution import ContentKeyResolver, needs_no_cdm_system
 from unshackle.core.drm.verify import has_encrypted_sample_entry
@@ -82,7 +82,7 @@ from unshackle.core.service import grow_session_pool
 from unshackle.core.services import ROUTING_PARAMS, Services
 from unshackle.core.temp import low_free_space, temp_root, with_task_temp
 from unshackle.core.title_metadata import Enrichment, TitleMetadata, apply_enrich
-from unshackle.core.title_source import KeyArrival, TitleSource
+from unshackle.core.title_source import KeyArrival, TitleSource, carried_keyformats
 from unshackle.core.titles import Movie, Movies, Music, Series, Song, Title_T
 from unshackle.core.titles.episode import Episode
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
@@ -2257,7 +2257,7 @@ class dl:
                                 "bitrate": v.bitrate,
                                 "range": str(v.range),
                                 "language": str(v.language) if v.language else None,
-                                "drm": [str(type(d).__name__) for d in v.drm] if v.drm else [],
+                                "drm": [drm_type_name(d) for d in v.drm] if v.drm else [],
                             }
                             for v in title.tracks.videos
                         ],
@@ -2268,7 +2268,7 @@ class dl:
                                 "channels": a.channels,
                                 "language": str(a.language) if a.language else None,
                                 "descriptive": a.descriptive,
-                                "drm": [str(type(d).__name__) for d in a.drm] if a.drm else [],
+                                "drm": [drm_type_name(d) for d in a.drm] if a.drm else [],
                             }
                             for a in title.tracks.audio
                         ],
@@ -2959,22 +2959,38 @@ class dl:
 
         A selected video or audio track with no DRM that is FairPlay-only leaves the candidates and the selection runs
         again; each pass removes a track, so the loop ends. A FairPlay bridge hook keeps the HLS ones, as DASH has no
-        bridge. An import has the keys of such a track in its export. A kind that loses each of its tracks skips the
-        title.
+        bridge. So does an EXT-X-KEY tag that a DRM plugin licenses, unless the plugin needs a service callback that is
+        missing; over --remote the server names the tags its service licenses, and keeps only an fMP4 track that
+        decrypts whole with the content keys it sends, or an MPEG-TS or packed-audio track under its SAMPLE-AES tag.
+        So does an identity SAMPLE-AES tag of an MPEG-TS or packed-audio playlist. An import has the keys of such a track in its export. A kind that loses each
+        of its tracks skips the title.
         """
         hook = service.fairplay_bridge() is not None
         gate = service.key_arrival is not KeyArrival.EXPORT
+        claimants = [plugin for plugin in plugins.plugins().values() if plugin.keyformats]
+        remote = service.key_source is not None
+        carried = service.server_keyformats if remote else carried_keyformats(service)
+        uncarried = [p for p in claimants if p.licensing == "service" and not carried & set(p.keyformats)]
+        own = {keyformat for p in claimants if p.licensing != "service" for keyformat in p.keyformats}
+        claims, served_claims = (own, carried) if remote else (carried | own, frozenset())
         reason = "DASH has no FairPlay bridge" if hook else f"{self.service} has no FairPlay bridge hook"
+        if uncarried and not hook:
+            labels = ", ".join(p.label if remote else f"get_{p.id}_license" for p in uncarried)
+            reason += f" and --remote cannot license {labels}" if remote else f" or {labels}"
+        served_only: set[str] = set()
 
         def prepare(track: AnyTrack) -> bool:
             track.load_drm_if_needed(service)
-            return (
+            left = (
                 gate
                 and isinstance(track, (Video, Audio))
                 and (not hook or track.descriptor is Track.Descriptor.DASH)
                 and not track.drm
-                and fairplay_only(track, service.session)
+                and fairplay_only(track, service.session, claims, served_claims)
             )
+            if left and served_claims and not fairplay_only(track, service.session, claims | served_claims):
+                served_only.add(track.id)
+            return left
 
         candidates = Tracks(title.tracks)
         probed: dict[str, bool] = {}
@@ -2990,6 +3006,8 @@ class dl:
             title.tracks = Tracks(candidates)
             title.tracks.videos = [video for video in title.tracks.videos if not probed.get(video.id)]
             title.tracks.audio = [audio for audio in title.tracks.audio if not probed.get(audio.id)]
+        if served_only:
+            reason += " and --remote cannot decrypt the key tags of their playlists"
         if left_out := [track for track in candidates if probed.get(track.id)]:
             count = len(left_out)
             self.log.info(f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {reason}")

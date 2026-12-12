@@ -117,12 +117,18 @@ def test_a_second_plugin_with_the_same_id_is_skipped(tmp_path: Path, caplog) -> 
 
 @pytest.mark.parametrize(
     "facts",
-    [{"id": "widevine"}, {"id": "Bad-Id"}, {"licensing": "remote"}, {"mode": "file"}, {"device_suffix": ".exd"}],
+    [{"id": "Bad-Id"}, {"licensing": "remote"}, {"mode": "file"}, {"device_suffix": ".exd"}],
 )
 def test_a_plugin_with_a_bad_fact_is_refused(facts: dict) -> None:
     base = dict(id="example", label="EXAMPLE", licensing="held", media="own", mode="track")
     with pytest.raises(ValueError):
         DrmPlugin(**{**base, **facts}, decrypt=lambda *a: None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("plugin_id", ["widevine", "cenckeys"])
+def test_a_plugin_with_a_built_in_id_is_refused(tmp_path: Path, plugin_id: str) -> None:
+    with pytest.raises(ValueError, match="Bad DRM plugin id"):
+        plugins.load_plugin(plugin_folder(tmp_path, "example_pkg", plugin_id))
 
 
 def test_a_drm_of_a_plugin_that_is_not_loaded_stops_the_track() -> None:

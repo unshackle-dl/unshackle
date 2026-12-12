@@ -26,6 +26,7 @@ from unshackle.core.drm import (
     PlayReady,
     Widevine,
     cbcs,
+    drm_type_name,
     held_key,
     own_cipher,
 )
@@ -181,7 +182,7 @@ def license_drm(
     with licensing(ctx):
         if not ctx.license_widevine:
             raise coded(
-                ValueError(f"No licence callback for the {type(drm).__name__} DRM of track {track.id}"),
+                ValueError(f"No licence callback for the {drm_type_name(drm)} DRM of track {track.id}"),
                 APIErrorCode.DRM_ERROR,
             )
         ctx.progress(downloaded="LICENSING")

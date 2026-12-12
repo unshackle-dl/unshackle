@@ -69,6 +69,13 @@ def get_dependencies() -> list[dict]:
             "cat": "DRM",
         },
         {
+            "name": "ssadecrypt",
+            "binary": binaries.Ssadecrypt,
+            "required": False,
+            "desc": "SAMPLE-AES MPEG-TS",
+            "cat": "DRM",
+        },
+        {
             "name": "dovi_tool",
             "binary": binaries.DoviTool,
             "required": False,

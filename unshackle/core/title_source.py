@@ -16,6 +16,7 @@ from uuid import UUID
 import click
 import requests
 
+from unshackle.core import plugins
 from unshackle.core.constants import AnyTrack
 from unshackle.core.credential import Credential
 from unshackle.core.drm import DRM_T
@@ -61,8 +62,10 @@ class HeldKeys:
 
     A content key whose KID is in ``vault_kids`` came from a server vault and stays unproven until a decode passes;
     any other came from a licence. The content keys go on a stub of ``system`` that names ``kids``, a FairPlay
-    bridge stub when ``bridged``, or on the track's own DRM when ``own_drm`` and the track has one. ``file_key``
-    is the content key of a whole-file cipher.
+    bridge stub when ``bridged``, or on the track's own DRM when ``own_drm`` and the track has one. A ``system`` that
+    is not a CDM system is the DRM type of a keys-only DRM, which only the server licenses. ``file_key``
+    is the content key of a whole-file cipher. ``ivs`` maps each stand-in KID (a ``SAMPLE-AES`` key tag with no init
+    segment) to the IV its licence gave, or None.
     """
 
     keys: dict[UUID, str] = field(default_factory=dict)
@@ -72,6 +75,7 @@ class HeldKeys:
     bridged: bool = False
     own_drm: bool = False
     file_key: str | None = None
+    ivs: dict[UUID, str | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -124,6 +128,7 @@ class TitleSource(metaclass=ABCMeta):
     """The titles, tracks, chapters and content keys of one download, as dl reads them.
 
     Its three adapters are ``Service``, the remote client (``RemoteService``) and the import (``ImportService``).
+    ``server_keyformats`` holds the EXT-X-KEY KEYFORMAT values whose tags the server licenses for a remote session.
     dl asks the source what it can do (``key_arrival``, ``key_source``, ``cache_identity``, ``login_cookies``).
     """
 
@@ -140,6 +145,7 @@ class TitleSource(metaclass=ABCMeta):
     cookie_file: str | None = None
     current_region: str | None = None
     title_cache: TitleCacher | None = None
+    server_keyformats: frozenset[str] = frozenset()
 
     @property
     def key_arrival(self) -> KeyArrival:
@@ -348,6 +354,52 @@ class TitleSource(metaclass=ABCMeta):
         """
 
 
+def plugin_licence(source: Any, plugin_id: str) -> Callable[..., Any] | None:
+    """The service callback ``get_<plugin_id>_license`` of ``source``, or None.
+
+    A DRM plugin that licenses through the service sends it ``challenge``, ``title`` and ``track``.
+    """
+    return getattr(source, f"get_{plugin_id}_license", None)
+
+
+@dataclass(frozen=True)
+class ServiceCarry:
+    """What the licence of a plugin that licenses through the service gets: a call sends a challenge to
+    ``get_<id>_license``, and ``certificate()`` returns the answer of ``get_<id>_service_certificate`` (DER
+    bytes or base64 text), or None when the service has no such callback."""
+
+    source: Any
+    plugin_id: str
+    title: Any
+    track: Any
+
+    def __call__(self, challenge: bytes) -> Any:
+        callback = getattr(self.source, f"get_{self.plugin_id}_license")
+        return callback(**declared_kwargs(callback, {"challenge": challenge, "title": self.title, "track": self.track}))
+
+    def certificate(self) -> Any:
+        callback = getattr(self.source, f"get_{self.plugin_id}_service_certificate", None)
+        return None if callback is None else callback(title=self.title, track=self.track)
+
+
+def carry_plugin_licence(source: Any, drm: Any, title: Any, track: Any) -> bool:
+    """License the plugin DRM ``drm`` through the service callback of its plugin; False when ``source`` has none."""
+    if plugin_licence(source, drm.plugin_id) is None:
+        return False
+    drm.license(ServiceCarry(source, drm.plugin_id, title, track))
+    return True
+
+
+def carried_keyformats(source: Any) -> frozenset[str]:
+    """The EXT-X-KEY KEYFORMAT values of the DRM plugins that license through a service callback of ``source``."""
+    return frozenset(
+        keyformat
+        for plugin in plugins.plugins().values()
+        if plugin.licensing == "service" and plugin_licence(source, plugin.id)
+        for keyformat in plugin.keyformats
+    )
+
+
 def service_licence(source: TitleSource, drm_system: str, **kwargs: Any) -> Any:
     """Call the licence callback of ``source`` for a ``drm_system`` challenge, with the ``kwargs`` it declares.
 
@@ -360,4 +412,14 @@ def service_licence(source: TitleSource, drm_system: str, **kwargs: Any) -> Any:
     return fn(**declared_kwargs(fn, {**kwargs, "drm_system": drm_system} if hook else kwargs))
 
 
-__all__ = ("CacheIdentity", "KeyArrival", "ServerKeySource", "TitleSource", "service_licence")
+__all__ = (
+    "CacheIdentity",
+    "KeyArrival",
+    "ServerKeySource",
+    "ServiceCarry",
+    "TitleSource",
+    "carried_keyformats",
+    "carry_plugin_licence",
+    "plugin_licence",
+    "service_licence",
+)

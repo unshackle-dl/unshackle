@@ -261,7 +261,7 @@ The required tools (unshackle will not get far without them) are:
 | **mkvpropedit** | MKV metadata |
 | **shaka-packager** | DRM decryption |
 
-Optional tools unlock extra capabilities. For example, `mp4decrypt` (alternative decryptor), `dovi_tool` / `HDR10Plus_tool` (Dolby Vision / HDR10+), `SubtitleEdit` / `CCExtractor` (subtitle conversion and CC extraction), `MPV` / `FFplay` (playback preview), and `git` (service repositories) or `docker` (Gluetun VPN, see [Proxies & VPN](proxies-and-vpn.md)).
+Optional tools unlock extra capabilities. For example, `mp4decrypt` (alternative decryptor), `ssadecrypt` (HLS SAMPLE-AES MPEG-TS), `dovi_tool` / `HDR10Plus_tool` (Dolby Vision / HDR10+), `SubtitleEdit` / `CCExtractor` (subtitle conversion and CC extraction), `MPV` / `FFplay` (playback preview), and `git` (service repositories) or `docker` (Gluetun VPN, see [Proxies & VPN](proxies-and-vpn.md)).
 
 !!! tip "First thing to run when something breaks"
     If a decryption step errors, a mux fails, or a Dolby Vision title will not process, use `unshackle env check` first. A red `✗` next to the relevant tool is the answer far more often than a bug in unshackle.

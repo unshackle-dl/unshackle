@@ -56,7 +56,7 @@ from unshackle.core.cdm.detect import cdm_system, cdm_type_stub
 from unshackle.core.cdm.loader import default_device, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
-from unshackle.core.drm import cbcs, custom_drm, device_licensed, real_kids, whole_file_cipher
+from unshackle.core.drm import cbcs, custom_drm, plugin_licensed, real_kids, vaulted_drms, whole_file_cipher
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
@@ -87,7 +87,7 @@ from unshackle.core.remote_protocol import (
 from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
 from unshackle.core.services import Services
 from unshackle.core.session import RnetSession
-from unshackle.core.title_source import service_licence
+from unshackle.core.title_source import carried_keyformats, service_licence
 from unshackle.core.titles import Episode, Song
 from unshackle.core.tracks import Tracks
 from unshackle.core.tunnel import (
@@ -2928,9 +2928,12 @@ def client_plugins(listed: Any) -> dict[str, ClientPlugin] | None:
 
 
 def refuse_missing_plugins(session: Any, tracks: Tracks) -> None:
-    """Refuse a title with a plugin DRM track that the remote client cannot decrypt, before its track list goes out."""
+    """Refuse a title with a plugin DRM track that the remote client cannot decrypt, before its track list goes out.
+
+    A DRM that the service licenses crosses as a keys-only DRM, which needs no plugin.
+    """
     listed = session.client_plugins
-    needed = {drm.plugin_id for t in [*tracks.videos, *tracks.audio] if (drm := custom_drm(t))}
+    needed = {drm.plugin_id for t in [*tracks.videos, *tracks.audio] if (drm := custom_drm(t)) and not drm.served_only}
     if missing := sorted(needed - set(listed or ())):
         why = "and your unshackle sends no plugin list" if listed is None else "which your unshackle does not have"
         raise APIError(APIErrorCode.DRM_ERROR, f"This title needs the DRM plugin {missing[0]!r}, {why}")
@@ -3328,6 +3331,7 @@ async def session_tracks_handler(
                 str(t.id) for t in [*tracks.videos, *tracks.audio] if service_instance.decrypts_samples(t)
             ],
             fairplay_bridge=service_instance.fairplay_bridge() is not None,
+            carried_keyformats=sorted(carried_keyformats(service_instance)) if session.licensing.server_cdm else [],
             license_first=service_instance.LICENSE_FIRST,
         )
 
@@ -3724,6 +3728,10 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             response["capped_tracks"] = batch.capped_tracks
         if batch.bridge_kids:
             response["bridge_kids"] = batch.bridge_kids
+        if batch.failed_tracks:
+            response["failed_tracks"] = batch.failed_tracks
+        if batch.key_ivs:
+            response["key_ivs"] = batch.key_ivs
         return web.json_response(response)
 
     if not track_id:
@@ -3741,11 +3749,23 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
         title = server_keys.find_title_for_track(track_id, session)
         service = session.service_instance
 
+        pssh_b64 = data.get("pssh")
+        if pssh_b64 or mode == "server_cdm":
+            try:
+                ensure_track_drm(
+                    track,
+                    getattr(service, "session", None),
+                    bridge=service.fairplay_bridge() is not None,
+                    claims=carried_keyformats(service),
+                )
+            except click.ClickException as e:
+                raise APIError(APIErrorCode.DRM_ERROR, e.message) from None
+
         custom = custom_drm(track)
-        if device_licensed(custom) and mode == "server_cdm":
+        if plugin_licensed(custom) and mode == "server_cdm":
             plugin_sources: dict[str, str] = {}
-            keys = server_keys.plugin_keys(session, track, custom, plugin_sources)
-            return web.json_response(LicenseReply(keys=keys, vault_keys=list(plugin_sources)))
+            keys = server_keys.plugin_keys(session, track, plugin_sources, title=title)
+            return web.json_response(LicenseReply(keys=keys, vault_keys=list(plugin_sources), drm_type=custom.label))
 
         cipher = whole_file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):
@@ -3760,10 +3780,6 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
                     APIErrorCode.SERVICE_ERROR, redact_all(str(e)) or "Could not license the track"
                 ) from None
             return web.json_response(LicenseReply(file_keys={track_id: key}))
-
-        pssh_b64 = data.get("pssh")
-        if pssh_b64 or mode == "server_cdm":
-            ensure_track_drm(track, getattr(service, "session", None), bridge=service.fairplay_bridge() is not None)
 
         if mode == "server_cdm":
             # The server's config.cdm mapping decides the DRM system, as in the batch path.
@@ -3908,8 +3924,13 @@ async def session_keys_handler(data: TrackKeys, session_id: str, request: web.Re
     def named_kids() -> set[str]:
         track = session.tracks.get(track_id) if isinstance(track_id, str) else None
         if track is not None:
-            ensure_track_drm(track, getattr(service, "session", None), bridge=service.fairplay_bridge() is not None)
-        return {kid.hex for t in list(session.tracks.values()) for drm in t.drm or [] for kid in real_kids(drm)}
+            ensure_track_drm(
+                track,
+                getattr(service, "session", None),
+                bridge=service.fairplay_bridge() is not None,
+                claims=carried_keyformats(service),
+            )
+        return {kid.hex for t in list(session.tracks.values()) for drm in vaulted_drms(t) for kid in real_kids(drm)}
 
     def store(named: set[str]) -> tuple[Any, dict[Any, str]]:
         vaults = server_keys.load_server_vaults(service.__class__.__name__)

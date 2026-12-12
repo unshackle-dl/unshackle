@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.http import SERVER_SOFTWARE
 from aiohttp_swagger3 import SwaggerDocs, SwaggerInfo, SwaggerUiSettings
 
-from unshackle.core import __code_hash__, __version__
+from unshackle.core import __code_hash__, __version__, plugins
 from unshackle.core import services as services_module
 from unshackle.core.api.compression import InflateLimitError, UnsupportedEncodingError, inflate_body
 from unshackle.core.api.download_manager import shutdown_download_manager
@@ -100,6 +100,7 @@ from unshackle.core.remote_protocol import (
     APIErrorCode,
 )
 from unshackle.core.services import Services
+from unshackle.core.title_source import plugin_licence
 from unshackle.core.tunnel import CHECK_ROUTE as TUNNEL_CHECK_ROUTE
 from unshackle.core.tunnel import ROUTE as TUNNEL_ROUTE
 from unshackle.core.tunnel import close_tunnels
@@ -458,6 +459,7 @@ def service_details(tag: str) -> dict[str, Any]:
         getattr(service_module, "get_widevine_license", None) is not _BaseService.get_widevine_license
         or getattr(service_module, "get_playready_license", None) is not _BaseService.get_playready_license
         or hasattr(service_module, "get_fairplay_bridge_license")
+        or any(plugin_licence(service_module, plugin_id) is not None for plugin_id in plugins.plugins())
     )
 
     # Prefer the service's explicit AUTH_METHODS; otherwise infer from authenticate().
@@ -2755,6 +2757,8 @@ async def session_license(request: web.Request) -> web.Response:
           only its own vaults for that track and makes no licence. `bridge_kids`, absent when empty, maps
           each FairPlay-only track id that the server licensed through the FairPlay bridge to the KID hex
           strings of its init segments; the client gets the content key of each of these KIDs or stops the track.
+          `key_ivs`, absent when empty, maps a track id to the IV hex string (or null) that the licence gave for
+          each stand-in KID of a `SAMPLE-AES` EXT-X-KEY tag with no init segment; the client decrypts those segments with it.
           After 30 s the route sends 200 and a newline every 30 s. A failure after that time
           arrives as the error body with status 200.
       '404':

@@ -432,7 +432,8 @@ service to talk to the platform's licence server. unshackle recognises six DRM c
 | `PlayReady` | PlayReady | CDM challenge (WRM header) → licence server → content keys (`.prd` device) |
 | `ClearKeyCENC` | W3C `org.w3.clearkey` or W3C common PSSH over CENC | JSON KID request → JWK set; no CDM |
 | `ClearKey` | HLS AES-128 | content key fetched directly from a URI; no CDM, no challenge |
-| `CustomDRM` | a system that a DRM plugin adds | `CustomDRM("<plugin id>", kids=..., data=...)`. For a plugin that holds its key, put the key in `data`. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. The plugin decrypts. Its README names the `data` it reads |
+| `SampleAES` | HLS SAMPLE-AES on MPEG-TS or packed audio | a `ClearKey` whose content key comes from the URI of the tag, or from a DRM plugin; unshackle builds it from the key tag |
+| `CustomDRM` | a system that a DRM plugin adds | `CustomDRM("<plugin id>", kids=..., data=...)`. For a plugin that holds its key, put the key in `data`. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. For an HLS key tag that a plugin licenses, unshackle builds the `CustomDRM` itself (see [An EXT-X-KEY tag that a DRM plugin licenses](#an-ext-x-key-tag-that-a-drm-plugin-licenses)). The plugin decrypts. Its README names the `data` it reads |
 | `ClearKeyCTR` | AES-128-CTR over a whole file | the service gives the IV and licenses the content key at the licence step; no CDM, no licence server |
 
 !!! warning "`ClearKey` vs `ClearKeyCENC`"
@@ -461,9 +462,68 @@ You do not open CDM sessions or operate shaka-packager yourself. The `Widevine`/
 classes drive the CDM handshake and call the decryption backend. Your callback is only the
 "send this challenge, give me back the licence" step.
 
+### An EXT-X-KEY tag that a DRM plugin licenses
+
+A DRM plugin can name the `KEYFORMAT` values of the HLS `EXT-X-KEY` tags that it licenses. For a track with
+such a tag, the service sets no DRM on the track. When unshackle downloads an fMP4 track, it builds a
+`CustomDRM` of the plugin for each pair of key tag and init segment key ID, with the URI of the tag in
+`data["uri"]`. It licenses that DRM after the run cache and the key vaults, as it licenses a Widevine or
+PlayReady tag. The init segment (`EXT-X-MAP`) must name a real key ID in its `tenc` box, or the track stops with
+one line. When the `tenc` key ID is all zeros and the playlist has exactly one key tag of the plugin, the `pssh`
+boxes of the init segment name the key ID, as for [the FairPlay bridge](#the-fairplay-bridge-hook).
+A `SAMPLE-AES` tag of an MPEG-TS or packed-audio track has no init segment: its `CustomDRM` gets a stand-in key ID
+made from the URI of the tag, skips the key vaults, the run cache and the export, and core decrypts the segments
+with the content key.
+
+unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
+when `track.drm_preference` names the plugin id. A preference that names a plugin also turns off the
+[FairPlay bridge](#the-fairplay-bridge-hook) for that track.
+
+A plugin can name the DRM type that such a track shows, for example `FairPlay`, in the content-key tree, the logs and
+the REST track list, also over a label that a peer sends. That name changes no licence and no decryption. Before the
+licence step, the REST track list shows the DRM of the manifest for the track, or none.
+
+A plugin that licenses through the service sends its challenge to the service callback
+`get_<plugin id>_license`. The callback gets `challenge`, `title` and `track` as keyword arguments and
+returns the licence. The README of the plugin names the form of the licence:
+
+```python
+def get_example_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:
+    r = self.session.post(self.config["endpoints"]["licence"], data=challenge)
+    r.raise_for_status()
+    return r.content
+```
+
+Such a plugin can also get a certificate from the service. The optional callback
+`get_<plugin id>_service_certificate` gets `title` and `track` as keyword arguments and returns the
+certificate as DER bytes or as base64 text. Without the callback, or when it returns `None`, the plugin uses its
+own default. The plugin asks for it only during its licence, so a key from a key vault or the run cache sends no
+request. The README of the plugin names the certificate that it needs:
+
+```python
+def get_example_service_certificate(self, *, title: Title_T, track: AnyTrack) -> bytes:
+    r = self.session.get(self.config["endpoints"]["certificate"])
+    r.raise_for_status()
+    return r.content
+```
+
+Without the callback, `dl` leaves out of the selection each track that only such a tag licenses. It logs one
+line for each title, for example
+`Left out 1 FairPlay-only track: EXAMPLE has no FairPlay bridge hook or get_example_license`. The callback runs
+only on the machine that runs the service. Over `--remote`, the server runs it in a server-CDM remote session and
+sends the content keys to the client, so the client needs no plugin. When the service on the server has no
+callback, the client leaves these tracks out. For a `SAMPLE-AES` tag of an MPEG-TS or packed-audio track, the server also
+sends the IV that the licence gave (`data["iv"]` of the `CustomDRM`), and the client decrypts the segments with the
+content key and that IV. `unshackle import` uses
+the content keys of the export. A track that has no content key in the export, the run cache or the key vaults
+stops with `Cannot license the <label> DRM of track <id> over --remote or an import`.
+
 ### The FairPlay bridge hook
 
-unshackle has no FairPlay CDM and never sends a FairPlay challenge. For a FairPlay-only HLS track it can
+A FairPlay-only HLS track has two paths. In the first, a DRM plugin that licenses its EXT-X-KEY tag makes the
+FairPlay challenge, and the licence callback of the service sends it (see
+[An EXT-X-KEY tag that a DRM plugin licenses](#an-ext-x-key-tag-that-a-drm-plugin-licenses)). The bridge is the
+second path: for a FairPlay-only HLS track, unshackle can
 send a PlayReady or Widevine challenge for the KIDs of the init segments to the licence server of the
 platform. This works only when that server issues the same content key to PlayReady or Widevine. The
 bridge runs only for a service that defines `get_fairplay_bridge_license`. The base class does not
