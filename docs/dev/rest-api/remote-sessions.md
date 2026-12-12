@@ -221,7 +221,7 @@ the background, and answers at once with the login state `authenticating`. The b
 | `cdm_security_level`, `cdm_system_id`, `cdm_device_type` | The device facts of the client's CDM. `cdm_system_id` and `cdm_device_type` are for Widevine only. |
 | `service_config` | The identity config keys that the service lists in `client_config`, and the client's `preferences` block. At most 16384 bytes of JSON. |
 | `plugins` | The DRM plugins of the client: id to `{version, device?}`. `device` holds the plain values of the device attributes that the plugin names in `device_facts`. At most 16384 bytes of JSON. |
-| `range_`, `vcodec`, `quality`, `best_available`, `generate_dv` | The `dl` track selection, so that the service fetches the right manifests. |
+| `range_`, `vcodec`, `quality`, `best_available`, `generate_dv` | The `dl` track selection, so that the service fetches the right manifests. The tallest `quality` also selects the server's device when its `cdm` entry has quality keys. |
 | `dl_params` | The other `dl` values that a service reads (see below). |
 | `service_params` | The service's own CLI options, by option name or flag spelling. |
 | `client` | A free object that the dashboard shows as it is. The CLI sends `version`, `code_hash`, `platform` and a redacted `argv`. The server drops it above 4096 bytes of JSON. |

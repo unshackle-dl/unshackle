@@ -2332,7 +2332,8 @@ async def session_create(request: web.Request) -> web.Response:
                   that both peers load; absent when the client has none.
                   A server CDM session loads the device of this system when the server's
                   cdm entry for the service names both systems, unless the request sets one
-                  of the service's SERVER_DEVICE_OPTIONS: then the entry's first-listed device
+                  of the service's SERVER_DEVICE_OPTIONS: then the entry's first-listed device.
+                  A quality key of the entry that covers the tallest `quality` takes the place of the entry
               cdm_security_level:
                 type: integer
                 description: |

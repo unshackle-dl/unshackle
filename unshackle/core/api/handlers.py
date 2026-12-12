@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -143,9 +143,9 @@ def load_full_cdm(service: str, profile: str | None, cdm_type: str | None = None
     Services often touch ``ctx.obj.cdm.security_level`` / ``.device_type`` / ``.system_id``
     inside ``__init__``, so the lightweight ``resolve_server_cdm`` stub is not enough
     for list_titles / list_tracks / search. :func:`choose_cdm` picks the device as for
-    ``dl.get_cdm``, without the quality tiers (no track context yet). It falls back to the stub
-    if the configuration has no device, or if loading fails. ``app_config`` is an API key's
-    view from :meth:`KeyPolicy.cdm_config`; None reads the server's own ``cdm``. A DRM plugin ``cdm_type`` whose
+    ``dl.get_cdm``. It falls back to the stub if the configuration has no device, or if loading fails.
+    ``app_config`` is an API key's view from :meth:`KeyPolicy.cdm_config`, which applies the quality keys
+    for the height of a remote session; None reads the server's own ``cdm``. A DRM plugin ``cdm_type`` whose
     system the config names no device of gets the plugin's default device.
     """
     from unshackle.core.cdm import load_cdm
@@ -973,8 +973,15 @@ def launch_served(
     server_licenses = session.licensing.server_cdm if session else policy.allows("server_cdm", service)
 
     def server_cdm_for(system: str, quality: int | None = None) -> Any:
-        """The server's device of ``system``, for a service that licenses with it itself, as a plugin DRM does."""
-        return load_full_cdm(service, profile, system, key_config)
+        """The server's device of ``system``, for a service that licenses with it itself, as a plugin DRM does.
+
+        When the device of the session's height is of another system, the whole entry gives it, as in ``dl.cdm_for``.
+        """
+        view = key_config
+        name = choose_cdm(view.cdm, service, profile, system).name
+        if not name or device_system(name, view) not in (None, drm_system(system)):
+            view = replace(policy, quality=None).cdm_config()
+        return load_full_cdm(service, profile, system, view)
 
     listed_plugins = (session.client_plugins if session else None) or {}
 
@@ -3062,7 +3069,7 @@ async def create_session(
     normalized_service = pending.service_tag
     proxy_param, proxy_providers = await asyncio.to_thread(decide_proxy)
 
-    policy = request_policy(request)
+    policy = replace(request_policy(request), quality=licence_cap.requested_height(data.get("quality")))
     session_id = pending.session_id
     session_cache_dir = f"_sessions/{api_key_namespace(request)}/{uuid.uuid4()}/{normalized_service}"
 
@@ -3233,7 +3240,8 @@ def client_session_auth(session: Any) -> tuple[dict[str, str], list[dict[str, An
 def session_policy(session: Any, request: web.Request | None) -> KeyPolicy:
     """The API key policy a remote session was created with, so a reload cannot change it for that session.
 
-    An API key with no ``cdm`` entry of its own for the service still follows the server's ``cdm`` after a reload.
+    An API key with no ``cdm`` entry of its own for the service still follows the server's ``cdm`` after a reload,
+    at the height pinned in it.
     """
     pinned = getattr(session, "policy", None)
     return pinned if isinstance(pinned, KeyPolicy) else request_policy(request)

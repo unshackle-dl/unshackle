@@ -4,6 +4,7 @@ Device names start with the system they are for: ``wv_`` is Widevine, ``pr_`` is
 ``stub:pr``. Each answer tuple runs over the named systems of its column.
 """
 
+import logging
 from collections.abc import Callable
 from functools import partial
 from types import SimpleNamespace
@@ -387,3 +388,29 @@ EXPECTED: dict[str, dict[str, Any]] = {
 def test_each_ladder_gives_the_pinned_choice(monkeypatch: pytest.MonkeyPatch, devices: None, name: str) -> None:
     cdm, profile, key_cdm = ROWS[name]
     assert answers(monkeypatch, cdm, profile, key_cdm) == EXPECTED[name]
+
+
+HEIGHTS: dict[str, tuple[dict, int, str]] = {
+    "exact height first": ({">=720": "wv_ge", "<=1080": "wv_le", "1080": "wv_exact"}, 1080, "wv_exact"),
+    "highest lower bound": ({">=720": "wv_720", ">1080": "wv_1080", "<=2160": "wv_le"}, 2160, "wv_1080"),
+    "lowest upper bound": ({"<=2160": "wv_2160", "<1080": "wv_1080"}, 720, "wv_1080"),
+    "open bound": ({">1080": "wv_gt", "default": "wv_default"}, 1080, "wv_default"),
+    "empty value ends the search": ({"1080": None, ">=720": "wv_720", "default": "wv_default"}, 1080, "wv_default"),
+    "device per system": ({">=720": {"playready": "pr_dev", "widevine": "wv_dev"}}, 1080, "pr_dev"),
+    "malformed height": ({"<=1080p": "wv_tier", "default": "wv_default"}, 1080, "ValueError"),
+}
+
+
+@pytest.mark.parametrize("row", HEIGHTS)
+def test_dl_and_a_remote_session_read_the_quality_keys_alike(
+    devices: None, monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    """Only a malformed height differs: dl stops, a remote session keeps the entry's default."""
+    entry, height, device = HEIGHTS[row]
+    monkeypatch.setattr(handlers.config, "cdm", {"EXAMPLE": entry}, raising=False)
+    cmd = dl.__new__(dl)
+    cmd.vaults, cmd.log = None, logging.getLogger("test")
+    view = KeyPolicy({}, quality=height).cdm_config()
+
+    assert attempt(lambda: cmd.get_cdm("EXAMPLE", quality=height)) == device
+    assert handlers.load_full_cdm("EXAMPLE", None, None, view) == device.replace("ValueError", "wv_default")

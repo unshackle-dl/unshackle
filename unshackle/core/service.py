@@ -152,7 +152,8 @@ class Service(TitleSource):
         CLIENT_CONFIG: Config keys of a device identity that a remote client gives when its own device licenses;
             the server does not give its own values of these keys to that remote session.
         SERVER_DEVICE_OPTIONS: Service options that make the service call `cdm.lend_server_device()`. With one
-            set, a remote session keeps the server CDM and the first device of the server's `cdm` entry.
+            set, a remote session keeps the server CDM and the first device that the server's `cdm` entry gives
+            for its height.
         IDENTITY_CACHE: Cache key prefixes of state built from the device identity, never login state. When the
             server's device licenses, a remote session keeps them on the server, per API key.
         NO_SUBTITLES: The service has no subtitles; dl drops its subtitle tracks and skips the caption extraction.

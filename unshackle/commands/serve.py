@@ -41,6 +41,7 @@ from unshackle.core.api.stats import (
     stats,
     stats_middleware,
 )
+from unshackle.core.cdm.choice import quality_key
 from unshackle.core.config import Config, config
 from unshackle.core.console import console
 from unshackle.core.constants import HTTP_LOGGERS, context_settings
@@ -187,6 +188,12 @@ def _prepare_serve(serve: dict, no_key: bool, app_config: Any = None) -> str | N
             raise ValueError(f"serve.tiers.{tier_name} must be a mapping of setting to value")
         if problem := rate_limit_error(f"serve.tiers.{tier_name}", tier_cfg.get("rate_limit")):
             raise ValueError(problem)
+    for tag, entry in ((app_config or config).cdm or {}).items():
+        if isinstance(entry, dict):
+            try:
+                quality_key(entry, 1)
+            except ValueError as e:
+                log.warning(f"Remote sessions ignore the quality keys of cdm.{tag}: {e}")
     for user_key in api_keys(serve):
         policy = KeyPolicy.of(user_key, serve)
         username = policy.username or user_key[:8] + "..."

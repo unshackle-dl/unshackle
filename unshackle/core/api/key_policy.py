@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import copy
 import logging
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from unshackle.core import plugins
 from unshackle.core.api import licence_cap
-from unshackle.core.cdm.choice import drm_system
+from unshackle.core.cdm.choice import drm_system, quality_key
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.config import config
 from unshackle.core.launch import load_service_config
@@ -76,10 +77,12 @@ class KeyPolicy:
 
     ``entry`` is None for an API key with no entry: the ``api_secret``, any caller in no-key mode, and a call with
     no request. Such an API key is admin and holds every grant except ``server_proxy``, which only an entry gives.
+    ``quality`` is the tallest height a remote session asked for, pinned at its create; None outside of one.
     """
 
     entry: dict[str, Any] | None = None
     serve: dict[str, Any] = field(default_factory=dict, repr=False)
+    quality: int | None = None
 
     @classmethod
     def of(cls, api_key: str | None, serve: dict[str, Any] | None = None) -> KeyPolicy:
@@ -180,15 +183,28 @@ class KeyPolicy:
         return own if isinstance(own, dict) else {}
 
     def cdm_config(self) -> Any:
-        """The config the CDM lookups read: ``config`` itself unless the API key maps a device of its own.
+        """The config the CDM lookups read: ``config`` itself unless the API key maps a device or ``quality`` is set.
 
-        Each service entry of the key's own ``cdm`` replaces the server's whole entry for that service.
+        Each service entry of the key's own ``cdm`` replaces the server's whole entry for that service. With
+        ``quality``, the value of the quality key that covers it replaces the entry, so every lookup agrees.
         """
         own = self._own_cdm
-        if not own:
+        if not own and not self.quality:
             return config
         tags = {str(tag).lower() for tag in own}
-        return KeyCdmConfig({**{t: e for t, e in (config.cdm or {}).items() if str(t).lower() not in tags}, **own})
+        cdm = {**{t: e for t, e in (config.cdm or {}).items() if str(t).lower() not in tags}, **own}
+        return KeyCdmConfig({tag: self._at_quality(entry) for tag, entry in cdm.items()})
+
+    def _at_quality(self, entry: Any) -> Any:
+        """What a ``cdm`` entry gives at ``quality``; the entry itself when no quality key covers it.
+
+        A malformed quality key, which serve logs when it loads the config, also gives the entry itself.
+        """
+        key = None
+        if self.quality and isinstance(entry, dict):
+            with suppress(ValueError):
+                key = quality_key(entry, self.quality)
+        return entry[key] if key else entry
 
     def service_config(self, service: str) -> dict[str, Any]:
         """The key's own ``service_config`` block for ``service``; empty when it sets none."""

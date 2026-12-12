@@ -29,7 +29,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 
 from unshackle.core import binaries, login, plugins, process_exit
-from unshackle.core.cdm.choice import choose_cdm
+from unshackle.core.cdm.choice import choose_cdm, quality_key
 from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub, is_remote_cdm
 from unshackle.core.cdm.loader import default_device
 from unshackle.core.config import (
@@ -3140,65 +3140,9 @@ class dl:
             return None
 
         if isinstance(cdm_name, dict):
-            if quality:
-                quality_match = None
-                quality_keys = []
-
-                for key in cdm_name.keys():
-                    if (
-                        isinstance(key, str)
-                        and any(op in key for op in [">=", ">", "<=", "<"])
-                        or (isinstance(key, str) and key.isdigit())
-                    ):
-                        quality_keys.append(key)
-
-                def sort_quality_key(key: str) -> tuple[int, int]:
-                    if key.isdigit():
-                        return (0, int(key))  # Exact matches first
-                    elif key.startswith(">="):
-                        return (1, -int(key[2:]))  # >= descending
-                    elif key.startswith(">"):
-                        return (1, -int(key[1:]))  # > descending
-                    elif key.startswith("<="):
-                        return (2, int(key[2:]))  # <= ascending
-                    elif key.startswith("<"):
-                        return (2, int(key[1:]))  # < ascending
-                    return (3, 0)  # Other keys last
-
-                quality_keys.sort(key=sort_quality_key)
-
-                for key in quality_keys:
-                    if key.isdigit() and quality == int(key):
-                        quality_match = cdm_name[key]
-                        self.log.debug(f"Selected CDM based on exact quality match {quality}p: {quality_match}")
-                        break
-                    elif key.startswith(">="):
-                        threshold = int(key[2:])
-                        if quality >= threshold:
-                            quality_match = cdm_name[key]
-                            self.log.debug(f"Selected CDM based on quality {quality}p >= {threshold}p: {quality_match}")
-                            break
-                    elif key.startswith(">"):
-                        threshold = int(key[1:])
-                        if quality > threshold:
-                            quality_match = cdm_name[key]
-                            self.log.debug(f"Selected CDM based on quality {quality}p > {threshold}p: {quality_match}")
-                            break
-                    elif key.startswith("<="):
-                        threshold = int(key[2:])
-                        if quality <= threshold:
-                            quality_match = cdm_name[key]
-                            self.log.debug(f"Selected CDM based on quality {quality}p <= {threshold}p: {quality_match}")
-                            break
-                    elif key.startswith("<"):
-                        threshold = int(key[1:])
-                        if quality < threshold:
-                            quality_match = cdm_name[key]
-                            self.log.debug(f"Selected CDM based on quality {quality}p < {threshold}p: {quality_match}")
-                            break
-
-                if quality_match:
-                    cdm_name = quality_match
+            if quality and (key := quality_key(cdm_name, quality)):
+                cdm_name = cdm_name[key]
+                self.log.debug(f"Selected CDM for quality {quality}p by its quality key {key}: {cdm_name}")
 
             if isinstance(cdm_name, dict):
                 cdm_name = choose_cdm(config.cdm, service, profile, drm, entry=cdm_name).device

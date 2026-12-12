@@ -179,8 +179,9 @@ for the whole remote session. There are four licensing modes:
 
 The server checks its key vaults, loads the device for your API key, licenses, and returns the
 content keys. When the server's `cdm` entry for the service has a `widevine` and a `playready`
-device, the server loads the device of your local CDM's DRM system. See
-[`cdm`](../reference/configuration/drm.md).
+device, the server loads the device of your local CDM's DRM system. When that entry has quality keys,
+the tallest height in your `-q` selects one device for the whole remote session. See
+[`cdm`](../reference/configuration/drm.md#cdm).
 
 - Set `server_cdm: true` in the server entry to ask for it.
 - A content key from a server vault is unproven. The client decrypts with it and checks that the

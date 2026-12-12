@@ -263,7 +263,7 @@ profile.
 
     unshackle compares each config key against the video height. You can use exact
     heights or comparisons (`>=1080`, `>720`, `<=576`, `<480`). The most specific one
-    wins.
+    wins. On a server, a remote session uses the tallest height in the client's `-q`.
 
     ```yaml
     cdm:

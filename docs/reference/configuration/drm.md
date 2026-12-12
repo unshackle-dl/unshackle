@@ -59,7 +59,19 @@ On a server, an entry that holds `widevine` and `playready` gives a remote sessi
 of the DRM system of the client's local CDM. The service then makes its manifest for that system,
 so the client's vault keys and its own device apply to the tracks. A client with no local CDM gets
 the device that the entry lists first. A service option that runs the remote session on the server's
-device, such as a server-identity flag, always gets the device that the entry lists first.
+device, such as a server-identity flag, gets the device that the entry lists first, whatever the
+client's local CDM.
+
+On a server, the tallest height in the client's `-q` selects one quality key of the service's entry when
+a remote session starts. The value of that quality key takes the place of the whole entry until the
+remote session ends: the service uses its device, and that device licenses every track. The server then
+does not use the `widevine` and `playready` keys beside it. To have a device of each DRM system at that
+height, give the quality key a dict of the two. Only a service that asks for a device of another DRM
+system itself, as for a DRM plugin, gets it from the rest of the entry.
+
+With no `-q`, or with no quality key for the height, a remote session reads the entry as if it had no
+quality keys. When the height in a quality key is not a whole number, the server logs a warning at
+startup or reload, and remote sessions ignore the quality keys of that entry.
 
 A quality key can also hold a dict of `widevine` / `playready` devices, and so can the
 top-level `default` entry:

@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from unshackle.core import plugins
 from unshackle.core.utils.collections import ci_get
+from unshackle.core.utils.tag_rules import OPS, ORDERING
 
 SYSTEMS = ("widevine", "playready")
 SYSTEM_NAMES = {"wv": "widevine", "widevine": "widevine", "pr": "playready", "playready": "playready"}
@@ -36,6 +37,23 @@ class CdmChoice:
     def name(self) -> str | None:
         """The device as a device name; None when the entry gives none or an inline mapping."""
         return self.device if isinstance(self.device, str) and self.device else None
+
+
+def quality_key(entry: dict[Any, Any], quality: int) -> str | None:
+    """The quality key of a ``cdm`` entry that covers the height ``quality``; None for no match or an empty value.
+
+    An exact height goes first, then ``>=`` and ``>`` from the highest, then ``<=`` and ``<`` from the lowest.
+    Raises a ValueError when a quality key holds no whole number.
+    """
+    ranks: dict[str, tuple[int, int]] = {}
+    for key in entry:
+        sign = next((sign for sign in ORDERING if isinstance(key, str) and key.startswith(sign)), "")
+        if sign or isinstance(key, str) and key.isdigit():
+            height = int(key[len(sign) :])
+            if OPS[sign or "=="](quality, height):
+                ranks[key] = (1, -height) if ">" in sign else (2, height) if sign else (0, height)
+    found = min(ranks, key=ranks.__getitem__, default=None)
+    return found if found and entry[found] else None
 
 
 def choose_cdm(
