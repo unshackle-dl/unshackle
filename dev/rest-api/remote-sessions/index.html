@@ -3453,8 +3453,9 @@ file on the server travels as base64, and the client writes it to its own temp d
 </span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="w">  </span><span class="nt">"server_cdm_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"widevine"</span><span class="p">,</span>
 </span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a><span class="w">  </span><span class="nt">"sample_decrypt_tracks"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
 </span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a><span class="w">  </span><span class="nt">"fairplay_bridge"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a><span class="w">  </span><span class="nt">"license_first"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
-</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="p">}</span>
+</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a><span class="w">  </span><span class="nt">"carried_keyformats"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
+</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="w">  </span><span class="nt">"license_first"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a><span class="p">}</span>
 </span></code></pre></div>
 </div>
 </div>
@@ -3495,6 +3496,10 @@ file on the server travels as base64, and the client writes it to its own temp d
 <tr>
 <td><code>fairplay_bridge</code></td>
 <td><code>true</code> when the service licenses FairPlay-only tracks through a bridge on the server.</td>
+</tr>
+<tr>
+<td><code>carried_keyformats</code></td>
+<td>The <code>KEYFORMAT</code> values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions.</td>
 </tr>
 <tr>
 <td><code>license_first</code></td>
@@ -3747,7 +3752,7 @@ answers only from the server vault.</p>
 </tr>
 <tr>
 <td><code>drm_type</code></td>
-<td><code>widevine</code> (default), <code>playready</code>, or the id of a DRM plugin that both peers load. In server-CDM mode the server's <code>cdm</code> mapping for the service decides the DRM system, and the response <code>drm_type</code> names the system that licensed. A mapping with a device for each system takes the system of the device that the remote session loaded. With no mapping, the client's value decides when the track carries that system; else a system that the track carries decides, PlayReady first. A track whose DRM is a whole-file cipher takes <code>clearkeyctr</code> with no <code>pssh</code>: the service on the server licenses it. A track of a DRM plugin that licenses locally takes the plugin id with no <code>pssh</code> and <code>mode</code> <code>server_cdm</code>: the server answers in <code>keys</code> with the content key from a server vault or from a licence of its own plugin device, only in a server-CDM remote session, and only under the licence cap.</td>
+<td><code>widevine</code> (default), <code>playready</code>, or the id of a DRM plugin that both peers load. In server-CDM mode the server's <code>cdm</code> mapping for the service decides the DRM system, and the response <code>drm_type</code> names the system that licensed. A mapping with a device for each system takes the system of the device that the remote session loaded. With no mapping, the client's value decides when the track carries that system; else a system that the track carries decides, PlayReady first. A track whose DRM is a whole-file cipher takes <code>clearkeyctr</code> with no <code>pssh</code>: the service on the server licenses it. A track of a DRM plugin that licenses locally takes the plugin id with no <code>pssh</code> and <code>mode</code> <code>server_cdm</code>: the server answers in <code>keys</code> with the content key from a server vault or from a licence of its own plugin device, only in a server-CDM remote session, and only under the licence cap. A track of a DRM plugin that licenses through the service takes <code>cenckeys</code> in the same way: the server licenses it through the service callback, and the client never sends a challenge.</td>
 </tr>
 <tr>
 <td><code>mode</code></td>
@@ -3767,7 +3772,11 @@ answers only from the server vault.</p>
 </tr>
 <tr>
 <td><code>capped_tracks</code> (response)</td>
-<td>For a batch: the tracks above the licence cap, each with <code>reason</code> and <code>max_height</code>. They get no content keys, and the client licenses them with its own device.</td>
+<td>For a batch: the tracks above the licence cap, each with <code>reason</code> and <code>max_height</code>, and <code>drm_type</code> for a plugin DRM that only the server licenses. They get no content keys, and the client licenses them with its own device, or stops such a plugin track with one line.</td>
+</tr>
+<tr>
+<td><code>failed_tracks</code> (response)</td>
+<td>For a batch: each track of a plugin DRM that only the server licenses and that the server cannot license, with the one line that stops the client. Examples are an init segment that names no key ID and a failed service licence. When the <code>tenc</code> key ID of an init segment is all zeros and the playlist has exactly one key tag of the plugin, the server takes the key ID from its <code>pssh</code> boxes.</td>
 </tr>
 <tr>
 <td><code>clear_tracks</code> (response)</td>
@@ -3782,8 +3791,12 @@ answers only from the server vault.</p>
 <td>For a batch: the KIDs of the init segments of each FairPlay-only track that the server licensed through the FairPlay bridge, by track ID. The client needs the content key of each of these KIDs, or the download of that track stops.</td>
 </tr>
 <tr>
+<td><code>key_ivs</code> (response)</td>
+<td>For a batch: by track ID, the IV hex string that the licence gave for each stand-in KID of the track, or <code>null</code> when it gave none. A stand-in KID is the KID that the server makes from the URI of a <code>SAMPLE-AES</code> key tag with no init segment (MPEG-TS, packed audio). The client decrypts those segments with the content key and this IV, and puts neither in a key vault or the run cache. The <code>IV</code> of the tag goes first. An older client ignores the field.</td>
+</tr>
+<tr>
 <td><code>drm_type</code> / <code>drm_types</code> (response)</td>
-<td>The DRM system that licensed, for the request or for each track. The client takes it for its next call.</td>
+<td>The DRM system that licensed, for the request or for each track, or the DRM type of a plugin DRM (for example <code>FairPlay</code>). The client takes a <code>widevine</code> or <code>playready</code> value for its next call.</td>
 </tr>
 </tbody>
 </table>

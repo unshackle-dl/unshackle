@@ -1841,6 +1841,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-ext-x-key-tag-that-a-drm-plugin-licenses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An EXT-X-KEY tag that a DRM plugin licenses
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-fairplay-bridge-hook" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2662,6 +2673,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-ext-x-key-tag-that-a-drm-plugin-licenses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An EXT-X-KEY tag that a DRM plugin licenses
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-fairplay-bridge-hook" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3234,9 +3256,14 @@ service to talk to the platform's licence server. unshackle recognises six DRM c
 <td>content key fetched directly from a URI; no CDM, no challenge</td>
 </tr>
 <tr>
+<td><code>SampleAES</code></td>
+<td>HLS SAMPLE-AES on MPEG-TS or packed audio</td>
+<td>a <code>ClearKey</code> whose content key comes from the URI of the tag, or from a DRM plugin; unshackle builds it from the key tag</td>
+</tr>
+<tr>
 <td><code>CustomDRM</code></td>
 <td>a system that a DRM plugin adds</td>
-<td><code>CustomDRM("&lt;plugin id&gt;", kids=..., data=...)</code>. For a plugin that holds its key, put the key in <code>data</code>. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. The plugin decrypts. Its README names the <code>data</code> it reads</td>
+<td><code>CustomDRM("&lt;plugin id&gt;", kids=..., data=...)</code>. For a plugin that holds its key, put the key in <code>data</code>. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. For an HLS key tag that a plugin licenses, unshackle builds the <code>CustomDRM</code> itself (see <a href="#an-ext-x-key-tag-that-a-drm-plugin-licenses">An EXT-X-KEY tag that a DRM plugin licenses</a>). The plugin decrypts. Its README names the <code>data</code> it reads</td>
 </tr>
 <tr>
 <td><code>ClearKeyCTR</code></td>
@@ -3268,18 +3295,66 @@ When a <code>--remote</code> client licenses with its own CDM, the callback on t
 <p>You do not open CDM sessions or operate shaka-packager yourself. The <code>Widevine</code>/<code>PlayReady</code>
 classes drive the CDM handshake and call the decryption backend. Your callback is only the
 "send this challenge, give me back the licence" step.</p>
+<h3 id="an-ext-x-key-tag-that-a-drm-plugin-licenses">An EXT-X-KEY tag that a DRM plugin licenses<a class="headerlink" href="#an-ext-x-key-tag-that-a-drm-plugin-licenses" title="Permanent link">&para;</a></h3>
+<p>A DRM plugin can name the <code>KEYFORMAT</code> values of the HLS <code>EXT-X-KEY</code> tags that it licenses. For a track with
+such a tag, the service sets no DRM on the track. When unshackle downloads an fMP4 track, it builds a
+<code>CustomDRM</code> of the plugin for each pair of key tag and init segment key ID, with the URI of the tag in
+<code>data["uri"]</code>. It licenses that DRM after the run cache and the key vaults, as it licenses a Widevine or
+PlayReady tag. The init segment (<code>EXT-X-MAP</code>) must name a real key ID in its <code>tenc</code> box, or the track stops with
+one line. When the <code>tenc</code> key ID is all zeros and the playlist has exactly one key tag of the plugin, the <code>pssh</code>
+boxes of the init segment name the key ID, as for <a href="#the-fairplay-bridge-hook">the FairPlay bridge</a>.
+A <code>SAMPLE-AES</code> tag of an MPEG-TS or packed-audio track has no init segment: its <code>CustomDRM</code> gets a stand-in key ID
+made from the URI of the tag, skips the key vaults, the run cache and the export, and core decrypts the segments
+with the content key.</p>
+<p>unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
+when <code>track.drm_preference</code> names the plugin id. A preference that names a plugin also turns off the
+<a href="#the-fairplay-bridge-hook">FairPlay bridge</a> for that track.</p>
+<p>A plugin can name the DRM type that such a track shows, for example <code>FairPlay</code>, in the content-key tree, the logs and
+the REST track list, also over a label that a peer sends. That name changes no licence and no decryption. Before the
+licence step, the REST track list shows the DRM of the manifest for the track, or none.</p>
+<p>A plugin that licenses through the service sends its challenge to the service callback
+<code>get_&lt;plugin id&gt;_license</code>. The callback gets <code>challenge</code>, <code>title</code> and <code>track</code> as keyword arguments and
+returns the licence. The README of the plugin names the form of the licence:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_example_license</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="n">r</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">post</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="p">[</span><span class="s2">"endpoints"</span><span class="p">][</span><span class="s2">"licence"</span><span class="p">],</span> <span class="n">data</span><span class="o">=</span><span class="n">challenge</span><span class="p">)</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    <span class="n">r</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    <span class="k">return</span> <span class="n">r</span><span class="o">.</span><span class="n">content</span>
+</span></code></pre></div>
+<p>Such a plugin can also get a certificate from the service. The optional callback
+<code>get_&lt;plugin id&gt;_service_certificate</code> gets <code>title</code> and <code>track</code> as keyword arguments and returns the
+certificate as DER bytes or as base64 text. Without the callback, or when it returns <code>None</code>, the plugin uses its
+own default. The plugin asks for it only during its licence, so a key from a key vault or the run cache sends no
+request. The README of the plugin names the certificate that it needs:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_example_service_certificate</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="n">r</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="p">[</span><span class="s2">"endpoints"</span><span class="p">][</span><span class="s2">"certificate"</span><span class="p">])</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="n">r</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>    <span class="k">return</span> <span class="n">r</span><span class="o">.</span><span class="n">content</span>
+</span></code></pre></div>
+<p>Without the callback, <code>dl</code> leaves out of the selection each track that only such a tag licenses. It logs one
+line for each title, for example
+<code>Left out 1 FairPlay-only track: EXAMPLE has no FairPlay bridge hook or get_example_license</code>. The callback runs
+only on the machine that runs the service. Over <code>--remote</code>, the server runs it in a server-CDM remote session and
+sends the content keys to the client, so the client needs no plugin. When the service on the server has no
+callback, the client leaves these tracks out. For a <code>SAMPLE-AES</code> tag of an MPEG-TS or packed-audio track, the server also
+sends the IV that the licence gave (<code>data["iv"]</code> of the <code>CustomDRM</code>), and the client decrypts the segments with the
+content key and that IV. <code>unshackle import</code> uses
+the content keys of the export. A track that has no content key in the export, the run cache or the key vaults
+stops with <code>Cannot license the &lt;label&gt; DRM of track &lt;id&gt; over --remote or an import</code>.</p>
 <h3 id="the-fairplay-bridge-hook">The FairPlay bridge hook<a class="headerlink" href="#the-fairplay-bridge-hook" title="Permanent link">&para;</a></h3>
-<p>unshackle has no FairPlay CDM and never sends a FairPlay challenge. For a FairPlay-only HLS track it can
+<p>A FairPlay-only HLS track has two paths. In the first, a DRM plugin that licenses its EXT-X-KEY tag makes the
+FairPlay challenge, and the licence callback of the service sends it (see
+<a href="#an-ext-x-key-tag-that-a-drm-plugin-licenses">An EXT-X-KEY tag that a DRM plugin licenses</a>). The bridge is the
+second path: for a FairPlay-only HLS track, unshackle can
 send a PlayReady or Widevine challenge for the KIDs of the init segments to the licence server of the
 platform. This works only when that server issues the same content key to PlayReady or Widevine. The
 bridge runs only for a service that defines <code>get_fairplay_bridge_license</code>. The base class does not
 define it.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_fairplay_bridge_license</span><span class="p">(</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">,</span> <span class="n">drm_system</span><span class="p">:</span> <span class="nb">str</span>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span> <span class="o">|</span> <span class="nb">str</span><span class="p">:</span>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="sd">"""The licence server of this platform issues the content keys of its FairPlay-only tracks to PlayReady."""</span>
-</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>    <span class="n">licence</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_playready_license</span> <span class="k">if</span> <span class="n">drm_system</span> <span class="o">==</span> <span class="s2">"playready"</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_widevine_license</span>
-</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>    <span class="k">return</span> <span class="n">licence</span><span class="p">(</span><span class="n">challenge</span><span class="o">=</span><span class="n">challenge</span><span class="p">,</span> <span class="n">title</span><span class="o">=</span><span class="n">title</span><span class="p">,</span> <span class="n">track</span><span class="o">=</span><span class="n">track</span><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_fairplay_bridge_license</span><span class="p">(</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">,</span> <span class="n">drm_system</span><span class="p">:</span> <span class="nb">str</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span> <span class="o">|</span> <span class="nb">str</span><span class="p">:</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="sd">"""The licence server of this platform issues the content keys of its FairPlay-only tracks to PlayReady."""</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>    <span class="n">licence</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_playready_license</span> <span class="k">if</span> <span class="n">drm_system</span> <span class="o">==</span> <span class="s2">"playready"</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_widevine_license</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>    <span class="k">return</span> <span class="n">licence</span><span class="p">(</span><span class="n">challenge</span><span class="o">=</span><span class="n">challenge</span><span class="p">,</span> <span class="n">title</span><span class="o">=</span><span class="n">title</span><span class="p">,</span> <span class="n">track</span><span class="o">=</span><span class="n">track</span><span class="p">)</span>
 </span></code></pre></div>
 <ul>
 <li><code>drm_system</code> is <code>"playready"</code> or <code>"widevine"</code>. The hook must accept it.</li>
@@ -3293,9 +3368,9 @@ define it.</p>
 <p>The DRM system of the challenge is the <code>drm_preference</code> of the track, else the system of the configured
 CDM. For a licence server that issues the content key to one system only, set <code>drm_preference</code> on the
 FairPlay-only tracks in <code>get_tracks()</code>:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">for</span> <span class="n">track</span> <span class="ow">in</span> <span class="n">tracks</span><span class="o">.</span><span class="n">videos</span> <span class="o">+</span> <span class="n">tracks</span><span class="o">.</span><span class="n">audio</span><span class="p">:</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="k">if</span> <span class="ow">not</span> <span class="n">track</span><span class="o">.</span><span class="n">drm</span><span class="p">:</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>        <span class="n">track</span><span class="o">.</span><span class="n">drm_preference</span> <span class="o">=</span> <span class="s2">"playready"</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">for</span> <span class="n">track</span> <span class="ow">in</span> <span class="n">tracks</span><span class="o">.</span><span class="n">videos</span> <span class="o">+</span> <span class="n">tracks</span><span class="o">.</span><span class="n">audio</span><span class="p">:</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="k">if</span> <span class="ow">not</span> <span class="n">track</span><span class="o">.</span><span class="n">drm</span><span class="p">:</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>        <span class="n">track</span><span class="o">.</span><span class="n">drm_preference</span> <span class="o">=</span> <span class="s2">"playready"</span>
 </span></code></pre></div>
 <p>The init segment (<code>EXT-X-MAP</code>) of the track must name a real key ID in its <code>tenc</code> box. When the <code>tenc</code>
 key ID is all zeros and the playlist has one key URI, the <code>pssh</code> boxes of the init segment can name it.

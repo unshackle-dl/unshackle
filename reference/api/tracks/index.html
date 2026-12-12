@@ -9107,9 +9107,10 @@ at any point.</p>
 
     <div class="doc doc-contents ">
 
-        <p>DRM system this track must license with, one of the names in DRM_PREFERENCE_TYPES.</p>
+        <p>DRM system this track must license with, one of the names in DRM_PREFERENCE_TYPES or a DRM plugin id.</p>
 <p>None (the default) lets the loaded CDM choose. Set it when the manifest advertises more
-than one DRM system but only one of them licenses this track.</p>
+than one DRM system but only one of them licenses this track. A plugin id reads as None while no
+plugin of that id is loaded.</p>
 
     </div>
 
@@ -9687,14 +9688,19 @@ of <code>get_init_segment</code> to find the Key ID.</p>
 
 
 <a href="#unshackle.core.tracks.Track.load_drm_from_playlist" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">load_drm_from_playlist</span><span class="p">(</span><span class="n">session</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bridge</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">load_drm_from_playlist</span><span class="p">(</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    <span class="n">session</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">bridge</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">claims</span><span class="o">=</span><span class="p">()</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
 
         <p>Load the Widevine and PlayReady DRM of the EXT-X-KEY and EXT-X-SESSION-KEY tags of this track's playlist.</p>
 <p>It skips a tag that gives no DRM, and raises ValueError when the fetch fails or when every such tag fails.
-With <code>bridge</code> it builds both stubs for the key IDs that <code>HLS.get_bridge_kids</code> finds when no tag gives a DRM.</p>
+When no tag gives a DRM, the plugin that claims the first tag whose KEYFORMAT is in <code>claims</code> gets its
+<code>served_drms</code>, which raise a coded ClickException for a track the server cannot license; else, with
+<code>bridge</code>, the key IDs that <code>HLS.get_bridge_kids</code> finds go on both stubs. The bridge goes first unless
+<code>drm_preference</code> names that plugin.</p>
 
 
     </div>
