@@ -128,12 +128,17 @@ def plan_of(text: str, track: Video, cdm: Any = None, bridge: bool = False, skip
     return HlsKeyPlan.build(manifest, manifest.segments[skip:], track, cdm, bridge, lambda s: INITS.get(s.uri), None)
 
 
-def licences(tmp_path: Path, licensed: list) -> DownloadContext:
+def licences(tmp_path: Path, licensed: list, keys: dict[str, str] | None = None) -> DownloadContext:
+    """A context whose licence step records each DRM, and gives it the content key of its tag URI when `keys` names one."""
+    step = by_uri(keys) if keys else None
     return DownloadContext(
         save_path=tmp_path / "v.mp4",
         save_dir=tmp_path / "segments",
         progress=lambda **_: None,
-        license_widevine=lambda drm, track_kid=None: licensed.append((drm, track_kid)),
+        license_widevine=lambda drm, track_kid=None: (
+            licensed.append((drm, track_kid)),
+            step and step(drm),
+        ),
         cdm=None,
     )
 
@@ -274,12 +279,12 @@ def test_a_claimed_tag_takes_the_key_id_of_the_tenc_box_then_that_of_the_pssh_bo
         pytest.param(
             [("a.mp4", CLAIMED_KEY), ("b.mp4", CLAIMED_KEY.replace("asset-1", "asset-2"))],
             0,
-            {},
+            {"claimed://asset-1": ["a.mp4"], "claimed://asset-2": ["b.mp4"]},
             id="two-tags-of-the-plugin",
         ),
     ],
 )
-def test_the_init_segments_of_the_wanted_spans_under_the_one_tag_of_a_plugin_are_named_once_each(
+def test_the_init_segments_of_the_wanted_spans_under_each_tag_of_a_plugin_are_named_once_each(
     claimed: None, blocks: list[tuple[str, str]], skip: int, held: dict[str, list[str]]
 ) -> None:
     from unshackle.core.manifests.hls_key_plan import claimed_tags
@@ -289,6 +294,7 @@ def test_the_init_segments_of_the_wanted_spans_under_the_one_tag_of_a_plugin_are
     found = claimed_tags(manifest, manifest.segments[skip:])
 
     assert {uri: [init.uri for init in tag.inits] for uri, tag in found.items()} == held
+    assert all(tag.lone == (len(found) == 1) for tag in found.values())
 
 
 @pytest.mark.parametrize(
@@ -354,12 +360,17 @@ TWO_TAGS = one_init(CLAIMED_KEY, OTHER_ASSET)
 STAND_INS = [uri_kid(key) for key in m3u8.loads(TWO_TAGS, uri="https://example.test/v.m3u8").keys]
 
 
+@pytest.mark.parametrize("pssh_kid", [None, KID], ids=["no-pssh-key-id", "pssh-names-a-key-id"])
 def test_two_claimed_tags_over_a_placeholder_init_key_id_get_one_licence_each_under_two_stand_in_key_ids(
-    claimed: None, tmp_path: Path
+    claimed: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pssh_kid
 ) -> None:
-    """Both spans share one init segment whose Key ID is all zeros, so each tag takes the stand-in Key ID of its URI."""
+    """Both spans share one init segment whose Key ID is all zeros, so each tag takes the stand-in Key ID of its URI.
+
+    The same init segment under the other tag is no Key ID of another tag, whatever Key ID its pssh boxes name.
+    """
+    monkeypatch.setitem(INITS, "zero.mp4", encrypted_init(ZERO_KID, pssh_kid) if pssh_kid else encrypted_init(ZERO_KID))
     plan = plan_of(TWO_TAGS, video())
-    assert plan.claimed == {} and STAND_INS[0] != STAND_INS[1]
+    assert not any(tag.lone for tag in plan.claimed.values()) and STAND_INS[0] != STAND_INS[1]
     licenced: list = []
     step = by_uri({"claimed://asset-1": KEY, "claimed://asset-2": WRONG})
     ctx = licences(tmp_path, [])
@@ -376,9 +387,10 @@ def test_two_claimed_tags_over_a_placeholder_init_key_id_get_one_licence_each_un
 
 
 def test_a_real_init_key_id_keeps_its_key_id_beside_a_tag_that_takes_the_stand_in(
-    claimed: None, tmp_path: Path
+    claimed: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan = plan_of(playlist(("a.mp4", CLAIMED_KEY), ("pssh.mp4", OTHER_ASSET)), video())
+    monkeypatch.setitem(INITS, "other.mp4", encrypted_init(ZERO_KID, OTHER_KID))
+    plan = plan_of(playlist(("a.mp4", CLAIMED_KEY), ("other.mp4", OTHER_ASSET)), video())
     licenced: list = []
     step = by_uri({"claimed://asset-1": KEY, "claimed://asset-2": WRONG})
     ctx = licences(tmp_path, [])
@@ -392,6 +404,65 @@ def test_a_real_init_key_id_keeps_its_key_id_beside_a_tag_that_takes_the_stand_i
         (KID, KID, True),
         (STAND_INS[1], STAND_INS[1], False),
     ]
+
+
+@pytest.mark.parametrize("tag", [OTHER_ASSET, ""], ids=["tag-repeated", "tag-in-force"])
+def test_a_clear_init_segment_under_a_tag_in_force_takes_no_stand_in_and_needs_no_licence(
+    claimed: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str
+) -> None:
+    """A clear init segment that follows a key block is not encrypted, so two or more tags give it no stand-in."""
+    monkeypatch.setitem(INITS, "clear.mp4", CLEAR_INIT)
+    plan = plan_of(playlist(("a.mp4", CLAIMED_KEY), ("b.mp4", OTHER_ASSET), ("clear.mp4", tag)), video())
+    licenced: list = []
+
+    plan.license(licences(tmp_path, licenced, TWO_KEYS))
+    plan.check_keys(licences(tmp_path, licenced, TWO_KEYS))
+
+    assert [(drm.kids[0], kid) for drm, kid in licenced] == [(KID, KID), (OTHER_KID, OTHER_KID)]
+
+
+def test_an_init_segment_that_cannot_be_read_under_two_tags_keeps_the_stop(claimed: None, tmp_path: Path) -> None:
+    """Nothing says whether the init segment is encrypted or names a Key ID, so the run stops as with one tag."""
+    plan = plan_of(playlist(("a.mp4", CLAIMED_KEY), ("gone.mp4", OTHER_ASSET)), video())
+
+    with pytest.raises(click.ClickException, match=STOP):
+        plan.check_keys(licences(tmp_path, []))
+
+
+def test_the_server_licenses_each_tag_of_a_clear_tail(claimed: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clear init segment under the tag in force needs no licence on the server, as in a local run."""
+    monkeypatch.setitem(INITS, "clear.mp4", CLEAR_INIT)
+    manifest = m3u8.loads(
+        playlist(("a.mp4", CLAIMED_KEY), ("b.mp4", OTHER_ASSET), ("clear.mp4", "")), uri="https://example.test/v.m3u8"
+    )
+
+    served = served_drms(manifest, manifest.segments, video("claimed"), CLAIMED, lambda s: INITS.get(s.uri))
+
+    assert [(drm.kids[0], drm.vaulted) for drm in served] == [(KID, True), (OTHER_KID, True)]
+
+
+def test_a_placeholder_init_whose_pssh_boxes_name_the_key_id_of_another_tag_keeps_the_stop(
+    claimed: None, tmp_path: Path
+) -> None:
+    """The pssh boxes of the init segment name the key of the first tag, so the second tag is not its key."""
+    plan = plan_of(playlist(("a.mp4", CLAIMED_KEY), ("pssh.mp4", OTHER_ASSET)), video())
+
+    with pytest.raises(click.ClickException, match=STOP):
+        plan.check_keys(licences(tmp_path, [], TWO_KEYS))
+
+
+def test_a_placeholder_init_whose_pssh_boxes_name_a_key_id_of_no_other_tag_takes_the_stand_in(
+    claimed: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two tags over two placeholder init segments: the pssh boxes of each name a Key ID that only its own tag holds."""
+    monkeypatch.setitem(INITS, "other.mp4", encrypted_init(ZERO_KID, OTHER_KID))
+    plan = plan_of(playlist(("pssh.mp4", CLAIMED_KEY), ("other.mp4", OTHER_ASSET)), video())
+    licenced: list = []
+
+    plan.license(licences(tmp_path, licenced, TWO_KEYS))
+    plan.check_keys(licences(tmp_path, licenced, TWO_KEYS))
+
+    assert [(drm.kids[0], kid) for drm, kid in licenced] == list(zip(STAND_INS, STAND_INS, strict=True))
 
 
 def test_a_run_that_drops_the_span_of_one_tag_keys_the_other_by_its_stand_in(claimed: None, tmp_path: Path) -> None:
@@ -885,6 +956,7 @@ def serve_two_tags(srv, keys: tuple[str, ...]) -> Video:
 
 
 CHALLENGES = [b"challenge claimed://asset-1", b"challenge claimed://asset-2"]
+TWO_KEYS = {"claimed://asset-1": KEY, "claimed://asset-2": WRONG}
 
 
 @pytest.mark.parametrize(

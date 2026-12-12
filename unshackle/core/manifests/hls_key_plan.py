@@ -18,7 +18,7 @@ from unshackle.core.cdm.choice import drm_system
 from unshackle.core.cdm.detect import cdm_system
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, AnyTrack
 from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine, drm_type_name, own_cipher
-from unshackle.core.drm.cenc import PLACEHOLDER_KIDS, cenc_key, is_clear_init
+from unshackle.core.drm.cenc import PLACEHOLDER_KIDS, cenc_key, init_pssh_kid, is_clear_init
 from unshackle.core.drm.custom import PEER_KEYS, not_over_remote, wrong_key
 from unshackle.core.drm.sample_aes import SampleAES
 from unshackle.core.manifests.hls import HLS
@@ -86,12 +86,15 @@ def claimed_drm(track: Track, plugin: plugins.DrmPlugin, key: m3u8.model.Key, ki
 
 @dataclass
 class ClaimedTag:
-    """The init segments of the wanted spans under the one EXT-X-KEY tag that a DRM plugin claims.
+    """The init segments of the wanted spans under one EXT-X-KEY tag that a DRM plugin claims, by tag URI.
 
-    `kids` holds the Key IDs that `HLS.tag_kids` read from them, from the first read on.
+    `plugin` claims the tag. `lone` is true while the playlist holds exactly one tag of the plugin. `kids` holds the
+    Key IDs that `HLS.tag_kids` read from the init segments, from the first read on.
     """
 
     inits: list[m3u8.model.InitializationSection]
+    plugin: plugins.DrmPlugin
+    lone: bool
     kids: list[UUID] | None = None
 
 
@@ -106,9 +109,10 @@ def claimed_key(key: m3u8.model.Key | None, plugin: plugins.DrmPlugin) -> bool:
 
 
 def claimed_tags(manifest: M3U8, wanted_segments: list[Any]) -> dict[str, ClaimedTag]:
-    """The init segments of the wanted segments under the EXT-X-KEY tag that a DRM plugin claims, by tag URI.
+    """The init segments of the wanted segments under each EXT-X-KEY tag that a DRM plugin claims, by tag URI.
 
-    Only a playlist with exactly one tag of that plugin has an entry, for the reason that `HLS.tag_kids` gives.
+    The pssh boxes of an init segment name the content key of a track only under the one tag of the plugin (`ClaimedTag.lone`),
+    for the reason that `HLS.tag_kids` gives.
     """
     tags = [key for key in manifest.keys or [] if key and key.method != "NONE"]
     found = {plugin.id: plugin for tag in tags if (plugin := plugins.claiming(keyformat(tag)))}
@@ -118,18 +122,13 @@ def claimed_tags(manifest: M3U8, wanted_segments: list[Any]) -> dict[str, Claime
     spans = key_spans(manifest, wanted_segments)
     for plugin in found.values():
         uris = {key.uri for key in tags if claimed_key(key, plugin)}
-        if len(uris) != 1:
-            continue
-        inits: list[m3u8.model.InitializationSection] = []
-        for span in spans:
-            if (
-                span.init_section
-                and span.init_section not in inits
-                and any(claimed_key(key, plugin) for key in span.keys)
-            ):
-                inits.append(span.init_section)
-        if inits:
-            claimed[uris.pop()] = ClaimedTag(inits)
+        for uri in uris:
+            inits: list[m3u8.model.InitializationSection] = []
+            for span in spans:
+                if span.init_section and span.init_section not in inits and uri in {k.uri for k in span.keys if k}:
+                    inits.append(span.init_section)
+            if inits:
+                claimed[uri] = ClaimedTag(inits, plugin, len(uris) == 1)
     return claimed
 
 
@@ -141,12 +140,12 @@ def claimed_kid(
 ) -> UUID | None:
     """The Key ID of the init segment of a span under a key tag: its real tenc Key ID, else that of its pssh boxes.
 
-    The pssh boxes count only under the one tag that a DRM plugin claims in a playlist (`claim`, from `claimed_tags`),
+    The pssh boxes count only under the one tag that a DRM plugin claims in a playlist (`claim.lone`, from `claimed_tags`),
     and they must name a Key ID of `HLS.tag_kids`. An init segment whose pssh boxes name none, such as a clear one,
     takes the first of them. Else None or the placeholder stays.
     """
     tenc = HLS.get_track_kid_from_init(track, read_init, init_section)
-    if claim is None or real_kid(tenc):
+    if claim is None or not claim.lone or real_kid(tenc):
         return tenc
     if claim.kids is None:
         claim.kids = HLS.tag_kids(claim.inits, track, read_init, one_key=True)
@@ -156,27 +155,52 @@ def claimed_kid(
     return own if own in claim.kids else tenc
 
 
-def rotated_uris(manifest: M3U8) -> set[str]:
-    """The URIs of the EXT-X-KEY tags of each DRM plugin that claims two or more tags of the playlist.
+def clear_init(read_init: ReadInit, init_section: m3u8.model.InitializationSection) -> bool:
+    """Whether the init segment is clear: it holds no encrypted sample entry and no tenc box."""
+    return is_clear_init(read_init(init_section) or b"")
 
-    Under those tags no pssh rule names the key of a track, so an init segment with a placeholder Key ID takes the
-    stand-in Key ID of its tag (`stand_in_kid`), and two tags never share one Key ID.
+
+def stand_in_kid(
+    track: Track,
+    init_section: m3u8.model.InitializationSection,
+    key: m3u8.model.Key,
+    tags: dict[str, ClaimedTag],
+    read_init: ReadInit,
+    served: Iterable[UUID] = (),
+) -> UUID | None:
+    """The Key ID of the init segment of a span under `key` (`claimed_kid`), else the stand-in Key ID of the tag.
+
+    An init segment with an all-zero tenc box names none: FFprobe gives the Key ID of all zeros, or nothing. Under two
+    or more tags of the plugin it takes the stand-in Key ID of its tag, and so does one whose tag the server licensed
+    (`served` holds its stand-in Key ID). A clear init segment takes none: it is not encrypted. An init segment that
+    cannot be read, and a placeholder one whose pssh boxes name the Key ID of an init segment under another tag of the
+    plugin, raise `no_key_id`: the second names the key of the other tag.
     """
-    owners: dict[str, plugins.DrmPlugin] = {}
-    for tag in manifest.keys or []:
-        if tag and tag.method != "NONE" and (plugin := claimed_plugin(tag)):
-            owners[tag.uri] = plugin
-    return {uri for uri, plugin in owners.items() if sum(other is plugin for other in owners.values()) > 1}
-
-
-def stand_in_kid(kid: UUID | None, key: m3u8.model.Key, rotated: set[str], served: Iterable[UUID] = ()) -> UUID | None:
-    """`kid`, else the stand-in Key ID of `key` when `kid` names no real Key ID and `rotated` names the tag, or the
-    server licensed the tag (`served` holds its stand-in Key ID).
-
-    An init segment with an all-zero tenc box names none: FFprobe gives the Key ID of all zeros, or nothing.
-    """
+    claim = tags.get(key.uri)
+    kid = claimed_kid(track, init_section, claim, read_init)
     stand_in = uri_kid(key)
-    return stand_in if not real_kid(kid) and (key.uri in rotated or stand_in in served) else kid
+    if real_kid(kid):
+        return kid
+    if stand_in in served:
+        return stand_in
+    if claim is None or claim.lone:
+        return kid
+    data = read_init(init_section) or b""
+    if is_clear_init(data):
+        return kid
+    others = [
+        init
+        for uri, tag in tags.items()
+        if tag.plugin is claim.plugin and uri != key.uri
+        for init in tag.inits
+        if init != init_section
+    ]
+    if not data or (
+        (own := init_pssh_kid(data)) is not None
+        and any(own == HLS.get_track_kid_from_init(track, read_init, init, pssh=True) for init in others)
+    ):
+        raise no_key_id(track, claim.plugin)
+    return stand_in
 
 
 def served_drms(
@@ -186,10 +210,10 @@ def served_drms(
 
     A SAMPLE-AES span with no init segment (MPEG-TS, packed audio) gets the DRM of the `uri_kid` of its tag, which
     never reaches a vault, and so does a span whose init segment has a placeholder Key ID under one of two or more
-    tags of the plugin. Raises a coded ClickException for another span with no init segment, and for an init segment
-    that names no real Key ID, in its tenc box or in the pssh boxes.
+    tags of the plugin. A span with a clear init segment gets none. Raises a coded ClickException for another span
+    with no init segment, and for an init segment that names no real Key ID, in its tenc box or in the pssh boxes.
     """
-    claimed, rotated = claimed_tags(manifest, wanted_segments), rotated_uris(manifest)
+    claimed = claimed_tags(manifest, wanted_segments)
     drms: dict[tuple[str, UUID | None], DRM_T] = {}
     for span in key_spans(manifest, wanted_segments):
         tag = next((key for key in span.keys if claimed_key(key, plugin)), None)
@@ -200,8 +224,10 @@ def served_drms(
         kid = (
             uri_kid(tag)
             if span.init_section is None
-            else stand_in_kid(claimed_kid(track, span.init_section, claimed.get(tag.uri), read_init), tag, rotated)
+            else stand_in_kid(track, span.init_section, tag, claimed, read_init)
         )
+        if kid is None and span.init_section is not None and clear_init(read_init, span.init_section):
+            continue
         if (tag.uri, kid) not in drms:
             drms[(tag.uri, kid)] = claimed_drm(track, plugin, tag, kid)
     return list(drms.values())
@@ -226,14 +252,12 @@ class HlsKeyPlan:
     drms: dict[tuple[str, str | None, tuple[tuple[str, Any], ...], UUID | None], DRM_T] = field(default_factory=dict)
     ciphers: dict[UUID, SampleAES] = field(default_factory=dict)
     claimed: dict[str, ClaimedTag] = field(default_factory=dict)
-    """The init segments under the one EXT-X-KEY tag that a DRM plugin claims, by tag URI (`claimed_tags`)."""
+    """The init segments under each EXT-X-KEY tag that a DRM plugin claims, by tag URI (`claimed_tags`)."""
     served: dict[UUID, CustomDRM] = field(default_factory=dict)
     """The keys-only DRM that the server licensed for a claimed tag, by the `uri_kid` of the tag.
 
     The tag covers a span with no init segment, or one whose init segment has a placeholder Key ID.
     """
-    rotated: set[str] = field(default_factory=set)
-    """The URIs of the tags of a DRM plugin that claims two or more tags of the playlist (`rotated_uris`)."""
 
     @classmethod
     def build(
@@ -306,7 +330,6 @@ class HlsKeyPlan:
             first_init,
             claimed=claimed,
             served=served,
-            rotated=rotated_uris(manifest),
         )
 
     @property
@@ -330,8 +353,9 @@ class HlsKeyPlan:
         On a span with no init segment (MPEG-TS, packed audio), a SAMPLE-AES tag that a DRM plugin claims, or whose
         keys-only DRM the server licensed, has the `uri_kid` of the tag.
         Under the one such tag of the playlist, an init segment whose tenc box names no Key ID takes the Key ID of the
-        pssh boxes (`claimed_kid`); under one of two or more tags, a placeholder Key ID takes the `uri_kid` of the
-        tag, as it does when the server licensed that tag. A real Key ID of the init segment always stays.
+        Under the one such tag of the playlist, an init segment whose tenc box names no Key ID takes the Key ID of the
+        pssh boxes. Under two or more tags, and when the server licensed the tag, a placeholder Key ID takes the
+        `uri_kid` of the tag, a clear init segment takes none, and `stand_in_kid` names the two stops.
         `read_init` reads the init segments in place of the reader of the plan.
         """
         if uri_key(key):
@@ -339,12 +363,7 @@ class HlsKeyPlan:
         if init_section is None:
             served = uri_kid(key) in self.served
             return uri_kid(key) if key.method == "SAMPLE-AES" and (served or claimed_plugin(key)) else None
-        return stand_in_kid(
-            claimed_kid(self.track, init_section, self.claimed.get(key.uri), read_init or self.read_init),
-            key,
-            self.rotated,
-            self.served,
-        )
+        return stand_in_kid(self.track, init_section, key, self.claimed, read_init or self.read_init, self.served)
 
     def key_drm(self, key: m3u8.model.Key, kid: UUID | None) -> tuple[DRM_T, bool]:
         """The DRM of `key` with the init Key ID `kid`, and whether this call built it.
@@ -495,7 +514,7 @@ class HlsKeyPlan:
             else:
                 with licensing(ctx):
                     kid = self.kid(key, span.init_section)
-                    if not real_kid(kid) and not is_clear_init(self.read_init(span.init_section) or b""):
+                    if not real_kid(kid) and not clear_init(self.read_init, span.init_section):
                         raise no_key_id(self.track, plugin)
             if real_kid(kid):
                 used.append((drm, kid))

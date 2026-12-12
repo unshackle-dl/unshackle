@@ -477,7 +477,8 @@ with the content key.
 
 When the playlist has two or more key tags of the plugin, an init segment with a placeholder key ID, such as all
 zeros, gives each tag its own stand-in key ID. The merge then decrypts each span with the content key of its
-tag, and two tags never share one key ID.
+tag, and two tags never share one key ID. A clear init segment takes no stand-in key ID. An init segment whose
+`pssh` boxes name the key ID of an init segment under another tag of the plugin stops the track.
 
 unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
 when `track.drm_preference` names the plugin id. A preference that names a plugin also turns off the
