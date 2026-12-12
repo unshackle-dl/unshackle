@@ -2871,15 +2871,30 @@ create request, for the whole remote session:</p>
 <td>the licence cap, or <code>null</code></td>
 <td>the licence cap, or <code>null</code></td>
 </tr>
+<tr>
+<td><code>server_keyformats</code></td>
+<td>absent</td>
+<td>the served key formats, or absent</td>
+<td>absent</td>
+<td>absent</td>
+</tr>
 </tbody>
 </table>
-<p>The client reads the no-device mode as the client-device mode.</p>
+<p>The client reads the no-device mode as the client-device mode. <code>server_keyformats</code> is present only in a
+client-device mode with <code>server_vault</code> for an API key whose <code>server_cdm_drm</code> names DRM plugins for the
+service: it lists the <code>KEYFORMAT</code> values of the HLS key tags that the server still licenses through the
+service, after its vault and under the licence cap. The list holds only the plugins that the service has a
+licence callback for. The client keeps the tracks of these tags in the
+selection and takes their content keys from the batch request of the server vault. A client with
+<code>--cdm-only</code> ignores the field. An older client ignores it and leaves the tracks out; an older server does
+not send it.</p>
 <p>The server picks the server CDM when the API key has the <code>server_cdm</code> grant for the service, unless
 the client sends <code>server_cdm: false</code> with a <code>cdm_type</code>, or <code>quality</code> asks for more than the licence
 cap with a <code>cdm_type</code>. Above the licence cap without a <code>cdm_type</code>, the server refuses the create
 with <code>403 SERVER_CDM_CAPPED</code>. A request that sets one of the service's <code>SERVER_DEVICE_OPTIONS</code> keeps the
-server CDM. Without the server CDM, a create with <code>cdm_type</code> gets the client-device mode, and any other
-create gets the no-device mode. A service
+server CDM. An API key with <code>server_cdm_drm</code> for the service never gets the server CDM: these rules,
+the licence cap check of the create and <code>SERVER_DEVICE_OPTIONS</code> do not apply to it. Without the server
+CDM, a create with <code>cdm_type</code> gets the client-device mode, and any other create gets the no-device mode. A service
 that calls <code>lend_server_device()</code> turns a client-device mode into the lent-device mode.</p>
 <p>The user's view of each mode is in <a href="../../../guide/remote-sessions/#who-licenses-the-tracks">Who licenses the tracks</a>.</p>
 <h2 id="client-presence">Client presence<a class="headerlink" href="#client-presence" title="Permanent link">&para;</a></h2>
@@ -3499,7 +3514,7 @@ file on the server travels as base64, and the client writes it to its own temp d
 </tr>
 <tr>
 <td><code>carried_keyformats</code></td>
-<td>The <code>KEYFORMAT</code> values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions.</td>
+<td>The <code>KEYFORMAT</code> values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions; a client-device remote session gets its served key formats in <code>server_keyformats</code> of the create response.</td>
 </tr>
 <tr>
 <td><code>license_first</code></td>

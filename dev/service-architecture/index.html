@@ -1849,6 +1849,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="An EXT-X-KEY tag that a DRM plugin licenses">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#native-fairplay-in-the-example-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native FairPlay in the EXAMPLE service
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2681,6 +2698,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="An EXT-X-KEY tag that a DRM plugin licenses">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#native-fairplay-in-the-example-service" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native FairPlay in the EXAMPLE service
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -3340,6 +3374,16 @@ sends the IV that the licence gave (<code>data["iv"]</code> of the <code>CustomD
 content key and that IV. <code>unshackle import</code> uses
 the content keys of the export. A track that has no content key in the export, the run cache or the key vaults
 stops with <code>Cannot license the &lt;label&gt; DRM of track &lt;id&gt; over --remote or an import</code>.</p>
+<h4 id="native-fairplay-in-the-example-service">Native FairPlay in the EXAMPLE service<a class="headerlink" href="#native-fairplay-in-the-example-service" title="Permanent link">&para;</a></h4>
+<p>The EXAMPLE service shows native FairPlay through the private <code>fairplay</code> DRM plugin. FairPlay is opt-in:</p>
+<ul>
+<li>The <code>--fairplay</code> flag makes <code>get_tracks()</code> request the HLS FairPlay asset. Without the flag, the service
+  requests the DASH asset for Widevine or PlayReady.</li>
+<li><code>get_tracks()</code> puts the certificate URL and the licence URL of the asset in <code>track.extra</code>, and sets
+  <code>track.drm_preference = "fairplay"</code> on the FairPlay tracks.</li>
+<li><code>get_fairplay_service_certificate</code> and <code>get_fairplay_license</code> read these URLs from <code>track.extra</code>.</li>
+</ul>
+<p>The plugin is optional. Without it, <code>dl</code> leaves out each FairPlay-only track with one line.</p>
 <h3 id="the-fairplay-bridge-hook">The FairPlay bridge hook<a class="headerlink" href="#the-fairplay-bridge-hook" title="Permanent link">&para;</a></h3>
 <p>A FairPlay-only HLS track has two paths. In the first, a DRM plugin that licenses its EXT-X-KEY tag makes the
 FairPlay challenge, and the licence callback of the service sends it (see
@@ -3349,6 +3393,8 @@ send a PlayReady or Widevine challenge for the KIDs of the init segments to the 
 platform. This works only when that server issues the same content key to PlayReady or Widevine. The
 bridge runs only for a service that defines <code>get_fairplay_bridge_license</code>. The base class does not
 define it.</p>
+<p>Use native FairPlay when the licence server of the platform accepts an SPC. Use the bridge only when that server
+issues the content key of the FairPlay track to PlayReady or Widevine.</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_fairplay_bridge_license</span><span class="p">(</span>
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">,</span> <span class="n">drm_system</span><span class="p">:</span> <span class="nb">str</span>
 </span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span> <span class="o">|</span> <span class="nb">str</span><span class="p">:</span>
