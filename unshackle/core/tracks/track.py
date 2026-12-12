@@ -1033,7 +1033,8 @@ class Track:
         When no tag gives a DRM, the plugin that claims the first tag whose KEYFORMAT is in ``claims`` gets its
         ``served_drms``, which raise a coded ClickException for a track the server cannot license; else, with
         ``bridge``, the key IDs that ``HLS.get_bridge_kids`` finds go on both stubs. The bridge goes first unless
-        ``drm_preference`` names that plugin.
+        ``drm_preference`` names that plugin. When ``drm_preference`` names the plugin of a claimed tag, that plugin
+        gets the track and the Widevine and PlayReady tags give no DRM.
         """
         if self.drm:
             self.needs_drm_loading = False
@@ -1054,8 +1055,19 @@ class Track:
         drm_list: list[DRM_T] = []
         error: Exception | None = None
         keys = playlist.keys or []
+        preferred = next(
+            (
+                key
+                for key in keys
+                if key
+                and keyformat(key) in claims
+                and (owner := plugins.claiming(key.keyformat))
+                and owner.id == self.drm_preference
+            ),
+            None,
+        )
         for key in [*keys, *(k for k in playlist.session_keys or [] if k not in keys)]:
-            if not cenc_key(key):
+            if preferred or not cenc_key(key):
                 continue
             try:
                 drm_list.append(HLS.get_drm_or_probe(key, playlist, self, probe_session=session))
@@ -1064,7 +1076,9 @@ class Track:
                 error = e
         if error and not drm_list:
             raise ValueError(f"Failed to load DRM from playlist for track {self.id}: {error}")
-        claimed = None if drm_list else next((key for key in keys if key and keyformat(key) in claims), None)
+        claimed = preferred or (
+            None if drm_list else next((key for key in keys if key and keyformat(key) in claims), None)
+        )
         plugin = plugins.claiming(claimed.keyformat) if claimed else None
         if plugin and bridge and self.drm_preference != plugin.id:
             plugin = None

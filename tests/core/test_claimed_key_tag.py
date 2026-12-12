@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import io
 import json
@@ -20,6 +21,7 @@ import pytest
 from rich.console import Console
 
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
+from tests.core.test_cenc import RouteSession, playready_box
 from tests.core.test_hls_service_drm_keys import (
     CLEAR_INIT,
     KID,
@@ -36,7 +38,7 @@ from unshackle.core import binaries, plugins
 from unshackle.core.api.server_keys import drm_preference_name
 from unshackle.core.cdm.detect import cdm_type_stub
 from unshackle.core.constants import DOWNLOAD_CANCELLED
-from unshackle.core.drm import CustomDRM, Widevine, cenc, key_resolution, verify
+from unshackle.core.drm import CustomDRM, PlayReady, Widevine, cenc, key_resolution, verify
 from unshackle.core.drm.custom import PEER_KEYS
 from unshackle.core.manifests import HLS
 from unshackle.core.manifests.hls_key_plan import HlsKeyPlan, served_drms, uri_kid
@@ -1117,3 +1119,42 @@ def test_the_server_keys_a_claimed_fmp4_span_by_its_init_key_id_as_before(claime
     [drm] = served_drms(manifest, manifest.segments, video("claimed"), CLAIMED, lambda s: INITS.get(s.uri))
 
     assert isinstance(drm, CustomDRM) and drm.kids == [KID] and drm.vaulted is True
+
+
+PLAYREADY_KEY = (
+    '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,'
+    f'{base64.b64encode(playready_box(KID)).decode()}",'
+    'KEYFORMAT="com.microsoft.playready",KEYFORMATVERSIONS="1"'
+)
+
+
+def prefetched(preference: str | None) -> Video:
+    """A track whose first segment carries a Widevine, a PlayReady and a claimed tag, as a prefetch segment does."""
+    track = video(preference)
+    track.data["hls"] = {"playlist_text": playlist(("a.mp4", f"{WIDEVINE_KEY}\n{PLAYREADY_KEY}\n{CLAIMED_KEY}"))}
+    track.session = RouteSession({"a.mp4": INITS["a.mp4"]})
+    return track
+
+
+def test_a_preference_that_names_the_plugin_of_a_claimed_tag_skips_the_widevine_and_playready_tags(
+    claimed: None,
+) -> None:
+    track = prefetched("claimed")
+
+    assert track.load_drm_from_playlist(claims={"com.example.claimed"}) is True
+
+    assert track.drm is not None
+    assert [type(drm) for drm in track.drm] == [CustomDRM]
+    assert track.drm[0].kids == [KID]
+
+
+@pytest.mark.parametrize("preference", [None, "playready"])
+def test_without_a_preference_for_the_plugin_the_widevine_and_playready_tags_give_the_drm(
+    claimed: None, preference: str | None
+) -> None:
+    track = prefetched(preference)
+
+    assert track.load_drm_from_playlist(claims={"com.example.claimed"}) is True
+
+    assert track.drm is not None
+    assert [type(drm) for drm in track.drm] == [Widevine, PlayReady]
