@@ -518,6 +518,18 @@ content key and that IV. `unshackle import` uses
 the content keys of the export. A track that has no content key in the export, the run cache or the key vaults
 stops with `Cannot license the <label> DRM of track <id> over --remote or an import`.
 
+#### Native FairPlay in the EXAMPLE service
+
+The EXAMPLE service shows native FairPlay through the private `fairplay` DRM plugin. FairPlay is opt-in:
+
+- The `--fairplay` flag makes `get_tracks()` request the HLS FairPlay asset. Without the flag, the service
+  requests the DASH asset for Widevine or PlayReady.
+- `get_tracks()` puts the certificate URL and the licence URL of the asset in `track.extra`, and sets
+  `track.drm_preference = "fairplay"` on the FairPlay tracks.
+- `get_fairplay_service_certificate` and `get_fairplay_license` read these URLs from `track.extra`.
+
+The plugin is optional. Without it, `dl` leaves out each FairPlay-only track with one line.
+
 ### The FairPlay bridge hook
 
 A FairPlay-only HLS track has two paths. In the first, a DRM plugin that licenses its EXT-X-KEY tag makes the
@@ -528,6 +540,9 @@ send a PlayReady or Widevine challenge for the KIDs of the init segments to the 
 platform. This works only when that server issues the same content key to PlayReady or Widevine. The
 bridge runs only for a service that defines `get_fairplay_bridge_license`. The base class does not
 define it.
+
+Use native FairPlay when the licence server of the platform accepts an SPC. Use the bridge only when that server
+issues the content key of the FairPlay track to PlayReady or Widevine.
 
 ```python
 def get_fairplay_bridge_license(

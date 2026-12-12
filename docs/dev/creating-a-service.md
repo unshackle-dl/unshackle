@@ -183,7 +183,7 @@ tag.
 def cli(ctx: click.Context, **kwargs: Any) -> EXAMPLE:
     return EXAMPLE(ctx, **kwargs)
 
-def __init__(self, ctx: click.Context, title: str, movie: bool, device: str):
+def __init__(self, ctx: click.Context, title: str, movie: bool = False, device: str = "android_tv"):
     self.title = title
     self.movie = movie
     self.device = device
