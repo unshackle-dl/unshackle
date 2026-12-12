@@ -2931,17 +2931,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#unshackle.core.tracks.DownloadContext.sample_decrypter" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;sample_decrypter
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.DownloadContext.fairplay_bridge" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4818,17 +4807,6 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;on_segments
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#unshackle.core.tracks.DownloadContext.sample_decrypter" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;sample_decrypter
       
     </span>
   </a>
@@ -8826,9 +8804,8 @@ when pysubs2 cannot read or write its format.</p>
 </span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    <span class="n">license_widevine</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 </span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    <span class="n">cdm</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 </span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    <span class="n">on_segments</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="n">sample_decrypter</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">fairplay_bridge</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="p">)</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="n">fairplay_bridge</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -8875,31 +8852,6 @@ when pysubs2 cannot read or write its format.</p>
     <div class="doc doc-contents ">
 
         <p>Called by the HLS step with a track and its wanted media segments, before they download.</p>
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-attribute">
-
-
-
-<h3 id="unshackle.core.tracks.DownloadContext.sample_decrypter" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">sample_decrypter</span>
-
-
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
-      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
-  </span>
-
-<a href="#unshackle.core.tracks.DownloadContext.sample_decrypter" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">sample_decrypter</span> <span class="o">=</span> <span class="kc">None</span>
-</span></code></pre></div>
-
-    <div class="doc doc-contents ">
-
-        <p>The service's key or <code>cbcs.SampleDecrypter</code> for a 1-based <code>stsd</code> entry, for a track it decrypts itself.</p>
 
     </div>
 
@@ -9331,9 +9283,8 @@ remote client asks for its URL.</p>
 </span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    <span class="n">adaptive_workers</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
 </span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    <span class="n">download_processes</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
 </span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    <span class="n">on_segments</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="n">sample_decrypter</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">fairplay_bridge</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="p">)</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="n">fairplay_bridge</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -9341,7 +9292,7 @@ remote client asks for its URL.</p>
         <p>Download and optionally Decrypt this Track, then emit TRACK_DOWNLOADED.</p>
 <p>For a URL-descriptor Video or Audio track with no <code>drm</code> set, unshackle probes the DRM from the
 track's init data and stores it on the track, so a service need not declare <code>drm</code> itself.
-<code>sample_decrypter</code> and <code>fairplay_bridge</code> go on the DownloadContext.</p>
+<code>fairplay_bridge</code> goes on the DownloadContext.</p>
 
 
     </div>
@@ -9700,7 +9651,8 @@ of <code>get_init_segment</code> to find the Key ID.</p>
 When no tag gives a DRM, the plugin that claims the first tag whose KEYFORMAT is in <code>claims</code> gets its
 <code>served_drms</code>, which raise a coded ClickException for a track the server cannot license; else, with
 <code>bridge</code>, the key IDs that <code>HLS.get_bridge_kids</code> finds go on both stubs. The bridge goes first unless
-<code>drm_preference</code> names that plugin.</p>
+<code>drm_preference</code> names that plugin. When <code>drm_preference</code> names the plugin of a claimed tag, that plugin
+gets the track and the Widevine and PlayReady tags give no DRM.</p>
 
 
     </div>
@@ -11184,7 +11136,8 @@ The transfer the file states wins; <code>self.range</code> applies only when the
 
         <p>Return the CC track that CCExtractor extracts, or None when the video has no captions.</p>
 <p>CCExtractor reports no captions with exit 10. Version 0.93 exits 0 with an empty file when it cannot read
-an MP4, so an empty file also counts as no captions.</p>
+an MP4, so an empty file also counts as no captions. A crash (a signal, or the internal-error exit 1000,
+which POSIX reports as 232) counts as no captions on that file.</p>
 
 
     </div>

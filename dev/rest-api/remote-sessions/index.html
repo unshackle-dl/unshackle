@@ -1966,17 +1966,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#post-apisessionsession_idsamples" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        POST /api/session/{session_id}/samples
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#post-apisessionsession_idlicense" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2507,17 +2496,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#post-apisessionsession_idsamples" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        POST /api/session/{session_id}/samples
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#post-apisessionsession_idlicense" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2697,11 +2675,6 @@ in the wire form of <code>unshackle/core/wire.py</code>. To set up <code>dl --re
 </tr>
 <tr>
 <td><code>POST</code></td>
-<td><code>/api/session/{session_id}/samples</code></td>
-<td><a href="#post-apisessionsession_idsamples">Decrypt the samples of a track the service decrypts itself</a>.</td>
-</tr>
-<tr>
-<td><code>POST</code></td>
 <td><code>/api/session/{session_id}/license</code></td>
 <td><a href="#post-apisessionsession_idlicense">A licence relay, a certificate, or the content keys of the server CDM</a>.</td>
 </tr>
@@ -2747,8 +2720,8 @@ in the wire form of <code>unshackle/core/wire.py</code>. To set up <code>dl --re
   remote session that does not exist, or that ended, gets <code>404 SESSION_NOT_FOUND</code>.</li>
 <li><strong>Errors.</strong> A failure is the <a href="../errors/#the-standard-error-shape">standard error body</a> with an
   <code>error_code</code> from <code>APIErrorCode</code>. The server never answers with a <code>5xx</code> status.</li>
-<li><strong>Body size.</strong> The create request and <code>POST /api/search</code> take a body of up to 8 MiB, the
-  <code>samples</code> route up to 16 MiB, and every other route up to 1 MiB.</li>
+<li><strong>Body size.</strong> The create request and <code>POST /api/search</code> take a body of up to 8 MiB, and every
+  other route up to 1 MiB.</li>
 <li><strong>Older clients.</strong> The server accepts only the current client flow. A create without
   <code>session_id</code> or with <code>cdm_relay</code>, and a service route of a remote session whose client never opened the remote session
   channel, get <code>426 CLIENT_OUTDATED</code>.</li>
@@ -2789,7 +2762,7 @@ the newlines must go out at once.</p>
 </table>
 <p>A prompt or a CDM call that waits for the client does not change the login state: it stays
 <code>authenticating</code> during that time. Each service route
-(<code>titles</code>, <code>tracks</code>, <code>segments</code>, <code>segment_filter</code>, <code>samples</code>, <code>license</code>, <code>keys</code>, <code>keys/bad</code>) answers
+(<code>titles</code>, <code>tracks</code>, <code>segments</code>, <code>segment_filter</code>, <code>license</code>, <code>keys</code>, <code>keys/bad</code>) answers
 <code>400 INVALID_INPUT</code> while the login state is <code>authenticating</code>, and <code>401 AUTH_FAILED</code> after a failed
 login.</p>
 <p>A prompt waits up to 600 seconds for its answer. When the time ends, the login fails. A prompt after
@@ -3283,7 +3256,7 @@ check the route before a real run. <code>unshackle tunnel-test</code> calls it.<
 </table>
 <h3 id="get-apisessionsession_idchannel"><code>GET /api/session/{session_id}/channel</code><a class="headerlink" href="#get-apisessionsession_idchannel" title="Permanent link">&para;</a></h3>
 <p>The remote session channel: a WebSocket that carries only the messages the server starts, and the client's
-answers. Titles, tracks, licences, samples, the segment filter, content key reports, the create and
+answers. Titles, tracks, licences, the segment filter, content key reports, the create and
 the delete stay HTTP requests. Pass <code>since=&lt;seq&gt;</code> to get only the log records after that sequence
 number.</p>
 <p>Each message is a JSON text frame with a <code>type</code> field (<code>ChannelMessage</code>):</p>
@@ -3345,8 +3318,8 @@ stops reconnecting, and its next request finds the remote session gone. The serv
 <p>The client opens the remote session channel right after the create answers, and keeps it open for the
 life of the remote session. When the channel drops, the client connects again with a backoff from 1 to
 30 seconds. A refused upgrade at the start ends the run with an error that names the host and the
-status. A service route (<code>titles</code>, <code>tracks</code>, <code>segments</code>, <code>segment_filter</code>, <code>samples</code>, <code>license</code>,
-<code>keys</code> and <code>keys/bad</code>) of a remote session whose client never opened the channel gets
+status. A service route (<code>titles</code>, <code>tracks</code>, <code>segments</code>, <code>segment_filter</code>, <code>license</code>, <code>keys</code>
+and <code>keys/bad</code>) of a remote session whose client never opened the channel gets
 <code>426 CLIENT_OUTDATED</code>.</p>
 <table>
 <thead>
@@ -3466,11 +3439,10 @@ file on the server travels as base64, and the client writes it to its own temp d
 </span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="w">  </span><span class="nt">"session_cookie_jar"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sid"</span><span class="p">,</span><span class="w"> </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span><span class="w"> </span><span class="nt">"domain"</span><span class="p">:</span><span class="w"> </span><span class="s2">".example.com"</span><span class="p">,</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/"</span><span class="p">,</span><span class="w"> </span><span class="nt">"secure"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">],</span>
 </span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="w">  </span><span class="nt">"server_cdm"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 </span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="w">  </span><span class="nt">"server_cdm_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"widevine"</span><span class="p">,</span>
-</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a><span class="w">  </span><span class="nt">"sample_decrypt_tracks"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
-</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a><span class="w">  </span><span class="nt">"fairplay_bridge"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a><span class="w">  </span><span class="nt">"carried_keyformats"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
-</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="w">  </span><span class="nt">"license_first"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
-</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a><span class="p">}</span>
+</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a><span class="w">  </span><span class="nt">"fairplay_bridge"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a><span class="w">  </span><span class="nt">"carried_keyformats"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
+</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a><span class="w">  </span><span class="nt">"license_first"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="p">}</span>
 </span></code></pre></div>
 </div>
 </div>
@@ -3503,10 +3475,6 @@ file on the server travels as base64, and the client writes it to its own temp d
 <tr>
 <td><code>server_cdm_type</code></td>
 <td>The DRM system that a server-CDM licence takes first for the tracks of this title.</td>
-</tr>
-<tr>
-<td><code>sample_decrypt_tracks</code></td>
-<td>The IDs of the tracks that the service decrypts itself, through the <code>samples</code> route.</td>
 </tr>
 <tr>
 <td><code>fairplay_bridge</code></td>
@@ -3647,64 +3615,6 @@ that lacks the route, makes the client keep every segment.</p>
 </tr>
 </tbody>
 </table>
-<h3 id="post-apisessionsession_idsamples"><code>POST /api/session/{session_id}/samples</code><a class="headerlink" href="#post-apisessionsession_idsamples" title="Permanent link">&para;</a></h3>
-<p>Decrypt the samples of a track that the service decrypts itself after the download. The tracks
-response lists those track IDs in <code>sample_decrypt_tracks</code>. The client downloads the file, then sends
-the samples of each <code>stsd</code> sample entry here, and writes the plaintexts back in place. This is the one
-route that carries media bytes. The query string names the track and the 1-based entry:
-<code>?track_id=a-1&amp;entry=2</code>.</p>
-<ul>
-<li>An empty body asks how the entry decrypts. The JSON response is <code>{ "key": "&lt;hex&gt;" }</code>, which the
-  client then uses itself, or <code>{ "decrypter": true }</code>.</li>
-<li>An <code>application/octet-stream</code> body is a sample frame: a big-endian <code>uint32</code> count, one <code>uint32</code>
-  length for each sample, then the samples. Each sample is a ciphertext cut to whole AES blocks. The
-  response is a frame of the same shape with the plaintexts in the same order.</li>
-</ul>
-<p>The client sends at most 8 MiB of samples in one request, and the route accepts a body of up to
-16 MiB. The server does not compress the frames. The route needs the <code>server_cdm</code> grant for the
-service, whatever the licensing mode, because the decrypter can use a process or an account of the
-server.</p>
-<table>
-<thead>
-<tr>
-<th>Status</th>
-<th>Error code</th>
-<th>Meaning</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>200</code></td>
-<td>-</td>
-<td>The content key, <code>decrypter</code>, or the plaintext frame.</td>
-</tr>
-<tr>
-<td><code>400</code></td>
-<td><code>INVALID_INPUT</code></td>
-<td>No <code>track_id</code>, a bad <code>entry</code>, a malformed frame, or a track that the service does not decrypt.</td>
-</tr>
-<tr>
-<td><code>403</code></td>
-<td><code>FORBIDDEN</code></td>
-<td>The API key has no <code>server_cdm</code> grant for the service.</td>
-</tr>
-<tr>
-<td><code>404</code></td>
-<td><code>TRACK_NOT_FOUND</code></td>
-<td>An unknown track ID.</td>
-</tr>
-<tr>
-<td><code>413</code></td>
-<td>-</td>
-<td>The body is larger than 16 MiB.</td>
-</tr>
-<tr>
-<td><code>422</code></td>
-<td><code>SERVICE_ERROR</code></td>
-<td>The decrypter of the service failed.</td>
-</tr>
-</tbody>
-</table>
 <h3 id="post-apisessionsession_idlicense"><code>POST /api/session/{session_id}/license</code><a class="headerlink" href="#post-apisessionsession_idlicense" title="Permanent link">&para;</a></h3>
 <p>A licence relay, a service certificate, or the content keys of the server CDM (<code>LicenseRequest</code> and
 <code>LicenseReply</code>). <code>mode</code> selects one of two modes. A slow answer arrives as a
@@ -3807,7 +3717,7 @@ answers only from the server vault.</p>
 </tr>
 <tr>
 <td><code>key_ivs</code> (response)</td>
-<td>For a batch: by track ID, the IV hex string that the licence gave for each stand-in KID of the track, or <code>null</code> when it gave none. A stand-in KID is the KID that the server makes from the URI of a <code>SAMPLE-AES</code> key tag with no init segment (MPEG-TS, packed audio). The client decrypts those segments with the content key and this IV, and puts neither in a key vault or the run cache. The <code>IV</code> of the tag goes first. An older client ignores the field.</td>
+<td>For a batch: by track ID, the IV hex string that the licence gave for each stand-in KID of the track, or <code>null</code> when it gave none. A stand-in KID is the KID that the server makes from the URI of a <code>SAMPLE-AES</code> key tag with no init segment (MPEG-TS, packed audio), or of a key tag over an init segment with a placeholder Key ID in a playlist with two or more such tags. The client decrypts those segments with the content key and this IV, and puts neither in a key vault or the run cache. The <code>IV</code> of the tag goes first. An older client ignores the field.</td>
 </tr>
 <tr>
 <td><code>drm_type</code> / <code>drm_types</code> (response)</td>

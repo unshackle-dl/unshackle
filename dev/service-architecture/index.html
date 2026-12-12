@@ -1880,17 +1880,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#decrypting-a-cbcs-file-yourself" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decrypting a cbcs file yourself
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#a-playlist-whose-key-tag-unshackle-cannot-license" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2729,17 +2718,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#decrypting-a-cbcs-file-yourself" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Decrypting a cbcs file yourself
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#a-playlist-whose-key-tag-unshackle-cannot-license" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3340,6 +3318,10 @@ boxes of the init segment name the key ID, as for <a href="#the-fairplay-bridge-
 A <code>SAMPLE-AES</code> tag of an MPEG-TS or packed-audio track has no init segment: its <code>CustomDRM</code> gets a stand-in key ID
 made from the URI of the tag, skips the key vaults, the run cache and the export, and core decrypts the segments
 with the content key.</p>
+<p>When the playlist has two or more key tags of the plugin, an init segment with a placeholder key ID, such as all
+zeros, gives each tag its own stand-in key ID. The merge then decrypts each span with the content key of its
+tag, and two tags never share one key ID. A clear init segment takes no stand-in key ID. An init segment whose
+<code>pssh</code> boxes name the key ID of an init segment under another tag of the plugin stops the track.</p>
 <p>unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
 when <code>track.drm_preference</code> names the plugin id. A preference that names a plugin also turns off the
 <a href="#the-fairplay-bridge-hook">FairPlay bridge</a> for that track.</p>
@@ -3348,7 +3330,8 @@ the REST track list, also over a label that a peer sends. That name changes no l
 licence step, the REST track list shows the DRM of the manifest for the track, or none.</p>
 <p>A plugin that licenses through the service sends its challenge to the service callback
 <code>get_&lt;plugin id&gt;_license</code>. The callback gets <code>challenge</code>, <code>title</code> and <code>track</code> as keyword arguments and
-returns the licence. The README of the plugin names the form of the licence:</p>
+returns the licence. A callback that declares <code>uri</code> in its signature also gets the URI of the <code>EXT-X-KEY</code> tag
+that the DRM licenses. The README of the plugin names the form of the licence:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_example_license</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
 </span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="n">r</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">post</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="p">[</span><span class="s2">"endpoints"</span><span class="p">][</span><span class="s2">"licence"</span><span class="p">],</span> <span class="n">data</span><span class="o">=</span><span class="n">challenge</span><span class="p">)</span>
 </span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    <span class="n">r</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
@@ -3427,23 +3410,6 @@ track that licenses. It logs one line for each title:
 out FairPlay-only DASH tracks, because the bridge works for HLS only.</p>
 <p>A licence server that does not issue the content key refuses the challenge, and can flag the device. Test
 the route with a licence-only run (<code>--cdm-only --skip-dl</code>) before a service relies on it.</p>
-<h3 id="decrypting-a-cbcs-file-yourself">Decrypting a cbcs file yourself<a class="headerlink" href="#decrypting-a-cbcs-file-yourself" title="Permanent link">&para;</a></h3>
-<p>Some tracks cannot use the framework's decryption: a single cbcs file whose sample entries share
-a zero default KID, or a sample entry whose content key no CDM can license and only a separate
-process can use. For these, set no <code>drm</code> on the track and override two methods:</p>
-<ul>
-<li><code>decrypts_samples(track)</code> returns <code>True</code> for such a track.</li>
-<li><code>get_sample_decrypter(track, entry)</code> returns, for the 1-based <code>stsd</code> entry, the 16-byte
-  content key or a <code>cbcs.SampleDecrypter</code>. A <code>SampleDecrypter</code> gets the protected bytes of each sample of
-  one fragment, cut to whole AES blocks, and returns plaintexts of the same lengths. It handles
-  full-sample cbcs only, not pattern encryption.</li>
-</ul>
-<p>When the download of the track ends, unshackle calls <code>unshackle.core.drm.cbcs.decrypt_file</code>, and
-the progress row shows "Decrypting". <code>decrypt_file</code> writes the plaintext back in place and removes the
-protection boxes, so the muxer reads a clear file. Then your <code>on_track_decrypted</code> runs with <code>drm</code> set
-to <code>None</code>, and after it your <code>on_track_downloaded</code> runs and gets the clear file. In a remote session <code>get_sample_decrypter</code>
-runs on the server: the client sends the samples through the <code>samples</code> route, so a decrypter
-that needs a process on the server also works for a remote client.</p>
 <h3 id="a-playlist-whose-key-tag-unshackle-cannot-license">A playlist whose key tag unshackle cannot license<a class="headerlink" href="#a-playlist-whose-key-tag-unshackle-cannot-license" title="Permanent link">&para;</a></h3>
 <p>A service that must choose the DRM system itself, or one that knows the key ID, puts the DRM object
 on the track and needs no <a href="#the-fairplay-bridge-hook">FairPlay bridge hook</a>:</p>
