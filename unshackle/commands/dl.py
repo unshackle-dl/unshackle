@@ -1865,34 +1865,35 @@ class dl:
             },
         )
 
-        with console.status(
-            "Preparing Remote Service Session..." if self.is_remote else "Preparing Service Session...",
-            spinner="dots",
-        ):
-            try:
-                cookies = login.get_cookie_jar(self.service, self.profile)
-                credential = login.get_credentials(self.service, self.profile)
-                service.authenticate(cookies, credential)
-                self.follow_cdm_client()
-                service.cookie_file = getattr(cookies, "filename", None)
-                if cookies or credential:
-                    self.log.info("Authenticated with Service")
-                    log_event(
-                        "authenticate",
-                        level="INFO",
-                        service=self.service,
-                        context={
-                            "has_cookies": bool(cookies),
-                            "has_credentials": bool(credential),
-                            "profile": self.profile,
-                        },
-                    )
-            except Exception as e:
-                if self.debug_logger:
-                    self.debug_logger.log_error(
-                        "authenticate", e, service=self.service, context={"profile": self.profile}
-                    )
-                raise
+        if not (list_titles and getattr(service, "ANONYMOUS_LIST_TITLES", False)):
+            with console.status(
+                "Preparing Remote Service Session..." if self.is_remote else "Preparing Service Session...",
+                spinner="dots",
+            ):
+                try:
+                    cookies = login.get_cookie_jar(self.service, self.profile)
+                    credential = login.get_credentials(self.service, self.profile)
+                    service.authenticate(cookies, credential)
+                    self.follow_cdm_client()
+                    service.cookie_file = getattr(cookies, "filename", None)
+                    if cookies or credential:
+                        self.log.info("Authenticated with Service")
+                        log_event(
+                            "authenticate",
+                            level="INFO",
+                            service=self.service,
+                            context={
+                                "has_cookies": bool(cookies),
+                                "has_credentials": bool(credential),
+                                "profile": self.profile,
+                            },
+                        )
+                except Exception as e:
+                    if self.debug_logger:
+                        self.debug_logger.log_error(
+                            "authenticate", e, service=self.service, context={"profile": self.profile}
+                        )
+                    raise
 
         with console.status(
             "Fetching Remote Title Metadata..." if self.is_remote else "Fetching Title Metadata...", spinner="dots"

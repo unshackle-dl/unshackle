@@ -347,6 +347,14 @@ def get_titles(self) -> Titles_T:
     ])
 ```
 
+!!! warning "Set `ANONYMOUS_LIST_TITLES` only for a title list that needs no account"
+    With `ANONYMOUS_LIST_TITLES = True`, `dl --list-titles` and `POST /api/list-titles` call
+    `get_titles()` on an HTTP session with no cookies, and `authenticate()` does not run. Set it
+    only when the titles do not depend on the account, and when `get_titles()` does its own setup.
+    Keep a token that this setup gets under a cache key of its own, apart from the login token.
+    The title cache files this list under no account, apart from the list of a run that logs in
+    with cookies or a credential. `--list`, a download, `list-tracks` and `dl --remote` still log in.
+
 ### Optional availability metadata
 
 A service may set `title.data["availability"]` to a dict with two optional fields:

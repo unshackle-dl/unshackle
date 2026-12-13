@@ -904,6 +904,7 @@ def remote_search(data: dict[str, Any], server: str, query: str, request: web.Re
 
 
 LIST: Final = "list"
+LIST_TITLES: Final = "list-titles"
 SEARCH: Final = "search"
 
 
@@ -931,7 +932,7 @@ class Launched(NamedTuple):
 
 
 def launch_served(
-    purpose: Literal["list", "search"] | SessionLaunch,
+    purpose: Literal["list", "list-titles", "search"] | SessionLaunch,
     data: dict[str, Any],
     service: str,
     title: str,
@@ -942,7 +943,8 @@ def launch_served(
     """Build the service that ``data`` asks for, for a list, a search or a remote session.
 
     The purpose picks the CDM rule, the login material, the cache and the transport keys. A list or search
-    service comes back authenticated; a remote session authenticates later, when the client can answer its prompts.
+    service comes back authenticated, unless its ``ANONYMOUS_SEARCH`` or ``ANONYMOUS_LIST_TITLES`` flag skips
+    the login; a remote session authenticates later, when the client can answer its prompts.
     """
     session = purpose if isinstance(purpose, SessionLaunch) else None
     api_key = caller_key(request)
@@ -1034,7 +1036,9 @@ def launch_served(
         device = listed_plugins.get(system, {}).get("device")
         return None if device is None else cdm_type_stub(system, facts=device)
 
-    anonymous = purpose == SEARCH and getattr(service_module, "ANONYMOUS_SEARCH", False)
+    anonymous = (purpose == SEARCH and getattr(service_module, "ANONYMOUS_SEARCH", False)) or (
+        purpose == LIST_TITLES and getattr(service_module, "ANONYMOUS_LIST_TITLES", False)
+    )
     cookies, credential = (
         (None, None) if anonymous else server_login_material(data, service, account, profile, session is not None)
     )
@@ -1618,7 +1622,7 @@ async def list_titles_handler(data: dict[str, Any], request: web.Request | None 
             service_instance = lease.service
         else:
             launched = await asyncio.to_thread(
-                launch_served, LIST, data, normalized_service, title_id, profile, request, request_cache
+                launch_served, LIST_TITLES, data, normalized_service, title_id, profile, request, request_cache
             )
             service_instance = launched.service
             titles = await asyncio.to_thread(service_instance.get_titles)

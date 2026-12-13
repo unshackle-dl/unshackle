@@ -146,6 +146,8 @@ class Service(TitleSource):
             outside them, the service fetches a proxy to the first one that `GEOBLOCK` allows.
         GEOBLOCK: Region codes where the service refuses to work; it works in every other region.
         ANONYMOUS_SEARCH: `search()` needs no login, so a search skips the cookies and `authenticate()`.
+        ANONYMOUS_LIST_TITLES: `get_titles()` needs no login, so `dl --list-titles` and the list-titles endpoint skip the
+            cookies and `authenticate()`. Over `--remote` the login stays.
         VAULT_TAG: The key vault namespace, when it is not the tag of the service, such as to share one vault.
         AUTH_METHODS: The accepted logins (`"cookies"`, `"credentials"`); when None, the REST `/services`
             endpoint reads them from `authenticate()`.
@@ -188,6 +190,7 @@ class Service(TitleSource):
     GEOFENCE: tuple[str, ...] = ()
     GEOBLOCK: tuple[str, ...] = ()
     ANONYMOUS_SEARCH: bool = False
+    ANONYMOUS_LIST_TITLES: bool = False
     VAULT_TAG: str | None = None
     AUTH_METHODS: tuple[str, ...] | None = None
     CLIENT_CONFIG: tuple[str, ...] = ()
@@ -467,8 +470,8 @@ class Service(TitleSource):
 
         This is effectively a login() function. Any API calls or object initializations
         needing to be made, should be made here. unshackle operates this method before
-        any of the following abstract functions. The one exception is a search on a
-        Service that sets ``ANONYMOUS_SEARCH``, which does not operate this method.
+        any of the following abstract functions. The exceptions are a search on a Service
+        that sets ``ANONYMOUS_SEARCH`` and a title list on one that sets ``ANONYMOUS_LIST_TITLES``.
 
         You should avoid storing or using the Credential outside this function.
         Make any calls you need for any Cookies, Tokens, or such, then use those.

@@ -749,7 +749,7 @@ async def list_titles(request: web.Request) -> web.Response:
     Show titles for a service and title ID.
     ---
     summary: Show titles
-    description: Get available titles for a service and title ID
+    description: Get available titles for a service and title ID. A service that sets ANONYMOUS_LIST_TITLES lists its titles with no login, and ignores credentials and cookies.
     requestBody:
       required: true
       content:

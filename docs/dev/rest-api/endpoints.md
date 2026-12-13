@@ -194,6 +194,8 @@ For a service with `anonymous_search`, the server does not log in and ignores `c
 ### `POST /api/list-titles`
 
 Get the list of titles behind a title ID, for example episodes or a movie, without downloading anything.
+A service that sets `ANONYMOUS_LIST_TITLES` lists its titles with no login, and the server then ignores
+`credentials` and `cookies`.
 
 **Request body**
 

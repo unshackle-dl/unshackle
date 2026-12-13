@@ -77,6 +77,8 @@ These are abstract. A service will not load unless it defines all three:
 - **`search()`**: raises `NotImplementedError` by default. Write it so that the
   `search` command can operate. unshackle calls `authenticate()` first, unless the
   service sets `ANONYMOUS_SEARCH`.
+- **`get_titles()`** for `dl --list-titles`: unshackle calls `authenticate()` first, unless
+  the service sets `ANONYMOUS_LIST_TITLES`.
 - **Licence callbacks**: see [DRM hooks](#drm-hooks) below.
 - **`request_input(prompt, qr=None)`**: prompts the user. It goes through the remote session input
   bridge, the REST download job relay, or the rich console.
