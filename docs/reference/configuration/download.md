@@ -205,8 +205,9 @@ ranges must all match the previous download, or the download silently restarts c
     - Single-file (non-segmented) downloads and DASH tracks collapsed to a single ranged
       download never make segment files, so this option does not apply to them (the
       downloader has its own in-flight partial-file handling for those).
-    - HLS resumes Widevine/PlayReady titles, unencrypted titles, and titles of a DRM plugin
-      that decrypts each segment. An AES-128 title always restarts. An HLS failure after the post-download merge step starts to join or decrypt
+    - HLS resumes Widevine/PlayReady titles, unencrypted titles, titles of a DRM plugin
+      that decrypts each segment, and SAMPLE-AES titles that
+      [`decrypt_segments`](drm.md#decrypt_segments) decrypts. An AES-128 title always restarts. An HLS failure after the post-download merge step starts to join or decrypt
       segments also restarts, and so does a failure of a multi-period DASH WebVTT subtitle
       during its merge step. A failure before that point, such as a failed init segment
       fetch, keeps the downloaded segments.

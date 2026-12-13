@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import io
+import multiprocessing
 import subprocess  # nosec B404
 import threading
 from collections.abc import Iterator
@@ -17,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import click
 import pytest
 from Cryptodome.Cipher import AES
 
@@ -24,8 +26,10 @@ from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
 from tests.core.test_claimed_key_tag import CLAIMED, CLAIMED_KEY
 from tests.core.test_rolling_merge_hls_ism import _Handler, base, make_ctx
 from unshackle.core import binaries, plugins
+from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import discovery
+from unshackle.core.drm.sample_aes import SampleAES
 from unshackle.core.import_service import hls_playlist_kids
 from unshackle.core.manifests import HLS
 from unshackle.core.manifests.hls import append_packed_audio
@@ -37,7 +41,6 @@ pytestmark = pytest.mark.unit
 KEY, WRONG = bytes(range(16)), bytes(range(1, 17))
 TAG_IV = (7).to_bytes(16, "big")
 needs_ffmpeg = pytest.mark.skipif(not binaries.FFMPEG, reason="no FFmpeg")
-needs_ssadecrypt = pytest.mark.skipif(not binaries.Ssadecrypt, reason="no ssadecrypt")
 
 
 def id3(payload: bytes = b"com.example.timestamp\0" + bytes(8)) -> bytes:
@@ -115,61 +118,149 @@ def mpeg_crc(data: bytes | bytearray) -> int:
     return crc
 
 
+SAMPLE_AES_TYPES = {0x1B: 0xDB, 0x0F: 0xCF, 0x81: 0xC1, 0x87: 0xC2}
+
+
+def escape(nal: bytes) -> bytes:
+    """``nal`` with an emulation prevention byte after each two zero bytes that a byte of 3 or less follows."""
+    out, zeros = bytearray(), 0
+    for byte in nal:
+        if zeros >= 2 and byte <= 3:
+            out.append(3)
+            zeros = 0
+        out.append(byte)
+        zeros = zeros + 1 if byte == 0 else 0
+    return bytes(out)
+
+
+def encrypt_nal(nal: bytes, key: bytes, iv: bytes) -> bytes:
+    """SAMPLE-AES of an H.264 slice over 48 bytes: 32 bytes clear, then the first block of each 160 while more than 16
+    bytes remain, under one CBC chain; then the NAL unit is escaped again."""
+    if not nal or nal[0] & 0x1F not in (1, 5) or len(nal) <= 48:
+        return nal
+    out, cipher = bytearray(nal), AES.new(key, AES.MODE_CBC, iv)
+    for at in range(32, len(out) - 16, 160):
+        out[at : at + 16] = cipher.encrypt(bytes(out[at : at + 16]))
+    return escape(bytes(out))
+
+
+def encrypt_h264(es: bytes, key: bytes, iv: bytes) -> bytes:
+    pieces = es.split(b"\0\0\1")
+    for n, piece in enumerate(pieces[1:], 1):
+        nal = piece.rstrip(b"\0")
+        pieces[n] = encrypt_nal(nal, key, iv) + piece[len(nal) :]
+    return b"\0\0\1".join(pieces)
+
+
+def payload_at(packet: bytes | bytearray) -> int:
+    return 4 + (packet[4] + 1 if packet[3] & 0x20 else 0)
+
+
+def packetize(pid: int, pes: bytes, field: bytes | None, cc: int) -> tuple[bytes, int]:
+    """``pes`` in 188-byte packets from continuity counter ``cc``; the first packet carries the adaptation field body
+    ``field`` (a PCR), the last one stuffing. Gives the packets and the next counter."""
+    out, pos = bytearray(), 0
+    while pos < len(pes):
+        chunk = pes[pos : pos + 184 - (0 if field is None else 1 + len(field))]
+        room = 184 - len(chunk)
+        head = [0x47, (0x40 if not pos else 0) | pid >> 8, pid & 0xFF, (0x30 if room else 0x10) | cc]
+        if room:
+            body = (field or b"\0")[: room - 1] if room > 1 else b""
+            head += [room - 1, *body, *b"\xff" * (room - 1 - len(body))]
+        out += bytes(head) + chunk
+        pos += len(chunk)
+        cc, field = (cc + 1) & 15, None
+    return bytes(out), cc
+
+
+def psi(pid: int, table: bytes) -> bytes:
+    """One packet with the PSI section ``table`` and its CRC."""
+    section = b"\0" + table + mpeg_crc(table).to_bytes(4, "big")
+    return bytes([0x47, 0x40 | pid >> 8, pid & 0xFF, 0x10]) + section + b"\xff" * (184 - len(section))
+
+
 def encrypt_ts(ts: bytes, key: bytes, iv: bytes) -> bytes:
-    """SAMPLE-AES of the ADTS audio of an MPEG-TS file in place: the PMT names stream type 0xCF, each PES is encrypted."""
-    out, runs = bytearray(ts), []
-    for at in range(0, len(out), 188):
-        start = at + 4 + (out[at + 4] + 1 if out[at + 3] & 0x20 else 0)
-        if (out[at + 1] & 0x1F, out[at + 2]) == (0, 0) or not out[at + 3] & 0x10:
+    """SAMPLE-AES of the H.264, AAC, AC-3 and E-AC-3 streams of an MPEG-TS file: the PMT names the SAMPLE-AES stream
+    types, and each PES packet is encrypted and packetized again where it started."""
+    packets = [bytearray(ts[at : at + 188]) for at in range(0, len(ts), 188)]
+    kinds: dict[int, int] = {}
+    current: dict[int, list[bytearray]] = {}
+    order: list[bytearray | tuple[int, list[bytearray]]] = []
+    for packet in packets:
+        pid, start = (packet[1] & 0x1F) << 8 | packet[2], payload_at(packet)
+        if pid in kinds and packet[3] & 0x10:
+            if packet[1] & 0x40:
+                current[pid] = [packet]
+                order.append((pid, current[pid]))
+            elif pid in current:
+                current[pid].append(packet)
             continue
-        if out[at + 1] & 0x40 and out[start + 1] == 0x02:
-            section = start + 1 + out[start]
-            end = section + 3 + ((out[section + 1] & 0x0F) << 8 | out[section + 2]) - 4
-            i = section + 12 + ((out[section + 10] & 0x0F) << 8 | out[section + 11])
+        if pid and packet[1] & 0x40 and packet[start + 1] == 0x02:
+            section = start + 1 + packet[start]
+            end = section + 3 + ((packet[section + 1] & 0x0F) << 8 | packet[section + 2]) - 4
+            i = section + 12 + ((packet[section + 10] & 0x0F) << 8 | packet[section + 11])
             while i < end:
-                out[i] = 0xCF if out[i] == 0x0F else out[i]
-                i += 5 + ((out[i + 3] & 0x0F) << 8 | out[i + 4])
-            out[end : end + 4] = mpeg_crc(out[section:end]).to_bytes(4, "big")
-        elif out[at + 1] & 0x40:
-            runs.append(list(range(start, at + 188)))
-        elif runs:
-            runs[-1] += range(start, at + 188)
-    for run in runs:
-        body = run[9 + out[run[8]] :]
-        for i, byte in zip(body, encrypt_packed(bytes(out[i] for i in body), key, iv), strict=True):
-            out[i] = byte
+                if packet[i] in SAMPLE_AES_TYPES:
+                    kinds[(packet[i + 1] & 0x1F) << 8 | packet[i + 2]] = packet[i]
+                    packet[i] = SAMPLE_AES_TYPES[packet[i]]
+                i += 5 + ((packet[i + 3] & 0x0F) << 8 | packet[i + 4])
+            packet[end : end + 4] = mpeg_crc(packet[section:end]).to_bytes(4, "big")
+        order.append(packet)
+    out, counters = bytearray(), dict.fromkeys(kinds, 0)
+    for item in order:
+        if isinstance(item, bytearray):
+            out += item
+            continue
+        pid, run = item
+        pes = bytearray(b"".join(packet[payload_at(packet) :] for packet in run))
+        head = 9 + pes[8]
+        encrypt = encrypt_h264 if kinds[pid] == 0x1B else encrypt_packed
+        pes[head:] = encrypt(bytes(pes[head:]), key, iv)
+        if pes[4:6] != b"\0\0":
+            pes[4:6] = (len(pes) - 6).to_bytes(2, "big")
+        field = bytes(run[0][5 : payload_at(run[0])]) if run[0][3] & 0x20 else None
+        packed, counters[pid] = packetize(pid, bytes(pes), field, counters[pid])
+        out += packed
     return bytes(out)
 
 
 @pytest.fixture(scope="module")
 def clear(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
-    """Two seconds of AAC as ADTS and as MPEG-TS, and of 48 kHz AC-3 and E-AC-3, made by FFmpeg."""
+    """Two seconds of AAC as ADTS and as MPEG-TS, of 48 kHz AC-3 and E-AC-3 packed and in MPEG-TS, and one second of
+    640x360 H.264 in MPEG-TS without and with B-frames, made by FFmpeg."""
     if not binaries.FFMPEG:
         pytest.skip("no FFmpeg")
     folder = tmp_path_factory.mktemp("clear")
+    sine = ["-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=48000"]
+    video = ["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=1", "-c:v", "libx264", "-g", "12", "-bf"]
     made = {}
-    for fmt, codec, rate in (
-        ("adts", "aac", "64k"),
-        ("mpegts", "aac", "64k"),
-        ("ac3", "ac3", "192k"),
-        ("eac3", "eac3", "192k"),
+    for name, inputs, codec, rate, fmt in (
+        ("adts", sine, "aac", "64k", "adts"),
+        ("mpegts", sine, "aac", "64k", "mpegts"),
+        ("ac3", sine, "ac3", "192k", "ac3"),
+        ("eac3", sine, "eac3", "192k", "eac3"),
+        ("ts-ac3", sine, "ac3", "192k", "mpegts"),
+        ("ts-eac3", sine, "eac3", "192k", "mpegts"),
+        ("h264", [*sine, *video, "0"], "aac", "64k", "mpegts"),
+        ("h264-bframes", [*sine, *video, "3"], "eac3", "192k", "mpegts"),
     ):
-        path = folder / fmt
+        path = folder / name
         subprocess.run(  # nosec B603
-            [
-                str(binaries.FFMPEG),
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=2:sample_rate=48000",
-            ]
-            + ["-c:a", codec, "-b:a", rate, "-f", fmt, str(path)],
+            [str(binaries.FFMPEG), "-v", "error", *inputs, "-c:a", codec, "-b:a", rate, "-f", fmt, str(path)],
             check=True,
         )
-        made[fmt] = path.read_bytes()
+        made[name] = path.read_bytes()
     return made
+
+
+def frames(path: Path) -> str:
+    """The FFmpeg frame MD5s of every stream of ``path``."""
+    run = subprocess.run(  # nosec B603
+        [str(binaries.FFMPEG), "-v", "error", "-i", str(path), "-map", "0", "-f", "framemd5", "-"],
+        capture_output=True,
+        check=True,
+    )
+    return run.stdout.decode()
 
 
 def pcm(path: Path) -> str:
@@ -227,10 +318,18 @@ def serve(
 @needs_ffmpeg
 @pytest.mark.parametrize("fmt", ["adts", "ac3", "eac3"])
 @pytest.mark.parametrize("iv", [TAG_IV, None], ids=["tag-iv", "sequence-iv"])
+@pytest.mark.parametrize("segmented", [False, True], ids=["after", "decrypt-segments"])
 def test_an_identity_packed_audio_playlist_downloads_and_decrypts_to_its_frames(
-    server: ThreadingHTTPServer, clear: dict[str, bytes], tmp_path: Path, iv: bytes | None, fmt: str
+    server: ThreadingHTTPServer,
+    clear: dict[str, bytes],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    iv: bytes | None,
+    fmt: str,
+    segmented: bool,
 ) -> None:
-    """The decrypted track is the frames of every segment without their ID3 tags."""
+    """The decrypted track is the frames of every segment without their ID3 tags, decrypted as they land or after."""
+    monkeypatch.setattr(config, "decrypt_segments", segmented)
     tag = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin"' + (f",IV=0x{iv.hex()}" if iv else "")
     track = serve(server, tag, segments(clear[fmt]), iv)
 
@@ -308,8 +407,8 @@ def test_a_clear_segment_under_method_none_between_keyed_segments_stays_clear(
     assert pcm(track.path) == pcm(tmp_path / "clear.aac")
 
 
-@needs_ssadecrypt
-def test_an_identity_mpeg_ts_playlist_decrypts_with_ssadecrypt(
+@needs_ffmpeg
+def test_an_identity_mpeg_ts_playlist_decrypts(
     server: ThreadingHTTPServer, clear: dict[str, bytes], tmp_path: Path
 ) -> None:
     track = serve(server, '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin"', [clear["mpegts"]], None, ext=".ts")
@@ -318,6 +417,101 @@ def test_an_identity_mpeg_ts_playlist_decrypts_with_ssadecrypt(
     HLS.download_track(track, make_ctx(tmp_path, "a.ts"))
 
     assert pcm(track.path) == pcm(tmp_path / "clear.ts")
+
+
+@needs_ffmpeg
+def test_an_mpeg_ts_playlist_decrypts_to_the_same_bytes_as_it_downloads_and_after_the_download(
+    server: ThreadingHTTPServer, clear: dict[str, bytes], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outputs = []
+    for segmented, rolling in ((False, False), (True, False), (True, True)):
+        monkeypatch.setattr(config, "decrypt_segments", segmented)
+        monkeypatch.setattr(config, "merge_segments", rolling)
+        track = serve(
+            server, '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin"', [clear["h264-bframes"]] * 3, None, ext=".ts"
+        )
+        HLS.download_track(track, make_ctx(tmp_path, f"{segmented}-{rolling}.ts"))
+        assert track.path
+        outputs.append(track.path.read_bytes())
+
+    assert outputs[0] == outputs[1] == outputs[2] and len(outputs[0]) > len(clear["h264-bframes"]) * 2
+
+
+@needs_ffmpeg
+def test_under_decrypt_segments_a_segment_decrypts_before_the_last_one_downloads(
+    server: ThreadingHTTPServer, clear: dict[str, bytes], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "decrypt_segments", True)
+    track = serve(
+        server, f'#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0x{TAG_IV.hex()}', segments(clear["adts"], 3), TAG_IV
+    )
+    landed = threading.Event()
+    decrypt_to = SampleAES.decrypt_to
+
+    def decrypt_and_tell(self: SampleAES, *args: Any) -> None:
+        decrypt_to(self, *args)
+        landed.set()
+
+    monkeypatch.setattr(SampleAES, "decrypt_to", decrypt_and_tell)
+    waited: list[bool] = []
+
+    class Gate(dict):
+        """Holds the last segment back until a decrypt ends, for at most ten seconds."""
+
+        def get(self, path: str, default: Any = None) -> Any:
+            if path == "/2.aac":
+                waited.append(landed.wait(10))
+            return super().get(path, default)
+
+    server.routes = Gate(server.routes)  # type: ignore[attr-defined]
+
+    HLS.download_track(track, make_ctx(tmp_path, "a.adts"))
+
+    assert waited and all(waited)
+    assert track.path and track.path.read_bytes() == clear["adts"]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("segmented", [False, True], ids=["after", "decrypt-segments"])
+def test_each_key_span_decrypts_with_its_own_key_and_the_media_sequence_iv_of_each_segment(
+    server: ThreadingHTTPServer,
+    clear: dict[str, bytes],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    segmented: bool,
+) -> None:
+    """A key change splits the track into key spans, which decrypt after the download also under decrypt_segments."""
+    monkeypatch.setattr(config, "decrypt_segments", segmented)
+    lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:2", "#EXT-X-MEDIA-SEQUENCE:5"]
+    for i, part in enumerate(segments(clear["adts"], 4)):
+        key, uri = (KEY, "key.bin") if i < 2 else (WRONG, "other.bin")
+        if i in (0, 2):
+            lines.append(f'#EXT-X-KEY:METHOD=SAMPLE-AES,URI="{uri}"')
+        server.routes[f"/{i}.aac"] = encrypt_packed(part, key, (5 + i).to_bytes(16, "big"))  # type: ignore[attr-defined]
+        lines += ["#EXTINF:1.0,", f"{i}.aac"]
+    server.routes.update({"/other.bin": WRONG, "/a.m3u8": "\n".join([*lines, "#EXT-X-ENDLIST"]).encode()})  # type: ignore[attr-defined]
+    track = Audio(id_="aud", url=f"{base(server)}a.m3u8", language="en", descriptor=Track.Descriptor.HLS)
+
+    HLS.download_track(track, make_ctx(tmp_path, "a.adts"))
+
+    assert track.path and track.path.read_bytes() == clear["adts"]
+    assert multiprocessing.active_children() == []
+
+
+@needs_ffmpeg
+def test_under_decrypt_segments_a_wrong_key_stops_the_track_with_one_line_and_no_worker_process(
+    server: ThreadingHTTPServer, clear: dict[str, bytes], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "decrypt_segments", True)
+    track = serve(
+        server, f'#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0x{TAG_IV.hex()}', segments(clear["adts"], 3), TAG_IV
+    )
+    server.routes["/key.bin"] = WRONG  # type: ignore[attr-defined]
+
+    with pytest.raises(click.ClickException, match=r"^The SAMPLE-AES key does not decrypt \d\.aac$"):
+        HLS.download_track(track, make_ctx(tmp_path, "a.adts"))
+
+    assert multiprocessing.active_children() == []
 
 
 @needs_ffmpeg

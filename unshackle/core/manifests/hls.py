@@ -45,7 +45,7 @@ from unshackle.core.drm.cenc import (
     key_system,
 )
 from unshackle.core.drm.sample_aes import SampleAES, id3_size
-from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
+from unshackle.core.drm.segment_decrypt import SampleAESDecrypter, SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import decrypt_track
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
@@ -720,7 +720,7 @@ class HLS:
 
         single_init = plan.single_init(wanted_segments)
         use_segment_decrypt = (
-            isinstance(session_drm, (Widevine, PlayReady, CustomDRM))
+            isinstance(session_drm, (Widevine, PlayReady, CustomDRM, SampleAES))
             and can_use(session_drm, config.decryption)
             and single_init
         )
@@ -768,10 +768,24 @@ class HLS:
             map_data = (init_section, init_content)
             use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
 
+        media_sequence_start = getattr(master, "media_sequence", None) or 0
+
+        def segment_iv(drm: ClearKey, key: m3u8.Key | None, index: int) -> bytes:
+            """The IV of wanted segment ``index``: of the tag or the licence, else its media sequence number (RFC 8216 §5.2)."""
+            if (isinstance(drm, SampleAES) and drm.licence_iv) or (key and key.iv):
+                return drm.iv
+            seq = getattr(wanted_segments[index], "media_sequence", None)
+            return int(media_sequence_start + index if seq is None else seq).to_bytes(16, "big")
+
         segment_decrypter: SegmentPool | None = None
         if use_segment_decrypt:
             init = map_data[1] if map_data else b""
-            segment_decrypter = make_decrypter(session_drm, init, save_dir.parent, ctx.max_workers)
+            ivs = (
+                [segment_iv(session_drm, plan.first, i) for i in range(len(wanted_segments))]
+                if isinstance(session_drm, SampleAES)
+                else []
+            )
+            segment_decrypter = make_decrypter(session_drm, init, save_dir.parent, ctx.max_workers, ivs)
 
         store = SegmentStore(track, save_dir)
         store.open(
@@ -842,9 +856,7 @@ class HLS:
 
         name_len = len(str(total_segments))
         discon_i = 0
-        # First segment's Media Sequence Number - used as the AES-128 IV when EXT-X-KEY has
-        # no explicit IV (RFC 8216 §5.2), where each segment's IV is its sequence number.
-        media_sequence_start = getattr(master, "media_sequence", None) or 0
+        sample_pool: SampleAESDecrypter | None = None
         encryption_data: tuple[m3u8.Key | None, DRM_T] | None = None
         # the first segment a key decrypts: clear segments before it stay as they are for the merge
         keyed_from = 0
@@ -900,7 +912,7 @@ class HLS:
                     decrypting on EXT-X-KEY changes, or True when decrypting on the
                     last segment.
             """
-            nonlocal map_data
+            nonlocal map_data, sample_pool
             assert encryption_data is not None
             drm = encryption_data[1]
             first_segment_i = next(
@@ -947,26 +959,19 @@ class HLS:
                 merged_path = merged_path.rename(decrypted_path)
             elif segment_decrypter:
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
+            elif isinstance(drm, SampleAES):
+                sample_pool = sample_pool or SampleAESDecrypter(ctx.max_workers)
+                store.rewriting()
+                ivs = [segment_iv(drm, encryption_data[0], int(file.stem)) for file in files]
+                sample_pool.decrypt_span(drm, files, ivs)
+                merge(to=merged_path, via=files, delete=True, include_map_data=True)
             else:
                 # AES segments must be decrypted individually before merging: each segment
                 # likely carries its own 16-byte padding
-                key_obj = encryption_data[0]
                 store.rewriting()
-                # AES-128 with no explicit IV: each segment's IV is its media sequence
-                # number (RFC 8216 §5.2). Without this the engine used a zero IV and the
-                # output decrypted to garbage.
-                seq_iv = (
-                    isinstance(drm, ClearKey)
-                    and not (isinstance(drm, SampleAES) and drm.licence_iv)
-                    and not (key_obj and key_obj.iv)
-                )
                 for file in files:
-                    if seq_iv and isinstance(drm, ClearKey) and file.stem.isdigit():
-                        download_i = int(file.stem)
-                        seq = getattr(wanted_segments[download_i], "media_sequence", None)
-                        if seq is None:
-                            seq = media_sequence_start + download_i
-                        drm.iv = int(seq).to_bytes(16, "big")
+                    if isinstance(drm, ClearKey):
+                        drm.iv = segment_iv(drm, encryption_data[0], int(file.stem))
                     drm.decrypt(file)
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
 
@@ -1000,69 +1005,73 @@ class HLS:
                 merge(to=to_path, via=files, delete=True, include_map_data=include_map_data)
 
         i = -1
-        for real_i, segment in enumerate(master.segments):
-            is_last_segment = (real_i + 1) == len(master.segments)
-            new_span = False
+        try:
+            for real_i, segment in enumerate(master.segments):
+                is_last_segment = (real_i + 1) == len(master.segments)
+                new_span = False
 
-            if segment not in unwanted_segments:
-                i += 1
-                new_span = i in plan.keys
-                key = plan.keys.get(i)
-                key_changed = bool(new_span and i and encryption_data and encryption_data[0] != key)
+                if segment not in unwanted_segments:
+                    i += 1
+                    new_span = i in plan.keys
+                    key = plan.keys.get(i)
+                    key_changed = bool(new_span and i and encryption_data and encryption_data[0] != key)
 
-                if isinstance(track, Subtitle):
-                    segment_file_ext = get_extension(segment.uri) or ""
-                    segment_file_path = segment_save_dir / f"{str(i).zfill(name_len)}{segment_file_ext}"
-                    original_data = segment_file_path.read_bytes()
-                    segment_data = try_ensure_utf8(original_data)
-                    if track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML):
-                        segment_data = (
-                            segment_data.decode("utf8")
-                            .replace("&lrm;", html.unescape("&lrm;"))
-                            .replace("&rlm;", html.unescape("&rlm;"))
-                            .encode("utf8")
+                    if isinstance(track, Subtitle):
+                        segment_file_ext = get_extension(segment.uri) or ""
+                        segment_file_path = segment_save_dir / f"{str(i).zfill(name_len)}{segment_file_ext}"
+                        original_data = segment_file_path.read_bytes()
+                        segment_data = try_ensure_utf8(original_data)
+                        if track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML):
+                            segment_data = (
+                                segment_data.decode("utf8")
+                                .replace("&lrm;", html.unescape("&lrm;"))
+                                .replace("&rlm;", html.unescape("&rlm;"))
+                                .encode("utf8")
+                            )
+                        if segment_data != original_data:
+                            store.rewriting()
+                            segment_file_path.write_bytes(segment_data)
+
+                    if segment.discontinuity and i != 0:
+                        if encryption_data:
+                            decrypt(include_this_segment=False)
+                        merge_discontinuity(
+                            include_this_segment=False, include_map_data=not encryption_data or not encryption_data[1]
                         )
-                    if segment_data != original_data:
-                        store.rewriting()
-                        segment_file_path.write_bytes(segment_data)
 
-                if segment.discontinuity and i != 0:
-                    if encryption_data:
+                        discon_i += 1
+                        map_data = None
+
+                    if key_changed and master.segments[real_i - 1] in unwanted_segments:
                         decrypt(include_this_segment=False)
+
+                    if segment.init_section and (not map_data or segment.init_section != map_data[0]):
+                        map_data = (segment.init_section, HLS.fetch_init_section(session, segment.init_section))
+
+                if new_span:
+                    if key_changed:
+                        decrypt(include_this_segment=False)
+
+                    if key is None:
+                        encryption_data = (None, session_drm) if isinstance(session_drm, CustomDRM) else None
+                    elif not encryption_data or encryption_data[0] != key:
+                        if not encryption_data:
+                            keyed_from = i
+                        previous = encryption_data[1] if encryption_data else None
+                        encryption_data = (key, plan.switch(ctx, key, previous, map_data))
+
+                if is_last_segment:
+                    # required as it won't end with EXT-X-DISCONTINUITY nor a new key
+                    if encryption_data:
+                        decrypt(include_this_segment=True)
                     merge_discontinuity(
-                        include_this_segment=False, include_map_data=not encryption_data or not encryption_data[1]
+                        include_this_segment=True, include_map_data=not encryption_data or not encryption_data[1]
                     )
 
-                    discon_i += 1
-                    map_data = None
-
-                if key_changed and master.segments[real_i - 1] in unwanted_segments:
-                    decrypt(include_this_segment=False)
-
-                if segment.init_section and (not map_data or segment.init_section != map_data[0]):
-                    map_data = (segment.init_section, HLS.fetch_init_section(session, segment.init_section))
-
-            if new_span:
-                if key_changed:
-                    decrypt(include_this_segment=False)
-
-                if key is None:
-                    encryption_data = (None, session_drm) if isinstance(session_drm, CustomDRM) else None
-                elif not encryption_data or encryption_data[0] != key:
-                    if not encryption_data:
-                        keyed_from = i
-                    previous = encryption_data[1] if encryption_data else None
-                    encryption_data = (key, plan.switch(ctx, key, previous, map_data))
-
-            if is_last_segment:
-                # required as it won't end with EXT-X-DISCONTINUITY nor a new key
-                if encryption_data:
-                    decrypt(include_this_segment=True)
-                merge_discontinuity(
-                    include_this_segment=True, include_map_data=not encryption_data or not encryption_data[1]
-                )
-
-            progress(advance=1)
+                progress(advance=1)
+        finally:
+            if sample_pool:
+                sample_pool.close()
 
         def find_segments_recursively(directory: Path) -> list[Path]:
             """Find all segment files recursively in any directory structure created by downloaders."""

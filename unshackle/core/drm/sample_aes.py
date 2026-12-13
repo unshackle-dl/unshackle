@@ -6,20 +6,24 @@ The "MPEG-2 Stream Encryption Format for HTTP Live Streaming" encrypts samples i
 from __future__ import annotations
 
 import contextlib
-import subprocess  # nosec B404
+import threading
+from concurrent.futures import BrokenExecutor, Executor
 from pathlib import Path
 
 import click
 from Cryptodome.Cipher import AES
 
-from unshackle.core import binaries
+from unshackle.core import binaries, process_exit
+from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.drm.clearkey import SYNC_BYTE, TS_PACKET_SIZE, ClearKey
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.utils.subprocess import FFMPEG_CHECK_TIMEOUT, ToolFailed, ffmpeg_decodes, run_tool
+from unshackle.core.utils.subprocess import ffmpeg_decodes
 
 LEADER = 16
 AC3_KBPS = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640)
 AC3_RATES = (48000, 44100, 32000)
+CLEAR_TYPES = {0xDB: 0x1B, 0xCF: 0x0F, 0xC1: 0x81, 0xC2: 0x87}
+H264 = 0xDB
 
 
 def id3_size(data: bytes, at: int) -> int:
@@ -67,14 +71,10 @@ def decrypt_packed_audio(data: bytes, key: bytes, iv: bytes) -> bytes:
             at += tag
             continue
         if not (frame := frame_at(data, at)):
-            raise coded(
-                ValueError(f"No ADTS, AC-3 or E-AC-3 frame at byte {at} of the packed audio"), APIErrorCode.DRM_ERROR
-            )
+            raise ValueError(f"No ADTS, AC-3 or E-AC-3 frame at byte {at} of the audio")
         header, length, restart = frame
         if length < header:
-            raise coded(
-                ValueError(f"ADTS frame of {length} bytes at byte {at} of the packed audio"), APIErrorCode.DRM_ERROR
-            )
+            raise ValueError(f"ADTS frame of {length} bytes at byte {at} of the audio")
         if restart or not cipher:
             cipher = AES.new(key, AES.MODE_CBC, iv)
         stop = min(at + length, len(data))
@@ -85,75 +85,213 @@ def decrypt_packed_audio(data: bytes, key: bytes, iv: bytes) -> bytes:
     return bytes(out)
 
 
-class SampleAES(ClearKey):
-    """SAMPLE-AES of an MPEG-TS segment (ssadecrypt) or of packed audio (in process), one segment per call.
+def decrypt_nal(nal: bytes, key: bytes, iv: bytes) -> bytes:
+    """Decrypt one H.264 slice NAL unit: 32 bytes clear, then the first 16-byte block of each 160 under one CBC chain.
 
-    ssadecrypt exits 0 on a wrong key and stops without an error at the first packet it cannot read, so each MPEG-TS
-    segment must be whole packets, the output must keep half the input size, and the first segment of each content key
-    must decode. ``licence_iv`` is true when the IV comes from the licence, so no media-sequence IV replaces it.
+    The packager encrypts the NAL unit with its emulation prevention bytes and then escapes it again, so one unescape
+    gives the clear NAL unit as it was. A block decrypts only when more than 16 bytes remain from its start.
+    """
+    unescaped = nal.replace(b"\x00\x00\x03", b"\x00\x00")
+    if len(unescaped) <= 48:
+        return nal
+    out = bytearray(unescaped)
+    stop = 32 + len(range(32, len(out) - 16, 160)) * 160
+    blocks = bytearray((stop - 32) // 10)
+    for k in range(16):
+        blocks[k::16] = out[32 + k : stop : 160]
+    clear = AES.new(key, AES.MODE_CBC, iv).decrypt(blocks)
+    for k in range(16):
+        out[32 + k : stop : 160] = clear[k::16]
+    return bytes(out)
+
+
+def decrypt_video(es: bytes, key: bytes, iv: bytes) -> bytes:
+    """Decrypt each slice NAL unit (type 1 or 5) of the H.264 elementary stream ``es``; other bytes stay as they are."""
+    pieces = es.split(b"\x00\x00\x01")
+    for n, piece in enumerate(pieces[1:], 1):
+        nal = piece.rstrip(b"\x00")
+        if nal and nal[0] & 0x1F in (1, 5):
+            pieces[n] = decrypt_nal(nal, key, iv) + piece[len(nal) :]
+    return b"\x00\x00\x01".join(pieces)
+
+
+def mpeg_crc(data: bytes | bytearray) -> int:
+    """The CRC-32/MPEG-2 of a PSI section."""
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = (crc << 1 ^ 0x04C11DB7 if crc & 0x80000000 else crc << 1) & 0xFFFFFFFF
+    return crc
+
+
+def stuffed(packet: bytes, start: int, chunk: bytes) -> bytes:
+    """``packet`` with ``chunk`` as its payload from ``start`` on; adaptation-field stuffing fills the room it leaves."""
+    head = bytes([*packet[:3], packet[3] | 0x20])
+    room = TS_PACKET_SIZE - 5 - len(chunk)
+    field = packet[5:start] if packet[3] & 0x20 else b""
+    if room and not field:
+        field = b"\x00"
+    return head + bytes([room]) + field + b"\xff" * (room - len(field)) + chunk
+
+
+def write_pes(out: bytearray, slots: list[tuple[int, int]], stream_type: int, key: bytes, iv: bytes) -> None:
+    """Decrypt the PES packet in the payloads of ``slots`` (packet offset, payload offset) and write it back over them.
+
+    The packets keep their place, header, continuity counter and adaptation field. A NAL unit can lose escape bytes, so
+    the PES length goes down by as much and adaptation-field stuffing takes the bytes it frees from the last packets.
+    """
+    payload = b"".join(out[start : at + TS_PACKET_SIZE] for at, start in slots)
+    if len(payload) < 9 or payload[:3] != b"\x00\x00\x01":
+        raise ValueError(f"No PES start code at byte {slots[0][1]}")
+    head = 9 + payload[8]
+    length = payload[4] << 8 | payload[5]
+    end = 6 + length if length else len(payload)
+    es = payload[head:end]
+    clear = (decrypt_video if stream_type == H264 else decrypt_packed_audio)(es, key, iv)
+    shrink = len(es) - len(clear)
+    pes = bytearray(payload[:head] + clear + payload[end:])
+    if length:
+        pes[4:6] = (length - shrink).to_bytes(2, "big")
+    sizes = [at + TS_PACKET_SIZE - start for at, start in slots]
+    for n in reversed(range(len(sizes))):
+        if not shrink:
+            break
+        freed = min(shrink, sizes[n] - 1)
+        sizes[n] -= freed
+        shrink -= freed
+    if shrink:
+        raise ValueError(f"The PES packet at byte {slots[0][0]} lost more bytes than its packets can stuff")
+    pos = 0
+    for (at, start), size in zip(slots, sizes, strict=True):
+        if size == at + TS_PACKET_SIZE - start:
+            out[start : at + TS_PACKET_SIZE] = pes[pos : pos + size]
+        else:
+            out[at : at + TS_PACKET_SIZE] = stuffed(out[at : at + TS_PACKET_SIZE], start - at, pes[pos : pos + size])
+        pos += size
+
+
+def decrypt_ts(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Decrypt the H.264, AAC, AC-3 and E-AC-3 PES packets of the MPEG-TS segment ``data``, the last one too, and write
+    the clear ``stream_type`` of each in the PMT.
+
+    The parser refuses a packet without its sync byte, a PSI table that does not fit its packet and a segment with no
+    SAMPLE-AES ``stream_type`` (HEVC has none). A partial last packet stays as it is.
+    """
+    out = bytearray(data)
+    pmts: set[int] = set()
+    seen: set[int] = set()
+    streams: dict[int, int] = {}
+    pes: dict[int, list[tuple[int, int]]] = {}
+    for at in range(0, len(data) - TS_PACKET_SIZE + 1, TS_PACKET_SIZE):
+        if data[at] != SYNC_BYTE:
+            raise ValueError(f"No MPEG-TS sync byte at byte {at}")
+        pid = (data[at + 1] & 0x1F) << 8 | data[at + 2]
+        control = data[at + 3] >> 4 & 3
+        start = at + 4 + (data[at + 4] + 1 if control & 2 else 0)
+        if not control & 1 or start >= at + TS_PACKET_SIZE:
+            continue
+        unit_start = data[at + 1] & 0x40
+        if pid in streams:
+            if unit_start:
+                if pid in pes:
+                    write_pes(out, pes[pid], streams[pid], key, iv)
+                pes[pid] = []
+            if pid in pes:
+                pes[pid].append((at, start))
+            continue
+        if not unit_start or (pid and pid not in pmts):
+            continue
+        table, end = start + 1 + data[start], at + TS_PACKET_SIZE
+        crc = table + 3 + ((data[table + 1] & 0x0F) << 8 | data[table + 2]) - 4 if table + 3 <= end else end
+        if not table + (12 if pid else 8) <= crc <= end - 4:
+            raise ValueError(f"The PSI table at byte {at} does not fit its MPEG-TS packet")
+        if not pid:
+            pmts.update(
+                (data[i + 2] & 0x1F) << 8 | data[i + 3] for i in range(table + 8, crc, 4) if data[i : i + 2] != b"\0\0"
+            )
+            continue
+        i = table + 12 + ((data[table + 10] & 0x0F) << 8 | data[table + 11])
+        while i + 5 <= crc:
+            seen.add(data[i])
+            if data[i] in CLEAR_TYPES:
+                streams[(data[i + 1] & 0x1F) << 8 | data[i + 2]] = data[i]
+                out[i] = CLEAR_TYPES[data[i]]
+            i += 5 + ((data[i + 3] & 0x0F) << 8 | data[i + 4])
+        out[crc : crc + 4] = mpeg_crc(out[table:crc]).to_bytes(4, "big")
+    for pid, slots in pes.items():
+        write_pes(out, slots, streams[pid], key, iv)
+    if not streams:
+        types = ", ".join(f"0x{kind:02x}" for kind in sorted(seen)) or "none"
+        raise ValueError(f"The MPEG-TS segment holds no SAMPLE-AES stream (stream types: {types})")
+    return bytes(out)
+
+
+CHECK = threading.Lock()
+"""Holds back each other segment of a content key until its first decode check ends."""
+
+
+def decrypt_file(source: str, output: str, key: bytes, iv: bytes) -> None:
+    """Decrypt the segment file ``source`` into ``output``: a module function of paths, so a spawned worker can run it."""
+    data = Path(source).read_bytes()
+    decrypt = decrypt_ts if data[0] == SYNC_BYTE else decrypt_packed_audio
+    Path(output).write_bytes(decrypt(data, key, iv))
+
+
+class SampleAES(ClearKey):
+    """SAMPLE-AES of an MPEG-TS segment or of packed audio, one segment per call.
+
+    A wrong key decrypts to noise without an error, so the first segment of each content key must decode; the output
+    must also keep half the input size. ``decodes`` holds the verdict of that first segment. ``licence_iv`` is true when
+    the IV comes from the licence, so no media-sequence IV replaces it.
     """
 
-    checked = False
+    decodes: bool | None = None
     licence_iv = False
 
-    def decrypt(self, path: Path) -> None:
+    def decrypt(self, path: Path, iv: bytes | None = None, workers: Executor | None = None) -> None:
         """Decrypt the segment ``path`` in place; a failure keeps the ciphertext and stops the track."""
-        data = path.read_bytes()
-        if not data:
-            return
         output = path.with_name(f"{path.stem}.decrypted{path.suffix}")
         try:
-            ts = data[0] == SYNC_BYTE
-            if ts:
-                self.ssadecrypt(path, data, output)
-            else:
-                output.write_bytes(decrypt_packed_audio(data, self.key, self.iv))
-            if (
-                not output.is_file()
-                or output.stat().st_size < len(data) // 2
-                or (not self.checked and binaries.FFMPEG and not decodes(output, ts))
-            ):
-                raise coded(
-                    click.ClickException(f"The SAMPLE-AES key does not decrypt {path.name}"), APIErrorCode.DRM_ERROR
-                )
-            self.checked = True
+            self.decrypt_to(path, output, iv, workers)
             output.replace(path)
         finally:
             with contextlib.suppress(OSError):
                 output.unlink(missing_ok=True)
 
-    def ssadecrypt(self, path: Path, data: bytes, output: Path) -> None:
-        """Decrypt the MPEG-TS segment ``path``, which holds ``data``, into ``output`` with ssadecrypt."""
-        if not binaries.Ssadecrypt:
-            raise coded(
-                click.ClickException("ssadecrypt executable not found but is required."), APIErrorCode.DRM_ERROR
-            )
-        if set(data[: len(data) // TS_PACKET_SIZE * TS_PACKET_SIZE : TS_PACKET_SIZE]) != {SYNC_BYTE}:
-            raise coded(click.ClickException(f"{path.name} is not whole MPEG-TS packets"), APIErrorCode.DRM_ERROR)
-        cmd = [str(binaries.Ssadecrypt), "--key", self.key.hex(), "--iv", self.iv.hex(), str(path), str(output)]
+    def decrypt_to(self, path: Path, output: Path, iv: bytes | None = None, workers: Executor | None = None) -> None:
+        """Decrypt the segment ``path`` into ``output`` with ``iv``, else the IV of the cipher, on ``workers`` when given.
+
+        A segment the cipher cannot read, a stopped worker and a wrong key each raise one coded line.
+        """
+        size = path.stat().st_size
+        if not size:
+            output.write_bytes(b"")
+            return
+        args = (str(path), str(output), self.key, iv or self.iv)
         try:
-            run_tool("ssadecrypt", cmd, "ssadecrypt")
-        except ToolFailed as e:
-            raise coded(e, APIErrorCode.DRM_ERROR) from None
+            workers.submit(decrypt_file, *args).result() if workers else decrypt_file(*args)
+        except ValueError as e:
+            raise coded(click.ClickException(f"{path.name}: {e}"), APIErrorCode.DRM_ERROR) from None
+        except BrokenExecutor:
+            if DOWNLOAD_CANCELLED.is_set() or process_exit.stopping():
+                raise DownloadCancelled() from None
+            raise coded(
+                click.ClickException(f"A SAMPLE-AES worker process stopped on {path.name}"), APIErrorCode.DRM_ERROR
+            ) from None
+        if output.stat().st_size < size // 2 or not self.decoded(output):
+            raise coded(
+                click.ClickException(f"The SAMPLE-AES key does not decrypt {path.name}"), APIErrorCode.DRM_ERROR
+            )
+
+    def decoded(self, output: Path) -> bool:
+        """Whether the first segment of this content key decodes, checked once by FFmpeg when it is present."""
+        if self.decodes is not None:
+            return self.decodes
+        with CHECK:
+            if self.decodes is None:
+                self.decodes = not binaries.FFMPEG or ffmpeg_decodes(output)
+        return self.decodes
 
 
-def decodes(path: Path, ts: bool) -> bool:
-    """Whether FFmpeg decodes ``path``; MPEG-TS gets a remux first, which rewrites the PES lengths ssadecrypt leaves stale."""
-    if not ts:
-        return ffmpeg_decodes(path)
-    copy = path.with_name(f"{path.stem}.check.ts")
-    try:
-        subprocess.run(  # nosec B603
-            [str(binaries.FFMPEG), "-nostdin", "-v", "error", "-i", str(path), "-map", "0", "-c", "copy"]
-            + ["-f", "mpegts", str(copy)],
-            capture_output=True,
-            timeout=FFMPEG_CHECK_TIMEOUT,
-        )
-        return ffmpeg_decodes(copy if copy.is_file() else path)
-    except subprocess.TimeoutExpired:
-        return True
-    finally:
-        copy.unlink(missing_ok=True)
-
-
-__all__ = ("SampleAES", "decrypt_packed_audio")
+__all__ = ("SampleAES", "decrypt_file", "decrypt_packed_audio", "decrypt_ts")

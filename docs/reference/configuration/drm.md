@@ -298,6 +298,10 @@ tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`. 
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.
 
+SAMPLE-AES over HLS ([MPEG-TS and packed audio](../../guide/drm-and-cdm.md#sample-aes-over-hls)) also decrypts
+each segment as it arrives, with no tool and whatever `decryption` says, on a track with one `EXT-X-KEY` and no
+`EXT-X-DISCONTINUITY`.
+
 A DRM plugin that decrypts each segment does so as the segments arrive, whatever this option
 and `decryption` say, on an HLS track with no `EXT-X-DISCONTINUITY`. The plugin then runs its
 fix on the merged file once.

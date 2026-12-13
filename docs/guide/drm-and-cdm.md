@@ -51,7 +51,7 @@ licence-server handshake. The rest are special cases. A DRM plugin adds another 
 | **PlayReady** (Microsoft) | `.prd` | CDM challenge (WRM header) → licence server → CDM parses → keys | shaka-packager / mp4decrypt |
 | **ClearKey (CENC)**, W3C EME `org.w3.clearkey` or the W3C common PSSH | none | JSON `{"kids":[...],"type":"temporary"}` → licence server returns a JWK Set. No CDM. | shaka-packager / mp4decrypt |
 | **ClearKey (HLS)**, AES-128 `EXT-X-KEY` | none | Key fetched directly from a URI or `data:` URL. No CDM, no challenge. | in-process AES-CBC |
-| **SAMPLE-AES (HLS)**, `EXT-X-KEY` with `METHOD=SAMPLE-AES` and no `KEYFORMAT` or `identity` | none | Key fetched directly from the URI, as for AES-128. No CDM, no challenge. | ssadecrypt (MPEG-TS), in-process AES-CBC (packed audio) |
+| **SAMPLE-AES (HLS)**, `EXT-X-KEY` with `METHOD=SAMPLE-AES` and no `KEYFORMAT` or `identity` | none | Key fetched directly from the URI, as for AES-128. No CDM, no challenge. | in-process AES-CBC |
 | **ClearKey (CTR)**, AES-128-CTR | none | The service gives the per-track key and IV. No CDM, no licence server. | in-process AES-CTR over the whole file |
 
 !!! warning "Three different ClearKeys"
@@ -515,19 +515,24 @@ An `EXT-X-KEY` tag with `METHOD=SAMPLE-AES` and no `KEYFORMAT` (or `KEYFORMAT="i
 content key at its URI, as AES-128 does. unshackle uses such a tag on MPEG-TS segments and on packed audio
 (ADTS, AC-3 or E-AC-3 audio with an ID3 tag). On fMP4 segments, the tag is not usable.
 
-- **MPEG-TS:** unshackle decrypts each segment with `ssadecrypt` from
-  [iori](https://github.com/iori-rs/iori), an optional tool. Without it, the track stops with
-  `ssadecrypt executable not found but is required.` unshackle tested H.264 video, AAC, AC-3 and E-AC-3
-  audio with one syncframe in each PES packet. HEVC in MPEG-TS is not supported.
+- **MPEG-TS:** unshackle decrypts the H.264 video, AAC, AC-3 and E-AC-3 audio of each segment in-process. It
+  needs no tool. The decrypted segment keeps its packets, and its PMT names the clear `stream_type` values. HEVC
+  in MPEG-TS is not supported: a segment with no SAMPLE-AES `stream_type` stops the track with
+  `<segment>: The MPEG-TS segment holds no SAMPLE-AES stream (stream types: <types>)`.
 - **Packed audio:** unshackle decrypts the ADTS, AC-3 and E-AC-3 frames in-process. It needs no tool. Another
-  frame stops the track with `No ADTS, AC-3 or E-AC-3 frame at byte <offset> of the packed audio`.
+  frame stops the track with `<segment>: No ADTS, AC-3 or E-AC-3 frame at byte <offset> of the audio`.
 
 The IV is the `IV` of the tag, else the media sequence number of the segment.
 
-`ssadecrypt` exits without an error on a wrong content key, so unshackle checks the output. Each MPEG-TS
-segment must be whole 188-byte packets, the output must keep at least half the size of the segment, and FFmpeg
-must decode the first segment of each content key. A failed check stops the track with
-`The SAMPLE-AES key does not decrypt <segment>`, and unshackle keeps no output file.
+unshackle decrypts the segments of a track in parallel, on worker processes: one for each CPU core, at most 16, and
+at most the [`--workers`](cli-reference.md) of the track. With
+[`decrypt_segments`](../reference/configuration/drm.md#decrypt_segments) on, each segment decrypts as it arrives.
+Otherwise, the segments of each content key decrypt when the download ends. A track whose `EXT-X-KEY` changes, or
+that has an `EXT-X-DISCONTINUITY`, always decrypts when the download ends.
+
+A wrong content key decrypts to noise without an error, so unshackle checks the output. The output must keep at
+least half the size of the segment, and FFmpeg must decode the first segment that each content key decrypts. A failed check
+stops the track with `The SAMPLE-AES key does not decrypt <segment>`, and unshackle keeps no output file.
 
 A SAMPLE-AES tag with a `KEYFORMAT` that a DRM plugin claims works on MPEG-TS and packed audio too
 (see [DRM plugins](#drm-plugins)).

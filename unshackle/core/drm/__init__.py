@@ -8,6 +8,7 @@ from unshackle.core.drm.clearkey_ctr import ClearKeyCTR, whole_file_cipher
 from unshackle.core.drm.custom import CustomDRM, custom_drm
 from unshackle.core.drm.paged_aac import PAGED_AAC
 from unshackle.core.drm.playready import PlayReady
+from unshackle.core.drm.sample_aes import SampleAES
 from unshackle.core.drm.widevine import Widevine
 from unshackle.core.vault import is_null_key
 
@@ -16,7 +17,7 @@ DRM_T = ClearKey | ClearKeyCENC | Widevine | PlayReady | CustomDRM
 
 def own_cipher(drm: Any) -> bool:
     """True for a cipher that is not CENC: it has no KID to probe and no fragment to check."""
-    return isinstance(drm, ClearKeyCTR) or (isinstance(drm, CustomDRM) and drm.plugin.media == "own")
+    return isinstance(drm, (ClearKeyCTR, SampleAES)) or (isinstance(drm, CustomDRM) and drm.plugin.media == "own")
 
 
 def plugin_licensed(drm: Any) -> TypeGuard[CustomDRM]:

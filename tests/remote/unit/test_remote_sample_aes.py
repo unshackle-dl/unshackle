@@ -22,7 +22,6 @@ from tests.core.test_sample_aes_download import (
     KEY,
     clear,
     needs_ffmpeg,
-    needs_ssadecrypt,
     pcm,
     segments,
     serve,
@@ -61,7 +60,7 @@ def licence_with_iv(drm: CustomDRM, carry: Any) -> None:
     ("licence", "iv"), [(licence_with_iv, LICENCE_IV), (carried, None)], ids=["licence-iv", "media-sequence-iv"]
 )
 @pytest.mark.parametrize("client_has_plugin", [False, True], ids=["no-plugin", "plugin"])
-@pytest.mark.parametrize("ext", [".aac", pytest.param(".ts", marks=needs_ssadecrypt)], ids=["packed-audio", "mpeg-ts"])
+@pytest.mark.parametrize("ext", [".aac", ".ts"], ids=["packed-audio", "mpeg-ts"])
 def test_a_client_decrypts_a_claimed_sample_aes_track_with_the_key_and_iv_of_the_server(
     server: Any,
     clear: dict[str, bytes],

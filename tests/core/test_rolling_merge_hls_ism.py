@@ -237,7 +237,7 @@ class FakeSegmentDecrypter:
 
     track_keys: list[str] = []
 
-    def __init__(self, drm, init_content, workdir, max_workers):
+    def __init__(self, drm, init_content, workdir, max_workers, ivs=()):
         self.submitted: list = []
 
     def init_bytes(self) -> bytes:
