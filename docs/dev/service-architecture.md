@@ -307,6 +307,15 @@ track, or the audio of an audio track. Use it for a video file with in-band audi
 service also gives as audio tracks, or for an audio version that comes as a whole video file.
 The value also goes to a `--remote` client. A track without it muxes everything in its file.
 
+When an audio track is a different mix of the film (a family-friendly mix, a commentary, an
+isolated score), set `track.data["audio_variant"] = True` on it and give each mix its own `name`.
+For each language (and each codec when `-a` names more than one), selection keeps the best
+unmarked track and also the best marked track of each name, after the `-a`, `--channels`,
+`--abitrate` and language filters. Marked tracks without a name count as one mix. The main
+track comes first and keeps the default flag; a marked track gets it only when its language has
+no unmarked track. The value also goes to a `--remote` client. Without the mark, selection
+keeps one track per language.
+
 ### `Audio`
 
 `Audio` adds `bitrate`, `channels`, `joc` (Joint Object Coding, the Atmos indicator),

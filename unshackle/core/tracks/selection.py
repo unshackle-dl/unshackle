@@ -621,7 +621,9 @@ def select_best_audio(
     "Best" is the first track of each order-preserving candidate filter, so the
     sort_audio ranking (descriptive-last, Atmos, codec_priority, bitrate) decides the
     winner. With audio_description both the best standard and best descriptive track per
-    group are kept. "best"/"all" tokens select every language present in sorted order.
+    group are kept. Tracks with ``data["audio_variant"]`` set compete apart, per track name, and
+    follow the main pick, so a variant mix stays beside the main track.
+    "best"/"all" tokens select every language present in sorted order.
     """
     select_all = any(tok in ("best", "all") for tok in languages)
     if select_all:
@@ -639,17 +641,19 @@ def select_best_audio(
                 # match against every codec at once, so the variant a tag means does not depend on codec
                 tags = matching_languages(language, [t.language for t in audio], exact_lang)
                 candidates = [t for t in audio if str(t.language) in tags and (codec is None or t.codec == codec)]
-            if not candidates:
-                continue
-            if audio_description:
-                standards = [t for t in candidates if not t.descriptive]
-                if standards:
-                    selected.append(standards[0])
-                descs = [t for t in candidates if t.descriptive]
-                if descs:
-                    selected.append(descs[0])
-            else:
-                selected.append(candidates[0])
+            main: list[Audio] = []
+            variants: dict[str | None, list[Audio]] = {}
+            for t in candidates:
+                if t.data.get("audio_variant"):
+                    variants.setdefault(t.name, []).append(t)
+                else:
+                    main.append(t)
+            for pool in (main, *variants.values()):
+                if audio_description:
+                    selected.extend([t for t in pool if not t.descriptive][:1])
+                    selected.extend([t for t in pool if t.descriptive][:1])
+                else:
+                    selected.extend(pool[:1])
     # Built via per-tag by_language calls, so overlapping tags can append
     # the same track across iterations; dedupe by id.
     unique: dict[str, Audio] = {}

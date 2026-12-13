@@ -443,6 +443,10 @@ See the [exclusion rules](#excluding-languages) for `--exact-lang`.
     and instead select the best track for **each** language present. For subtitles, `all`
     keeps every subtitle language.
 
+A service can mark an audio track as a different mix of the film, such as a commentary. Selection
+keeps the best track of each such mix beside the main track of its language, and the `-a`,
+`-c` and `-ab` filters apply to it too.
+
 ## Subtitles
 
 ### Selecting subtitle languages

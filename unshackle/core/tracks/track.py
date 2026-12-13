@@ -627,6 +627,9 @@ class Track:
 
         - "own_stream_only": bool - Mux only the track of the same kind from the file: a video
           without the audio its file holds, or an audio track without the video in its file.
+        - "audio_variant": bool - An audio track that is a different mix of the film (a
+          commentary, an isolated score). Selection keeps the best one of each track name beside
+          the main audio of its language, so give each mix its own name.
 
         You should not add, change, or remove any data within reserved keys.
         You may use their data, but note that these values can change or be removed

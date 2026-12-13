@@ -1021,7 +1021,8 @@ class Tracks:
         Multiplex all the Tracks into a Matroska Container file.
 
         A failed mux does not raise. mkvmerge's exit code and error lines come back alongside the
-        output path, and the caller must examine them.
+        output path, and the caller must examine them. An audio track with ``data["audio_variant"]`` gets the
+        default flag only when no unmarked track can take it.
 
         Parameters:
             title: Set the Matroska Container file title. Usually displayed in players
@@ -1061,13 +1062,12 @@ class Tracks:
         preferred_subtitle_lang = valid_language(default_language.get("subtitle"))
 
         preferred_video_idx = self.first_match_index(self.videos, preferred_video_lang)
-        preferred_audio_idx = self.first_match_index(self.audio, preferred_audio_lang)
+        ranked = sorted(self.audio, key=lambda at: bool(at.data.get("audio_variant")))
+        preferred_audio_idx = self.first_match_index(ranked, preferred_audio_lang)
         if preferred_audio_idx is not None:
-            default_audio: Audio | None = self.audio[preferred_audio_idx]
+            default_audio: Audio | None = ranked[preferred_audio_idx]
         else:
-            default_audio = next(
-                (at for at in self.audio if at.is_original_lang), self.audio[0] if self.audio else None
-            )
+            default_audio = next((at for at in ranked if at.is_original_lang), ranked[0] if ranked else None)
         default_audio_lang = default_audio.language if default_audio else None
 
         subtitle_types = []
@@ -1200,14 +1200,14 @@ class Tracks:
 
             cl.extend(video_args + ["(", str(source), ")"])
 
-        for i, at in enumerate(self.audio):
+        for at in self.audio:
             if not at.path or not at.path.exists():
                 raise ValueError("Audio Track must be downloaded before muxing...")
             events.emit(events.Types.TRACK_MULTIPLEX, track=at)
             if preferred_audio_idx is not None:
-                audio_default = i == preferred_audio_idx
+                audio_default = at is default_audio
             else:
-                audio_default = at.is_original_lang
+                audio_default = at.is_original_lang and (at is default_audio or not at.data.get("audio_variant"))
             own_only = bool(at.data.get("own_stream_only"))
             a = file_track_ids(at.path).get("audio", 0) if own_only else 0
             cl.extend(
