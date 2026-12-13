@@ -18,7 +18,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
 
-from unshackle.core import binaries
+from unshackle.core import binaries, plugins
 from unshackle.core.cdm.choice import SYSTEMS
 from unshackle.core.cdm.detect import cdm_system, is_playready_cdm, plugin_device
 from unshackle.core.console import console
@@ -47,7 +47,7 @@ from unshackle.core.manifests import HLS
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.title_source import HeldKeys, KeyBatch, TitleSource, carry_plugin_licence, service_licence
 from unshackle.core.titles import Title_T
-from unshackle.core.tracks import Video
+from unshackle.core.tracks import Track, Video
 from unshackle.core.utilities import log_event
 from unshackle.core.utils.redact import redact_secrets
 from unshackle.core.utils.subprocess import ffmpeg_decodes
@@ -59,10 +59,27 @@ if TYPE_CHECKING:
     from unshackle.core.utilities import DebugLogger
 
 
-def needs_no_cdm_system(tracks: list[AnyTrack]) -> bool:
-    """True when some of ``tracks`` have DRM and all of it is a whole-file cipher or a plugin DRM: no CDM licenses them."""
-    drms = [drm for track in tracks for drm in track.drm or []]
-    return bool(drms) and all(isinstance(drm, (ClearKeyCTR, CustomDRM)) for drm in drms)
+def no_cdm_source(tracks: list[AnyTrack]) -> str | None:
+    """Where the server content keys of ``tracks`` come from when no CDM licenses them; None when a CDM licenses one
+    of them or none is encrypted.
+
+    An HLS track whose ``drm_preference`` names a plugin that claims EXT-X-KEY tags counts as that plugin, before
+    those tags give it a DRM object. A whole-file cipher and a plugin that holds its content key give no label.
+    """
+    labels: set[str | None] = set()
+    for track in tracks:
+        plugin = plugins.get(track.drm_preference) if track.descriptor is Track.Descriptor.HLS else None
+        if plugin and plugin.keyformats:
+            labels.add(plugin.drm_type or plugin.label)
+            continue
+        for drm in track.drm or []:
+            if not isinstance(drm, (ClearKeyCTR, CustomDRM)):
+                return None
+            labels.add(drm.label if plugin_licensed(drm) else None)
+    if not labels:
+        return None
+    label = labels.pop() if len(labels) == 1 else None
+    return f"server {label} licensing" if label else "keys from the server"
 
 
 def truncate_pssh_for_display(pssh_string: str, drm_type: str) -> str:

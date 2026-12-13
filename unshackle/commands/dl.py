@@ -59,7 +59,7 @@ from unshackle.core.downloaders import (
 )
 from unshackle.core.drm import drm_type_name, held_key, own_cipher, verify
 from unshackle.core.drm.discovery import fairplay_only
-from unshackle.core.drm.key_resolution import ContentKeyResolver, needs_no_cdm_system
+from unshackle.core.drm.key_resolution import ContentKeyResolver, no_cdm_source
 from unshackle.core.drm.verify import has_encrypted_sample_entry
 from unshackle.core.events import events
 from unshackle.core.export_name import season_episodes
@@ -2408,8 +2408,8 @@ class dl:
                 self.cdm = cdm_type_stub(server_cdm_type)
                 if self._remote_service.key_arrival is KeyArrival.EXPORT:
                     self.log.info("Using keys from the export; no CDM required")
-                elif needs_no_cdm_system([*title.tracks.videos, *title.tracks.audio]):
-                    self.log.info("Using keys from the server; no local CDM required")
+                elif source := no_cdm_source([*title.tracks.videos, *title.tracks.audio]):
+                    self.log.info(f"Using {source}; no local CDM required")
                 else:
                     self.log.info(f"Using server CDM ({cdm_label(self.cdm)}); no local CDM required")
 
