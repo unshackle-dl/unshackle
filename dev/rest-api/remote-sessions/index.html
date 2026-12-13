@@ -3042,6 +3042,10 @@ the background, and answers at once with the login state <code>authenticating</c
 <td>The DRM plugins of the client: id to <code>{version, device?}</code>. <code>device</code> holds the plain values of the device attributes that the plugin names in <code>device_facts</code>. At most 16384 bytes of JSON.</td>
 </tr>
 <tr>
+<td><code>cdm_clients</code></td>
+<td>The client kinds of the client's own <code>cdm</code> entry for the service, in lower case, sent with <code>cdm_type</code>: at most 32 strings of at most 64 characters. In a client-device remote session the service gets them in <code>cdm_clients</code>. In other remote sessions, and when the client sends none, the service gets the client kinds of the server's entry, or of the API key's own entry. An older server ignores the field.</td>
+</tr>
+<tr>
 <td><code>range_</code>, <code>vcodec</code>, <code>quality</code>, <code>best_available</code>, <code>generate_dv</code></td>
 <td>The <code>dl</code> track selection, so that the service fetches the right manifests. The tallest <code>quality</code> also selects the server's device when its <code>cdm</code> entry has quality keys.</td>
 </tr>
@@ -3131,7 +3135,7 @@ keys from track data, and keeps the cache on the server.</p>
 <tr>
 <td><code>400</code></td>
 <td><code>INVALID_INPUT</code></td>
-<td>No <code>service</code> or <code>title_id</code>, a <code>session_id</code> that is not the canonical text of a version 4 UUID, a bad <code>cache</code>, <code>plugins</code> or <code>preferences</code> value, or a <code>proxy_region</code> that is not a country code.</td>
+<td>No <code>service</code> or <code>title_id</code>, a <code>session_id</code> that is not the canonical text of a version 4 UUID, a bad <code>cache</code>, <code>plugins</code>, <code>cdm_clients</code> or <code>preferences</code> value, or a <code>proxy_region</code> that is not a country code.</td>
 </tr>
 <tr>
 <td><code>400</code></td>
@@ -3441,8 +3445,9 @@ file on the server travels as base64, and the client writes it to its own temp d
 </span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="w">  </span><span class="nt">"server_cdm_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"widevine"</span><span class="p">,</span>
 </span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a><span class="w">  </span><span class="nt">"fairplay_bridge"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 </span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a><span class="w">  </span><span class="nt">"carried_keyformats"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
-</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a><span class="w">  </span><span class="nt">"license_first"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
-</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="p">}</span>
+</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a><span class="w">  </span><span class="nt">"license_first"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="w">  </span><span class="nt">"cdm_client"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tv"</span>
+</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a><span class="p">}</span>
 </span></code></pre></div>
 </div>
 </div>
@@ -3487,6 +3492,10 @@ file on the server travels as base64, and the client writes it to its own temp d
 <tr>
 <td><code>license_first</code></td>
 <td>The <code>LICENSE_FIRST</code> value of the service. When <code>true</code>, the client licenses every track of a title before any track downloads, as with <code>--license-first</code>.</td>
+</tr>
+<tr>
+<td><code>cdm_client</code></td>
+<td>The <code>cdm_client</code> of the service after <code>get_tracks()</code>; absent when the service reports none. In a client-device remote session, the client loads the device of its own <code>cdm</code> entry for this client kind before it licenses the title. An older client ignores it.</td>
 </tr>
 </tbody>
 </table>

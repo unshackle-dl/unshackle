@@ -9031,6 +9031,9 @@ nested saving and safer exists-checks.</p>
 <ul>
 <li>"own_stream_only": bool - Mux only the track of the same kind from the file: a video
   without the audio its file holds, or an audio track without the video in its file.</li>
+<li>"audio_variant": bool - An audio track that is a different mix of the film (a
+  commentary, an isolated score). Selection keeps the best one of each track name beside
+  the main audio of its language, so give each mix its own name.</li>
 </ul>
 <p>You should not add, change, or remove any data within reserved keys.
 You may use their data, but note that these values can change or be removed
@@ -10346,7 +10349,8 @@ forced track counts only in <code>audio_language</code>, because it adds to that
 
         <p>Multiplex all the Tracks into a Matroska Container file.</p>
 <p>A failed mux does not raise. mkvmerge's exit code and error lines come back alongside the
-output path, and the caller must examine them.</p>
+output path, and the caller must examine them. An audio track with <code>data["audio_variant"]</code> gets the
+default flag only when no unmarked track can take it.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>

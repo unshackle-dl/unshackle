@@ -2550,7 +2550,9 @@ for the whole remote session. There are four licensing modes:</p>
 <p>The server checks its key vaults, loads the device for your API key, licenses, and returns the
 content keys. When the server's <code>cdm</code> entry for the service has a <code>widevine</code> and a <code>playready</code>
 device, the server loads the device of your local CDM's DRM system. When that entry has quality keys,
-the tallest height in your <code>-q</code> selects one device for the whole remote session. See
+the tallest height in your <code>-q</code> selects one device for the whole remote session. When that entry
+has a device for each client kind of the service, such as <code>tv</code> and <code>web</code>, the service gets these
+client kinds, and the server licenses with the device of the client kind that the service reports. Your API key can have its own entry for the service. See
 <a href="../../reference/configuration/drm/#cdm"><code>cdm</code></a>.</p>
 <ul>
 <li>Set <code>server_cdm: true</code> in the server entry to ask for it.</li>
@@ -2580,6 +2582,9 @@ licence for your CDM to parse.</p>
   <a href="../../reference/configuration/services/#remote_services"><code>remote_services</code></a> gives
   (<code>server_cdm: false</code>, <code>dl --cdm</code>, a <code>cdm</code> entry for the service). The server then builds the service on your
   device, also when the API key has the server CDM.</li>
+<li>The service on the server gets the client kinds of your own <code>cdm</code> entry for the service. When the
+  service reports a client kind, your client loads the device of your entry for that client kind
+  before it licenses the title.</li>
 <li>A service option that the service lists in <code>SERVER_DEVICE_OPTIONS</code> keeps the server CDM, and the
   service gets the server's device whatever device you have. The client shows a warning when the
   server did not apply its choice.</li>

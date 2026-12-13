@@ -2637,7 +2637,12 @@ manifest endpoint based on which DRM the CDM speaks. A service whose DRM
 plugin licenses locally puts only the plugin data on the track: unshackle
 licenses it at the licence step. To pick streams by the device, read the
 device with <code>ctx.obj.cdm_for("&lt;plugin id&gt;")</code>.
-<code>ctx.obj.cdm_for</code> is <code>None</code> where nothing licenses, for example in a search.</p>
+<code>ctx.obj.cdm_for</code> is <code>None</code> where nothing licenses, for example in a search.
+A service with two client APIs, such as a TV API and a web API, reads the client kinds of the
+<code>cdm</code> entry in <code>self.cdm_clients</code> (set before <code>__init__</code> runs), selects its API, and sets
+<code>self.cdm_client</code> to the kind of that API (a value that is not in <code>cdm_clients</code> counts as no
+client kind). unshackle then loads the device of that kind, so read
+<code>ctx.obj.cdm</code> after you set <code>cdm_client</code>. A copy such as <code>self.cdm</code> above keeps the first device.</p>
 </div>
 <h3 id="authenticate-optional-login"><code>authenticate</code>: optional login<a class="headerlink" href="#authenticate-optional-login" title="Permanent link">&para;</a></h3>
 <p>Override to log in with cookies and/or credentials. <strong>Call <code>super().authenticate()</code>

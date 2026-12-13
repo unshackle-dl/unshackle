@@ -1975,10 +1975,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#unshackle.core.config.restore_bool_languages" class="md-nav__link">
+  <a href="#unshackle.core.config.restore_yaml_scalars" class="md-nav__link">
     <span class="md-ellipsis">
       
-        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;restore_bool_languages
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;restore_yaml_scalars
       
     </span>
   </a>
@@ -1990,6 +1990,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;check_filename_replacements
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unshackle.core.config.text_keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;text_keys
       
     </span>
   </a>
@@ -2258,10 +2269,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#unshackle.core.config.restore_bool_languages" class="md-nav__link">
+  <a href="#unshackle.core.config.restore_yaml_scalars" class="md-nav__link">
     <span class="md-ellipsis">
       
-        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;restore_bool_languages
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;restore_yaml_scalars
       
     </span>
   </a>
@@ -2273,6 +2284,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;check_filename_replacements
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unshackle.core.config.text_keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;text_keys
       
     </span>
   </a>
@@ -2541,17 +2563,17 @@ between variables. Falls back to dot separator (scene-style) by default.</p>
 <div class="doc doc-object doc-function">
 
 
-<h2 id="unshackle.core.config.restore_bool_languages" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <span class="doc doc-object-name doc-function-name">restore_bool_languages</span>
+<h2 id="unshackle.core.config.restore_yaml_scalars" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <span class="doc doc-object-name doc-function-name">restore_yaml_scalars</span>
 
 
-<a href="#unshackle.core.config.restore_bool_languages" class="headerlink" title="Permanent link">&para;</a></h2>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">restore_bool_languages</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
+<a href="#unshackle.core.config.restore_yaml_scalars" class="headerlink" title="Permanent link">&para;</a></h2>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">restore_yaml_scalars</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
 
-        <p>Put back the language tags <code>no</code> and <code>yes</code>, which YAML reads as booleans.</p>
+        <p>Put back what YAML misreads: the language tags <code>no</code> and <code>yes</code> (booleans) and number keys of a <code>cdm</code> map.</p>
 
 
     </div>
@@ -2572,6 +2594,26 @@ between variables. Falls back to dot separator (scene-style) by default.</p>
     <div class="doc doc-contents ">
 
         <p>The <code>filename_replacements</code> map with NFC keys; exits with one line when it does not map text to text.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="unshackle.core.config.text_keys" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <span class="doc doc-object-name doc-function-name">text_keys</span>
+
+
+<a href="#unshackle.core.config.text_keys" class="headerlink" title="Permanent link">&para;</a></h2>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">text_keys</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p><code>value</code> with each mapping key as text, nested ones too: YAML reads a bare <code>1080:</code> key as a number.</p>
 
 
     </div>

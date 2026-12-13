@@ -3110,6 +3110,14 @@ on the track. The mux then takes from that file only the track of the same kind:
 track, or the audio of an audio track. Use it for a video file with in-band audio that the
 service also gives as audio tracks, or for an audio version that comes as a whole video file.
 The value also goes to a <code>--remote</code> client. A track without it muxes everything in its file.</p>
+<p>When an audio track is a different mix of the film (a family-friendly mix, a commentary, an
+isolated score), set <code>track.data["audio_variant"] = True</code> on it and give each mix its own <code>name</code>.
+For each language (and each codec when <code>-a</code> names more than one), selection keeps the best
+unmarked track and also the best marked track of each name, after the <code>-a</code>, <code>--channels</code>,
+<code>--abitrate</code> and language filters. Marked tracks without a name count as one mix. The main
+track comes first and keeps the default flag; a marked track gets it only when its language has
+no unmarked track. The value also goes to a <code>--remote</code> client. Without the mark, selection
+keeps one track per language.</p>
 <h3 id="audio"><code>Audio</code><a class="headerlink" href="#audio" title="Permanent link">&para;</a></h3>
 <p><code>Audio</code> adds <code>bitrate</code>, <code>channels</code>, <code>joc</code> (Joint Object Coding, the Atmos indicator),
 <code>descriptive</code>, <code>bit_depth</code> and <code>sample_rate</code> (Hz). DASH sets <code>sample_rate</code> from

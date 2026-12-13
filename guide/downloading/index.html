@@ -3621,6 +3621,9 @@ See the <a href="#excluding-languages">exclusion rules</a> for <code>--exact-lan
 and instead select the best track for <strong>each</strong> language present. For subtitles, <code>all</code>
 keeps every subtitle language.</p>
 </div>
+<p>A service can mark an audio track as a different mix of the film, such as a commentary. Selection
+keeps the best track of each such mix beside the main track of its language, and the <code>-a</code>,
+<code>-c</code> and <code>-ab</code> filters apply to it too.</p>
 <h2 id="subtitles">Subtitles<a class="headerlink" href="#subtitles" title="Permanent link">&para;</a></h2>
 <h3 id="selecting-subtitle-languages">Selecting subtitle languages<a class="headerlink" href="#selecting-subtitle-languages" title="Permanent link">&para;</a></h3>
 <p><a href="../cli-reference/#language-subtitles"><code>-sl</code> / <code>--s-lang</code></a> sets the wanted subtitle language(s). The default is <code>all</code>, so
