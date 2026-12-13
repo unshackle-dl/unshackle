@@ -2554,6 +2554,9 @@ cannot decrypt a segment without its init segment. It applies to DASH tracks and
 tracks that use one init segment, one <code>EXT-X-KEY</code> and no <code>EXT-X-DISCONTINUITY</code>. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.</p>
+<p>SAMPLE-AES over HLS (<a href="../../../guide/drm-and-cdm/#sample-aes-over-hls">MPEG-TS and packed audio</a>) also decrypts
+each segment as it arrives, with no tool and whatever <code>decryption</code> says, on a track with one <code>EXT-X-KEY</code> and no
+<code>EXT-X-DISCONTINUITY</code>.</p>
 <p>A DRM plugin that decrypts each segment does so as the segments arrive, whatever this option
 and <code>decryption</code> say, on an HLS track with no <code>EXT-X-DISCONTINUITY</code>. The plugin then runs its
 fix on the merged file once.</p>
