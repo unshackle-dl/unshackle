@@ -2866,6 +2866,8 @@ Two kinds of members matter: <strong>class variables</strong> that give the deta
 <li><strong><code>search()</code></strong>: raises <code>NotImplementedError</code> by default. Write it so that the
   <code>search</code> command can operate. unshackle calls <code>authenticate()</code> first, unless the
   service sets <code>ANONYMOUS_SEARCH</code>.</li>
+<li><strong><code>get_titles()</code></strong> for <code>dl --list-titles</code>: unshackle calls <code>authenticate()</code> first, unless
+  the service sets <code>ANONYMOUS_LIST_TITLES</code>.</li>
 <li><strong>Licence callbacks</strong>: see <a href="#drm-hooks">DRM hooks</a> below.</li>
 <li><strong><code>request_input(prompt, qr=None)</code></strong>: prompts the user. It goes through the remote session input
   bridge, the REST download job relay, or the rich console.</li>

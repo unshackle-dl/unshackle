@@ -2782,6 +2782,15 @@ return at least one title. If you return none, unshackle treats the ID as invali
 </span><span id="__span-9-19"><a id="__codelineno-9-19" name="__codelineno-9-19" href="#__codelineno-9-19"></a>        <span class="p">)</span>
 </span><span id="__span-9-20"><a id="__codelineno-9-20" name="__codelineno-9-20" href="#__codelineno-9-20"></a>    <span class="p">])</span>
 </span></code></pre></div>
+<div class="admonition warning">
+<p class="admonition-title">Set <code>ANONYMOUS_LIST_TITLES</code> only for a title list that needs no account</p>
+<p>With <code>ANONYMOUS_LIST_TITLES = True</code>, <code>dl --list-titles</code> and <code>POST /api/list-titles</code> call
+<code>get_titles()</code> on an HTTP session with no cookies, and <code>authenticate()</code> does not run. Set it
+only when the titles do not depend on the account, and when <code>get_titles()</code> does its own setup.
+Keep a token that this setup gets under a cache key of its own, apart from the login token.
+The title cache files this list under no account, apart from the list of a run that logs in
+with cookies or a credential. <code>--list</code>, a download, <code>list-tracks</code> and <code>dl --remote</code> still log in.</p>
+</div>
 <h3 id="optional-availability-metadata">Optional availability metadata<a class="headerlink" href="#optional-availability-metadata" title="Permanent link">&para;</a></h3>
 <p>A service may set <code>title.data["availability"]</code> to a dict with two optional fields:</p>
 <ul>

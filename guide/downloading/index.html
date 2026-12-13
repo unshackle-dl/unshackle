@@ -3281,7 +3281,9 @@ with <code>--skip-dl</code>.</p>
 <li><strong>Licence</strong>: get the content keys of each selected track, in the
    <a href="../drm-and-cdm/#keys-vaults-and-caching">key order</a>.</li>
 <li><strong>Download &amp; decrypt</strong>: pull the segments of the selected tracks (concurrently per
-   <code>--downloads</code>), merge them, and decrypt each track.</li>
+   <code>--downloads</code>), merge them, and decrypt each track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
+   segments with no container) loses the ID3 tag at the start of each segment in the merge, so that
+   mkvmerge reads the audio track without a warning.</li>
 <li><strong>Post-process</strong>: extract closed captions, convert subtitles, repack, mux with
    <code>mkvmerge</code>, and move the finished file to your downloads directory.</li>
 </ol>

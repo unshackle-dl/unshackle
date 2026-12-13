@@ -3162,7 +3162,9 @@
 </tbody>
 </table>
 <h3 id="post-apilist-titles"><code>POST /api/list-titles</code><a class="headerlink" href="#post-apilist-titles" title="Permanent link">&para;</a></h3>
-<p>Get the list of titles behind a title ID, for example episodes or a movie, without downloading anything.</p>
+<p>Get the list of titles behind a title ID, for example episodes or a movie, without downloading anything.
+A service that sets <code>ANONYMOUS_LIST_TITLES</code> lists its titles with no login, and the server then ignores
+<code>credentials</code> and <code>cookies</code>.</p>
 <p><strong>Request body</strong></p>
 <table>
 <thead>

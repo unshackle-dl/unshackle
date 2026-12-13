@@ -3204,13 +3204,14 @@ logs one warning for the track, because the content key is possibly wrong.</p>
 <h3 id="sample-aes-over-hls">SAMPLE-AES over HLS<a class="headerlink" href="#sample-aes-over-hls" title="Permanent link">&para;</a></h3>
 <p>An <code>EXT-X-KEY</code> tag with <code>METHOD=SAMPLE-AES</code> and no <code>KEYFORMAT</code> (or <code>KEYFORMAT="identity"</code>) gives the
 content key at its URI, as AES-128 does. unshackle uses such a tag on MPEG-TS segments and on packed audio
-(ADTS audio with an ID3 tag). On fMP4 segments, the tag is not usable.</p>
+(ADTS, AC-3 or E-AC-3 audio with an ID3 tag). On fMP4 segments, the tag is not usable.</p>
 <ul>
 <li><strong>MPEG-TS:</strong> unshackle decrypts each segment with <code>ssadecrypt</code> from
   <a href="https://github.com/iori-rs/iori">iori</a>, an optional tool. Without it, the track stops with
   <code>ssadecrypt executable not found but is required.</code> unshackle tested H.264 video, AAC, AC-3 and E-AC-3
   audio with one syncframe in each PES packet. HEVC in MPEG-TS is not supported.</li>
-<li><strong>Packed audio:</strong> unshackle decrypts the ADTS frames in-process. It needs no tool.</li>
+<li><strong>Packed audio:</strong> unshackle decrypts the ADTS, AC-3 and E-AC-3 frames in-process. It needs no tool. Another
+  frame stops the track with <code>No ADTS, AC-3 or E-AC-3 frame at byte &lt;offset&gt; of the packed audio</code>.</li>
 </ul>
 <p>The IV is the <code>IV</code> of the tag, else the media sequence number of the segment.</p>
 <p><code>ssadecrypt</code> exits without an error on a wrong content key, so unshackle checks the output. Each MPEG-TS
