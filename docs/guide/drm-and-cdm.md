@@ -253,11 +253,11 @@ Lookups are case-insensitive.
     `chromecdm_l3.wvd` in the device directories. The
     [`cdm` reference](../reference/configuration/drm.md#cdm) gives the lookup order.
 
-### Advanced selection: by quality, DRM, or profile
+### Advanced selection: by quality, DRM, profile, or client kind
 
 Instead of a plain name, a `cdm` entry can be a nested mapping, letting unshackle pick
-a different device based on the track quality, the DRM system, or the active service
-profile.
+a different device based on the track quality, the DRM system, the active service
+profile, or the client kind that the service reports.
 
 === "By quality"
 
@@ -294,6 +294,21 @@ profile.
     cdm:
       SOMESERVICE:
         premium: sm_g935f_l1
+        default: chromecdm_l3
+    ```
+
+=== "By client kind"
+
+    A service that can use two APIs reports the one it uses in its `cdm_client` attribute, for
+    example `tv` or `web`. unshackle compares each config key against that kind, after the
+    profile and before `default`. You do not set it: the service does. The service sees the
+    client kinds of the entry in `cdm_clients`, here `tv` and `web`.
+
+    ```yaml
+    cdm:
+      SOMESERVICE:
+        tv: sm_g935f_l1
+        web: chromecdm_l3
         default: chromecdm_l3
     ```
 
@@ -569,7 +584,7 @@ mapping. If it cannot find a matching device, it fails with a clear message such
 Title needs a Widevine CDM but SOMESERVICE is configured with PlayReady.
 ```
 
-Use the `cdm` mapping's [DRM-based selection](#advanced-selection-by-quality-drm-or-profile)
+Use the `cdm` mapping's [DRM-based selection](#advanced-selection-by-quality-drm-profile-or-client-kind)
 to configure a device for each system. unshackle selects the right one per track
 automatically.
 

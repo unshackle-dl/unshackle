@@ -220,6 +220,7 @@ the background, and answers at once with the login state `authenticating`. The b
 | `cdm_security_level`, `cdm_system_id`, `cdm_device_type` | The device facts of the client's CDM. `cdm_system_id` and `cdm_device_type` are for Widevine only. |
 | `service_config` | The identity config keys that the service lists in `client_config`, and the client's `preferences` block. At most 16384 bytes of JSON. |
 | `plugins` | The DRM plugins of the client: id to `{version, device?}`. `device` holds the plain values of the device attributes that the plugin names in `device_facts`. At most 16384 bytes of JSON. |
+| `cdm_clients` | The client kinds of the client's own `cdm` entry for the service, in lower case, sent with `cdm_type`: at most 32 strings of at most 64 characters. In a client-device remote session the service gets them in `cdm_clients`. In other remote sessions, and when the client sends none, the service gets the client kinds of the server's entry, or of the API key's own entry. An older server ignores the field. |
 | `range_`, `vcodec`, `quality`, `best_available`, `generate_dv` | The `dl` track selection, so that the service fetches the right manifests. The tallest `quality` also selects the server's device when its `cdm` entry has quality keys. |
 | `dl_params` | The other `dl` values that a service reads (see below). |
 | `service_params` | The service's own CLI options, by option name or flag spelling. |
@@ -288,7 +289,7 @@ keys from track data, and keeps the cache on the server.
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `200` | - | Remote session created; the login runs. |
-| `400` | `INVALID_INPUT` | No `service` or `title_id`, a `session_id` that is not the canonical text of a version 4 UUID, a bad `cache`, `plugins` or `preferences` value, or a `proxy_region` that is not a country code. |
+| `400` | `INVALID_INPUT` | No `service` or `title_id`, a `session_id` that is not the canonical text of a version 4 UUID, a bad `cache`, `plugins`, `cdm_clients` or `preferences` value, or a `proxy_region` that is not a country code. |
 | `400` | `INVALID_PARAMETERS` | A bad `range_`, `vcodec`, `quality`, `dl_params` or service option value. |
 | `400` | `INVALID_PROXY` | A proxy that the API key may not use, or a region that differs from the server's. |
 | `403` | `SERVER_CDM_CAPPED` | `quality` asks for more than the licence cap, and the create has no `cdm_type`. |
@@ -456,7 +457,8 @@ file on the server travels as base64, and the client writes it to its own temp d
       "server_cdm_type": "widevine",
       "fairplay_bridge": false,
       "carried_keyformats": [],
-      "license_first": false
+      "license_first": false,
+      "cdm_client": "tv"
     }
     ```
 
@@ -472,6 +474,7 @@ The remote session fields (`TracksReply`):
 | `fairplay_bridge` | `true` when the service licenses FairPlay-only tracks through a bridge on the server. |
 | `carried_keyformats` | The `KEYFORMAT` values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions; a client-device remote session gets its served key formats in `server_keyformats` of the create response. |
 | `license_first` | The `LICENSE_FIRST` value of the service. When `true`, the client licenses every track of a title before any track downloads, as with `--license-first`. |
+| `cdm_client` | The `cdm_client` of the service after `get_tracks()`; absent when the service reports none. In a client-device remote session, the client loads the device of its own `cdm` entry for this client kind before it licenses the title. An older client ignores it. |
 
 | Status | Error code | Meaning |
 | --- | --- | --- |

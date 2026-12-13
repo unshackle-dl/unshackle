@@ -195,9 +195,10 @@ def test_a_forced_licence_trusts_server_vault_keys():
     assert ContentKeyResolver.LICENSE_KEY_CACHE == {CACHED: "k_cached"}
 
 
+@pytest.mark.parametrize("client", [None, "tv"])
 @pytest.mark.parametrize("system", ["widevine", "playready"])
-def test_no_cdm_and_no_server_cdm_names_the_missing_cdm(system):
-    """The server does not license this service for the API key, and the client has no CDM for it."""
+def test_no_cdm_and_no_server_cdm_names_the_missing_cdm(system, client):
+    """The server does not license this service for the API key, and the client has no CDM for it or its client kind."""
     import click
 
     from unshackle.core.drm import PlayReady, Widevine
@@ -208,7 +209,9 @@ def test_no_cdm_and_no_server_cdm_names_the_missing_cdm(system):
     drm_class = PlayReady if system == "playready" else Widevine
     drm = drm_class.__new__(drm_class)
     drm.content_keys = {}
-    with pytest.raises(click.ClickException, match="No CDM configured for TEST"):
+    keys.cdms.cdm_client = client
+    kind = " client tv" if client else ""
+    with pytest.raises(click.ClickException, match=f"^No CDM configured for TEST{kind} and no default CDM$"):
         prepare(keys, drm, NEW)
 
 

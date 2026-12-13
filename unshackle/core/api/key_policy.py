@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from unshackle.core import plugins
 from unshackle.core.api import licence_cap
-from unshackle.core.cdm.choice import drm_system, quality_key
+from unshackle.core.cdm.choice import drm_system, is_quality_key, quality_key
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.config import config
 from unshackle.core.launch import load_service_config
@@ -317,16 +317,24 @@ def _identity_error(where: str, entry: dict[str, Any], app_config: Any) -> str |
     for tag, value in cdm.items():
         named = {"default": value} if isinstance(value, str) else value if isinstance(value, dict) else {}
         named = {str(system).lower(): device for system, device in named.items()}
+        systems = [system for system in named if system != "default" and drm_system(system)]
+        kinds = [system for system in named if system != "default" and system not in systems]
         if (
             not named
-            or not all(system == "default" or drm_system(system) == system for system in named)
+            or (systems and kinds)
+            or any(drm_system(system) != system for system in systems)
+            or any(map(is_quality_key, kinds))
             or not all(isinstance(device, str) for device in named.values())
         ):
-            return f"{where}.cdm.{tag} must be a device name or a mapping of DRM system or default to device names"
+            return (
+                f"{where}.cdm.{tag} must be a device name, or a mapping of DRM system or client kind, and default, "
+                "to device names"
+            )
         for system, device in named.items():
             found = device_system(device, app_config)
-            if found is None or system != "default" and found != system:
-                return f"{where}.cdm.{tag}: no {'CDM' if system == 'default' else system} device named '{device}'"
+            wanted = drm_system(system)
+            if found is None or wanted and found != wanted:
+                return f"{where}.cdm.{tag}: no {wanted or 'CDM'} device named '{device}'"
     for tag, value in service_config.items():
         if not isinstance(value, dict):
             return f"{where}.service_config.{tag} must be a mapping of config key to value"

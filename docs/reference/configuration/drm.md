@@ -48,7 +48,54 @@ cdm:
 Quality keys can hold `1080`, `>=1080`, `>720`, `<=576`, `<480` style comparisons. DRM keys
 are `widevine` / `playready`. unshackle matches the quality keys first, but only when a video
 height is known. If the value is still a dict after that, unshackle uses
-`widevine`/`playready` when present, or else the credential profile name, then `default`.
+`widevine`/`playready` when present, or else the credential profile name, then the client kind of
+the service, then `default`.
+
+A service that can use two APIs, such as a TV API with a device login and a web API with cookies,
+can report the API it uses in its `cdm_client` attribute. That client kind then selects a config key
+of the entry with no `--profile`:
+
+```yaml
+cdm:
+  EXAMPLE1:
+    tv: android_l1
+    web: chromecdm_l3
+    default: chromecdm_l3
+```
+
+When `dl` loads the device, a `--profile` that the entry has comes before the client kind, and
+`--cdm` comes before both. A client kind matches a config key without regard to case. A client kind
+that is not in `cdm_clients` (below), such as a profile name or a quality key, counts as no client
+kind. A client kind that the entry does not have gets `default`. With no `default` and no top-level `default`, the
+licence stops with an error that names the service and the client kind. An entry with `widevine` or
+`playready` keys ignores the client kind. `dl` reads the client kind before and after
+`authenticate()` and after each `get_tracks()`, and logs the device that it loads for it. A
+service that reads `ctx.obj.cdm` sets the client kind before it reads the device.
+
+Before the service starts, unshackle gives it the client kinds of the entry in `cdm_clients`, in
+lower case. These are the config keys that are not `widevine`, `playready`, a DRM plugin id, a
+quality key or `default`, and that name a device. unshackle leaves out a key that is a profile name of
+the `credentials` entry of the service, and a client kind under a quality key. With `--cdm`, the list
+is empty. A service can read the list to select its API, and then set the
+client kind of that API. For the entry above, `cdm_clients` is `("tv", "web")`.
+
+Over `--remote`, the service runs on the server, and the entry that licenses gives the client kinds:
+
+- In a remote session that the server CDM licenses, the service gets the client kinds of the server
+  entry for the service. An API key with its own [`cdm`](services.md#serve) entry for the service
+  gets the client kinds of that entry. The licence reads the client kind of the service when it
+  licenses, and it ignores the profile. A client kind that the entry does not have gets the `default`
+  of the entry, else the top-level `default` of the server.
+- In a remote session that your own device licenses, `dl` sends the client kinds of your own entry
+  when it opens the remote session, and the service on the server gets them. The server sends the
+  client kind of the service with the tracks of each title, and `dl` loads the device of your entry
+  for it before it licenses that title. The remote session starts on the `default` of your entry, so
+  your entry needs a `default`.
+
+In a remote session that the server CDM licenses, the server reads the client kind of the service at
+the same points as `dl`, and the service reads the device of that kind in `ctx.obj.cdm`. In a
+remote session that your own device licenses, `ctx.obj.cdm` on the server stays the device that the
+remote session started with.
 
 When an entry holds `widevine` and `playready`, their order sets which device unshackle loads
 first. A track that offers the two DRM systems licenses with that system. A track that offers

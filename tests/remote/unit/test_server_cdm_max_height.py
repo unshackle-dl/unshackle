@@ -309,7 +309,7 @@ CAP_DETAILS = {"reason": "server_cdm_max_height", "max_height": 1080}
 def test_single_licence_refuses_a_capped_track_with_details(monkeypatch):
     monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
-    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "widevine")
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg, client=None: "widevine")
     monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
     monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
     track = video(2160, 3840)

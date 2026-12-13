@@ -966,6 +966,13 @@ class RemoteService(TitleSource):
     """This client's own server CDM choice; None leaves it to the server."""
     _fairplay_bridge = False
     """The last tracks reply said the service on the server has the FairPlay bridge hook."""
+    cdm_client: str | None = None
+    """The ``cdm_client`` of the service on the server, from the last tracks reply."""
+
+    @property
+    def cdm_clients(self) -> tuple[str, ...]:
+        """The client kinds of this run's own ``cdm`` entry, which bound the kind that a tracks reply names."""
+        return tuple(getattr(getattr(self.ctx, "obj", None), "cdm_clients", ()))
 
     def __init__(
         self,
@@ -1240,6 +1247,7 @@ class RemoteService(TitleSource):
             if expected is False:
                 create_data["server_cdm"] = False
             create_data["cdm_type"] = cdm_system(cdm) or "widevine"
+            create_data["cdm_clients"] = list(getattr(self.ctx.obj, "cdm_clients", ()))
             if isinstance(level := getattr(cdm, "security_level", None), int):
                 create_data["cdm_security_level"] = level
             if isinstance(system_id := getattr(cdm, "system_id", None), int):
@@ -1541,6 +1549,7 @@ class RemoteService(TitleSource):
         served = self.licensing.served if self.licensing else frozenset()
         self.server_keyformats = frozenset(session_fields.get("carried_keyformats") or ()) | served
         self.LICENSE_FIRST = bool(session_fields.get("license_first"))
+        self.cdm_client = kind if isinstance(kind := session_fields.get("cdm_client"), str) else None
 
         for track in [*tracks.videos, *tracks.audio, *tracks.subtitles]:
             if track.descriptor == Track.Descriptor.HLS:

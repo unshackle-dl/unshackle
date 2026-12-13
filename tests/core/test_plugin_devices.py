@@ -190,7 +190,7 @@ def test_a_served_service_gets_a_device_by_system_only_where_the_server_licenses
 
     monkeypatch.setattr(key_policy, "load_service_config", lambda tag: {})
     monkeypatch.setattr(handlers, "resolve_handler_proxy", lambda *a: (None, []))
-    monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: loads.append(a[:3]))
+    monkeypatch.setattr(handlers, "load_full_cdm", lambda *a, **_: loads.append(a[:3]))
     monkeypatch.setattr(handlers.Services, "load", lambda tag: SimpleNamespace())
     monkeypatch.setattr(handlers, "instantiate_service", instantiate)
 

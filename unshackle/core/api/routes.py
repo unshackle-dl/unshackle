@@ -2370,6 +2370,16 @@ async def session_create(request: web.Request) -> web.Response:
                         `device_facts`, from the plugin device that the client licenses with.
                         The server gives them to the service only in a remote session that the
                         client's device licenses.
+              cdm_clients:
+                type: array
+                maxItems: 32
+                items:
+                  type: string
+                description: |
+                  The client kinds of the client's own cdm entry for the service, sent with `cdm_type`.
+                  In a remote session that the client's device licenses, the service reads them in
+                  `cdm_clients`; a client that sends none gets the client kinds of the server's entry. A value
+                  of another shape is INVALID_INPUT.
               client:
                 type: object
                 additionalProperties: true

@@ -103,7 +103,7 @@ def licence(monkeypatch):
     monkeypatch.setattr(server_keys, "check_vaults", lambda kids, name, **_: None)
     monkeypatch.setattr(server_keys, "cache_to_vaults", lambda keys, name, **_: None)
     monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "playready")
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg, client=None: "playready")
     monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: None)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)
 

@@ -108,7 +108,7 @@ async def test_batch_cache_does_not_starve_second_track(env, monkeypatch):
         return session
 
     monkeypatch.setattr(handlers, "get_validated_session", fake_get_session)
-    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "playready")
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg, client=None: "playready")
     monkeypatch.setattr(server_keys, "drm_preference_name", lambda track: None)
     monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: None)
 
@@ -133,7 +133,7 @@ async def test_no_pssh_tells_the_client_why(env, monkeypatch):
         return session
 
     monkeypatch.setattr(handlers, "get_validated_session", fake_get_session)
-    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: "playready")
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg, client=None: "playready")
     monkeypatch.setattr(server_keys, "drm_preference_name", lambda track: None)
     monkeypatch.setattr(server_keys, "fetch_init_segment", lambda track, sess: None)
     monkeypatch.setattr(server_keys, "track_pssh", lambda track, drm: None)

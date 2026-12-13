@@ -289,8 +289,10 @@ server vault with this grant, are the only source, and a missing content key sto
 
 `cdm` gives the API key its own CDM device for a service. It maps a service tag to a device
 name, or to `widevine`, `playready` and `default` sub-entries that name a device for each DRM
-system. Per-profile sub-entries and a `default` service tag are not available here: name each
-service tag. The entry replaces the whole top-level [`cdm`](drm.md#cdm) entry for that service,
+system. In place of the DRM system sub-entries, the mapping can have a sub-entry for each client kind
+of the service, such as `tv` and `web`: the service of a remote session of the API key then gets
+these client kinds (see [`cdm`](drm.md#cdm)). A quality key, a `default` service tag, and DRM system
+sub-entries together with client kind sub-entries are not available here: name each service tag. The entry replaces the whole top-level [`cdm`](drm.md#cdm) entry for that service,
 both for the device the service sees when it starts and for the device that licenses its tracks.
 A remote session keeps the API key's entry it started with until it ends, also after a reload. A
 device name that names no device the server has, or any other sub-entry, stops the server at

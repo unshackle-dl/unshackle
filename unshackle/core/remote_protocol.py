@@ -164,6 +164,7 @@ class SessionCreate(ClientLogin, total=False):
     generate_dv: bool
     dl_params: dict[str, Any]
     plugins: dict[str, ClientPlugin]
+    cdm_clients: list[str]
     client: ClientInfo
 
 
@@ -298,6 +299,7 @@ class TracksReply(TypedDict, total=False):
     """The remote session fields of a tracks reply, beside the title, tracks and chapters in the form of ``core.wire``.
 
     ``carried_keyformats`` names the EXT-X-KEY KEYFORMAT values whose tags the server licenses for the remote session.
+    ``cdm_client`` is the ``cdm_client`` of the service on the server, sent when it has one.
     """
 
     session_headers: dict[str, str]
@@ -307,6 +309,7 @@ class TracksReply(TypedDict, total=False):
     fairplay_bridge: bool
     carried_keyformats: list[str]
     license_first: bool
+    cdm_client: str
 
 
 class SegmentsRequest(TypedDict):

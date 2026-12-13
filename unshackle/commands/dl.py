@@ -29,7 +29,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 
 from unshackle.core import binaries, login, plugins, process_exit
-from unshackle.core.cdm.choice import choose_cdm, quality_key
+from unshackle.core.cdm.choice import choose_cdm, quality_key, reported_client, service_clients
 from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub, is_remote_cdm
 from unshackle.core.cdm.loader import default_device
 from unshackle.core.config import (
@@ -587,6 +587,9 @@ class DiskCheck:
 
 
 class dl:
+    title_source: TitleSource | None = None
+    followed_client: str | None = None
+
     def find_custom_font(self, font_name: str) -> Path | None:
         """
         Find font in custom fonts directory.
@@ -1564,20 +1567,9 @@ class dl:
                     self.log.debug("No vaults are currently active")
 
         with console.status("Loading DRM CDM...", spinner="dots"):
-            try:
-                self.cdm = self.get_cdm(self.service, self.profile)
-            except ValueError as e:
-                if self.debug_logger:
-                    self.debug_logger.log_error("load_cdm", e, service=self.service)
-                raise click.ClickException(f"Failed to load CDM, {e}") from None
-
+            self.cdm = self.load_run_cdm()
             if self.cdm:
-                cdm_info = cdm_summary(self.cdm)
-                where = " Remote" if cdm_info["remote"] else ""
-                level = cdm_info.get("security_level")
-                tier = f" (L{level})" if isinstance(level, int) else f" ({level})" if level else ""
-                self.log.info(f"Loaded {cdm_info['drm_type']}{where} CDM: {cdm_info['device']}{tier}")
-                log_event("load_cdm", level="INFO", service=self.service, context={"cdm": cdm_info})
+                self.log_loaded_cdm(self.cdm)
 
         if ctx.params.get("local_proxy"):
             require_alone_local_proxy(ctx)
@@ -1628,6 +1620,7 @@ class dl:
                 profile=self.profile,
                 cdm_entry=self.cdm_from_service_entry(),
                 cdm_for=self.cdm_for,
+                cdm_clients=self.run_cdm_clients(),
             ),
         )
 
@@ -1749,6 +1742,8 @@ class dl:
         if self.cdm_override and service.key_arrival is KeyArrival.EXPORT:
             self.log.warning("--cdm is ignored: an import uses the keys in the export")
         self._remote_service = service.key_source
+        self.title_source = service
+        self.follow_cdm_client()
         start_time = time.monotonic()
 
         lang, lang_excl = partition_exclusions(lang)
@@ -1878,6 +1873,7 @@ class dl:
                 cookies = login.get_cookie_jar(self.service, self.profile)
                 credential = login.get_credentials(self.service, self.profile)
                 service.authenticate(cookies, credential)
+                self.follow_cdm_client()
                 service.cookie_file = getattr(cookies, "filename", None)
                 if cookies or credential:
                     self.log.info("Authenticated with Service")
@@ -2417,6 +2413,8 @@ class dl:
                     self.log.info(f"Using server CDM ({cdm_label(self.cdm)}); no local CDM required")
 
             video_tracks = title.tracks.videos
+            if not server_cdm_type:
+                self.follow_cdm_client()
             if video_tracks and not server_cdm_type:
                 highest_quality = max((track.height for track in video_tracks if track.height), default=0)
                 system = cdm_system(self.cdm)
@@ -3111,6 +3109,55 @@ class dl:
             cdm = self.load_named_cdm(self.service, self.profile, name)
         return cdm
 
+    @property
+    def cdm_client(self) -> str | None:
+        """The client kind the service reports in ``cdm_client``, read live; it keys the device of a ``cdm`` entry."""
+        return reported_client(self.title_source)
+
+    def follow_cdm_client(self) -> None:
+        """Load the device for the client kind the service reports, when the kind changed since the last call.
+
+        Over ``--remote`` only the licence device of dl follows: ``ctx.obj.cdm`` stays the first device of the
+        remote session, which the stand-in device of the server describes.
+        """
+        client = self.cdm_client
+        if self.cdm_override or client == self.followed_client:
+            return
+        self.followed_client = client
+        cdm = self.load_run_cdm()
+        if cdm is self.cdm:
+            return
+        if cdm:
+            self.log_loaded_cdm(cdm, client)
+        else:
+            self.log.debug(f"The cdm entry of {self.service} gives no device for service client {client}")
+        self.cdm = cdm
+        if not self._remote_service and self.title_source and (ctx := self.title_source.ctx) and ctx.obj:
+            ctx.obj.cdm = cdm
+
+    def run_cdm_clients(self) -> tuple[str, ...]:
+        """The client kinds of the service's ``cdm`` entry, without its credential profile names; none with ``--cdm``."""
+        return () if self.cdm_override else service_clients(config.cdm, self.service, config.credentials)
+
+    def load_run_cdm(self) -> Any:
+        """The device of the run with no quality known; raises a ClickException when it does not load."""
+        try:
+            return self.get_cdm(self.service, self.profile)
+        except ValueError as e:
+            if self.debug_logger:
+                self.debug_logger.log_error("load_cdm", e, service=self.service)
+            raise click.ClickException(f"Failed to load CDM, {e}") from None
+
+    def log_loaded_cdm(self, cdm: Any, client: str | None = None) -> None:
+        """Log the loaded device, with the service client kind that picked it."""
+        cdm_info = cdm_summary(cdm)
+        where = " Remote" if cdm_info["remote"] else ""
+        level = cdm_info.get("security_level")
+        tier = f" (L{level})" if isinstance(level, int) else f" ({level})" if level else ""
+        picked = f" for service client {client}" if client else ""
+        self.log.info(f"Loaded {cdm_info['drm_type']}{where} CDM{picked}: {cdm_info['device']}{tier}")
+        log_event("load_cdm", level="INFO", service=self.service, context={"cdm": cdm_info, "cdm_client": client})
+
     def cdm_from_service_entry(self) -> bool:
         """Whether the service's own ``cdm`` entry named the loaded device, not ``--cdm`` or the ``default`` entry."""
         return (
@@ -3144,7 +3191,7 @@ class dl:
                 self.log.debug(f"Selected CDM for quality {quality}p by its quality key {key}: {cdm_name}")
 
             if isinstance(cdm_name, dict):
-                cdm_name = choose_cdm(config.cdm, service, profile, drm, entry=cdm_name).device
+                cdm_name = choose_cdm(config.cdm, service, profile, drm, entry=cdm_name, client=self.cdm_client).device
                 if not cdm_name:
                     return None
 

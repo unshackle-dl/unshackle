@@ -166,6 +166,8 @@ class ContextData:
         profile: str | None = None,
         cdm_entry: bool = False,
         cdm_for: Callable[[str, int | None], Any] | None = None,
+        cdm_clients: tuple[str, ...] = (),
+        follow_client: Callable[[Any], None] | None = None,
     ) -> None:
         self.config = config
         self.cdm = cdm
@@ -174,6 +176,8 @@ class ContextData:
         # True when the service's own entry in the cdm config named the loaded device
         self.cdm_entry = cdm_entry
         self.cdm_for = cdm_for
+        self.cdm_clients = cdm_clients
+        self.follow_client = follow_client
 
 
 class SeasonRange(click.ParamType):

@@ -117,6 +117,7 @@ def resolver(
     ContentKeyResolver.DRM_LOCKS.clear()
     cdms = SimpleNamespace(
         cdm=cdm,
+        cdm_client=None,
         cdm_for=cdm_for or (lambda system, quality=None: cdm_type_stub(system)),
     )
     return ContentKeyResolver(vaults_of() if vaults is None else vaults, cdms, stand_in_service(), tag, **flags)

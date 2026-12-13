@@ -51,8 +51,8 @@ from unshackle.core.api.session_store import (
 )
 from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
-from unshackle.core.cdm.choice import choose_cdm, drm_system
-from unshackle.core.cdm.detect import cdm_system, cdm_type_stub
+from unshackle.core.cdm.choice import choose_cdm, drm_system, is_quality_key, reported_client, service_clients
+from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub
 from unshackle.core.cdm.loader import default_device, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
@@ -137,7 +137,13 @@ LIST_HANDLER_TRANSPORT_KEYS = {
 }
 
 
-def load_full_cdm(service: str, profile: str | None, cdm_type: str | None = None, app_config: Any = None) -> Any | None:
+def load_full_cdm(
+    service: str,
+    profile: str | None,
+    cdm_type: str | None = None,
+    app_config: Any = None,
+    cdm_client: str | None = None,
+) -> Any | None:
     """Load a real CDM object for the given service.
 
     Services often touch ``ctx.obj.cdm.security_level`` / ``.device_type`` / ``.system_id``
@@ -146,14 +152,14 @@ def load_full_cdm(service: str, profile: str | None, cdm_type: str | None = None
     ``dl.get_cdm``. It falls back to the stub if the configuration has no device, or if loading fails.
     ``app_config`` is an API key's view from :meth:`KeyPolicy.cdm_config`, which applies the quality keys
     for the height of a remote session; None reads the server's own ``cdm``. A DRM plugin ``cdm_type`` whose
-    system the config names no device of gets the plugin's default device.
+    system the config names no device of gets the plugin's default device. ``cdm_client`` is the service's ``cdm_client``.
     """
     from unshackle.core.cdm import load_cdm
 
     app_config = app_config or config
     if not isinstance(cdm_type, str):
         cdm_type = None
-    cdm_name = choose_cdm(app_config.cdm, service, profile, cdm_type).name
+    cdm_name = choose_cdm(app_config.cdm, service, profile, cdm_type, client=cdm_client).name
     wanted = drm_system(cdm_type)
     found = device_system(cdm_name, app_config) if cdm_name else None
     if (not cdm_name or found not in (None, wanted)) and (default := default_device(wanted)):
@@ -233,6 +239,19 @@ def warn_ignored(ignored: Iterable[str]) -> None:
     """Log each flat key that ``requested_service_options`` kept as a dl value."""
     for k in ignored:
         log.warning(f"Ignoring flat '{sanitize_log(k)}' as a service option, send it under 'service_params'")
+
+
+def follow_served_client(service: Any) -> None:
+    """Make the device of a served service follow the client kind that it reports, when its launch loaded a server device."""
+    if follow := getattr(getattr(getattr(service, "ctx", None), "obj", None), "follow_client", None):
+        follow(service)
+
+
+def followed_tracks(service: Any, title: Any) -> Any:
+    """The tracks of ``title``, after which the device follows the client kind that the service reports."""
+    tracks = probed_tracks(service, title)
+    follow_served_client(service)
+    return tracks
 
 
 def instantiate_service(
@@ -899,6 +918,7 @@ class SessionLaunch:
     input_bridge: InputBridge
     cache_dir: str
     client_plugins: dict[str, ClientPlugin] | None = None
+    cdm_clients: tuple[str, ...] | None = None
 
 
 class Launched(NamedTuple):
@@ -944,6 +964,7 @@ def launch_served(
     licensing = session.licensing if session else None
     client_identity = False
     cdm: Any
+    follow_client = None
     if session and session.licensing.client_device:
         client_config = getattr(service_module, "CLIENT_CONFIG", ())
         if client_config:
@@ -968,22 +989,40 @@ def launch_served(
             )
         else:
             follows_client = True
-        cdm = load_full_cdm(service, profile, data.get("cdm_type") if follows_client else None, key_config)
+        cdm_type = data.get("cdm_type") if follows_client else None
+        cdm = load_full_cdm(service, profile, cdm_type, key_config)
+        if drm_system(cdm_type) in (None, "widevine", "playready"):
+            followed_name = choose_cdm(key_config.cdm, service, profile, cdm_type).name
+
+            def follow_client(served: Any) -> None:
+                """Load the server's device for the client kind that ``served`` reports, when it names another device."""
+                nonlocal followed_name
+                kind = reported_client(served)
+                name = choose_cdm(key_config.cdm, service, profile, cdm_type, client=kind).name
+                if name == followed_name:
+                    return
+                parent_ctx.obj.cdm = load_full_cdm(service, profile, cdm_type, key_config, cdm_client=kind)
+                followed_name = name
+                log.info(f"Loaded {cdm_label(parent_ctx.obj.cdm)} CDM {name} for {service} client {kind}")
 
     server_licenses = session.licensing.server_cdm if session else policy.allows("server_cdm", service)
+    service_instance: Any = None
 
     def server_cdm_for(system: str, quality: int | None = None) -> Any:
         """The server's device of ``system``, for a service that licenses with it itself, as a plugin DRM does.
 
         When the device of the session's height is of another system, the whole entry gives it, as in ``dl.cdm_for``.
+        It reads the service's ``cdm_client`` at call time.
         """
         view = key_config
-        name = choose_cdm(view.cdm, service, profile, system).name
+        cdm_client = reported_client(service_instance)
+        name = choose_cdm(view.cdm, service, profile, system, client=cdm_client).name
         if not name or device_system(name, view) not in (None, drm_system(system)):
             view = replace(policy, quality=None).cdm_config()
-        return load_full_cdm(service, profile, system, view)
+        return load_full_cdm(service, profile, system, view, cdm_client=cdm_client)
 
     listed_plugins = (session.client_plugins if session else None) or {}
+    own_kinds = session.cdm_clients if session and session.licensing.client_device else None
 
     def client_cdm_for(system: str, quality: int | None = None) -> Any:
         """A stand-in of the client's device of the plugin ``system``, with the device facts the client sent.
@@ -1013,6 +1052,10 @@ def launch_served(
             proxy_providers=proxy_providers,
             profile=profile,
             cdm_for=server_cdm_for if server_licenses else client_cdm_for if session else None,
+            cdm_clients=service_clients(key_config.cdm, service, config.credentials)
+            if own_kinds is None
+            else own_kinds,
+            follow_client=follow_client,
         ),
         data,
         keys,
@@ -1035,6 +1078,7 @@ def launch_served(
     else:
         transport_keys = SESSION_TRANSPORT_KEYS if session else LIST_HANDLER_TRANSPORT_KEYS
         service_instance = instantiate_service(parent_ctx, service_module, title, data, transport_keys)
+    follow_served_client(service_instance)
 
     if session:
         # the service asked for the server's device in __init__, so the session never licenses live
@@ -1062,6 +1106,7 @@ def launch_served(
     service_instance._input_bridge = session.input_bridge if session else NoUserBridge()
     if not session and not anonymous:
         service_instance.authenticate(cookies, credential)
+        follow_served_client(service_instance)
     return Launched(service_instance, cookies, credential, licensing)
 
 
@@ -1695,7 +1740,7 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
 
                     for title in sorted_titles:
                         try:
-                            tracks = await call(probed_tracks, service_instance, title)
+                            tracks = await call(followed_tracks, service_instance, title)
                             episodes_data.append(
                                 {"title": serialize_title(title, service_instance), **serialize_tracks(tracks, title)}
                             )
@@ -2913,6 +2958,7 @@ def client_config_overlay(
 
 
 MAX_CLIENT_PLUGINS_BYTES = 16384
+MAX_CLIENT_KINDS = 32
 
 
 def client_plugins(listed: Any) -> dict[str, ClientPlugin] | None:
@@ -2938,6 +2984,21 @@ def client_plugins(listed: Any) -> dict[str, ClientPlugin] | None:
             f"plugins must be an object of plugin versions and device facts under {MAX_CLIENT_PLUGINS_BYTES} bytes",
         )
     return listed
+
+
+def client_kinds(listed: Any) -> tuple[str, ...] | None:
+    """The client kinds of its own ``cdm`` entry that a remote client sent when it created the remote session; None for none."""
+    if listed is None:
+        return None
+    if not (
+        isinstance(listed, list)
+        and len(listed) <= MAX_CLIENT_KINDS
+        and all(isinstance(kind, str) and 0 < len(kind) <= 64 for kind in listed)
+    ):
+        raise APIError(
+            APIErrorCode.INVALID_INPUT, f"cdm_clients must be a list of at most {MAX_CLIENT_KINDS} client kinds"
+        )
+    return tuple(kind for kind in map(str.lower, listed) if kind != "default" and not is_quality_key(kind))
 
 
 def refuse_missing_plugins(session: Any, tracks: Tracks) -> None:
@@ -3086,12 +3147,20 @@ async def create_session(
 
     licensing = session_licensing(policy, normalized_service, data)
     listed_plugins = client_plugins(data.get("plugins"))
+    listed_kinds = client_kinds(data.get("cdm_clients"))
     bridge = InputBridge()
     log_buffer = None if server_account else SessionLogBuffer()
     service_class_name = getattr(Services.load(normalized_service), "__name__", normalized_service)
 
     purpose = SessionLaunch(
-        (proxy_param, proxy_providers), policy, server_account, licensing, bridge, session_cache_dir, listed_plugins
+        (proxy_param, proxy_providers),
+        policy,
+        server_account,
+        licensing,
+        bridge,
+        session_cache_dir,
+        listed_plugins,
+        listed_kinds,
     )
 
     def build_service() -> Launched:
@@ -3139,6 +3208,7 @@ async def create_session(
     async def run_auth() -> None:
         try:
             await asyncio.to_thread(service_instance.authenticate, cookies, credential)
+            await asyncio.to_thread(follow_served_client, service_instance)
             if not server_account:
                 session.client_auth = True
             bridge.login_status = AuthStatus.AUTHENTICATED
@@ -3306,7 +3376,7 @@ async def session_tracks_handler(
         service_instance = session.service_instance
         async with session.work():
             try:
-                tracks = await asyncio.to_thread(probed_tracks, service_instance, title)
+                tracks = await asyncio.to_thread(followed_tracks, service_instance, title)
             finally:
                 session.touch()
 
@@ -3326,6 +3396,7 @@ async def session_tracks_handler(
             session_headers, session_cookies = client_session_auth(session)
 
         policy = session_policy(session, request)
+        kind = reported_client(service_instance)
         candidates = await asyncio.to_thread(
             server_keys.server_drm_candidates,
             session.service_tag,
@@ -3333,6 +3404,7 @@ async def session_tracks_handler(
             "",
             [*tracks.videos, *tracks.audio],
             server_keys.loaded_cdm_system(session),
+            kind,
         )
         server_cdm_type = candidates[0] if candidates else "playready"
 
@@ -3345,6 +3417,8 @@ async def session_tracks_handler(
             carried_keyformats=sorted(carried_keyformats(service_instance)) if session.licensing.server_cdm else [],
             license_first=service_instance.LICENSE_FIRST,
         )
+        if kind:
+            session_fields["cdm_client"] = kind
 
         reply = await asyncio.to_thread(
             serialize_tracks_reply,

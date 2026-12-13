@@ -204,6 +204,11 @@ accepted URL/ID formats and options there.
     licenses it at the licence step. To pick streams by the device, read the
     device with `ctx.obj.cdm_for("<plugin id>")`.
     `ctx.obj.cdm_for` is `None` where nothing licenses, for example in a search.
+    A service with two client APIs, such as a TV API and a web API, reads the client kinds of the
+    `cdm` entry in `self.cdm_clients` (set before `__init__` runs), selects its API, and sets
+    `self.cdm_client` to the kind of that API (a value that is not in `cdm_clients` counts as no
+    client kind). unshackle then loads the device of that kind, so read
+    `ctx.obj.cdm` after you set `cdm_client`. A copy such as `self.cdm` above keeps the first device.
 
 ### `authenticate`: optional login
 
