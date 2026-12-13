@@ -9,7 +9,7 @@ from rich.console import RenderableType
 from sortedcontainers import SortedKeyList
 
 from unshackle.core.config import config
-from unshackle.core.titles.title import Title
+from unshackle.core.titles.title import Title, wanted_selects
 from unshackle.core.utilities import sanitize_filename
 from unshackle.core.utils.template_formatter import TemplateFormatter, detect_spacer
 
@@ -256,7 +256,7 @@ class Song(Title):
         as the episode, so ``-w 1-5`` takes tracks 1 to 5 and ``-w 2x3`` takes disc 2
         track 3. A song with a position answers to that number instead of its disc and track.
         """
-        return "{}x{}".format(*self.listing_number) in wanted
+        return wanted_selects(wanted, *self.listing_number)
 
     def build_template_context(self, media_info: MediaInfo, show_service: bool = True) -> dict:
         """Build template context dictionary from MediaInfo."""

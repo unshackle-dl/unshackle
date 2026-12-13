@@ -1697,6 +1697,12 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
                         details={"wanted": wanted_param, "service": normalized_service},
                     ) from e
             elif season is not None and episode is not None:
+                if not (str(season).isdigit() and str(episode).isdigit()):
+                    raise APIError(
+                        APIErrorCode.INVALID_PARAMETERS,
+                        f"Invalid season or episode: {sanitize_log(str(season))}x{sanitize_log(str(episode))}",
+                        details={"service": normalized_service},
+                    )
                 wanted = [f"{season}x{episode}{part_key_suffix(part)}"]
 
             if wanted:

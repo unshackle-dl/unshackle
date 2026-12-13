@@ -112,6 +112,10 @@ def test_a_range_across_discs_takes_the_rest_of_the_first_disc():
     assert kept == [(1, 3), (1, 4), (2, 1), (2, 2)]
 
 
+def test_a_whole_disc_less_one_track():
+    assert select("S02,-2x3", multi_disc()) == [1, 2, 4]
+
+
 @pytest.mark.parametrize("token", ["1x", "x1", "1x2x3", "1.2"])
 def test_bad_music_tokens_fail(token):
     with pytest.raises(click.UsageError):

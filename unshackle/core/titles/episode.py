@@ -12,7 +12,7 @@ from rich.tree import Tree
 from sortedcontainers import SortedKeyList
 
 from unshackle.core.config import config
-from unshackle.core.titles.title import Title
+from unshackle.core.titles.title import Title, wanted_selects
 from unshackle.core.utilities import sanitize_filename
 from unshackle.core.utils.template_formatter import TemplateFormatter, detect_spacer
 
@@ -130,15 +130,11 @@ class Episode(Title):
 
         A part-ful episode answers to both its base key and its part key, so ``-w s1e1``
         takes every part. A dated episode also answers to its ISO air date.
-        ``!`` keys are part-qualified exclusions resolved here.
         """
-        base = f"{self.season}x{self.number}"
-        keys = (base,) if self.part is None else (base, f"{base}.{self.part}")
+        extra = () if self.part is None else (f"{self.season}x{self.number}.{self.part}",)
         if isinstance(self.air_date, date):
-            keys = (*keys, self.air_date.isoformat())
-        if any(f"!{k}" in wanted for k in keys):
-            return False
-        return any(k in wanted for k in keys)
+            extra = (*extra, self.air_date.isoformat())
+        return wanted_selects(wanted, self.season, self.number, *extra)
 
     def template_kind(self) -> str:
         """``sports`` for a sport episode when a sports template is set, else ``series``."""

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from abc import abstractmethod
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,25 @@ def rename(name: str | None) -> str:
     """Return the user's `codec_names` override for a filename label, read here so per-service overrides are covered."""
     value = config.codec_names.get(name, name) if name else name
     return "" if value is None else str(value)
+
+
+OPEN_KEY = re.compile(r"(!?)(\d+)x(\d+)\+")
+
+
+def wanted_selects(wanted: Collection[str], season: int, number: int, *extra: str) -> bool:
+    """Whether parsed ``-w`` keys select ``{season}x{number}`` or one of the ``extra`` keys.
+
+    An open key ``{s}x{e}+`` takes episode e and every later one of season s. A ``!`` key excludes and wins.
+    """
+    keys = (f"{season}x{number}", *extra)
+    marks = {
+        m[1]
+        for k in wanted
+        if k.endswith("+") and (m := OPEN_KEY.fullmatch(k)) and int(m[2]) == season and int(m[3]) <= number
+    }
+    if "!" in marks or any(f"!{k}" in wanted for k in keys):
+        return False
+    return "" in marks or any(k in wanted for k in keys)
 
 
 class Title:

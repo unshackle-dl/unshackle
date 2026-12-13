@@ -6,6 +6,7 @@ from __future__ import annotations
 import click
 import pytest
 
+from unshackle.core.titles.title import wanted_selects
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.tracks.video import Video
 from unshackle.core.utils.click_types import (
@@ -67,42 +68,55 @@ def parse(*tokens: str) -> list[str]:
     return SeasonRange().parse_tokens(*tokens)
 
 
-def test_bare_season_spans_the_whole_episode_range():
-    """A bare S01 reads the one match object with a different default per side."""
-    keys = parse("S01")
-    assert len(keys) == 1000
-    assert "1x0" in keys and "1x999" in keys
+@pytest.mark.parametrize(
+    "tokens,keys",
+    [
+        (("S69",), ["69x0+"]),
+        (("S28E893-S30",), ["28x893+", "29x0+", "30x0+"]),
+        (("S28E893-S30E2",), ["28x893+", "29x0+", "30x0", "30x1", "30x2"]),
+        (("S28E1000-S28E1002",), ["28x1000", "28x1001", "28x1002"]),
+    ],
+)
+def test_a_season_with_no_upper_episode_gives_an_open_key(tokens, keys):
+    assert sorted(parse(*tokens)) == sorted(keys)
 
 
 def test_multi_token_range_is_unchanged():
     assert sorted(parse("S02E01", "S02E03-S02E05")) == ["2x1", "2x3", "2x4", "2x5"]
 
 
-def test_exclusions_are_unchanged():
-    keys = parse("S01-S05", "-S03", "-S02E01")
-    assert not any(k.startswith("3x") for k in keys)
-    assert "2x1" not in keys
-    assert "2x0" in keys and "2x2" in keys
-    assert len(keys) == 3999  # 5 seasons less all of S03 less 2x1
+@pytest.mark.parametrize(
+    "tokens,keys",
+    [
+        (("S01-S02", "-S02E01"), ["1x0+", "2x0+", "!2x1"]),
+        (("S03", "-S03E05-S03"), ["3x0+", "!3x5+"]),
+        (("S01", "-S01E01.2"), ["1x0+", "!1x1.2"]),
+        (("S01", "S01", "1x0+"), ["1x0+"]),
+    ],
+)
+def test_an_exclusion_becomes_a_negative_key(tokens, keys):
+    assert parse(*tokens) == keys
 
 
 def test_part_range_within_one_episode():
     assert sorted(parse("S01E01.1-S01E01.3")) == ["1x1.1", "1x1.2", "1x1.3"]
 
 
-def test_part_exclusion_becomes_a_negative_key():
-    keys = parse("S01", "-S01E01.2")
-    assert "!1x1.2" in keys
-    assert "1x1" in keys  # base key stays so the other parts still match
-
-
-def test_base_exclusion_covers_part_keys():
-    assert parse("S01E01.1-S01E01.3", "S01E02", "-S01E01") == ["1x2"]
-
-
-def test_exclusion_removes_duplicate_keys():
-    # "S01" and "S01E01" both emit 1x1; the exclusion must remove every copy
-    assert "1x1" not in parse("S01", "S01E01", "-S01E01")
+@pytest.mark.parametrize(
+    "tokens,season,number,extra,selected",
+    [
+        (("S01E01.1-S01E01.3", "S01E02", "-S01E01"), 1, 1, ("1x1.2",), False),
+        (("S01E01.1-S01E01.3", "S01E02", "-S01E01"), 1, 2, (), True),
+        (("S01", "S01E01", "-S01E01"), 1, 1, (), False),
+        (("S03E02-S03", "-S03"), 3, 4, (), False),
+        (("S01E01-S01E03", "-S01E02-S01"), 1, 1, (), True),
+        (("S01E01-S01E03", "-S01E02-S01"), 1, 2, (), False),
+        (("2026-08-01:2026-08-03", "-2026-08-02"), 9, 9, ("2026-08-02",), False),
+        (("2026-08-01:2026-08-03", "-2026-08-02"), 9, 9, ("2026-08-03",), True),
+    ],
+)
+def test_a_negative_key_wins(tokens, season, number, extra, selected):
+    assert wanted_selects(parse(*tokens), season, number, *extra) is selected
 
 
 @pytest.mark.parametrize(
@@ -124,12 +138,14 @@ def test_date_range_crosses_a_month():
     assert sorted(parse("2026-01-30:2026-02-02")) == ["2026-01-30", "2026-01-31", "2026-02-01", "2026-02-02"]
 
 
-def test_date_exclusion_removes_the_day():
-    assert sorted(parse("2026-08-01:2026-08-03", "-2026-08-02")) == ["2026-08-01", "2026-08-03"]
-
-
 def test_dates_mix_with_season_episode_tokens():
     assert sorted(parse("S01E01", "2026-08-11")) == ["1x1", "2026-08-11"]
+
+
+@pytest.mark.parametrize("tokens", ["S01,-S01E05", "S28E893-S30E2,-S29E04.2", "S01,2026-08-11"])
+def test_parsed_keys_pass_through_convert(tokens):
+    keys = SeasonRange().convert(tokens)
+    assert sorted(SeasonRange().convert(keys)) == sorted(keys)
 
 
 def test_comma_separated_dates_convert():
