@@ -59,7 +59,9 @@ with `--skip-dl`.
 7. **Licence**: get the content keys of each selected track, in the
    [key order](drm-and-cdm.md#keys-vaults-and-caching).
 8. **Download & decrypt**: pull the segments of the selected tracks (concurrently per
-   `--downloads`), merge them, and decrypt each track.
+   `--downloads`), merge them, and decrypt each track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
+   segments with no container) loses the ID3 tag at the start of each segment in the merge, so that
+   mkvmerge reads the audio track without a warning.
 9. **Post-process**: extract closed captions, convert subtitles, repack, mux with
    `mkvmerge`, and move the finished file to your downloads directory.
 

@@ -1,4 +1,4 @@
-"""HLS SAMPLE-AES of MPEG-TS segments and packed audio, with the AES-128 content key of the EXT-X-KEY tag.
+"""HLS SAMPLE-AES of MPEG-TS segments and packed ADTS, AC-3 and E-AC-3 audio, with the content key of the EXT-X-KEY tag.
 
 The "MPEG-2 Stream Encryption Format for HTTP Live Streaming" encrypts samples in place with AES-128-CBC.
 """
@@ -17,10 +17,12 @@ from unshackle.core.drm.clearkey import SYNC_BYTE, TS_PACKET_SIZE, ClearKey
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utils.subprocess import FFMPEG_CHECK_TIMEOUT, ToolFailed, ffmpeg_decodes, run_tool
 
-ADTS_LEADER = 16
+LEADER = 16
+AC3_KBPS = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640)
+AC3_RATES = (48000, 44100, 32000)
 
 
-def id3_size(data: bytes | bytearray, at: int) -> int:
+def id3_size(data: bytes, at: int) -> int:
     """The size of the ID3v2 tag at ``at``, footer included, or 0 when none starts there."""
     if data[at : at + 3] != b"ID3" or len(data) < at + 10:
         return 0
@@ -28,35 +30,63 @@ def id3_size(data: bytes | bytearray, at: int) -> int:
     return 10 + (size[0] << 21 | size[1] << 14 | size[2] << 7 | size[3]) + (10 if data[at + 5] & 0x10 else 0)
 
 
-def decrypt_packed_audio(data: bytes, key: bytes, iv: bytes) -> bytes:
-    """Decrypt packed ADTS audio: per frame the header and 16 bytes stay clear, then whole 16-byte blocks decrypt.
+def frame_at(data: bytes, at: int) -> tuple[int, int, bool] | None:
+    """The header bytes before the clear leader, the length and the CBC restart of the ADTS, AC-3 or E-AC-3 frame at
+    ``at``, else None.
 
-    Each frame starts the CBC chain again from ``iv``, and a tail under 16 bytes stays clear. ID3 tags stay as they are.
+    The 16-byte clear leader of an AC-3 or E-AC-3 syncframe starts at its syncword. E-AC-3 (bsid 11 to 16) restarts the
+    CBC chain only at an audio frame, which starts at independent substream 0, not at each syncframe.
     """
-    out = bytearray(data)
+    head = data[at : at + 7]
+    if len(head) == 7 and head[0] == 0xFF and head[1] & 0xF0 == 0xF0:
+        return 7 if head[1] & 1 else 9, (head[3] & 3) << 11 | head[4] << 3 | head[5] >> 5, True
+    if len(head) < 6 or head[:2] != b"\x0b\x77":
+        return None
+    bsid = head[5] >> 3
+    if 10 < bsid <= 16:
+        strmtyp, substreamid = head[2] >> 6, head[2] >> 3 & 7
+        return 0, ((head[2] & 7) << 8 | head[3]) * 2 + 2, strmtyp != 1 and substreamid == 0
+    fscod, frmsizecod = head[4] >> 6, head[4] & 0x3F
+    if bsid > 16 or fscod > 2 or frmsizecod > 37:
+        return None
+    words = AC3_KBPS[frmsizecod >> 1] * 96000 // AC3_RATES[fscod] + (frmsizecod & 1 if fscod == 1 else 0)
+    return 0, words * 2, True
+
+
+def decrypt_packed_audio(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Decrypt packed ADTS, AC-3 or E-AC-3 audio into its frames, without the ID3 tags.
+
+    Each audio frame starts the CBC chain again from ``iv``, and a tail under 16 bytes stays clear. The FFmpeg AC-3
+    and E-AC-3 demuxers and mkvmerge read an ID3 tag between frames as bad data, so the output drops the tags.
+    """
+    out = bytearray()
+    cipher = None
     at = 0
-    while at < len(out):
-        if tag := id3_size(out, at):
+    while at < len(data):
+        if tag := id3_size(data, at):
             at += tag
             continue
-        if len(out) < at + 7 or out[at] != 0xFF or out[at + 1] & 0xF0 != 0xF0:
-            raise coded(ValueError(f"No ADTS frame at byte {at} of the packed audio"), APIErrorCode.DRM_ERROR)
-        header = 7 if out[at + 1] & 1 else 9
-        length = (out[at + 3] & 3) << 11 | out[at + 4] << 3 | out[at + 5] >> 5
+        if not (frame := frame_at(data, at)):
+            raise coded(
+                ValueError(f"No ADTS, AC-3 or E-AC-3 frame at byte {at} of the packed audio"), APIErrorCode.DRM_ERROR
+            )
+        header, length, restart = frame
         if length < header:
             raise coded(
                 ValueError(f"ADTS frame of {length} bytes at byte {at} of the packed audio"), APIErrorCode.DRM_ERROR
             )
-        start = at + header + ADTS_LEADER
-        end = start + (min(at + length, len(out)) - start) // 16 * 16
-        if end > start:
-            out[start:end] = AES.new(key, AES.MODE_CBC, iv).decrypt(out[start:end])
+        if restart or not cipher:
+            cipher = AES.new(key, AES.MODE_CBC, iv)
+        stop = min(at + length, len(data))
+        start = min(at + header + LEADER, stop)
+        end = start + (stop - start) // 16 * 16
+        out += data[at:start] + cipher.decrypt(data[start:end]) + data[end:stop]
         at += length
     return bytes(out)
 
 
 class SampleAES(ClearKey):
-    """SAMPLE-AES of an MPEG-TS segment (ssadecrypt) or of packed ADTS audio (in process), one segment per call.
+    """SAMPLE-AES of an MPEG-TS segment (ssadecrypt) or of packed audio (in process), one segment per call.
 
     ssadecrypt exits 0 on a wrong key and stops without an error at the first packet it cannot read, so each MPEG-TS
     segment must be whole packets, the output must keep half the input size, and the first segment of each content key

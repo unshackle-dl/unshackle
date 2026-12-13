@@ -513,13 +513,14 @@ logs one warning for the track, because the content key is possibly wrong.
 
 An `EXT-X-KEY` tag with `METHOD=SAMPLE-AES` and no `KEYFORMAT` (or `KEYFORMAT="identity"`) gives the
 content key at its URI, as AES-128 does. unshackle uses such a tag on MPEG-TS segments and on packed audio
-(ADTS audio with an ID3 tag). On fMP4 segments, the tag is not usable.
+(ADTS, AC-3 or E-AC-3 audio with an ID3 tag). On fMP4 segments, the tag is not usable.
 
 - **MPEG-TS:** unshackle decrypts each segment with `ssadecrypt` from
   [iori](https://github.com/iori-rs/iori), an optional tool. Without it, the track stops with
   `ssadecrypt executable not found but is required.` unshackle tested H.264 video, AAC, AC-3 and E-AC-3
   audio with one syncframe in each PES packet. HEVC in MPEG-TS is not supported.
-- **Packed audio:** unshackle decrypts the ADTS frames in-process. It needs no tool.
+- **Packed audio:** unshackle decrypts the ADTS, AC-3 and E-AC-3 frames in-process. It needs no tool. Another
+  frame stops the track with `No ADTS, AC-3 or E-AC-3 frame at byte <offset> of the packed audio`.
 
 The IV is the `IV` of the tag, else the media sequence number of the segment.
 

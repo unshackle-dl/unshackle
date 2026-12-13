@@ -1,4 +1,5 @@
-"""The SAMPLE-AES decrypter of MPEG-TS segments and packed ADTS audio, and the choice of key tag, Key ID and IV."""
+"""The SAMPLE-AES decrypter of MPEG-TS segments and packed ADTS, AC-3 and E-AC-3 audio, and the choice of key tag,
+Key ID and IV."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from typing import Any
 
 import click
 import pytest
+from Cryptodome.Cipher import AES
 
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
 from tests.core.test_claimed_key_tag import CLAIMED, CLAIMED_KEY, INITS, carried, plan_of
@@ -18,9 +20,12 @@ from tests.core.test_sample_aes_download import (
     KEY,
     TAG_IV,
     WRONG,
+    ac3,
     adts,
     clear,
-    encrypt_adts,
+    eac3,
+    encrypt_frame,
+    encrypt_packed,
     encrypt_ts,
     id3,
     needs_ffmpeg,
@@ -46,29 +51,81 @@ __all__ = ("clear", "server")
 LICENCE_IV = bytes(range(16, 32))
 
 
-def test_packed_audio_keeps_each_header_leader_tail_and_id3_tag_clear() -> None:
+def test_packed_audio_keeps_each_header_leader_tail_and_id3_tag_clear_and_decrypts_to_the_frames_alone() -> None:
     frames = [adts(bytes([n % 256]) * n, crc=n % 2 == 1) for n in (10, 31, 32, 33, 47, 48, 100, 1000)]
     clear = id3() + b"".join(frames[:4]) + id3(b"other\0") + b"".join(frames[4:])
-    encrypted = encrypt_adts(clear, KEY, TAG_IV)
+    encrypted = encrypt_packed(clear, KEY, TAG_IV)
 
-    assert decrypt_packed_audio(encrypted, KEY, TAG_IV) == clear
+    assert decrypt_packed_audio(encrypted, KEY, TAG_IV) == b"".join(frames)
     unencrypted = len(id3()) + len(frames[0]) + len(frames[1])
     assert encrypted[:unencrypted] == clear[:unencrypted] and encrypted[unencrypted:] != clear[unencrypted:]
 
 
-def test_packed_audio_that_is_not_adts_is_refused() -> None:
-    with pytest.raises(ValueError, match="^No ADTS frame at byte 0 of the packed audio$"):
-        decrypt_packed_audio(b"\x0b\x77" + bytes(100), KEY, TAG_IV)
+@pytest.mark.parametrize(
+    "frames",
+    [
+        pytest.param([eac3(size) for size in (6, 16, 18, 32, 34, 48, 1024, 4096)], id="eac3"),
+        pytest.param(
+            [
+                ac3(fscod, frmsizecod, size)
+                for fscod, frmsizecod, size in (
+                    (0, 0, 128),
+                    (0, 37, 2560),
+                    (1, 0, 138),
+                    (1, 1, 140),
+                    (1, 37, 2788),
+                    (2, 0, 192),
+                    (2, 37, 3840),
+                )
+            ],
+            id="ac3",
+        ),
+    ],
+)
+def test_packed_dolby_audio_keeps_each_16_byte_leader_and_tail_clear(frames: list[bytes]) -> None:
+    encrypted_frames = [encrypt_frame(frame, KEY, TAG_IV) for frame in frames]
+
+    assert decrypt_packed_audio(id3() + b"".join(encrypted_frames), KEY, TAG_IV) == b"".join(frames)
+    for frame, encrypted in zip(frames, encrypted_frames, strict=True):
+        tail = 16 + (len(frame) - 16) // 16 * 16
+        assert encrypted[:16] == frame[:16] and encrypted[tail:] == frame[tail:]
+        assert (encrypted[16:tail] != frame[16:tail]) is (tail > 16)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        bytes(100),
+        b"\x0b\x77\0\0\xc0\x40" + bytes(100),
+        b"\x0b\x77\0\0\x26\x40" + bytes(100),
+        b"\x0b\x77\0\0\0\x88" + bytes(100),
+    ],
+    ids=["no-syncword", "ac3-reserved-rate", "ac3-reserved-size", "bsid-17"],
+)
+def test_packed_audio_that_is_not_adts_ac3_or_eac3_is_refused(data: bytes) -> None:
+    with pytest.raises(ValueError, match="^No ADTS, AC-3 or E-AC-3 frame at byte 0 of the packed audio$"):
+        decrypt_packed_audio(data, KEY, TAG_IV)
+
+
+def test_the_syncframes_of_one_eac3_audio_frame_share_one_cbc_chain() -> None:
+    """Independent substream 0 starts an audio frame; a dependent substream or substream 1 goes on in its chain."""
+    frames = [[eac3(100), eac3(68, strmtyp=1), eac3(52, substreamid=1)], [eac3(100), eac3(84, strmtyp=1)]]
+    encrypted = b""
+    for audio_frame in frames:
+        cipher = AES.new(KEY, AES.MODE_CBC, TAG_IV)
+        encrypted += b"".join(encrypt_frame(syncframe, KEY, TAG_IV, cipher) for syncframe in audio_frame)
+
+    assert decrypt_packed_audio(id3() + encrypted, KEY, TAG_IV) == b"".join(b"".join(f) for f in frames)
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("fmt", ["adts", pytest.param("mpegts", marks=needs_ssadecrypt)])
+@pytest.mark.parametrize("fmt", ["adts", "ac3", "eac3", pytest.param("mpegts", marks=needs_ssadecrypt)])
 def test_a_segment_decrypts_in_place_and_a_wrong_key_keeps_the_ciphertext(
     clear: dict[str, bytes], tmp_path: Path, fmt: str
 ) -> None:
-    source = id3() + clear["adts"] if fmt == "adts" else clear["mpegts"]
-    encrypted = (encrypt_adts if fmt == "adts" else encrypt_ts)(source, KEY, TAG_IV)
-    (tmp_path / "clear").write_bytes(source)
+    source = clear[fmt] if fmt == "mpegts" else id3() + clear[fmt]
+    encrypted = (encrypt_ts if fmt == "mpegts" else encrypt_packed)(source, KEY, TAG_IV)
+    (tmp_path / "clear").write_bytes(clear[fmt])
     segment = tmp_path / "0.seg"
     segment.write_bytes(encrypted)
 
@@ -77,7 +134,10 @@ def test_a_segment_decrypts_in_place_and_a_wrong_key_keeps_the_ciphertext(
     assert segment.read_bytes() == encrypted and sorted(tmp_path.iterdir()) == [tmp_path / "0.seg", tmp_path / "clear"]
 
     SampleAES(KEY, TAG_IV).decrypt(segment)
-    assert pcm(segment) == pcm(tmp_path / "clear")
+    if fmt == "mpegts":
+        assert pcm(segment) == pcm(tmp_path / "clear")
+    else:
+        assert segment.read_bytes() == clear[fmt]
 
 
 def test_an_mpeg_ts_segment_with_a_broken_packet_stops_before_ssadecrypt(

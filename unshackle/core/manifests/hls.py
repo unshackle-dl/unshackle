@@ -44,7 +44,7 @@ from unshackle.core.drm.cenc import (
     key_data,
     key_system,
 )
-from unshackle.core.drm.sample_aes import SampleAES
+from unshackle.core.drm.sample_aes import SampleAES, id3_size
 from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import decrypt_track
 from unshackle.core.events import events
@@ -66,6 +66,26 @@ from unshackle.core.utilities import get_extension, is_close_match, log_event, t
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
 from unshackle.core.utils.subprocess import log_tool_run
+
+
+def leading_id3(path: Path) -> int:
+    """The length of the ID3 tags at the start of ``path``; a tag that claims more bytes than the file holds stays."""
+    with open(path, "rb") as src:
+        size, at = os.fstat(src.fileno()).st_size, 0
+        while (tag := id3_size(src.read(10), 0)) and at + tag <= size:
+            at += tag
+            src.seek(at)
+    return at
+
+
+def append_packed_audio(dst: BinaryIO, segment_file: Path) -> None:
+    """Append one packed-audio segment without its leading ID3 tags, so that the output is one elementary stream.
+
+    mkvmerge and the FFmpeg AC-3 and E-AC-3 demuxers read an ID3 tag between frames as bad data.
+    """
+    with open(segment_file, "rb") as src:
+        src.seek(leading_id3(segment_file))
+        shutil.copyfileobj(src, dst, 1024 * 1024)
 
 
 class HLS:
@@ -678,6 +698,7 @@ class HLS:
             unwanted_segments += content
 
         wanted_segments = [seg for seg in master.segments if seg not in unwanted_segments]
+        packed = isinstance(track, Audio) and not any(segment.init_section for segment in wanted_segments)
         if ctx.on_segments:
             ctx.on_segments(track, wanted_segments)
 
@@ -792,6 +813,7 @@ class HLS:
             store,
             rolling=use_rolling_merge,
             init=map_data[1] if map_data else None,
+            append=append_packed_audio if packed else None,
             decrypter=segment_decrypter,
         )
 
@@ -829,7 +851,9 @@ class HLS:
         if session_drm:
             encryption_data = (plan.first, session_drm)
 
-        def merge(to: Path, via: list[Path], delete: bool = False, include_map_data: bool = False) -> None:
+        def merge(
+            to: Path, via: list[Path], delete: bool = False, include_map_data: bool = False, raw: bool = False
+        ) -> None:
             """
             Merge all files to a given path, optionally including map data.
 
@@ -838,10 +862,14 @@ class HLS:
                 via: List of files to merge, in sequence.
                 delete: Delete each source file after this function merges it.
                 include_map_data: Whether to include the init map data.
+                raw: Keep the leading ID3 tags of packed audio, because a whole-track decrypt reads
+                    the merged ciphertext next. Its output keeps the tags between segments.
             """
             store.rewriting()
             prepend = include_map_data and map_data and map_data[1]
-            if len(via) == 1 and not prepend and delete:
+            strip = packed and not raw
+            append = append_packed_audio if strip else partial(append_segment, is_text_subtitle=False)
+            if len(via) == 1 and not prepend and delete and not (strip and leading_id3(via[0])):
                 try:
                     os.replace(via[0], to)
                     return
@@ -852,8 +880,7 @@ class HLS:
                     assert map_data is not None
                     x.write(map_data[1])
                 for file in via:
-                    with open(file, "rb") as segment:
-                        shutil.copyfileobj(segment, x, 1024 * 1024)
+                    append(x, file)
                     x.flush()
                     if delete:
                         file.unlink()
@@ -910,12 +937,12 @@ class HLS:
                         raise ValueError("Segment decryption needs an EXT-X-MAP init segment.")
                     assert decrypted_init is not None
                     map_data = (map_data[0], decrypted_init)
-                merge(to=merged_path, via=files, delete=True, include_map_data=True)
+                merge(to=merged_path, via=files, delete=True, include_map_data=True, raw=True)
                 decrypt_track(drm, merged_path, license_widevine, decrypt=not segment_decrypter, track=track)
                 check_decrypted(track, merged_path, drm)
                 merged_path = merged_path.rename(decrypted_path)
             elif isinstance(drm, CustomDRM) and drm.plugin.mode == "track":
-                merge(to=merged_path, via=files, delete=True, include_map_data=True)
+                merge(to=merged_path, via=files, delete=True, include_map_data=True, raw=True)
                 decrypt_track(drm, merged_path, license_widevine, track=track)
                 merged_path = merged_path.rename(decrypted_path)
             elif segment_decrypter:
