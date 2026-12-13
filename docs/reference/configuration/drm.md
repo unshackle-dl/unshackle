@@ -45,8 +45,9 @@ cdm:
     default: chromecdm_l3
 ```
 
-Quality keys can hold `1080`, `>=1080`, `>720`, `<=576`, `<480` style comparisons. DRM keys
-are `widevine` / `playready`. unshackle matches the quality keys first, but only when a video
+Quality keys can hold `1080`, `>=1080`, `>720`, `<=576`, `<480` style comparisons. A number key
+is a quality key with or without quotes: `1080:` and `"1080":` are the same key, and a number key is
+never a client kind. DRM keys are `widevine` / `playready`. unshackle matches the quality keys first, but only when a video
 height is known. If the value is still a dict after that, unshackle uses
 `widevine`/`playready` when present, or else the credential profile name, then the client kind of
 the service, then `default`.
@@ -66,9 +67,11 @@ cdm:
 When `dl` loads the device, a `--profile` that the entry has comes before the client kind, and
 `--cdm` comes before both. A client kind matches a config key without regard to case. A client kind
 that is not in `cdm_clients` (below), such as a profile name or a quality key, counts as no client
-kind. A client kind that the entry does not have gets `default`. With no `default` and no top-level `default`, the
-licence stops with an error that names the service and the client kind. An entry with `widevine` or
-`playready` keys ignores the client kind. `dl` reads the client kind before and after
+kind. When the service reports a quality key, or a client kind that the entry does not list, unshackle
+logs one warning for each run, or for each remote session on a server. A client kind that the entry does not have gets `default`. With no `default` and no top-level `default`, the
+licence stops with an error that names the service and the client kind.
+
+An entry with `widevine` or `playready` keys ignores the client kind. `dl` reads the client kind before and after
 `authenticate()` and after each `get_tracks()`, and logs the device that it loads for it. A
 service that reads `ctx.obj.cdm` sets the client kind before it reads the device.
 

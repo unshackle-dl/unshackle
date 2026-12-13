@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from unshackle.core import plugins
 from unshackle.core.utils.collections import ci_get
 from unshackle.core.utils.tag_rules import OPS, ORDERING
+
+log = logging.getLogger("cdm")
 
 SYSTEMS = ("widevine", "playready")
 SYSTEM_NAMES = {"wv": "widevine", "widevine": "widevine", "pr": "playready", "playready": "playready"}
@@ -52,9 +55,23 @@ def service_clients(cdm: dict[str, Any], service: str, credentials: dict[str, An
 
 
 def reported_client(service: Any) -> str | None:
-    """``service.cdm_client`` when it is one of ``service.cdm_clients``, else None: a profile or quality key is no kind."""
+    """``service.cdm_client`` when it is one of ``service.cdm_clients``, else None: a profile or quality key is no kind.
+
+    A quality key, or a kind outside a non-empty ``cdm_clients``, gets one warning per service instance in its ``log``.
+    """
     kind = getattr(service, "cdm_client", None)
-    return kind.lower() if isinstance(kind, str) and kind.lower() in getattr(service, "cdm_clients", ()) else None
+    if not isinstance(kind, str):
+        return None
+    kinds = getattr(service, "cdm_clients", ())
+    if kind.lower() in kinds:
+        return kind.lower()
+    quality, warned = is_quality_key(kind), getattr(service, "_warned_cdm_clients", frozenset[str]())
+    if (kinds or quality) and kind.lower() not in warned:
+        service._warned_cdm_clients = warned | {kind.lower()}
+        logger = getattr(service, "log", None) or log
+        why = "is a quality key in a cdm entry, not" if quality else "its cdm entry does not list as"
+        logger.warning(f"{logger.name} reports CDM client {kind}, which {why} a client kind")
+    return None
 
 
 def is_quality_key(key: Any) -> bool:

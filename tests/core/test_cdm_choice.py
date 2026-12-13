@@ -8,6 +8,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,9 +19,12 @@ from tests.lang_selection import test_kind_only_selection as harness
 from unshackle.commands.dl import dl
 from unshackle.core.api import handlers, server_keys
 from unshackle.core.api.key_policy import KeyPolicy
-from unshackle.core.cdm.choice import choose_cdm
+from unshackle.core.api.session_log import SessionLogBuffer, SessionLogMirror
+from unshackle.core.cdm.choice import choose_cdm, quality_key, reported_client, service_clients
 from unshackle.core.cdm.detect import is_playready_cdm
+from unshackle.core.config import Config
 from unshackle.core.config import config as dl_config
+from unshackle.core.config import restore_yaml_scalars
 
 pytestmark = pytest.mark.unit
 
@@ -65,8 +69,11 @@ ROWS: dict[str, tuple[dict, str | None, dict | None]] = {
         None,
     ),
     "quality tiers, no default": ({"EXAMPLE": {"<=1080": "wv_tier1", ">1080": "pr_tier2"}}, None, None),
-    # drift, not changed: a config key that is not a string crashes every ladder
-    "quality key read as a number": ({"EXAMPLE": {1080: "wv_dev", "default": "pr_dev"}}, None, None),
+    "quality key read as a number": (
+        restore_yaml_scalars({"cdm": {"EXAMPLE": {1080: "wv_dev", "default": "pr_dev"}}})["cdm"],
+        None,
+        None,
+    ),
     "missing entry": ({"OTHER": "pr_other"}, None, None),
     "per-key view replaces the entry": ({"EXAMPLE": DUAL, "OTHER": "wv_other"}, None, {"EXAMPLE": "pr_key"}),
     "per-key view, other service": ({"EXAMPLE": "wv_dev", "OTHER": "wv_other"}, None, {"OTHER": "pr_key"}),
@@ -376,16 +383,16 @@ EXPECTED: dict[str, dict[str, Any]] = {
         "reply": (["playready", "widevine"], ["playready", "widevine"], ["playready", "widevine"]),
     },
     "quality key read as a number": {
-        "dl": ("AttributeError", "AttributeError", "AttributeError", "AttributeError"),
-        "load": ("AttributeError", "AttributeError", "AttributeError", "AttributeError"),
-        "stub": ("AttributeError", "AttributeError", "AttributeError", "AttributeError"),
-        "device": ("AttributeError", "AttributeError", "AttributeError"),
-        "settled": "AttributeError",
-        "both": "AttributeError",
-        "clients": "AttributeError",
-        "candidates": ("AttributeError", "AttributeError", "AttributeError"),
-        "carried": ("AttributeError", "AttributeError", "AttributeError"),
-        "reply": ("AttributeError", "AttributeError", "AttributeError"),
+        "dl": ("pr_dev", "pr_dev", "pr_dev", "pr_dev"),
+        "load": ("pr_dev", "stub:wv", "pr_dev", "pr_dev"),
+        "stub": ("stub:pr", "stub:pr", "stub:pr", "stub:pr"),
+        "device": ("pr_dev", "pr_dev", "pr_dev"),
+        "settled": "playready",
+        "both": False,
+        "clients": (),
+        "candidates": (["playready"], ["playready"], ["playready"]),
+        "carried": (["playready"], ["playready"], ["playready"]),
+        "reply": (["playready"], ["playready"], ["playready"]),
     },
     "missing entry": {
         "dl": (None, None, None, None),
@@ -722,3 +729,78 @@ def test_the_run_gives_the_service_the_client_kinds_without_profile_names(monkey
 
 def test_a_client_kind_that_is_not_text_keys_no_device() -> None:
     assert choose_cdm({"EXAMPLE": BY_CLIENT}, "EXAMPLE", client=SimpleNamespace(), view="licence").device == "wv_def"  # type: ignore[arg-type]
+
+
+def loaded(tmp_path: Path, text: str) -> Config:
+    """The config that ``unshackle.yaml`` with ``text`` loads."""
+    path = tmp_path / "unshackle.yaml"
+    path.write_text(text, encoding="utf8")
+    return Config.from_yaml(path)
+
+
+@pytest.mark.parametrize("key", ["1080", '"1080"'], ids=["bare", "quoted"])
+def test_a_bare_number_key_is_the_quoted_quality_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, devices: None, key: str
+) -> None:
+    cdm = loaded(tmp_path, f"cdm:\n  EXAMPLE:\n    {key}: pr_1080\n    web: wv_web\n    default: wv_def\n").cdm
+    monkeypatch.setattr(dl_config, "cdm", cdm)
+    cmd = dl.__new__(dl)
+    cmd.vaults, cmd.log, cmd.cdm_override, cmd.title_source = None, logging.getLogger("test"), None, None
+
+    assert choose_cdm(cdm, "EXAMPLE").device == "wv_def"
+    assert quality_key(cdm["EXAMPLE"], 1080) == "1080"
+    assert service_clients(cdm, "EXAMPLE", {}) == ("web",)
+    assert cmd.get_cdm("EXAMPLE", quality=1080) == "pr_1080"
+    assert cmd.get_cdm("EXAMPLE", quality=720) == "wv_def"
+    assert KeyPolicy({}, quality=1080).cdm_config().cdm["EXAMPLE"] == "pr_1080"
+
+
+def test_every_cdm_map_of_the_config_file_reads_a_number_key_as_text(tmp_path: Path) -> None:
+    """The service override, the remote server entry and an API key entry, beside the top-level map."""
+    entry = "{EXAMPLE: {1080: pr_1080}}"
+    config = loaded(
+        tmp_path,
+        f"cdm: {entry}\nservices: {{EXAMPLE: {{cdm: {entry}}}}}\n"
+        f"remote_services: {{srv: {{services: {{EXAMPLE: {{cdm: {entry}}}}}}}}}\n"
+        f"serve: {{users: {{k: {{cdm: {entry}}}}}}}\n",
+    )
+    text = {"EXAMPLE": {"1080": "pr_1080"}}
+
+    assert config.cdm == config.services["EXAMPLE"]["cdm"] == text
+    assert config.remote_services["srv"]["services"]["EXAMPLE"]["cdm"] == text
+    assert config.serve["users"]["k"]["cdm"] == text
+    assert str(KeyPolicy.of("k", config.serve).entry_error("k")).startswith("k.cdm.EXAMPLE must be a device name")
+
+
+@pytest.mark.parametrize(
+    ("kind", "warning"),
+    [
+        ("1080", "EXAMPLE reports CDM client 1080, which is a quality key in a cdm entry, not a client kind"),
+        ("box", "EXAMPLE reports CDM client box, which its cdm entry does not list as a client kind"),
+        ("Web", None),
+    ],
+)
+def test_a_kind_the_entry_cannot_have_is_logged_once_per_service(
+    caplog: pytest.LogCaptureFixture, kind: str, warning: str | None
+) -> None:
+    buffer = SessionLogBuffer()
+    service = SimpleNamespace(
+        cdm_client=kind, cdm_clients=("web",), log=SessionLogMirror(logging.getLogger("EXAMPLE"), buffer)
+    )
+
+    with caplog.at_level(logging.WARNING):
+        answers = {reported_client(service), reported_client(service)}
+
+    assert answers == ({"web"} if warning is None else {None})
+    assert [r.getMessage() for r in caplog.records] == ([warning] if warning else [])
+    assert [r["message"] for r in buffer.since(0)] == ([warning] if warning else [])
+
+
+def test_a_service_with_no_client_kinds_logs_only_a_quality_key(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        for kind in ("tv", ">=720"):
+            reported_client(SimpleNamespace(cdm_client=kind, cdm_clients=(), log=logging.getLogger("EXAMPLE")))
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "EXAMPLE reports CDM client >=720, which is a quality key in a cdm entry, not a client kind"
+    ]
