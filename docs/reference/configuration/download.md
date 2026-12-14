@@ -529,6 +529,30 @@ dual_multi_mode: strict
     Norwegian `nb` (Bokmål) and `nn` (Nynorsk) count as `no`.
     Cantonese (`yue`) stays separate, so `cmn` and `yue` audio give `{dual}`.
 
+## `filename_audio`
+
+- **Type:** `str` &nbsp;·&nbsp; **Default:** `original`
+
+The audio track that gives the `{audio}`, `{audio_channels}`, `{audio_full}` and `{atmos}`
+filename variables.
+
+| Value | Track |
+|-------|-------|
+| `original` (default) | The track in the original language of the title. When no track has that language, the first audio track of the file. `{atmos}` is set when any audio track of the file has Atmos. |
+| `first` | The first audio track of the file. `{atmos}` is set only when that track has Atmos. |
+
+```yaml
+filename_audio: first
+```
+
+The language order of the audio tracks in the file comes from `audio.language_priority`, then from `-al`.
+For example, `-al pl,en` on an English title puts a Polish DDP 2.0 dub first and the English
+DDP 5.1 Atmos track second. With `original`, the file name has `DDP5.1.Atmos`. With `first`, it
+has `DDP2.0`.
+
+The setting does not change `{dual}`, `{multi}`, `{dubbed}` or `{lang_tag}`, the track order, or
+the default flag. unshackle reads any other value as `original`.
+
 ## `hdr10plus_probe`
 
 - **Type:** `bool` &nbsp;·&nbsp; **Default:** `true`

@@ -75,10 +75,10 @@ single-string `folder` template, which still fills it in for the titles that hav
 
 | Variable | Meaning | Example |
 |---|---|---|
-| `audio` | Audio codec; rename it with [`codec_names`](#codec_names) | `DDP`, `DD`, `AAC`, `DTS-X` |
-| `audio_channels` | Channel layout; bed.LFE.heights when the track has height channels | `5.1`, `2.0`, `5.1.4` |
+| `audio` | Audio codec of the track that [`filename_audio`](download.md#filename_audio) picks; rename it with [`codec_names`](#codec_names) | `DDP`, `DD`, `AAC`, `DTS-X` |
+| `audio_channels` | Channel layout of that track; bed.LFE.heights when the track has height channels | `5.1`, `2.0`, `5.1.4` |
 | `audio_full` | Codec + channels combined; a name that ends in a digit gets a separator | `DDP5.1`, `DTS-X.5.1.4`, `AC4.2.0` |
-| `atmos` | `Atmos` when an audio track in the file carries JOC or is marked Atmos, as in the `--list` row (MediaInfo shows no JOC for AC-4) | `Atmos` |
+| `atmos` | `Atmos` when an audio track in the file carries JOC or is marked Atmos, as in the `--list` row (MediaInfo shows no JOC for AC-4); with `filename_audio: first`, only the first audio track counts | `Atmos` |
 | `dual` | `DUAL` for two audio languages (see [`dual_multi_mode`](download.md#dual_multi_mode)) | `DUAL` |
 | `multi` | `MULTi` for more than two audio languages | `MULTi` |
 | `dubbed` | `DUBBED` for a single audio language that is not the original (strict mode only) | `DUBBED` |

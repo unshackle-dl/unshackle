@@ -227,6 +227,7 @@ class Config:
         if not isinstance(self.codec_names, dict):
             raise SystemExit(f"ERROR: codec_names must be a mapping, not {self.codec_names!r}")
         self.dual_multi_mode: str = (kwargs.get("dual_multi_mode") or "strict").lower()
+        self.filename_audio: str = str(kwargs.get("filename_audio") or "original").lower()
         self.generate_dv_mode: str = str(kwargs.get("generate_dv_mode") or "v29").lower()
         self.hdr10plus_probe: bool = kwargs.get("hdr10plus_probe", True)
         if not isinstance(self.hdr10plus_probe, bool):
