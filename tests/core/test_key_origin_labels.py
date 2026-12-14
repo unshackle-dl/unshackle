@@ -14,9 +14,13 @@ from rich.text import Text
 from rich.tree import Tree
 
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
+from tests.core.test_claimed_key_tag import CLAIMED
+from tests.core.test_segment_pipeline import make_ctx
 from tests.remote.key_source import MemoryKeySource, one_title
+from unshackle.core import plugins
 from unshackle.core.drm import ClearKeyCENC, CustomDRM, Widevine
 from unshackle.core.drm.key_resolution import ContentKeyResolver
+from unshackle.core.manifests.segment_pipeline import license_drm
 from unshackle.core.remote_service import ServerVault
 from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch
 from unshackle.core.tracks import Track, Video
@@ -212,3 +216,51 @@ def test_a_server_drm_label_with_markup_prints_as_text() -> None:
     out.print(table)
 
     assert f"{KID.hex}:{KEY}* from server EXAMPLE[/x] plugin" in out.file.getvalue()
+
+
+DESCRIPTORS = pytest.mark.parametrize("descriptor", list(Track.Descriptor), ids=lambda d: d.name.lower())
+
+
+def license_plugin(keys: ContentKeyResolver, drm: CustomDRM, descriptor: Track.Descriptor, tmp_path: Any) -> list[str]:
+    """The key tree lines after the licence step of a track of ``descriptor`` whose DRM is ``drm``."""
+    track = video(drm)
+    track.descriptor = descriptor
+    title = cast(Any, one_title(track))
+    if keys.source is not None:
+        keys.take_server_keys(title)
+    table = key_table()
+    license_drm(track, drm, make_ctx(tmp_path, license_widevine=keys.licence_for(track, title, table)), KID)
+    keys.wait_vault_writes()
+    return key_lines(table)
+
+
+@DESCRIPTORS
+def test_the_licence_step_shows_the_keys_of_a_local_plugin_drm(
+    example_plugins: None, tmp_path: Any, descriptor: Track.Descriptor
+) -> None:
+    from tests.drm_plugins import ExampleDevice
+
+    device = tmp_path / "EXAMPLE_DEVICE.exd"
+    device.write_bytes(bytes.fromhex(KEY))
+    drm = CustomDRM("example", data={"ticket": KID.hex})
+    keys = resolver(cdm_for=lambda system, quality=None: ExampleDevice(device))
+
+    assert license_plugin(keys, drm, descriptor, tmp_path) == [f"{KID.hex}:{KEY}* from {drm.label} plugin"]
+
+
+@DESCRIPTORS
+@pytest.mark.parametrize(
+    ("arrival", "origin"),
+    [(KeyArrival.SERVER, "server CLAIMED plugin"), (KeyArrival.EXPORT, "import")],
+    ids=["server", "import"],
+)
+def test_the_licence_step_shows_the_batch_keys_of_a_plugin_drm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, descriptor: Track.Descriptor, arrival: KeyArrival, origin: str
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {CLAIMED.id: CLAIMED})
+    source = MemoryKeySource(batch=KeyBatch({"vid": HeldKeys({KID: KEY}, kids=(KID,))}))
+    source.key_arrival = arrival
+
+    lines = license_plugin(resolver(source=source), CustomDRM(CLAIMED.id, kids=[KID]), descriptor, tmp_path)
+
+    assert lines == [f"{KID.hex}:{KEY}* from {origin}"]

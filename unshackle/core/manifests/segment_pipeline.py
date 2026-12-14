@@ -121,10 +121,10 @@ def licensing(ctx: DownloadContext) -> Iterator[None]:
 
 
 LICENSABLE: dict[Track.Descriptor, tuple[type, ...]] = {
-    Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR),
-    Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC),
+    Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR, CustomDRM),
+    Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC, CustomDRM),
     Track.Descriptor.HLS: (Widevine, PlayReady, CustomDRM),
-    Track.Descriptor.ISM: (Widevine, PlayReady),
+    Track.Descriptor.ISM: (Widevine, PlayReady, CustomDRM),
 }
 """The DRM systems the licence step licenses, by the kind of manifest the track comes from.
 

@@ -374,7 +374,10 @@ def test_dash_segment_plugin_decrypts_each_segment_then_finishes(
     track = dash_track(server)
     track.drm = [drm]
     ctx = make_ctx(tmp_path, "dash.mp4")
+    licensed: list[object] = []
+    ctx.license_widevine = lambda drm, **kw: licensed.append(drm)
     DASH.download_track(track, ctx)
+    assert licensed == [drm]
     assert ctx.save_path.read_bytes() == INIT + b"".join(PARTS).upper()
     assert FINISHED == [ctx.save_path]
     assert decrypted == [(drm, False)]
