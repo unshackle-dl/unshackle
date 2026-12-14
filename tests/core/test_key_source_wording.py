@@ -85,10 +85,10 @@ def test_a_plugin_preference_on_a_dash_track_keeps_the_cdm_line(monkeypatch: pyt
     assert no_cdm_source([video]) is None
 
 
-def test_a_plugin_preference_the_client_has_not_loaded_keeps_the_cdm_line(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_plugin_preference_the_client_has_not_loaded_names_the_plugin_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(plugins, "PLUGINS", {})
 
-    assert no_cdm_source(tracks("claimed", "claimed")) is None
+    assert no_cdm_source(tracks("claimed", "claimed")) == "server claimed licensing"
 
 
 @pytest.mark.parametrize(

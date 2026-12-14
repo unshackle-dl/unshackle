@@ -48,6 +48,7 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.title_source import HeldKeys, KeyBatch, TitleSource, carry_plugin_licence, service_licence
 from unshackle.core.titles import Title_T
 from unshackle.core.tracks import Track, Video
+from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES
 from unshackle.core.utilities import log_event
 from unshackle.core.utils.redact import redact_secrets
 from unshackle.core.utils.subprocess import ffmpeg_decodes
@@ -64,14 +65,17 @@ def no_cdm_source(tracks: list[AnyTrack]) -> str | None:
     of them or none is encrypted.
 
     An HLS track whose ``drm_preference`` names a plugin that claims EXT-X-KEY tags counts as that plugin, before
-    those tags give it a DRM object. A whole-file cipher and a plugin that holds its content key give no label.
+    those tags give it a DRM object. A plugin this client has not loaded (the server's) counts by its id. A
+    whole-file cipher and a plugin that holds its content key give no label.
     """
     labels: set[str | None] = set()
     for track in tracks:
-        plugin = plugins.get(track.drm_preference) if track.descriptor is Track.Descriptor.HLS else None
-        if plugin and plugin.keyformats:
-            labels.add(plugin.drm_type or plugin.label)
-            continue
+        preference = track._drm_preference if track.descriptor is Track.Descriptor.HLS else None
+        if preference and preference not in DRM_PREFERENCE_TYPES:
+            plugin = plugins.get(preference)
+            if plugin is None or plugin.keyformats:
+                labels.add((plugin.drm_type or plugin.label) if plugin else preference)
+                continue
         for drm in track.drm or []:
             if not isinstance(drm, (ClearKeyCTR, CustomDRM)):
                 return None
