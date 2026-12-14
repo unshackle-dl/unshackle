@@ -3358,11 +3358,12 @@ merged file once. The README of each plugin gives its device files, its tools an
   With <code>--cdm-only</code>, the client asks the server for no content key, so it leaves these tracks out too.
 - <strong>Key tags:</strong> a plugin can license the HLS <code>EXT-X-KEY</code> tags whose <code>KEYFORMAT</code> it names, in fMP4 tracks,
   and <code>SAMPLE-AES</code> tags in MPEG-TS and packed-audio tracks. An MPEG-TS or packed-audio track has no init
-  segment, so its content key has no key ID: unshackle keeps it for the run only, never in a key vault, the
-  run cache or an export, and decrypts the segments itself as for <a href="#sample-aes-over-hls">SAMPLE-AES over HLS</a>.
+  segment, so its content key has no key ID: unshackle never puts it in a key vault or the run cache, and
+  decrypts the segments itself as for <a href="#sample-aes-over-hls">SAMPLE-AES over HLS</a>. An export holds it (see Export).
   Over <code>--remote</code>, the server licenses a <code>SAMPLE-AES</code> tag of such a track and sends the content key and the IV of
   its licence, so a client with no plugin decrypts it. The IV of the tag goes before the IV of the licence. Another
-  method leaves the selection with one line, and in an import such a track stops with
+  method leaves the selection with one line. An import decrypts such a track with the content key and the IV
+  in its export. An import whose export does not hold them stops with
   <code>Cannot license the &lt;label&gt; DRM of track &lt;id&gt; over --remote or an import</code>.</p>
 <p>unshackle uses such a tag when it can use no AES-128, Widevine or PlayReady tag of the track, or when
   the service sets the plugin id as the <code>drm_preference</code> of the track. A plugin can also name its DRM type, for
@@ -3393,6 +3394,11 @@ merged file once. The README of each plugin gives its device files, its tools an
   An import without the plugin stops with <code>Unknown DRM system '&lt;id&gt;' in the export</code>. For a plugin DRM that
   licenses through the service, the export writes its KIDs only, under its DRM type (for example <code>FairPlay</code>), or
   else under <code>cenckeys</code>. An import reads it without the plugin.
+  A content key whose key ID is a stand-in, made from the URI of its key tag, goes under <code>x-unshackle</code>
+  <code>stand_in_keys</code> with the IV of its licence, the key URI and the DRM type. It does not go in the shared
+  <code>keys</code> pool, because other tools match that pool by the key ID of the media. An import reads the media
+  playlist again and gives the content key and the IV to each track with a key tag of that URI. It then decrypts
+  with no licence and no plugin. A stand-in content key that no key tag names is not used.
 - <strong>Decode check:</strong> FFmpeg checks the content key of a plugin DRM that a plugin device or the service
   licenses after the merge, as for a vault key. A content key that does not decode stops the track (see
   <a href="../vaults/#wrong-keys-from-a-poisoned-vault">Vaults</a>).</p>
