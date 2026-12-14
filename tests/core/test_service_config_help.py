@@ -81,7 +81,7 @@ def run(group_name: str, service: Any, monkeypatch: pytest.MonkeyPatch, name: st
     group = Services(name=group_name, context_settings=context_settings)
     result = CliRunner().invoke(group, args, prog_name=group_name, terminal_width=120)
     assert result.exit_code == 0, result.output
-    return result.output
+    return click.unstyle(result.output)
 
 
 def test_dl_help_ends_with_the_block_in_line_with_the_help_text(monkeypatch: pytest.MonkeyPatch) -> None:

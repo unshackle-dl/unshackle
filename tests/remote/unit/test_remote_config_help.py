@@ -44,7 +44,7 @@ def test_remote_dl_help_ends_with_the_block(monkeypatch: pytest.MonkeyPatch) -> 
     result = CliRunner().invoke(group, args, prog_name="dl", terminal_width=120)
 
     assert result.exit_code == 0, result.output
-    assert [line.strip() for line in result.output.rstrip().splitlines()[-7:]] == [
+    assert [line.strip() for line in click.unstyle(result.output).rstrip().splitlines()[-7:]] == [
         "unshackle.yaml:",
         "dl:",
         "EXAMPLE:",
