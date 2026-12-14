@@ -59,6 +59,12 @@ def shared_system(system: str) -> str | None:
     return SHARED_SYSTEMS[system] if system in SHARED_SYSTEMS else export_system(system)
 
 
+def representation_key(track: Any) -> tuple[str, str, str] | None:
+    """The type, manifest URL without its query and DASH Representation id of a track, else None."""
+    rep_id = (track.data.get("dash") or {}).get("representation_id")
+    return (type(track).__name__, str(track.url).split("?")[0], str(rep_id)) if rep_id else None
+
+
 def fallback_language(language: Any) -> Any | None:
     """The title language if the parsers would accept it, else None so they raise.
 
@@ -434,6 +440,8 @@ class ImportService(TitleSource):
         An export from another tool with no manifest gets all its tracks from its file rows.
         A stripped copy that an older export holds is left out, since the run makes its own from strip_sdh.
         A DRM system of the title that this version does not know stops the title (``title_drm_dicts``).
+        The import drops the re-parsed copy of a track that a one-track fragment restores under its
+        exported id, since the re-parse cannot rebuild an id that hashes the language the service parsed with.
         """
         title_id = str(title.id)
         if title_id in self.tracks_by_title:
@@ -448,6 +456,7 @@ class ImportService(TitleSource):
         tracks = Tracks()
         tracks.manifest_url = manifest_url
 
+        parsed_ids: set[str] = set()
         parser = PARSERS.get(manifest_type or "")
         # An export from another tool has no track dicts, so HLS is parsed from the manifest too
         if manifest_url and parser is not None and (manifest_type in ("DASH", "ISM") or not tracks_map):
@@ -495,8 +504,9 @@ class ImportService(TitleSource):
             url_dicts = [t for t in tracks_map.values() if t.get("descriptor", "URL") == "URL"]
             # Merge back only tracks from another manifest, such as a separate HEVC one, or that
             # the snapshot restores by id (a one-track fragment, another tree of the same URL); the
-            # re-parse already covers the rest. Query stripped when comparing, since a service can
-            # sign the URL it fetches and register the bare one for the same manifest.
+            # re-parse already covers the rest (its copy of a fragment track is dropped after the
+            # restore). Query stripped when comparing, since a service can sign the URL it fetches
+            # and register the bare one for the same manifest.
             manifest_base = str(manifest_url).split("?")[0]
             fragments = snapshot.restored_ids(entry.get("snapshot"), str(manifest_url))
             foreign_dicts = [
@@ -547,6 +557,11 @@ class ImportService(TitleSource):
             saved=entry.get("snapshot"),
             content_periods=entry.get("content_periods"),
         )
+        fragmented = snapshot.fragment_ids(entry.get("snapshot"))
+        if fragmented and parsed_ids:
+            restored = {representation_key(t) for t in tracks if str(t.id) in fragmented} - {None}
+            copies = parsed_ids - fragmented
+            tracks.drop({str(t.id) for t in tracks if str(t.id) in copies and representation_key(t) in restored})
 
         for attachment in entry.get("attachments") or []:
             url = attachment.get("url")

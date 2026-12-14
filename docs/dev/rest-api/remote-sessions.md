@@ -424,8 +424,9 @@ for example when a service merges a second manifest under the same URL. `track_i
 that each entry restores, and the client matches such a track only in the manifest of that entry. For
 DASH, `filtered_period_ids` names the filtered periods, which the download skips.
 `track_manifests` holds a one-track fragment for each track that the manifest cannot identify, such
-as an AdaptationSet that the service built itself. The client parses that fragment in place of the
-whole manifest. The fragment starts at the period of the track and keeps the content periods after it.
+as an AdaptationSet that the service built itself, or a DASH track with no language (`und`). The
+client parses that fragment in place of the whole manifest. The fragment starts at the period of the
+track and keeps the content periods after it.
 
 `hls_playlists` holds the media playlist text of each HLS track that the service holds as text, with
 the URL of the track. A `file:` URL is never sent: such an entry has `url` set to `null`. The client
