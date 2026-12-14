@@ -28,7 +28,8 @@ from unshackle.core.api import handlers
 from unshackle.core.drm import CustomDRM, verify
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.manifests import HLS
-from unshackle.core.tracks import Tracks
+from unshackle.core.tracks import Audio, Tracks
+from unshackle.core.tracks.track import Track
 
 pytestmark = pytest.mark.unit
 
@@ -43,7 +44,18 @@ def download(track: Any, title: Any, keys: ContentKeyResolver, tmp_path: Path, m
     keys.wait_vault_writes()
 
 
+def served(server: Any, parts: list[bytes], iv: bytes | None, count: int) -> list[Any]:
+    """`count` tracks whose media playlists carry the same claimed key tag over the same segments."""
+    first = serve(server, CLAIMED_KEY, parts, iv, ext=".ts")
+    server.routes["/b.m3u8"] = server.routes["/a.m3u8"]
+    second = Audio(
+        id_="aud2", url=first.url.replace("a.m3u8", "b.m3u8"), language="en", descriptor=Track.Descriptor.HLS
+    )
+    return [first, second][:count]
+
+
 @needs_ffmpeg
+@pytest.mark.parametrize("count", [1, 2], ids=["one-track", "two-tracks-one-tag"])
 @pytest.mark.parametrize("iv", [LICENCE_IV, None], ids=["licence-iv", "media-sequence-iv"])
 @pytest.mark.parametrize("remote", [False, True], ids=["plugin-licence", "server-keys"])
 def test_an_import_decrypts_a_stand_in_key_track_with_the_exported_key_and_iv(
@@ -53,23 +65,25 @@ def test_an_import_decrypts_a_stand_in_key_track_with_the_exported_key_and_iv(
     monkeypatch: pytest.MonkeyPatch,
     iv: bytes | None,
     remote: bool,
+    count: int,
 ) -> None:
     """The licence run exports the stand-in key with its IV and key URI under x-unshackle, outside the shared key pool.
 
-    The import gives install_keys the key and the IV for the stand-in Key ID of the tag of the playlist it reads
-    again, and the track decrypts with no licence, no vault and no plugin.
+    The import gives install_keys the key and the IV for the stand-in Key ID of the tag of each playlist it reads
+    again, and each track decrypts with no licence, no vault and no plugin. Two tracks under one tag share one entry.
     """
     plugin = dataclasses.replace(SHOWN, mode="segment", licence=licence_with_iv if iv else carried)
     parts = [clear["mpegts"]]
-    track = serve(server, CLAIMED_KEY, parts, iv, ext=".ts")
+    tracks = served(server, parts, iv, count)
     title = make_title()
-    title.tracks = Tracks(track)
+    title.tracks = Tracks(tracks)
     writer = make_writer(tmp_path)
     vault = MemoryVault()
     keys = resolver(vaults_of(vault), export=writer.record)
     if remote:
         entry_ = session_entry(
-            service_instance=service_of([], KEY), tracks={"aud": serve(server, CLAIMED_KEY, parts, iv, ext=".ts")}
+            service_instance=service_of([], KEY),
+            tracks={str(track.id): track for track in served(server, parts, iv, count)},
         )
         monkeypatch.setattr(handlers.server_keys, "load_server_vaults", lambda name: vaults_of(MemoryVault()))
         source = remote_keys(server_cdm_type="widevine", local_cdm=object())
@@ -83,17 +97,18 @@ def test_an_import_decrypts_a_stand_in_key_track_with_the_exported_key_and_iv(
     else:
         monkeypatch.setattr(plugins, "PLUGINS", {plugin.id: plugin})
         keys.service.get_claimed_license = lambda **kw: KEY
-    download(track, title, keys, tmp_path / "licence", monkeypatch)
+    for track in tracks:
+        download(track, title, keys, tmp_path / f"licence-{track.id}", monkeypatch)
 
     exported = entry(written(writer))
-    kid = stand_in(track)
+    kid = stand_in(tracks[0])
     assert exported["x-unshackle"]["stand_in_keys"] == {
         kid.hex: {"key": KEY.hex(), "iv": iv.hex() if iv else None, "uri": "claimed://asset-1", "system": "FairPlay"}
     }
     assert not exported.get("keys") and vault.added == {}
 
     monkeypatch.setattr(plugins, "PLUGINS", {})
-    again = serve(server, CLAIMED_KEY, parts, iv, ext=".ts")
+    again = served(server, parts, iv, count)
     imported = make_title()
     imported.tracks = Tracks(again)
     vault = MemoryVault()
@@ -106,13 +121,15 @@ def test_an_import_decrypts_a_stand_in_key_track_with_the_exported_key_and_iv(
         keys, "install_keys", lambda batch, title: installed.append(batch) or install_keys(batch, title)
     )
     keys.take_server_keys(imported)
-    download(again, imported, keys, tmp_path / "import", monkeypatch)
+    for track in again:
+        download(track, imported, keys, tmp_path / f"import-{track.id}", monkeypatch)
 
     [batch] = installed
-    held = batch.tracks["aud"]
-    assert held.keys == {kid: KEY.hex()} and held.ivs == {kid: iv.hex() if iv else None}
     (tmp_path / "clear.ts").write_bytes(b"".join(parts))
-    assert pcm(again.path) == pcm(tmp_path / "clear.ts")
+    for track in again:
+        held = batch.tracks[str(track.id)]
+        assert held.keys == {kid: KEY.hex()} and held.ivs == {kid: iv.hex() if iv else None}
+        assert pcm(track.path) == pcm(tmp_path / "clear.ts")
     assert vault.asked == [] and vault.added == {} and kid not in keys.LICENSE_KEY_CACHE
 
 
