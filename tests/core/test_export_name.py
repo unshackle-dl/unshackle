@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 from uuid import UUID
@@ -17,6 +18,7 @@ from unshackle.core.export_name import export_name, move_export, quality_parts, 
 from unshackle.core.export_writer import ExportWriter
 from unshackle.core.titles import Episode, Movie, Song
 from unshackle.core.tracks import Audio, Subtitle, Video
+from unshackle.core.utilities import claim_path
 
 KID = UUID(hex="00000000000000000000000000000001")
 
@@ -178,6 +180,57 @@ def test_collision_gets_a_suffix(tmp_path: Path) -> None:
     assert not current.exists()
     # the run's own file keeps its suffix instead of moving on to -3
     assert move_export(moved, "Example.Movie.2024-EXAMPLE") == moved
+
+
+def test_a_run_that_takes_the_name_before_the_move_keeps_its_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second run moves its export to the same name right before the first run replaces the file there."""
+    runs = [tmp_path / f"export_EXAMPLE_{n}.json" for n in (1, 2)]
+    for run in runs:
+        run.write_text(run.stem)
+    replace = os.replace
+
+    def replace_after_second_run(current: Path, target: Path) -> None:
+        monkeypatch.setattr(os, "replace", replace)
+        move_export(runs[1], "Example.Movie.2024-EXAMPLE")
+        replace(current, target)
+
+    monkeypatch.setattr(os, "replace", replace_after_second_run)
+    move_export(runs[0], "Example.Movie.2024-EXAMPLE")
+
+    assert {p.name: p.read_text() for p in tmp_path.iterdir()} == {
+        "Example.Movie.2024-EXAMPLE.json": "export_EXAMPLE_1",
+        "Example.Movie.2024-EXAMPLE-2.json": "export_EXAMPLE_2",
+    }
+
+
+def test_a_name_taken_after_an_existence_check_is_not_claimed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    taken = tmp_path / "Example.Movie.2024-EXAMPLE.json"
+    taken.write_text("{}")
+    monkeypatch.setattr(Path, "exists", lambda self, **_: False)
+
+    assert claim_path(taken).name == "Example.Movie.2024-EXAMPLE-2.json"
+    assert taken.read_text() == "{}"
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["not moved", "moved"])
+def test_a_failed_move_leaves_only_the_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: bool) -> None:
+    replace = os.replace
+
+    def fail(current: Path, target: Path) -> None:
+        if moved:
+            replace(current, target)
+        raise OSError("no reply")
+
+    current = tmp_path / "export_EXAMPLE_1.json"
+    current.write_text("mine")
+    monkeypatch.setattr(os, "replace", fail)
+
+    with pytest.raises(OSError, match="no reply"):
+        move_export(current, "Example.Movie.2024-EXAMPLE")
+
+    assert [p.read_text() for p in tmp_path.iterdir()] == ["mine"]
 
 
 def test_export_is_renamed_as_titles_arrive_and_stays_valid(tmp_path: Path) -> None:

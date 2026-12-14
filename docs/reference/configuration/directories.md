@@ -100,7 +100,7 @@ each value verbatim (no path processing). It fills in braced fields like `{time}
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
 | `log` | str | `"unshackle_{name}_{time}.log"` | Written under `directories.logs`. |
-| `debug_log` | str | `"unshackle_debug_{service}_{time}.jsonl"` | Structured debug log, under `directories.logs`. |
+| `debug_log` | str | `"unshackle_debug_{service}_{time}.jsonl"` | Structured debug log, under `directories.logs`. With `{time}`, each run gets its own file: unshackle adds `-2`, `-3`, and so on to a name in use. Without it, each run appends to the same file. |
 | `config` | str | `"config.yaml"` | Per-service config file, under that service's directory. |
 | `root_config` | str | `"unshackle.yaml"` | The main config filename itself. |
 | `chapters` | str | `"Chapters_{title}_{random}.txt"` | Under `directories.temp`. |

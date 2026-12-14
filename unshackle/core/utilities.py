@@ -152,6 +152,24 @@ def sanitize_filename(filename: str, spacer: str = ".", unicode: bool | None = N
     return unicodedata.normalize("NFC", filename)
 
 
+def claim_path(path: Path, held: Path | None = None) -> Path:
+    """Create an empty file at ``path``, or at its first free ``-2``, ``-3`` name, and return that path.
+
+    The file reserves the name, so two runs never get the same path. ``held`` is a path that the
+    caller already owns: the search stops there and creates nothing.
+    """
+    target = path
+    n = 2
+    while target != held:
+        try:
+            target.touch(exist_ok=False)
+            break
+        except FileExistsError:
+            target = path.with_name(f"{path.stem}-{n}{path.suffix}")
+            n += 1
+    return target
+
+
 def is_close_match(language: str | Language, languages: Sequence[str | Language | None]) -> bool:
     """Examine whether a language closely matches any of the given languages."""
     languages = [x for x in languages if x]

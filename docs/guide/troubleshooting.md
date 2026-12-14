@@ -64,7 +64,7 @@ unshackle makes the debug log during a `dl` run, and during [`import`](cli-refer
 <logs directory>/unshackle_debug_<service>_<timestamp>.jsonl
 ```
 
-For example, `unshackle_debug_EXAMPLE_20260703-142530.jsonl`. The `<service>` tag and the timestamp mean each download gets its own file, so runs never overwrite each other.
+For example, `unshackle_debug_EXAMPLE_20260703-142530.jsonl`. With the default file name, each run gets its own file: when two runs of one service start in the same second, unshackle adds `-2`, `-3`, and so on to the name.
 
 !!! tip "Find your logs directory"
     The logs directory defaults to a `logs` folder inside the package data directory, but you can move it with the `directories.logs` config key. To see the exact resolved path on your machine, use [`unshackle env info`](#env-info) and read the **Directories** table.

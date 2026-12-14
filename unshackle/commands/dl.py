@@ -92,6 +92,7 @@ from unshackle.core.tracks.subtitle_convert import PYCAPTION_WRITERS, SUBSTATION
 from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_data_reference_indexes
 from unshackle.core.utilities import (
     FONT_SUFFIXES,
+    claim_path,
     find_font_with_fallbacks,
     get_debug_logger,
     get_system_fonts,
@@ -1430,9 +1431,12 @@ class dl:
             from collections import defaultdict
             from datetime import datetime
 
-            debug_log_path = config.directories.logs / config.filenames.debug_log.format_map(
-                defaultdict(str, service=self.service, time=datetime.now().strftime("%Y%m%d-%H%M%S"))
-            )
+            now = datetime.now().strftime("%Y%m%d-%H%M%S")
+            name = config.filenames.debug_log.format_map(defaultdict(str, service=self.service, time=now))
+            debug_log_path = config.directories.logs / name
+            if now in name:
+                debug_log_path.parent.mkdir(parents=True, exist_ok=True)
+                debug_log_path = claim_path(debug_log_path)
             init_debug_logger(log_path=debug_log_path, enabled=True, log_keys=config.debug_keys)
             self.debug_logger = get_debug_logger()
 

@@ -16,7 +16,7 @@ from uuid import uuid4
 from unshackle.core.constants import AnyTrack
 from unshackle.core.titles import Episode, Movie, Song, Title_T
 from unshackle.core.tracks import Audio, Video
-from unshackle.core.utilities import sanitize_filename, standard_resolution
+from unshackle.core.utilities import claim_path, sanitize_filename, standard_resolution
 
 MANIFEST_ORDER = (Video.Descriptor.DASH, Video.Descriptor.HLS, Video.Descriptor.ISM, Video.Descriptor.URL)
 MAX_SCOPE_PARTS = 3
@@ -177,14 +177,17 @@ def move_export(current: Path, name: str) -> Path:
     """Move the run's export file to ``name`` in its folder, and return the new path.
 
     It never writes over another file at that name: the name gets ``-2``, ``-3``, and so on.
+    After a failed move it deletes the new file only while that is empty: a network share can
+    report a failure for a move that it did.
     """
-    target = current.with_name(f"{name}.json")
-    n = 2
-    while target != current and target.exists():
-        target = current.with_name(f"{name}-{n}.json")
-        n += 1
+    target = claim_path(current.with_name(f"{name}.json"), held=current)
     if target != current:
-        os.replace(current, target)
+        try:
+            os.replace(current, target)
+        except OSError:
+            if target.stat().st_size == 0:
+                target.unlink()
+            raise
     return target
 
 
