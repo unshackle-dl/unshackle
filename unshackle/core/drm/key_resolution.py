@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 import click
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
@@ -45,7 +46,14 @@ from unshackle.core.drm.cenc import drm_stub
 from unshackle.core.drm.custom import PEER_KEYS, not_over_remote, wrong_key
 from unshackle.core.manifests import HLS
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.title_source import HeldKeys, KeyBatch, TitleSource, carry_plugin_licence, service_licence
+from unshackle.core.title_source import (
+    HeldKeys,
+    KeyArrival,
+    KeyBatch,
+    TitleSource,
+    carry_plugin_licence,
+    service_licence,
+)
 from unshackle.core.titles import Title_T
 from unshackle.core.tracks import Track, Video
 from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES
@@ -151,6 +159,7 @@ class ContentKeyResolver:
         self.debug_logger = debug_logger
         self.all_drm_attempted: defaultdict[type, set[UUID]] = defaultdict(set)
         self.all_drm_warned: set[str] = set()
+        self.key_origins: dict[tuple[UUID, str], str] = {}
 
     @property
     def server_vault(self) -> ServerVault | None:
@@ -388,9 +397,14 @@ class ContentKeyResolver:
             return
         batch = source.batch_keys(title)
         self.install_keys(batch, title)
+        imported = source.key_arrival is KeyArrival.EXPORT
         for track in title.tracks:
+            entry = batch.tracks.get(str(track.id), HeldKeys())
             for drm in track.drm or []:
                 drop_null_keys(drm)
+                for kid, key in getattr(drm, "content_keys", {}).items():
+                    if imported or entry.keys.get(kid) == key:
+                        self.key_origins[(kid, key)] = self._server_origin(drm, kid in entry.vault_kids)
         server_vault = source.server_vault
         vault_keys = (
             set()
@@ -494,6 +508,7 @@ class ContentKeyResolver:
                     if not vault_key or vault_key == server_key:
                         continue
                     drm.content_keys[kid] = vault_key
+                    self.key_origins[(kid, vault_key)] = self._vault_origin(vault)
                     if server_vault is not None and (kid, server_key) in vault_keys:
                         self.vaults.offer(kid, server_key, server_vault)
                     elif kid not in self.LICENSE_KEY_CACHE:
@@ -574,8 +589,9 @@ class ContentKeyResolver:
         if not key:
             return False
         drm.content_keys[kid] = key
+        self.key_origins.setdefault((kid, key), "cache")
         if cek_tree is not None:
-            self._add_key_label(cek_tree, kid, key, track_kid, "from cache")
+            self._add_key_label(cek_tree, kid, key, track_kid, "cache")
         log_event(
             "license_cache_hit",
             level="INFO",
@@ -598,8 +614,9 @@ class ContentKeyResolver:
             return False
         drm.content_keys[kid] = key
         self.LICENSE_KEY_CACHE[kid] = key
+        self.key_origins[(kid, key)] = self._vault_origin(vault)
         if cek_tree is not None:
-            self._add_key_label(cek_tree, kid, key, track_kid, f"from {vault}")
+            self._add_key_label(cek_tree, kid, key, track_kid)
         if self.debug_logger:
             self.debug_logger.log_vault_query(
                 vault_name=str(vault),
@@ -787,8 +804,11 @@ class ContentKeyResolver:
                         },
                     )
 
+                origin = self._licence_origin(drm)
                 for kid, key in drm.content_keys.items():
-                    self._add_key_label(cek_tree, kid, f"[red]{key}[/]" if is_null_key(key) else key, track_kid)
+                    if from_vaults.get(kid) != key:
+                        self.key_origins[(kid, key)] = origin
+                    self._add_key_label(cek_tree, kid, key, track_kid)
                 drop_null_keys(drm)
                 drm.content_keys.update(from_vaults)
                 licensed = {k: v for k, v in drm.content_keys.items() if k not in from_vaults}
@@ -806,17 +826,41 @@ class ContentKeyResolver:
                 table.add_row()
                 table.add_row(cek_tree)
 
-    @staticmethod
-    def _add_key_label(tree: Tree, kid: UUID, key: str, track_kid: UUID | None = None, source: str = "") -> None:
-        """Add ``kid:key`` to a content key tree once, with ``*`` on the track's own KID and ``source`` after it."""
-        if any(f"{kid.hex}:{key}" in str(x.label) for x in tree.children):
+    def _add_key_label(
+        self, tree: Tree, kid: UUID, key: str, track_kid: UUID | None = None, origin: str | None = None
+    ) -> None:
+        """Add ``kid:key`` to a content key tree once, with ``*`` on the track's own KID and the origin of the content key.
+
+        Without ``origin`` the line takes the origin recorded where the content key entered the run.
+        """
+        line = f"{kid.hex}:{f'[red]{key}[/]' if is_null_key(key) else key}"
+        if any(line in str(x.label) for x in tree.children):
             return
-        label = f"[text2]{kid.hex}:{key}"
+        label = f"[text2]{line}"
         if kid == track_kid:
             label += "*"
-        if source:
-            label += f" {source}"
+        if origin := origin or self.key_origins.get((kid, key)):
+            label += f" from {escape(origin)}"
         tree.add(label)
+
+    def _vault_origin(self, vault: KeySource | None) -> str:
+        """The name of a vault for the content key tree; the server's vaults are never named."""
+        return "server vault" if vault is not None and vault is self.server_vault else str(vault)
+
+    @staticmethod
+    def _licence_origin(drm: Any) -> str:
+        """Where a licence that this machine asked for got its content keys."""
+        if isinstance(drm, ClearKeyCENC):
+            return "licence server"
+        return f"{drm.label} plugin" if isinstance(drm, CustomDRM) else "CDM"
+
+    def _server_origin(self, drm: Any, from_vault: bool) -> str:
+        """Where a content key that the server key source sent came from."""
+        if self.source is not None and self.source.key_arrival is KeyArrival.EXPORT:
+            return "import"
+        if from_vault:
+            return "server vault"
+        return f"server {drm.label} plugin" if isinstance(drm, CustomDRM) else "server CDM"
 
     def _plugin_licence(self, drm: CustomDRM, track: AnyTrack, title: Title_T) -> None:
         """License a plugin DRM with this machine's device of its plugin, which loads only when no content-key source answered.
@@ -992,6 +1036,8 @@ class ContentKeyResolver:
                     else:
                         answer = server_keys
                         drm.content_keys.update(answer.keys)
+                        for kid, key in answer.keys.items():
+                            self.key_origins[(kid, key)] = self._server_origin(drm, kid in answer.vault_kids)
                 drop_null_keys(drm)
 
                 server_vault = remote.server_vault

@@ -748,6 +748,19 @@ configured vaults, so future downloads can skip the licence server.
 [`--vaults-only`, `--cdm-only` and `--cdm`](cli-reference.md#drm-keys-decryption) change
 this for one `dl` run.
 
+The content-key tree under each DRM line shows where each content key came from:
+
+| Line ends with | The content key came from |
+|---|---|
+| `from <vault>` | the local vault with that name, for example `from local SQLite` |
+| `from cache` | an earlier track of this run |
+| `from CDM` | a licence from this machine's CDM |
+| `from licence server` | a ClearKey licence |
+| `from <DRM> plugin` | a licence from a [DRM plugin](#drm-plugins) |
+| `from server CDM` | a licence from the server's CDM over `--remote` (`from server <DRM> plugin` for a plugin DRM) |
+| `from server vault` | one of the server's vaults over `--remote`; the server does not tell which one |
+| `from import` | the export file of `unshackle import` |
+
 See [key vaults](vaults.md) for how to configure vault backends.
 
 ## Debugging DRM issues
