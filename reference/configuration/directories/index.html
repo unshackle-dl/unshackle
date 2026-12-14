@@ -2318,7 +2318,7 @@ each value verbatim (no path processing). It fills in braced fields like <code>{
 <td><code>debug_log</code></td>
 <td>str</td>
 <td><code>"unshackle_debug_{service}_{time}.jsonl"</code></td>
-<td>Structured debug log, under <code>directories.logs</code>.</td>
+<td>Structured debug log, under <code>directories.logs</code>. With <code>{time}</code>, each run gets its own file: unshackle adds <code>-2</code>, <code>-3</code>, and so on to a name in use. Without it, each run appends to the same file.</td>
 </tr>
 <tr>
 <td><code>config</code></td>

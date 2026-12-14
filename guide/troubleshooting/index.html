@@ -2522,7 +2522,7 @@
 <p>unshackle makes the debug log during a <code>dl</code> run, and during <a href="../cli-reference/#import"><code>import</code></a>, which wraps <code>dl</code>. The path is:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>&lt;logs directory&gt;/unshackle_debug_&lt;service&gt;_&lt;timestamp&gt;.jsonl
 </span></code></pre></div>
-<p>For example, <code>unshackle_debug_EXAMPLE_20260703-142530.jsonl</code>. The <code>&lt;service&gt;</code> tag and the timestamp mean each download gets its own file, so runs never overwrite each other.</p>
+<p>For example, <code>unshackle_debug_EXAMPLE_20260703-142530.jsonl</code>. With the default file name, each run gets its own file: when two runs of one service start in the same second, unshackle adds <code>-2</code>, <code>-3</code>, and so on to the name.</p>
 <div class="admonition tip">
 <p class="admonition-title">Find your logs directory</p>
 <p>The logs directory defaults to a <code>logs</code> folder inside the package data directory, but you can move it with the <code>directories.logs</code> config key. To see the exact resolved path on your machine, use <a href="#env-info"><code>unshackle env info</code></a> and read the <strong>Directories</strong> table.</p>
