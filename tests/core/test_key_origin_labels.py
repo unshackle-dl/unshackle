@@ -151,10 +151,15 @@ def test_a_batch_key_names_the_server_cdm_or_the_server_vault(vault_kids: tuple,
     assert prepare(keys, track) == [f"{KID.hex}:{KEY}* from {origin}"]
 
 
-def test_a_batch_key_a_local_vault_replaced_names_the_vault() -> None:
+@pytest.mark.parametrize(
+    ("server_key", "vault_kids"),
+    [(SERVER_KEY, ()), (KEY, ()), (KEY, (KID,))],
+    ids=["replaced", "same-key-server-cdm", "same-key-server-vault"],
+)
+def test_a_batch_key_a_local_vault_holds_names_the_vault(server_key: str, vault_kids: tuple) -> None:
     vault = MemoryVault({KID: KEY}, name="local")
     track = video(widevine())
-    batch = KeyBatch({"vid": HeldKeys({KID: SERVER_KEY}, kids=(KID,))})
+    batch = KeyBatch({"vid": HeldKeys({KID: server_key}, frozenset(vault_kids), kids=(KID,))})
     keys = resolver(vaults_of(vault), source=MemoryKeySource(batch=batch))
     keys.take_server_keys(cast(Any, one_title(track)))
 

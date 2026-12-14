@@ -752,7 +752,7 @@ The content-key tree under each DRM line shows where each content key came from:
 
 | Line ends with | The content key came from |
 |---|---|
-| `from <vault>` | the local vault with that name, for example `from local SQLite` |
+| `from <vault>` | the local vault with that name, for example `from local SQLite`; over `--remote` it also wins when the server sent the same key |
 | `from cache` | an earlier track of this run |
 | `from CDM` | a licence from this machine's CDM |
 | `from licence server` | a ClearKey licence |

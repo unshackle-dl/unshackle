@@ -493,6 +493,7 @@ class ContentKeyResolver:
         flagged vault key takes it before any vault. A server vault key is unproven, so
         ``Vaults`` holds it as an offer and it gets the same check when its turn comes. Only the KIDs
         the DRM names are looked up, each once, so sibling keys add no remote vault requests.
+        The key tree names the client vault of a content key it holds, also when the server sent the same content key.
         """
         looked_up: dict[UUID, tuple[str | None, Any]] = {}
         for track in title.tracks:
@@ -505,10 +506,12 @@ class ContentKeyResolver:
                     if kid not in looked_up:
                         looked_up[kid] = self.vaults.get_key(kid)
                     vault_key, vault = looked_up[kid]
-                    if not vault_key or vault_key == server_key:
+                    if not vault_key:
+                        continue
+                    self.key_origins[(kid, vault_key)] = self._vault_origin(vault)
+                    if vault_key == server_key:
                         continue
                     drm.content_keys[kid] = vault_key
-                    self.key_origins[(kid, vault_key)] = self._vault_origin(vault)
                     if server_vault is not None and (kid, server_key) in vault_keys:
                         self.vaults.offer(kid, server_key, server_vault)
                     elif kid not in self.LICENSE_KEY_CACHE:
