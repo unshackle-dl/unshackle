@@ -3415,8 +3415,9 @@ for example when a service merges a second manifest under the same URL. <code>tr
 that each entry restores, and the client matches such a track only in the manifest of that entry. For
 DASH, <code>filtered_period_ids</code> names the filtered periods, which the download skips.
 <code>track_manifests</code> holds a one-track fragment for each track that the manifest cannot identify, such
-as an AdaptationSet that the service built itself. The client parses that fragment in place of the
-whole manifest. The fragment starts at the period of the track and keeps the content periods after it.</p>
+as an AdaptationSet that the service built itself, or a DASH track with no language (<code>und</code>). The
+client parses that fragment in place of the whole manifest. The fragment starts at the period of the
+track and keeps the content periods after it.</p>
 <p><code>hls_playlists</code> holds the media playlist text of each HLS track that the service holds as text, with
 the URL of the track. A <code>file:</code> URL is never sent: such an entry has <code>url</code> set to <code>null</code>. The client
 keeps an entry only when it parses as a media playlist whose segment URIs are absolute <code>http</code> or

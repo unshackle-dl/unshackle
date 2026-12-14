@@ -3411,6 +3411,49 @@ licence server:</p>
 configured vaults, so future downloads can skip the licence server.
 <a href="../cli-reference/#drm-keys-decryption"><code>--vaults-only</code>, <code>--cdm-only</code> and <code>--cdm</code></a> change
 this for one <code>dl</code> run.</p>
+<p>The content-key tree under each DRM line shows where each content key came from:</p>
+<table>
+<thead>
+<tr>
+<th>Line ends with</th>
+<th>The content key came from</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>from &lt;vault&gt;</code></td>
+<td>the local vault with that name, for example <code>from local SQLite</code></td>
+</tr>
+<tr>
+<td><code>from cache</code></td>
+<td>an earlier track of this run</td>
+</tr>
+<tr>
+<td><code>from CDM</code></td>
+<td>a licence from this machine's CDM</td>
+</tr>
+<tr>
+<td><code>from licence server</code></td>
+<td>a ClearKey licence</td>
+</tr>
+<tr>
+<td><code>from &lt;DRM&gt; plugin</code></td>
+<td>a licence from a <a href="#drm-plugins">DRM plugin</a></td>
+</tr>
+<tr>
+<td><code>from server CDM</code></td>
+<td>a licence from the server's CDM over <code>--remote</code> (<code>from server &lt;DRM&gt; plugin</code> for a plugin DRM)</td>
+</tr>
+<tr>
+<td><code>from server vault</code></td>
+<td>one of the server's vaults over <code>--remote</code>; the server does not tell which one</td>
+</tr>
+<tr>
+<td><code>from import</code></td>
+<td>the export file of <code>unshackle import</code></td>
+</tr>
+</tbody>
+</table>
 <p>See <a href="../vaults/">key vaults</a> for how to configure vault backends.</p>
 <h2 id="debugging-drm-issues">Debugging DRM issues<a class="headerlink" href="#debugging-drm-issues" title="Permanent link">&para;</a></h2>
 <p>A few configuration toggles help when a title will not decrypt: <code>debug</code>, <code>debug_keys</code> (logs
