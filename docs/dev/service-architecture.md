@@ -483,8 +483,9 @@ PlayReady tag. The init segment (`EXT-X-MAP`) must name a real key ID in its `te
 one line. When the `tenc` key ID is all zeros and the playlist has exactly one key tag of the plugin, the `pssh`
 boxes of the init segment name the key ID, as for [the FairPlay bridge](#the-fairplay-bridge-hook).
 A `SAMPLE-AES` tag of an MPEG-TS or packed-audio track has no init segment: its `CustomDRM` gets a stand-in key ID
-made from the URI of the tag, skips the key vaults, the run cache and the export, and core decrypts the segments
-with the content key.
+made from the URI of the tag, skips the key vaults and the run cache, and core decrypts the segments with the
+content key. An export holds the content key under `x-unshackle` `stand_in_keys`, with the IV of its licence and
+the key URI, and an import gives it to the track with a key tag of that URI.
 
 When the playlist has two or more key tags of the plugin, an init segment with a placeholder key ID, such as all
 zeros, gives each tag its own stand-in key ID. The merge then decrypts each span with the content key of its

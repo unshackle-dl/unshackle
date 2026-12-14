@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -61,7 +60,7 @@ def test_an_import_without_the_plugin_rebuilds_a_keys_only_drm_with_the_exported
 
 
 @pytest.mark.parametrize("vaulted", [True, False], ids=["init-kid", "stand-in"])
-def test_only_a_key_id_of_the_media_reaches_the_export_and_the_vault(
+def test_only_a_key_id_of_the_media_reaches_the_key_pool_and_the_vault(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vaulted: bool
 ) -> None:
     monkeypatch.setattr(plugins, "PLUGINS", {SHOWN.id: SHOWN})
@@ -71,5 +70,6 @@ def test_only_a_key_id_of_the_media_reaches_the_export_and_the_vault(
     exported = entry(export)
 
     assert exported.get("keys", {}) == ({KID.hex: KEY} if vaulted else {})
-    assert (KID.hex in json.dumps(exported)) is vaulted
+    assert ("stand_in_keys" in exported["x-unshackle"]) is not vaulted
+    assert all(KID.hex not in row.get("kids", []) for row in exported["tracks"]) is not vaulted
     assert vault.added == ({KID: KEY} if vaulted else {})

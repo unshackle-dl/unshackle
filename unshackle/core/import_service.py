@@ -22,7 +22,9 @@ from unshackle.core.drm import ClearKey, real_kids
 from unshackle.core.drm.cenc import drm_stub
 from unshackle.core.drm.custom import PEER_KEYS, CustomDRM
 from unshackle.core.drm.discovery import drm_from_init_segment
+from unshackle.core.export_writer import stand_in_items
 from unshackle.core.manifests import DASH, HLS, ISM, MissingLanguageError, snapshot
+from unshackle.core.manifests.hls_key_plan import uri_kid
 from unshackle.core.manifests.hls_keys import uri_key
 from unshackle.core.proxies.resolve import REGION_QUERY
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -109,6 +111,18 @@ def hls_playlist_kids(track: Any, session: requests.Session | None = None) -> se
         except Exception as e:
             log.debug(f"Skipping HLS key {key.keyformat or key.method} of {track.id}: {e!r}")
     return kids if keys else None
+
+
+def hls_tag_kids(track: Any, session: requests.Session) -> set[UUID]:
+    """The stand-in Key ID (`uri_kid`) of each EXT-X-KEY tag of the media playlist of an HLS track, else none."""
+    if track.descriptor != Track.Descriptor.HLS or not track.url:
+        return set()
+    try:
+        playlist = m3u8.loads(track.playlist_text(session), uri=str(track.url))
+    except Exception as e:
+        log.debug(f"Cannot read the media playlist of {track.id} for its key tags: {e!r}")
+        return set()
+    return {uri_kid(key) for key in playlist.keys if key is not None and key.method != "NONE"}
 
 
 def content_period_filter(manifest: Any, kept: Any, title: Any) -> Callable[[Any], bool] | None:
@@ -692,6 +706,21 @@ class ImportService(TitleSource):
         entry = self.doc.get(title_id)
         return {UUID(hex=kid): key for kid, key in (entry.keys_for(track_id) if entry else {}).items()}
 
+    def stand_in_keys(self, title_id: str) -> dict[UUID, dict[str, Any]]:
+        """The exported keys of the stand-in Key IDs of the title, with the IV, key URI and DRM system of each.
+
+        An entry whose Key ID, content key or IV is not hex of 16 bytes is left out with a warning.
+        """
+        out: dict[UUID, dict[str, Any]] = {}
+        for kid, item in stand_in_items(self.doc.get(title_id)).items():
+            try:
+                if len(bytes.fromhex(item["key"])) != 16 or (item.get("iv") and len(bytes.fromhex(item["iv"])) != 16):
+                    raise ValueError("not 16 bytes")
+                out[UUID(hex=kid)] = item
+            except (KeyError, TypeError, ValueError) as e:
+                self.log.warning(f"Skipping the exported stand-in key {kid!r} of {title_id}: {e!r}")
+        return out
+
     def rebuild_drm(self, track_dict: dict[str, Any], title_id: str) -> list[Any] | None:
         """Rebuild a DRM object (from stored PSSH, falling back to a stub) with the exported keys.
 
@@ -770,7 +799,7 @@ class ImportService(TitleSource):
         return None
 
     def batch_keys(self, title: Title_T) -> KeyBatch:
-        """The exported keys of the selected encrypted tracks by KID (no network).
+        """The exported keys of the selected encrypted tracks by KID.
 
         dl.py calls this method after selection. It keys only encrypted video and audio
         tracks, and never an HLS AES-128 track, which fetches its own key. A track gets only
@@ -780,15 +809,19 @@ class ImportService(TitleSource):
         DASH tracks (no DRM at parse time)
         get a stub holding the content keys, which DASH.download_track preserves. The
         decrypters then match each content key to the media by KID, and give the all-zero KID
-        only the content key of the track.
+        only the content key of the track. A stand-in key goes with its IV to each track whose media playlist has a key
+        tag of its Key ID (`uri_kid`); a stand-in key that no tag names is not used. Only a title with stand-in keys reads
+        the media playlists for their tags.
         """
-        pool = self.key_pool(str(title.id)) or self.key_pool()
-        if not pool:
+        title_id = str(title.id)
+        pool = self.key_pool(title_id) or self.key_pool()
+        stand_ins = self.stand_in_keys(title_id)
+        if not pool and not stand_ins:
             return KeyBatch()
 
         system = self.exported_drm_system()
-        title_id = str(title.id)
         entries: dict[str, HeldKeys] = {}
+        used: set[UUID] = set()
 
         for track in title.tracks:
             if not isinstance(track, (Video, Audio)):
@@ -805,10 +838,24 @@ class ImportService(TitleSource):
             own = next(iter(track.drm), None) if track.drm else None
             if isinstance(own, ClearKey):
                 continue
-            entries[str(track.id)] = HeldKeys(keys=keys, system=system, kids=tuple(declared or pool), own_drm=True)
+            tagged = hls_tag_kids(track, self.session) & stand_ins.keys() if stand_ins else set()
+            ivs = {kid: stand_ins[kid].get("iv") for kid in tagged}
+            if not pool and not ivs:
+                continue
+            used |= ivs.keys()
+            entries[str(track.id)] = HeldKeys(
+                keys={**keys, **{kid: stand_ins[kid]["key"] for kid in ivs}},
+                system=next((str(stand_ins[kid].get("system") or system) for kid in ivs), system),
+                kids=tuple(declared or pool),
+                own_drm=True,
+                ivs=ivs,
+            )
             self.server_cdm_type = (
                 own.__class__.__name__.lower() if own else ("playready" if system == "playready" else "widevine")
             )
+        if unused := stand_ins.keys() - used:
+            named = ", ".join(sorted(f"{kid.hex} ({stand_ins[kid].get('uri')})" for kid in unused))
+            self.log.debug(f"No key tag of {title_id} names the stand-in Key ID {named}")
         return KeyBatch(entries)
 
     @classmethod

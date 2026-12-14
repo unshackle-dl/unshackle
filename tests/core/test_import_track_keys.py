@@ -268,6 +268,7 @@ def test_a_track_whose_drm_holds_its_own_key_is_left_alone() -> None:
         patch.object(ImportService, "exported_drm_system", return_value="widevine"),
         patch.object(ImportService, "exported_kids", return_value=[VIDEO_KID.hex]),
         patch.object(ImportService, "exported_keys", return_value={VIDEO_KID: VIDEO_KEY}),
+        patch.object(ImportService, "stand_in_keys", return_value={}),
     ):
         install_batch(svc, cast(Any, title))
 

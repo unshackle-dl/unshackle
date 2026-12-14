@@ -1179,5 +1179,4 @@ class ContentKeyResolver:
                 get_keys = partial(drm.get_content_keys, cdm=track_cdm, licence=licence, certificate=certificate)
             self._license_drm(drm, get_keys, track, title, track_kid, table, cdm_only, force)
             if self.export:
-                # a stand-in KID of a key URI must not reach an import
-                self.export(title, track, drm if getattr(drm, "vaulted", True) else None)
+                self.export(title, track, drm)

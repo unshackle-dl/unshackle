@@ -23,6 +23,11 @@ if TYPE_CHECKING:
     from unshackle.core.title_source import TitleSource
 
 
+def stand_in_items(entry: mediaexport.Entry | None) -> dict[str, Any]:
+    """The stand-in Key ID keys that ``entry`` holds under ``x-unshackle``, by Key ID hex."""
+    return ((entry.extensions.get("x-unshackle") or {}).get("stand_in_keys") or {}) if entry else {}
+
+
 class ExportWriter:
     """Writes the titles, tracks, DRM and keys of one run into its export file, and names the file after them.
 
@@ -49,6 +54,9 @@ class ExportWriter:
         dicts, title meta and manifest snapshot go under ``x-unshackle`` for its own importer.
         A subtitle goes in as the service gave it: a stripped copy is left out, since the importer
         makes its own from its strip_sdh setting, and a track that strip_sdh replace made plain keeps its SDH flags.
+        A DRM that is not ``vaulted`` has the stand-in Key ID of a key URI: its key goes under ``x-unshackle``
+        ``stand_in_keys`` with its licence IV, key URI and DRM system, never into the shared key pool, whose readers
+        match the Key ID of the media.
         """
         if track.data.get("stripped_copy"):
             return
@@ -90,6 +98,15 @@ class ExportWriter:
                 track_dict.pop("unwanted_segments", None)
             if saved := self.snapshots[str(title.id)]:
                 entry.ext("unshackle")["snapshot"] = saved
+            if drm is not None and not getattr(drm, "vaulted", True):
+                if drm.key:
+                    entry.ext("unshackle").setdefault("stand_in_keys", {})[drm.kid.hex] = {
+                        "key": drm.key.lower(),
+                        "iv": drm.data.get("iv"),
+                        "uri": drm.data.get("uri"),
+                        "system": drm.label,
+                    }
+                drm = None
             # the row names the track's KIDs, so an import gives the track only their keys
             track_kids = [kid.hex for kid in own_kids(drm)] if drm is not None else []
             for row in entry.tracks:
@@ -168,7 +185,7 @@ class ExportWriter:
         selected = [r.get("type") for r in entry.tracks if r.get("selected")]
         self.log.info(
             f"Exported {title_label(title)}: {selected.count('video')} video, {selected.count('audio')} audio, "
-            f"{plural(selected.count('subtitle'), 'subtitle')}, {plural(len(entry.keys), 'key')}"
+            f"{plural(selected.count('subtitle'), 'subtitle')}, {plural(len(entry.keys) + len(stand_in_items(entry)), 'key')}"
         )
 
     def log_summary(self) -> None:
@@ -181,7 +198,7 @@ class ExportWriter:
         except (mediaexport.ExportError, OSError) as e:
             self.log.warning(f"Could not read export {self.namer.path}: {e}")
             return
-        keys = len(doc.key_pool())
+        keys = len(doc.key_pool()) + sum(len(stand_in_items(entry)) for entry in doc.titles)
         self.log.info(
             f"Saved the export to {self.namer.path}: {plural(len(doc.titles), 'title')}, {plural(keys, 'key')}"
         )

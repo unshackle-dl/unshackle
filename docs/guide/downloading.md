@@ -945,7 +945,8 @@ unshackle wrote records a song as a movie. Its import then stops at the video se
 a song has no video track. Export the song again.
 
 An import uses only the content keys in the file and in your vaults. It never gets a licence
-from a CDM. When a track needs a content key that neither has, the import stops and names the
+from a CDM. A content key with no key ID of its own, such as that of a `SAMPLE-AES` MPEG-TS track, is in
+the file with the IV of its licence and its key URI, and the import gives it to the track with that key tag. When a track needs a content key that neither has, the import stops and names the
 KID. To fix this, export the title again with that track selected.
 
 An import also stops when the export names a DRM system that this version of unshackle does not

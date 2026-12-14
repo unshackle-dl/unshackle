@@ -368,14 +368,15 @@ class HlsKeyPlan:
     def key_drm(self, key: m3u8.model.Key, kid: UUID | None) -> tuple[DRM_T, bool]:
         """The DRM of `key` with the init Key ID `kid`, and whether this call built it.
 
-        A tag whose keys-only DRM the server licensed gets that DRM, and a tag that a DRM plugin claims its
-        `claimed_drm`. The cache reads the extra attributes of the tag too: `str(key)` leaves out KEYID, and an
-        m3u8 tag object is not hashable.
+        A tag whose keys-only DRM the server licensed gets that DRM, with the tag URI in its data for the export, and a
+        tag that a DRM plugin claims its `claimed_drm`. The cache reads the extra attributes of the tag too: `str(key)`
+        leaves out KEYID, and an m3u8 tag object is not hashable.
         """
         at = (str(key), key.base_uri, tuple(sorted(key._extra_params.items())), kid)
         if at in self.drms:
             return self.drms[at], False
         if kid is not None and kid in self.served:
+            self.served[kid].data.setdefault("uri", key.uri)
             drm: DRM_T = self.served[kid]
         elif plugin := claimed_plugin(key):
             drm = claimed_drm(self.track, plugin, key, kid)
