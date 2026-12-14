@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from pathlib import Path
 from uuid import UUID
 
 import mediaexport
 import pytest
 
-from tests.core.test_export import make_writer
+from tests.core.test_export import StubSource, make_writer
+from unshackle.core import export_writer
 from unshackle.core.config import config
-from unshackle.core.export_name import export_name, move_export, quality_parts, season_episodes
+from unshackle.core.export_name import export_name, move_export, quality_parts, season_episodes, working_path
+from unshackle.core.export_writer import ExportWriter
 from unshackle.core.titles import Episode, Movie, Song
 from unshackle.core.tracks import Audio, Subtitle, Video
 
@@ -192,6 +196,32 @@ def test_export_is_renamed_as_titles_arrive_and_stays_valid(tmp_path: Path) -> N
     final = tmp_path / "Example.Show.S01.1080p.h264.sdr.dash-EXAMPLE.json"
     assert [p.name for p in tmp_path.iterdir()] == [final.name]
     assert [e.id for e in mediaexport.read(final).titles] == ["ep-1-1", "ep-1-2"]
+
+
+def test_two_runs_that_start_in_the_same_second_write_two_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The second run records its title between the first write of the first run and the rename of that file."""
+    monkeypatch.setattr(time, "time", lambda: 1_700_000_000.0)
+    runs = [ExportWriter(working_path(tmp_path, "EXAMPLE"), "EXAMPLE", StubSource(), False) for _ in range(2)]
+    titles = [episode(1, 1), episode(1, 2)]
+    for title in titles:
+        title.tracks.add(video(f"v{title.number}"))
+
+    def move_after_second_run(current: Path, name: str) -> Path:
+        monkeypatch.setattr(export_writer, "move_export", move_export)
+        runs[1].record(titles[1], titles[1].tracks.videos[0])
+        return move_export(current, name)
+
+    monkeypatch.setattr(export_writer, "move_export", move_after_second_run)
+    with caplog.at_level(logging.WARNING, logger="download"):
+        runs[0].record(titles[0], titles[0].tracks.videos[0])
+
+    assert "Could not rename export" not in caplog.text
+    assert {p.name: [e.id for e in mediaexport.read(p).titles] for p in tmp_path.iterdir()} == {
+        "Example.Show.S01E01.1080p.h264.sdr.dash-EXAMPLE.json": ["ep-1-1"],
+        "Example.Show.S01E02.1080p.h264.sdr.dash-EXAMPLE.json": ["ep-1-2"],
+    }
 
 
 def test_a_range_value_with_a_space_has_none_in_the_name() -> None:

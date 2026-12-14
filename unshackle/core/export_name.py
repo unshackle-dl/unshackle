@@ -11,6 +11,7 @@ import os
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from unshackle.core.constants import AnyTrack
 from unshackle.core.titles import Episode, Movie, Song, Title_T
@@ -165,6 +166,11 @@ def export_name(
     head = title_part(titles) if titles else ""
     scope = scope_part(titles, seasons or {}) if titles and isinstance(titles[0], Episode) else ""
     return ".".join(p for p in (head, scope, *quality_parts(tracks)) if p) + f"-{service_tag}"
+
+
+def working_path(folder: Path, service_tag: str) -> Path:
+    """A path of its own for the export file of one run, until the first write names the file after what it holds."""
+    return folder / f"export_{service_tag}_{uuid4().hex}.json"
 
 
 def move_export(current: Path, name: str) -> Path:

@@ -62,7 +62,7 @@ from unshackle.core.drm.discovery import fairplay_only
 from unshackle.core.drm.key_resolution import ContentKeyResolver, no_cdm_source
 from unshackle.core.drm.verify import has_encrypted_sample_entry
 from unshackle.core.events import events
-from unshackle.core.export_name import season_episodes
+from unshackle.core.export_name import season_episodes, working_path
 from unshackle.core.export_writer import ExportWriter
 from unshackle.core.launch import LaunchKeys, launch, load_service_config
 from unshackle.core.music.renderer import MusicRenderer
@@ -1802,9 +1802,8 @@ class dl:
 
         if export:
             config.directories.exports.mkdir(parents=True, exist_ok=True)
-            # a working name until the first write, which renames it after what it holds
             self.export = ExportWriter(
-                config.directories.exports / f"export_{self.service}_{int(time.time())}.json",
+                working_path(config.directories.exports, self.service),
                 self.service,
                 service,
                 proxy_requested=self.proxy_requested,
