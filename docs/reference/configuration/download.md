@@ -126,6 +126,9 @@ default, add a block under `dl:` and name it with the service tag.
   When a config key has no effect, look for that name in the option's definition in the service code.
 - **Value:** `true` for a flag, or the value that you would type after the option.
 
+`unshackle dl <TAG> --help` ends with an `unshackle.yaml` block that lists the config key of each
+option of that service and the values that it takes.
+
 ```yaml
 dl:
   EXAMPLE1:

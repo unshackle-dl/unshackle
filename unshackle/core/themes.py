@@ -225,6 +225,7 @@ def build_help_config(palette: dict[str, str]) -> RichHelpConfiguration:
         style_options_table_show_lines=True,
         style_options_table_border_style=palette["dark_gray"],
         padding_helptext=(0, 1, 1, 5),
+        padding_epilog=(0, 1, 1, 5),
         padding_usage=(1, 1, 1, 5),
         style_options_panel_padding=(0, 1, 0, 3),
         style_commands_panel_padding=(0, 1, 0, 4),
