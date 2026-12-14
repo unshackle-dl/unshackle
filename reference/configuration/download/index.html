@@ -1397,6 +1397,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#filename_audio" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        filename_audio
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#hdr10plus_probe" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2350,6 +2361,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#filename_audio" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        filename_audio
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#hdr10plus_probe" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3293,6 +3315,38 @@ counts as its macrolanguage: <code>cmn</code> and <code>zh</code> are one langua
 Norwegian <code>nb</code> (Bokmål) and <code>nn</code> (Nynorsk) count as <code>no</code>.
 Cantonese (<code>yue</code>) stays separate, so <code>cmn</code> and <code>yue</code> audio give <code>{dual}</code>.</p>
 </div>
+<h2 id="filename_audio"><code>filename_audio</code><a class="headerlink" href="#filename_audio" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Type:</strong> <code>str</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>original</code></li>
+</ul>
+<p>The audio track that gives the <code>{audio}</code>, <code>{audio_channels}</code>, <code>{audio_full}</code> and <code>{atmos}</code>
+filename variables.</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Track</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>original</code> (default)</td>
+<td>The track in the original language of the title. When no track has that language, the first audio track of the file. <code>{atmos}</code> is set when any audio track of the file has Atmos.</td>
+</tr>
+<tr>
+<td><code>first</code></td>
+<td>The first audio track of the file. <code>{atmos}</code> is set only when that track has Atmos.</td>
+</tr>
+</tbody>
+</table>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nt">filename_audio</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">first</span>
+</span></code></pre></div>
+<p>The language order of the audio tracks in the file comes from <code>audio.language_priority</code>, then from <code>-al</code>.
+For example, <code>-al pl,en</code> on an English title puts a Polish DDP 2.0 dub first and the English
+DDP 5.1 Atmos track second. With <code>original</code>, the file name has <code>DDP5.1.Atmos</code>. With <code>first</code>, it
+has <code>DDP2.0</code>.</p>
+<p>The setting does not change <code>{dual}</code>, <code>{multi}</code>, <code>{dubbed}</code> or <code>{lang_tag}</code>, the track order, or
+the default flag. unshackle reads any other value as <code>original</code>.</p>
 <h2 id="hdr10plus_probe"><code>hdr10plus_probe</code><a class="headerlink" href="#hdr10plus_probe" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Type:</strong> <code>bool</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>true</code></li>
@@ -3344,7 +3398,7 @@ fragment, plus the playlist of an HLS track or the header of a one-file track. A
 saved as a local file needs no request. When a server sends the whole file for a request from byte 0, unshackle
 reads only the first 64 KiB and closes the connection. The probes run in
 parallel, with no more at a time than <code>--workers</code> (or <code>dl.workers</code>) sets for a track download.</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nt">hdr10plus_probe</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="nt">hdr10plus_probe</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </span></code></pre></div>
 <p>A remote server probes its tracks before it sends them, so the setting on the server applies to
 remote sessions and to the REST API.</p>
@@ -3377,7 +3431,7 @@ same peak and letterbox area. They differ in the scene average, which the TV use
 </tr>
 </tbody>
 </table>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="nt">generate_dv_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v29</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="nt">generate_dv_mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v29</span>
 </span></code></pre></div>
 <p>Dolby Vision that unshackle measures from the decoded video uses its measured average in all modes.
 <code>v40</code> raises the lowest average to about 10 nits, and <code>legacy</code> is the same as <code>v29</code>.</p>

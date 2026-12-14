@@ -2405,12 +2405,12 @@ single-string <code>folder</code> template, which still fills it in for the titl
 <tbody>
 <tr>
 <td><code>audio</code></td>
-<td>Audio codec; rename it with <a href="#codec_names"><code>codec_names</code></a></td>
+<td>Audio codec of the track that <a href="../download/#filename_audio"><code>filename_audio</code></a> picks; rename it with <a href="#codec_names"><code>codec_names</code></a></td>
 <td><code>DDP</code>, <code>DD</code>, <code>AAC</code>, <code>DTS-X</code></td>
 </tr>
 <tr>
 <td><code>audio_channels</code></td>
-<td>Channel layout; bed.LFE.heights when the track has height channels</td>
+<td>Channel layout of that track; bed.LFE.heights when the track has height channels</td>
 <td><code>5.1</code>, <code>2.0</code>, <code>5.1.4</code></td>
 </tr>
 <tr>
@@ -2420,7 +2420,7 @@ single-string <code>folder</code> template, which still fills it in for the titl
 </tr>
 <tr>
 <td><code>atmos</code></td>
-<td><code>Atmos</code> when an audio track in the file carries JOC or is marked Atmos, as in the <code>--list</code> row (MediaInfo shows no JOC for AC-4)</td>
+<td><code>Atmos</code> when an audio track in the file carries JOC or is marked Atmos, as in the <code>--list</code> row (MediaInfo shows no JOC for AC-4); with <code>filename_audio: first</code>, only the first audio track counts</td>
 <td><code>Atmos</code></td>
 </tr>
 <tr>
