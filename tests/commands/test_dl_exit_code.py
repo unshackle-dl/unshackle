@@ -16,7 +16,12 @@ pytestmark = pytest.mark.usefixtures("example_service")
 
 
 def run_dl(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, download: Any, *args: str, standalone_mode: bool = True
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    download: Any,
+    *args: str,
+    standalone_mode: bool = True,
+    authenticate: Any = lambda self, *a, **k: None,
 ) -> Result:
     """Run ``dl EXAMPLE`` on one movie with one video track, with ``download`` as the track download step."""
     from unshackle.core import services
@@ -24,7 +29,7 @@ def run_dl(
     service = services.ensure_loaded("EXAMPLE")
     assert service is not None
     movie = Movie(id_="movie-1", service=service, name="Title", year=2020, language="en")
-    monkeypatch.setattr(service, "authenticate", lambda self, *a, **k: None)
+    monkeypatch.setattr(service, "authenticate", authenticate)
     monkeypatch.setattr(service, "get_titles", lambda self: Movies([movie]))
     monkeypatch.setattr(
         service,

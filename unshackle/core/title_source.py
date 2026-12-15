@@ -7,7 +7,6 @@ from abc import ABCMeta, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import partial
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
@@ -16,6 +15,7 @@ from uuid import UUID
 import click
 import requests
 
+from unshackle.core import plugins
 from unshackle.core.constants import AnyTrack
 from unshackle.core.credential import Credential
 from unshackle.core.drm import DRM_T
@@ -25,7 +25,6 @@ from unshackle.core.tracks import Chapters, Tracks
 from unshackle.core.utilities import declared_kwargs
 
 if TYPE_CHECKING:
-    from unshackle.core.drm.cbcs import SampleDecrypter
     from unshackle.core.remote_service import ServerVault
 
 
@@ -61,8 +60,10 @@ class HeldKeys:
 
     A content key whose KID is in ``vault_kids`` came from a server vault and stays unproven until a decode passes;
     any other came from a licence. The content keys go on a stub of ``system`` that names ``kids``, a FairPlay
-    bridge stub when ``bridged``, or on the track's own DRM when ``own_drm`` and the track has one. ``file_key``
-    is the content key of a whole-file cipher.
+    bridge stub when ``bridged``, or on the track's own DRM when ``own_drm`` and the track has one. A ``system`` that
+    is not a CDM system is the DRM type of a keys-only DRM, which only the server licenses. ``file_key``
+    is the content key of a whole-file cipher. ``ivs`` maps each stand-in KID (of a ``SAMPLE-AES`` key tag with no init
+    segment, or of a tag over an init segment with a placeholder Key ID) to the IV its licence gave, or None.
     """
 
     keys: dict[UUID, str] = field(default_factory=dict)
@@ -72,6 +73,7 @@ class HeldKeys:
     bridged: bool = False
     own_drm: bool = False
     file_key: str | None = None
+    ivs: dict[UUID, str | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,7 @@ class TitleSource(metaclass=ABCMeta):
     """The titles, tracks, chapters and content keys of one download, as dl reads them.
 
     Its three adapters are ``Service``, the remote client (``RemoteService``) and the import (``ImportService``).
+    ``server_keyformats`` holds the EXT-X-KEY KEYFORMAT values whose tags the server licenses for a remote session.
     dl asks the source what it can do (``key_arrival``, ``key_source``, ``cache_identity``, ``login_cookies``).
     """
 
@@ -140,6 +143,7 @@ class TitleSource(metaclass=ABCMeta):
     cookie_file: str | None = None
     current_region: str | None = None
     title_cache: TitleCacher | None = None
+    server_keyformats: frozenset[str] = frozenset()
 
     @property
     def key_arrival(self) -> KeyArrival:
@@ -278,24 +282,6 @@ class TitleSource(metaclass=ABCMeta):
     def close(self) -> None:
         """Release what the source holds open once dl has finished every title."""
 
-    # Optional sample decryption
-
-    def decrypts_samples(self, track: AnyTrack) -> bool:
-        """Whether this service decrypts the cbcs file of `track` after the download, through `get_sample_decrypter`."""
-        return False
-
-    def get_sample_decrypter(self, track: AnyTrack, entry: int) -> bytes | SampleDecrypter:
-        """The content key, or a `cbcs.SampleDecrypter`, for `stsd` entry `entry` (1-based) of `track`.
-
-        unshackle calls this only for a track `decrypts_samples` names, before TRACK_DOWNLOADED. A remote session
-        runs it on the server, so a decrypter that needs a local process works for remote clients too.
-        """
-        raise NotImplementedError(f"{self.__class__.__name__} does not decrypt samples")
-
-    def sample_decrypter(self, track: AnyTrack) -> Callable[[int], bytes | SampleDecrypter] | None:
-        """`get_sample_decrypter` for `track`, when `decrypts_samples` names it."""
-        return partial(self.get_sample_decrypter, track) if self.decrypts_samples(track) else None
-
     # Optional Event methods
 
     def on_segment_downloaded(self, track: AnyTrack, segment: Path) -> None:
@@ -316,13 +302,13 @@ class TitleSource(metaclass=ABCMeta):
             track: The downloaded Track object.
         """
 
-    def on_track_decrypted(self, track: AnyTrack, drm: DRM_T | None, segment: Path | None = None) -> None:
+    def on_track_decrypted(self, track: AnyTrack, drm: DRM_T, segment: Path | None = None) -> None:
         """
         Called when a Track has finished decrypting.
 
         Parameters:
             track: The decrypted Track object.
-            drm: The DRM object it decrypted with. None for a track `get_sample_decrypter` decrypted.
+            drm: The DRM object it decrypted with.
             segment: The file that holds one decrypted key or discontinuity range of an HLS track; the merge deletes
                 it after the call. None for DASH and ISM tracks and for an HLS track that merged during the download.
         """
@@ -348,6 +334,59 @@ class TitleSource(metaclass=ABCMeta):
         """
 
 
+def plugin_licence(source: Any, plugin_id: str) -> Callable[..., Any] | None:
+    """The service callback ``get_<plugin_id>_license`` of ``source``, or None.
+
+    A DRM plugin that licenses through the service sends it ``challenge``, ``title`` and ``track``, and ``uri``
+    (the URI of its EXT-X-KEY tag) to a callback that declares it.
+    """
+    return getattr(source, f"get_{plugin_id}_license", None)
+
+
+@dataclass(frozen=True)
+class ServiceCarry:
+    """What the licence of a plugin that licenses through the service gets: a call sends a challenge to
+    ``get_<id>_license``, and ``certificate()`` returns the answer of ``get_<id>_service_certificate`` (DER
+    bytes or base64 text), or None when the service has no such callback.
+
+    ``uri`` is the URI attribute of the EXT-X-KEY tag the DRM licenses, as the playlist writes it. The callback gets
+    it only when it declares it.
+    """
+
+    source: Any
+    plugin_id: str
+    title: Any
+    track: Any
+    uri: str | None = None
+
+    def __call__(self, challenge: bytes) -> Any:
+        callback = getattr(self.source, f"get_{self.plugin_id}_license")
+        offered = {"challenge": challenge, "title": self.title, "track": self.track, "uri": self.uri}
+        return callback(**declared_kwargs(callback, offered, optional={"uri"}))
+
+    def certificate(self) -> Any:
+        callback = getattr(self.source, f"get_{self.plugin_id}_service_certificate", None)
+        return None if callback is None else callback(title=self.title, track=self.track)
+
+
+def carry_plugin_licence(source: Any, drm: Any, title: Any, track: Any) -> bool:
+    """License the plugin DRM ``drm`` through the service callback of its plugin; False when ``source`` has none."""
+    if plugin_licence(source, drm.plugin_id) is None:
+        return False
+    drm.license(ServiceCarry(source, drm.plugin_id, title, track, drm.data.get("uri")))
+    return True
+
+
+def carried_keyformats(source: Any) -> frozenset[str]:
+    """The EXT-X-KEY KEYFORMAT values of the DRM plugins that license through a service callback of ``source``."""
+    return frozenset(
+        keyformat
+        for plugin in plugins.plugins().values()
+        if plugin.licensing == "service" and plugin_licence(source, plugin.id)
+        for keyformat in plugin.keyformats
+    )
+
+
 def service_licence(source: TitleSource, drm_system: str, **kwargs: Any) -> Any:
     """Call the licence callback of ``source`` for a ``drm_system`` challenge, with the ``kwargs`` it declares.
 
@@ -360,4 +399,14 @@ def service_licence(source: TitleSource, drm_system: str, **kwargs: Any) -> Any:
     return fn(**declared_kwargs(fn, {**kwargs, "drm_system": drm_system} if hook else kwargs))
 
 
-__all__ = ("CacheIdentity", "KeyArrival", "ServerKeySource", "TitleSource", "service_licence")
+__all__ = (
+    "CacheIdentity",
+    "KeyArrival",
+    "ServerKeySource",
+    "ServiceCarry",
+    "TitleSource",
+    "carried_keyformats",
+    "carry_plugin_licence",
+    "plugin_licence",
+    "service_licence",
+)

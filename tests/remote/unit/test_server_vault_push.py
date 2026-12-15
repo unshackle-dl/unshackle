@@ -221,7 +221,7 @@ def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     async def validated(session_id: str, request: Any) -> Any:
         return entry
 
-    def ensure(track: Any, session: Any = None, init_data: Any = None, bridge: bool = False) -> None:
+    def ensure(track: Any, session: Any = None, init_data: Any = None, bridge: bool = False, claims: Any = ()) -> None:
         ensured.append(track.id)
         track.drm = [SimpleNamespace(kids=[LATE])]
 

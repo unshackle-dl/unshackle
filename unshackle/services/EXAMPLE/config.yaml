@@ -8,7 +8,7 @@ endpoints:
   refresh: https://api.domain.com/v1/token/refresh
   search: https://api.domain.com/v1/search
   metadata: https://api.domain.com/v1/metadata/{title_id}.json
-  streams: https://api.domain.com/v1/streams
+  streams: https://api.domain.com/v1/streams   # --fairplay: answers with the HLS asset and its FairPlay URLs
   playback: https://api.domain.com/v1/playback/{title_id}   # HLS alternate
   widevine_license: https://api.domain.com/v1/license/widevine
   playready_license: https://api.domain.com/v1/license/playready

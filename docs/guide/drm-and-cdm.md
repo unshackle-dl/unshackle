@@ -51,6 +51,7 @@ licence-server handshake. The rest are special cases. A DRM plugin adds another 
 | **PlayReady** (Microsoft) | `.prd` | CDM challenge (WRM header) → licence server → CDM parses → keys | shaka-packager / mp4decrypt |
 | **ClearKey (CENC)**, W3C EME `org.w3.clearkey` or the W3C common PSSH | none | JSON `{"kids":[...],"type":"temporary"}` → licence server returns a JWK Set. No CDM. | shaka-packager / mp4decrypt |
 | **ClearKey (HLS)**, AES-128 `EXT-X-KEY` | none | Key fetched directly from a URI or `data:` URL. No CDM, no challenge. | in-process AES-CBC |
+| **SAMPLE-AES (HLS)**, `EXT-X-KEY` with `METHOD=SAMPLE-AES` and no `KEYFORMAT` or `identity` | none | Key fetched directly from the URI, as for AES-128. No CDM, no challenge. | in-process AES-CBC |
 | **ClearKey (CTR)**, AES-128-CTR | none | The service gives the per-track key and IV. No CDM, no licence server. | in-process AES-CTR over the whole file |
 
 !!! warning "Three different ClearKeys"
@@ -77,8 +78,9 @@ need a `.prd` device. You can hold both, and unshackle automatically selects the
 appropriate one for each track.
 
 !!! note "Tracks with only FairPlay protection"
-    unshackle has no FairPlay CDM and never sends a FairPlay challenge.
-    For a FairPlay-only track it can send a PlayReady or Widevine challenge for the KIDs of the init
+    A FairPlay-only track has two paths. A [DRM plugin](#drm-plugins) can make the FairPlay challenge for the
+    EXT-X-KEY tags of an HLS track, and the service sends it to the licence server. Without such a plugin, for a
+    FairPlay-only track unshackle can send a PlayReady or Widevine challenge for the KIDs of the init
     segments to the licence server of the platform, which works only when that server issues the same
     content key to PlayReady or Widevine.
     Only a service that defines this route does it. For another service, unshackle leaves the FairPlay-only
@@ -99,7 +101,7 @@ appropriate one for each track.
     the init segment and asks for the licence with your PlayReady or Widevine device. unshackle reads one
     key ID from each init segment. So it licenses a playlist that changes its content key correctly only
     when each content key has its own init segment with a real key ID, after an `EXT-X-DISCONTINUITY`. This works
-    only when the licence server of the platform also issues that content key for that DRM system. MPEG-TS SAMPLE-AES stops with an error.
+    only when the licence server of the platform also issues that content key for that DRM system. MPEG-TS has no init segment, so this route cannot license an MPEG-TS playlist.
     Each key ID must name one content key: a playlist that encrypts two blocks with two content keys under
     one key ID gives wrong frames. A clear part under `METHOD=NONE` must have its own init segment, or the
     track stops with an error.
@@ -251,17 +253,17 @@ Lookups are case-insensitive.
     `chromecdm_l3.wvd` in the device directories. The
     [`cdm` reference](../reference/configuration/drm.md#cdm) gives the lookup order.
 
-### Advanced selection: by quality, DRM, or profile
+### Advanced selection: by quality, DRM, profile, or client kind
 
 Instead of a plain name, a `cdm` entry can be a nested mapping, letting unshackle pick
-a different device based on the track quality, the DRM system, or the active service
-profile.
+a different device based on the track quality, the DRM system, the active service
+profile, or the client kind that the service reports.
 
 === "By quality"
 
     unshackle compares each config key against the video height. You can use exact
     heights or comparisons (`>=1080`, `>720`, `<=576`, `<480`). The most specific one
-    wins.
+    wins. On a server, a remote session uses the tallest height in the client's `-q`.
 
     ```yaml
     cdm:
@@ -292,6 +294,21 @@ profile.
     cdm:
       SOMESERVICE:
         premium: sm_g935f_l1
+        default: chromecdm_l3
+    ```
+
+=== "By client kind"
+
+    A service that can use two APIs reports the one it uses in its `cdm_client` attribute, for
+    example `tv` or `web`. unshackle compares each config key against that kind, after the
+    profile and before `default`. You do not set it: the service does. The service sees the
+    client kinds of the entry in `cdm_clients`, here `tv` and `web`.
+
+    ```yaml
+    cdm:
+      SOMESERVICE:
+        tv: sm_g935f_l1
+        web: chromecdm_l3
         default: chromecdm_l3
     ```
 
@@ -492,6 +509,34 @@ The `EXT-X-KEY` URI must return a content key of exactly 16 bytes, or the downlo
 If a decrypted segment has no valid PKCS7 padding, unshackle keeps the output and
 logs one warning for the track, because the content key is possibly wrong.
 
+### SAMPLE-AES over HLS
+
+An `EXT-X-KEY` tag with `METHOD=SAMPLE-AES` and no `KEYFORMAT` (or `KEYFORMAT="identity"`) gives the
+content key at its URI, as AES-128 does. unshackle uses such a tag on MPEG-TS segments and on packed audio
+(ADTS, AC-3 or E-AC-3 audio with an ID3 tag). On fMP4 segments, the tag is not usable.
+
+- **MPEG-TS:** unshackle decrypts the H.264 video, AAC, AC-3 and E-AC-3 audio of each segment in-process. It
+  needs no tool. The decrypted segment keeps its packets, and its PMT names the clear `stream_type` values. HEVC
+  in MPEG-TS is not supported: a segment with no SAMPLE-AES `stream_type` stops the track with
+  `<segment>: The MPEG-TS segment holds no SAMPLE-AES stream (stream types: <types>)`.
+- **Packed audio:** unshackle decrypts the ADTS, AC-3 and E-AC-3 frames in-process. It needs no tool. Another
+  frame stops the track with `<segment>: No ADTS, AC-3 or E-AC-3 frame at byte <offset> of the audio`.
+
+The IV is the `IV` of the tag, else the media sequence number of the segment.
+
+unshackle decrypts the segments of a track in parallel, on worker processes: one for each CPU core, at most 16, and
+at most the [`--workers`](cli-reference.md) of the track. With
+[`decrypt_segments`](../reference/configuration/drm.md#decrypt_segments) on, each segment decrypts as it arrives.
+Otherwise, the segments of each content key decrypt when the download ends. A track whose `EXT-X-KEY` changes, or
+that has an `EXT-X-DISCONTINUITY`, always decrypts when the download ends.
+
+A wrong content key decrypts to noise without an error, so unshackle checks the output. The output must keep at
+least half the size of the segment, and FFmpeg must decode the first segment that each content key decrypts. A failed check
+stops the track with `The SAMPLE-AES key does not decrypt <segment>`, and unshackle keeps no output file.
+
+A SAMPLE-AES tag with a `KEYFORMAT` that a DRM plugin claims works on MPEG-TS and packed audio too
+(see [DRM plugins](#drm-plugins)).
+
 ### ClearKey over CENC (W3C EME `org.w3.clearkey`)
 
 The CENC ClearKey scheme is a proper licence flow, but the "licence server"
@@ -545,7 +590,7 @@ mapping. If it cannot find a matching device, it fails with a clear message such
 Title needs a Widevine CDM but SOMESERVICE is configured with PlayReady.
 ```
 
-Use the `cdm` mapping's [DRM-based selection](#advanced-selection-by-quality-drm-or-profile)
+Use the `cdm` mapping's [DRM-based selection](#advanced-selection-by-quality-drm-profile-or-client-kind)
 to configure a device for each system. unshackle selects the right one per track
 automatically.
 
@@ -617,7 +662,8 @@ merged file once. The README of each plugin gives its device files, its tools an
   its [`cdm`](#selecting-which-device-to-use-the-cdm-config) entry names no device of that system.
   To use another device, name it under the plugin id in the `cdm` mapping, as you name a device
   under `widevine`.
-- **`--remote`:** the server and each client must load the same plugin. When a client opens a
+- **`--remote`:** the server and each client must load the same plugin, except a plugin that licenses through
+  the service (see **Service licence**). When a client opens a
   remote session, it sends the id and the version of each plugin it loads. For a plugin device, it also sends
   the values of the device attributes that the plugin names (for example the security level), never a
   path or a device file. The server sends the plugin id, the KIDs, the label and the data that the
@@ -625,17 +671,70 @@ merged file once. The README of each plugin gives its device files, its tools an
   a plugin that the client did not send with `This title needs the DRM plugin '<id>', which your
   unshackle does not have`, before it sends the track list. A client that sends no plugin list (an
   older unshackle) gets `This title needs the DRM plugin '<id>', and your unshackle sends no plugin
-  list`. In a remote session that the client's device licenses, the service on the server reads the
+  list`.
+
+  In a remote session that the client's device licenses, the service on the server reads the
   values that the client sent, so it picks the data that the client's device can license.
   In a remote session that uses the server CDM, the server licenses a plugin DRM that licenses locally
   with its own plugin device, under the licence cap of the API key. With `--cdm-only`, in a session
   that the client licenses, and for a track above the cap, the client licenses with its own plugin
   device. The plugin data can be bound to the device that the service on the server read, so a
   different client device can fail to read it.
+
+  An API key with [`server_cdm_drm`](../reference/configuration/services.md) for a service gets a
+  remote session that the client's device licenses, and the server licenses only the key tags of the
+  named plugins that license through the service. Without that grant, a client leaves a track that only
+  such a plugin licenses out of the selection with
+  `Left out 1 FairPlay-only track: the server does not license this DRM for EXAMPLE in this remote session`.
+  With `--cdm-only`, the client asks the server for no content key, so it leaves these tracks out too.
+- **Key tags:** a plugin can license the HLS `EXT-X-KEY` tags whose `KEYFORMAT` it names, in fMP4 tracks,
+  and `SAMPLE-AES` tags in MPEG-TS and packed-audio tracks. An MPEG-TS or packed-audio track has no init
+  segment, so its content key has no key ID: unshackle never puts it in a key vault or the run cache, and
+  decrypts the segments itself as for [SAMPLE-AES over HLS](#sample-aes-over-hls). An export holds it (see Export).
+  Over `--remote`, the server licenses a `SAMPLE-AES` tag of such a track and sends the content key and the IV of
+  its licence, so a client with no plugin decrypts it. The IV of the tag goes before the IV of the licence. Another
+  method leaves the selection with one line. An import decrypts such a track with the content key and the IV
+  in its export. An import whose export does not hold them stops with
+  `Cannot license the <label> DRM of track <id> over --remote or an import`.
+
+  unshackle uses such a tag when it can use no AES-128, Widevine or PlayReady tag of the track, or when
+  the service sets the plugin id as the `drm_preference` of the track. A plugin can also name its DRM type, for
+  example `FairPlay`. The content-key tree, the logs and, after the licence step, the REST track list then show
+  that DRM type for the track.
+- **Service licence:** a plugin that licenses key tags can license through the service: the service callback
+  `get_<plugin id>_license` sends the challenge to the licence server, and the optional callback
+  `get_<plugin id>_service_certificate` gives the plugin the certificate of the platform. A track that needs that
+  callback leaves the selection when the service does not have it. Only the machine that runs the service
+  licenses such a track.
+
+  On the machine that runs the service, unshackle licenses each key tag before the
+  download. The licence of a key tag gives one content key, so a later init segment under the same key tag with
+  another key ID stops the track before the first segment with `No content key for KID <kid> of track <id>`.
+  Two key tags that give one key ID two content keys also stop it before the first segment. A `METHOD=NONE`
+  segment under the init segment of an encrypted segment stops the track with one line, as for the bridge.
+- **Service licence over `--remote`:** the server licenses such a track in a server-CDM remote session, after
+  its vaults and under the licence cap, with one licence for each pair of key tag and init segment key ID, and
+  sends only the KIDs and the content keys. The key ID of a pair is that of the `tenc` box of the init segment.
+  When the `tenc` key ID is all zeros and the playlist has exactly one key tag of the plugin, the `pssh` boxes
+  of the init segment name it. An init segment that names no key ID stops the track with
+  `The init segment of track <id> names no Key ID for its <label> key tag`, as on the machine that runs the
+  service, and two key tags that give one key ID two content keys stop it with one line.
+
+  The client decrypts such a track whole, so an fMP4 track with a `METHOD=NONE` segment under an encrypted init segment also leaves
+  the selection. The client decrypts with mp4decrypt or shaka-packager and needs no plugin. A track above the
+  licence cap stops with one line, because the client cannot license it. In a remote session that the client's
+  device licenses, the client leaves such a track out, unless the API key has `server_cdm_drm` for the plugin. An import uses the content keys of its export.
 - **Export:** an export writes a plugin DRM under the plugin id, with the same fields as `--remote`.
-  An import without the plugin stops with `Unknown DRM system '<id>' in the export`.
-- **Decode check:** FFmpeg checks the content key of a plugin DRM that licenses locally after the
-  merge, as for a vault key. A content key that does not decode stops the track (see
+  An import without the plugin stops with `Unknown DRM system '<id>' in the export`. For a plugin DRM that
+  licenses through the service, the export writes its KIDs only, under its DRM type (for example `FairPlay`), or
+  else under `cenckeys`. An import reads it without the plugin.
+  A content key whose key ID is a stand-in, made from the URI of its key tag, goes under `x-unshackle`
+  `stand_in_keys` with the IV of its licence, the key URI and the DRM type. It does not go in the shared
+  `keys` pool, because other tools match that pool by the key ID of the media. An import reads the media
+  playlist again and gives the content key and the IV to each track with a key tag of that URI. It then decrypts
+  with no licence and no plugin. A stand-in content key that no key tag names is not used.
+- **Decode check:** FFmpeg checks the content key of a plugin DRM that a plugin device or the service
+  licenses after the merge, as for a vault key. A content key that does not decode stops the track (see
   [Vaults](vaults.md#wrong-keys-from-a-poisoned-vault)).
 
 ## Keys, vaults, and caching
@@ -654,6 +753,19 @@ After a successful licence, unshackle writes the recovered keys back to all
 configured vaults, so future downloads can skip the licence server.
 [`--vaults-only`, `--cdm-only` and `--cdm`](cli-reference.md#drm-keys-decryption) change
 this for one `dl` run.
+
+The content-key tree under each DRM line shows where each content key came from:
+
+| Line ends with | The content key came from |
+|---|---|
+| `from <vault>` | the local vault with that name, for example `from local SQLite`; over `--remote` it also wins when the server sent the same key |
+| `from cache` | an earlier track of this run |
+| `from CDM` | a licence from this machine's CDM |
+| `from licence server` | a ClearKey licence |
+| `from <DRM> plugin` | a licence from a [DRM plugin](#drm-plugins) |
+| `from server CDM` | a licence from the server's CDM over `--remote` (`from server <DRM> plugin` for a plugin DRM) |
+| `from server vault` | one of the server's vaults over `--remote`; the server does not tell which one |
+| `from import` | the export file of `unshackle import` |
 
 See [key vaults](vaults.md) for how to configure vault backends.
 

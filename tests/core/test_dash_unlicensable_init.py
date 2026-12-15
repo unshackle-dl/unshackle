@@ -33,7 +33,7 @@ ONE_FILE = "<BaseURL>whole.mp4</BaseURL>"
 
 
 def download(
-    srv: Any, tmp_path: Path, init: bytes, protections: str, segments: str = TEMPLATE, **kwargs: Any
+    srv: Any, tmp_path: Path, init: bytes, protections: str, segments: str = TEMPLATE
 ) -> tuple[DownloadContext, list]:
     srv.routes = {"/init.mp4": init, "/whole.mp4": init + SEGMENT + SEGMENT, "/1.m4s": SEGMENT, "/2.m4s": SEGMENT}
     mpd = f"""<?xml version="1.0"?>
@@ -56,7 +56,6 @@ def download(
         progress=partial(lambda **_: None),
         license_widevine=lambda drm, track_kid=None: licences.append(drm),
         cdm=None,
-        **kwargs,
     )
     DASH.download_track(track, ctx)
     return ctx, licences
@@ -105,18 +104,4 @@ def test_a_clear_track_still_downloads(server: Any, tmp_path: Path, segments: st
     ctx, licences = download(server, tmp_path, CLEAR, "", segments)
 
     assert ctx.save_path.read_bytes().startswith(CLEAR)
-    assert licences == []
-
-
-def test_a_service_sample_decrypter_takes_the_encrypted_track(server: Any, tmp_path: Path) -> None:
-    entries: list[int] = []
-
-    def decrypter(entry: int) -> bytes:
-        entries.append(entry)
-        return bytes(16)
-
-    ctx, licences = download(server, tmp_path, ENCRYPTED, "", sample_decrypter=decrypter)
-
-    assert ctx.save_path.exists()
-    assert entries
     assert licences == []

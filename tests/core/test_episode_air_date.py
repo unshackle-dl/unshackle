@@ -8,6 +8,7 @@ import pytest
 
 from unshackle.core.config import config
 from unshackle.core.titles.episode import Episode
+from unshackle.core.utils.click_types import SeasonRange
 
 
 class DummyService:
@@ -122,6 +123,11 @@ def test_a_date_key_does_not_match_another_day():
 
 def test_a_season_episode_exclusion_beats_the_date_key():
     assert not make_episode(air_date=date(2024, 6, 30)).matches_wanted({"2024-06-30", "!2024x181"})
+
+
+def test_an_exclusion_inside_an_open_season_beats_the_date_key():
+    wanted = SeasonRange().convert("2024-06-30,S2024,-S2024E181")
+    assert not make_episode(air_date=date(2024, 6, 30)).matches_wanted(wanted)
 
 
 def test_a_pre_1970_air_date_is_rejected():

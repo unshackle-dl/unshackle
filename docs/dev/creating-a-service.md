@@ -191,7 +191,7 @@ tag.
 def cli(ctx: click.Context, **kwargs: Any) -> EXAMPLE:
     return EXAMPLE(ctx, **kwargs)
 
-def __init__(self, ctx: click.Context, title: str, movie: bool, device: str):
+def __init__(self, ctx: click.Context, title: str, movie: bool = False, device: str = "android_tv"):
     self.title = title
     self.movie = movie
     self.device = device
@@ -212,6 +212,11 @@ accepted URL/ID formats and options there.
     licenses it at the licence step. To pick streams by the device, read the
     device with `ctx.obj.cdm_for("<plugin id>")`.
     `ctx.obj.cdm_for` is `None` where nothing licenses, for example in a search.
+    A service with two client APIs, such as a TV API and a web API, reads the client kinds of the
+    `cdm` entry in `self.cdm_clients` (set before `__init__` runs), selects its API, and sets
+    `self.cdm_client` to the kind of that API (a value that is not in `cdm_clients` counts as no
+    client kind). unshackle then loads the device of that kind, so read
+    `ctx.obj.cdm` after you set `cdm_client`. A copy such as `self.cdm` above keeps the first device.
 
 ### `authenticate`: optional login
 
@@ -349,6 +354,14 @@ def get_titles(self) -> Titles_T:
         )
     ])
 ```
+
+!!! warning "Set `ANONYMOUS_LIST_TITLES` only for a title list that needs no account"
+    With `ANONYMOUS_LIST_TITLES = True`, `dl --list-titles` and `POST /api/list-titles` call
+    `get_titles()` on an HTTP session with no cookies, and `authenticate()` does not run. Set it
+    only when the titles do not depend on the account, and when `get_titles()` does its own setup.
+    Keep a token that this setup gets under a cache key of its own, apart from the login token.
+    The title cache files this list under no account, apart from the list of a run that logs in
+    with cookies or a credential. `--list`, a download, `list-tracks` and `dl --remote` still log in.
 
 ### Optional availability metadata
 

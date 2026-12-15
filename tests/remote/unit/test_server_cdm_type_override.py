@@ -308,7 +308,6 @@ def _reply_then_licence(monkeypatch, track, drm_type, loaded=None):
             "ctx": SimpleNamespace(obj=SimpleNamespace(cdm=loaded)),
             "get_tracks": lambda self, title: Tracks([track]),
             "get_chapters": lambda self, title: [],
-            "decrypts_samples": lambda self, track: False,
             "fairplay_bridge": lambda self: None,
             "LICENSE_FIRST": False,
             "get_widevine_service_certificate": lambda self, **k: None,

@@ -85,15 +85,34 @@ def test_only_flags_with_their_type_flags_give_a_single_kind() -> None:
     ("flags", "reason"),
     [
         ({"audio_description": True, "audio_description_only": True}, "There's no audio description track."),
-        (
-            {"forced_subs": True, "forced_subs_only": True},
-            "There's no forced subtitle track for the selected languages.",
-        ),
         ({"subs_only": True, "s_lang": ["fr"]}, "There's no track left for the selected options."),
+        (
+            {"forced_subs": True, "forced_subs_only": True, "subs_only": True},
+            "There's no track left for the selected options.",
+        ),
     ],
 )
 def test_a_kind_only_miss_is_a_kind_only_skip(flags: dict[str, Any], reason: str) -> None:
     assert selection(**flags).select(standard(), False) == Skip(reason, kind_only=True)
+
+
+def test_fso_keeps_forced_subs_where_present_and_no_subs_elsewhere(caplog: pytest.LogCaptureFixture) -> None:
+    sel = selection(forced_subs=True, forced_subs_only=True)
+    assert kept(sel.select(standard(forced=True), False)) == {"video": ["v"], "audio": ["a"], "subs": ["sf"]}
+    with caplog.at_level(logging.WARNING):
+        outcome = selection(forced_subs=True, forced_subs_only=True, forced_s_lang=["de"]).select(standard(), False)
+    assert kept(outcome) == {"video": ["v"], "audio": ["a"], "subs": []}
+    assert [r.getMessage() for r in caplog.records] == ["No forced subtitle track for the selected languages"]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        outcome = selection(forced_subs=True, forced_subs_only=True, s_lang=["fr"]).select(standard(), False)
+    assert kept(outcome)["subs"] == []
+    assert [r.getMessage() for r in caplog.records] == ["fr not found in subtitle tracks, continuing without subtitles"]
+
+
+def test_fso_with_require_subs_still_skips_without_a_forced_track() -> None:
+    sel = selection(forced_subs=True, forced_subs_only=True, require_subs=["en"])
+    assert sel.select(standard(), False) == Skip("Required subtitle language(s) not found: en")
 
 
 def test_ado_does_not_count_audio_embedded_in_the_video() -> None:

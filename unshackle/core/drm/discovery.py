@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import Any
 
+import click
 import m3u8
 
 from unshackle.core.drm import own_cipher
+from unshackle.core.drm.cenc import cenc_key
 from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.widevine import Widevine
 from unshackle.core.manifests import DASH, HLS, ISM
+from unshackle.core.manifests.hls_keys import identity_sample_aes, keyformat
 from unshackle.core.tracks import Track
 from unshackle.core.utils import run_proxy
 
@@ -86,11 +90,17 @@ def drm_from_init_segment(track: Any, session: Any = None, init_data: bytes | No
     return drms
 
 
-def fairplay_only(track: Any, session: Any = None) -> bool:
+def fairplay_only(
+    track: Any, session: Any = None, claims: Collection[str] = (), served_claims: Collection[str] = ()
+) -> bool:
     """Whether a track with no DRM object is encrypted only for DRM systems that unshackle cannot license.
 
     DASH reads its ContentProtection and then its init segment, HLS its media playlist. A playlist that cannot be
-    read counts as false, so the download reports it.
+    read counts as false, so the download reports it. An EXT-X-KEY whose KEYFORMAT is in ``claims`` is one that a DRM
+    plugin licenses. The server licenses one in ``served_claims`` and sends only its content keys, so it is usable
+    only in an fMP4 playlist that decrypts whole (``HLS.only_unsupported_keys``), or as a SAMPLE-AES tag in a playlist
+    with no EXT-X-MAP, whose IV the licence gives too. An identity SAMPLE-AES tag is usable in a playlist with no
+    EXT-X-MAP (MPEG-TS, packed audio).
     """
     dash = track.data.get("dash") or {}
     if dash.get("adaptation_set") is not None:
@@ -104,14 +114,29 @@ def fairplay_only(track: Any, session: Any = None) -> bool:
     except Exception as e:
         log.debug(f"Could not read the playlist of {track.id} for its key tags: {e!r}")
         return False
-    return HLS.only_unsupported_keys(playlist)
+    keys = [key for key in playlist.keys if key]
+    whole = HLS.only_unsupported_keys(playlist)
+    served = any(keyformat(key) in served_claims for key in keys)
+    if served and not any(keyformat(key) in claims or cenc_key(key) for key in keys):
+        sample_aes = any(key.method == "SAMPLE-AES" and keyformat(key) in served_claims for key in keys)
+        return not (whole if playlist.segment_map else sample_aes)
+    usable = any(keyformat(key) in claims or (not playlist.segment_map and identity_sample_aes(key)) for key in keys)
+    return whole and not usable
 
 
-def ensure_track_drm(track: Any, session: Any = None, init_data: bytes | None = None, bridge: bool = False) -> None:
-    """Fill ``track.drm`` from the manifest when the track has none; a failure leaves it empty and never raises.
+def ensure_track_drm(
+    track: Any,
+    session: Any = None,
+    init_data: bytes | None = None,
+    bridge: bool = False,
+    claims: Collection[str] = (),
+) -> None:
+    """Fill ``track.drm`` from the manifest when the track has none; a failure leaves it empty.
 
     Reads DASH ContentProtection and then the init segment, the HLS playlist keys, or the ISM ProtectionHeader.
-    With ``bridge`` (the service has a FairPlay bridge hook) a FairPlay-only HLS track gets the bridged stubs.
+    With ``bridge`` (the service has a FairPlay bridge hook) a FairPlay-only HLS track gets the bridged stubs; an EXT-X-KEY
+    tag whose KEYFORMAT is in ``claims`` gets the DRM of the plugin that claims it (``Track.load_drm_from_playlist``),
+    and of the failures it raises only the coded ClickException of a track that the server cannot license.
     """
     if track.drm:
         return
@@ -130,8 +155,10 @@ def ensure_track_drm(track: Any, session: Any = None, init_data: bytes | None = 
 
     if (track.data.get("hls") or getattr(track, "descriptor", None) is Track.Descriptor.HLS) and track.url:
         try:
-            if track.load_drm_from_playlist(session, bridge=bridge):
+            if track.load_drm_from_playlist(session, bridge=bridge, claims=claims):
                 return
+        except click.ClickException:
+            raise
         except Exception as e:
             log.debug(f"HLS DRM prefetch failed for {track.id}: {e!r}")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +15,8 @@ from unshackle.core.api.errors import APIError
 from unshackle.core.api.input_bridge import NoUserBridge
 from unshackle.core.api.stats import stats
 from unshackle.core.remote_protocol import APIErrorCode, Licensor
+from unshackle.core.titles import Movie, Movies
+from unshackle.core.tracks import Tracks
 
 pytestmark = pytest.mark.unit
 
@@ -63,6 +66,7 @@ def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
 
 PURPOSES = {
     "list": lambda: handlers.LIST,
+    "list-titles": lambda: handlers.LIST_TITLES,
     "search": lambda: handlers.SEARCH,
     "session": lambda: session_launch(),
     "server-cdm session": lambda: session_launch(Licensor.SERVER_CDM),
@@ -111,11 +115,23 @@ def test_the_purpose_picks_the_login_material(
     assert (launched.cookies, launched.credential) == login
 
 
-@pytest.mark.parametrize("purpose", ["list", "search"])
-def test_a_server_account_takes_its_own_files_and_cache(seen: dict, monkeypatch, purpose: str) -> None:
+@pytest.mark.parametrize(
+    ("purpose", "flag", "cookies"),
+    [
+        ("list", None, "account-jar"),
+        ("search", None, "account-jar"),
+        ("search", "ANONYMOUS_SEARCH", None),
+        ("list-titles", "ANONYMOUS_LIST_TITLES", None),
+    ],
+)
+def test_a_server_account_takes_its_own_files_and_cache(
+    seen: dict, monkeypatch: pytest.MonkeyPatch, purpose: str, flag: str | None, cookies: str | None
+) -> None:
+    if flag:
+        monkeypatch.setattr(ServerSideModule, flag, True, raising=False)
     monkeypatch.setattr(handlers, "resolve_server_account", lambda *a: "acct")
     launched = handlers.launch_served(PURPOSES[purpose](), {}, "EXAMPLE", "t", None)
-    assert (launched.cookies, launched.service.cache.service_tag) == ("account-jar", "_accounts/EXAMPLE/acct")
+    assert (launched.cookies, launched.service.cache.service_tag) == (cookies, "_accounts/EXAMPLE/acct")
 
 
 def test_a_session_on_a_server_account_takes_its_own_files_and_cache(seen: dict) -> None:
@@ -142,10 +158,50 @@ def test_a_list_or_search_logs_in_with_no_user(seen: dict, purpose: str, keys: s
     assert seen["keys"] == keys
 
 
-def test_an_anonymous_search_skips_the_login(seen: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ServerSideModule, "ANONYMOUS_SEARCH", True, raising=False)
-    launched = handlers.launch_served(handlers.SEARCH, {}, "EXAMPLE", "q", None)
-    assert (launched.cookies, launched.service.logins) == (None, [])
+@pytest.mark.parametrize(
+    ("purpose", "flag", "logs_in"),
+    [
+        ("search", "ANONYMOUS_SEARCH", False),
+        ("list-titles", "ANONYMOUS_LIST_TITLES", False),
+        ("list-titles", None, True),
+        ("list", "ANONYMOUS_LIST_TITLES", True),
+    ],
+)
+def test_only_an_anonymous_search_or_title_list_skips_the_login(
+    seen: dict, monkeypatch: pytest.MonkeyPatch, purpose: str, flag: str | None, logs_in: bool
+) -> None:
+    if flag:
+        monkeypatch.setattr(ServerSideModule, flag, True, raising=False)
+    launched = handlers.launch_served(PURPOSES[purpose](), {}, "EXAMPLE", "t", None)
+    login = ("server-jar", "server-credential")
+    assert (launched.cookies, launched.service.logins) == (("server-jar", [login]) if logs_in else (None, []))
+
+
+class Listed(Built):
+    def get_titles(self) -> Movies:
+        return Movies([Movie(id_="movie-0001", service=Built, name="Film", year=2024, language="en")])
+
+    def get_tracks(self, title: Movie) -> Tracks:
+        return Tracks()
+
+
+@pytest.mark.parametrize(
+    ("handler", "purpose"),
+    [(handlers.list_titles_handler, handlers.LIST_TITLES), (handlers.list_tracks_handler, handlers.LIST)],
+)
+def test_the_list_tracks_route_launches_for_a_list_and_the_list_titles_route_for_titles(
+    monkeypatch: pytest.MonkeyPatch, handler: Any, purpose: str
+) -> None:
+    launched: list[str] = []
+
+    def launch(asked: str, *a: Any) -> handlers.Launched:
+        launched.append(asked)
+        return handlers.Launched(Listed(), None, None)
+
+    monkeypatch.setattr(handlers, "validate_service", lambda tag, request=None: "EXAMPLE")
+    monkeypatch.setattr(handlers, "launch_served", launch)
+    response = asyncio.run(handler({"service": "EXAMPLE", "title_id": "movie-0001"}))
+    assert (response.status, launched) == (200, [purpose])
 
 
 def test_only_a_search_maps_a_failed_build_to_a_service_error(seen: dict, monkeypatch: pytest.MonkeyPatch) -> None:

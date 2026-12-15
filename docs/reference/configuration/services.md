@@ -191,7 +191,7 @@ is the [Server](../../dev/rest-api/index.md) section of the user guide. These ar
 | `session_ttl` | int (s) | `300` | Seconds a remote session can stay idle before it expires. An open session channel, or a request that works on the remote session, keeps it from expiring, so it does not expire during a long download. A remote session that still logs in can stay idle for the larger of this value and 600 seconds. A client that closes or loses its channel and does not come back loses its remote session sooner: see [Client presence](../../dev/rest-api/remote-sessions.md#client-presence). |
 | `max_sessions` | int or null | `100` | Maximum concurrent remote sessions. At the cap, a new remote session ends one: the server picks first among the remote sessions that no request works on, then among those of the API key that holds the most, and takes the least recently used. Set it to `null` or `0` for no limit, which is also what `/api/dashboard/status` then reports, so a dashboard can tell "no cap" from a cap that happens to sit at the default. |
 | `history_limit` | int | `100` | How many finished jobs to retain in history. |
-| `compression_level` | int | `1` | gzip level for responses. |
+| `compression_level` | int | `1` | gzip level for responses to a client that takes neither zstd nor brotli. Any level above `0` gives the same zstd and brotli output: the level sets gzip only. `0` turns off response compression. |
 | `services_refresh_interval` | int (s) | `0` | How often the server pulls the git-backed service repositories in `directories.services` and hot-reloads the services that changed. `0` turns it off. A service with a running or queued job, or a live remote session, is staged and swaps to the new code as soon as its last job and session finish. |
 | `services_staged_max_age` | int (s) | `0` | How long a staged service waits for its jobs and sessions before the server swaps it in anyway. `0` waits forever. Set it on a server whose popular services never have a quiet moment. A session that is live at the swap keeps the old code until it ends; a running job keeps its old code too. |
 | `global_speed_limit` | str | *(unlimited)* | Server-wide download speed cap, e.g. `10M`, `1.5G` or plain bytes/sec (same format as `speed_limit`). Each download job gets an equal share: the cap divided by the number of download job slots (2 by default, see [job lifecycle](../../dev/rest-api/job-lifecycle.md)). A job that runs alone still gets only its share. The server ignores per-job speed limits while it is set. |
@@ -265,6 +265,19 @@ content key of a higher track when the service shares one content key between th
 accounts enabled, a client that reports a stronger device than it holds makes the server's
 account request those manifests; the licence server still refuses its challenge.
 
+`server_cdm_drm` limits the `server_cdm` grant of a service to DRM plugins that license through the
+service. Set it to a map of service tag to a list of plugin ids, for example `{EXAMPLE: [<plugin id>]}`.
+For a service in the map, the client's own device licenses the remote session, as with `server_vault`,
+and the server's Widevine and PlayReady devices make no licence for it. The server still licenses the
+`EXT-X-KEY` tags of the named plugins through the service, after its vault and under `server_cdm_max_height`,
+and it names their `KEYFORMAT` values in the create response, so the client keeps those tracks in the
+selection. A client with no local CDM gets a remote session with no device. A download job for the
+service gets a `FORBIDDEN` error, because a job has no client device. The server refuses the file at
+startup or reload when the map is not a map of lists, when it names a service that `server_cdm` does
+not cover, or when it names an id that is not a loaded plugin that licenses through the service.
+A remote session keeps the served plugins of its create until it ends, as it
+keeps `server_vault`. Without `server_cdm_drm`, `server_cdm` works as before.
+
 `server_vault` lets a remote session that the client's own device licenses take content keys
 from the server vault. Set it to `true` for every service, or to a list of service tags. It is
 `false` unless the entry sets it, and `server_cdm` for a service implies it. The server looks up
@@ -276,8 +289,10 @@ server vault with this grant, are the only source, and a missing content key sto
 
 `cdm` gives the API key its own CDM device for a service. It maps a service tag to a device
 name, or to `widevine`, `playready` and `default` sub-entries that name a device for each DRM
-system. Per-profile sub-entries and a `default` service tag are not available here: name each
-service tag. The entry replaces the whole top-level [`cdm`](drm.md#cdm) entry for that service,
+system. In place of the DRM system sub-entries, the mapping can have a sub-entry for each client kind
+of the service, such as `tv` and `web`: the service of a remote session of the API key then gets
+these client kinds (see [`cdm`](drm.md#cdm)). A quality key, a `default` service tag, and DRM system
+sub-entries together with client kind sub-entries are not available here: name each service tag. The entry replaces the whole top-level [`cdm`](drm.md#cdm) entry for that service,
 both for the device the service sees when it starts and for the device that licenses its tracks.
 A remote session keeps the API key's entry it started with until it ends, also after a reload. A
 device name that names no device the server has, or any other sub-entry, stops the server at
@@ -421,6 +436,10 @@ serve:
       server_cdm: [EXAMPLE1]      # the server licenses only EXAMPLE1; EXAMPLE2 needs a local CDM
       server_accounts: [EXAMPLE1] # may authenticate EXAMPLE1 with one of the server's own accounts
       server_proxy: true          # this key may also use the server's proxy providers
+    b1c2d3e4:
+      server_cdm: [EXAMPLE1]
+      server_cdm_drm:             # the client's device licenses EXAMPLE1; the server licenses only
+        EXAMPLE1: [myplugin]      # the key tags of this plugin, through the service
     f3a4b5c6:
       services: [EXAMPLE1]
       server_vault: [EXAMPLE1]    # the client's device licenses; the server vault still serves keys

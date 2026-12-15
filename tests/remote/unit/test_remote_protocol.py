@@ -86,6 +86,7 @@ def test_the_server_takes_its_remote_session_routes_from_the_protocol():
 
 def test_the_wire_values_stay_pinned():
     """Both halves read one record, so only this list catches a renamed value on the wire."""
+    assert protocol.NO_HELP == ("help", "0")
     assert {name: getattr(protocol, name) for name in ROUTE_NAMES} == {
         "HEALTH_ROUTE": "/api/health",
         "SERVICES_ROUTE": "/api/services",
@@ -96,7 +97,6 @@ def test_the_wire_values_stay_pinned():
         "TRACKS_ROUTE": "/api/session/{session_id}/tracks",
         "SEGMENTS_ROUTE": "/api/session/{session_id}/segments",
         "SEGMENT_FILTER_ROUTE": "/api/session/{session_id}/segment_filter",
-        "SAMPLES_ROUTE": "/api/session/{session_id}/samples",
         "LICENSE_ROUTE": "/api/session/{session_id}/license",
         "KEYS_ROUTE": "/api/session/{session_id}/keys",
         "BAD_KEY_ROUTE": "/api/session/{session_id}/keys/bad",

@@ -19,6 +19,7 @@ import click
 import pytest
 
 from tests.core.key_resolver import install_batch
+from unshackle.commands.dl import add_stripped_copies, replace_sdh_tracks
 from unshackle.core.drm.clearkey import ClearKey
 from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
 from unshackle.core.export_writer import ExportWriter
@@ -188,6 +189,47 @@ def test_drm_free_export_roundtrips_through_import_service(tmp_path: Path) -> No
 
     # Chapters.add auto-inserts a nameless 00:00:00 baseline chapter; it round-trips too.
     assert [c.name for c in svc.get_chapters(movie)] == [None, "Intro"]
+
+
+@pytest.mark.parametrize(("strip_sdh", "prepare"), [(True, add_stripped_copies), ("replace", replace_sdh_tracks)])
+def test_a_subtitle_the_run_strips_imports_as_the_sdh_track_it_came_from(
+    tmp_path: Path, strip_sdh: Any, prepare: Any
+) -> None:
+    writer = make_writer(tmp_path)
+    title = make_title()
+    title.tracks.subtitles[0].sdh = True
+    assert [s.id for s in prepare(title.tracks, title.tracks.subtitles)] == [
+        "s1_stripped" if strip_sdh is True else "s1"
+    ]
+    for track in [*title.tracks.videos, *title.tracks.audio, *title.tracks.subtitles]:
+        writer.record(title, track)
+    export = written(writer)
+
+    tinfo = entry(export)
+    assert [(r["id"], r.get("sdh")) for r in tinfo["tracks"] if r["type"] == "subtitle"] == [("s1", True)]
+    assert set(tinfo["x-unshackle"]["tracks"]) == {"v1", "a1", "s1"}
+
+    svc = ImportService(import_ctx(), "EXAMPLE", "movie-1", str(export))
+    movie = list(svc.get_titles())[0]
+    tracks = svc.get_tracks(movie)
+    assert [(s.id, s.sdh, s.kind) for s in tracks.subtitles] == [("s1", True, "sdh")]
+    assert [s.id for s in prepare(tracks, tracks.subtitles)] == ["s1_stripped" if strip_sdh is True else "s1"]
+
+
+def test_an_older_export_with_a_stripped_copy_imports_without_it(tmp_path: Path) -> None:
+    writer = make_writer(tmp_path)
+    title = make_title()
+    title.tracks.subtitles[0].sdh = True
+    add_stripped_copies(title.tracks, title.tracks.subtitles)
+    del title.tracks.subtitles[1].data["stripped_copy"]
+    for track in [*title.tracks.videos, *title.tracks.audio, *title.tracks.subtitles]:
+        writer.record(title, track)
+    export = written(writer)
+    assert set(entry(export)["x-unshackle"]["tracks"]) == {"v1", "a1", "s1", "s1_stripped"}
+
+    svc = ImportService(import_ctx(), "EXAMPLE", "movie-1", str(export))
+    tracks = svc.get_tracks(list(svc.get_titles())[0])
+    assert [(s.id, s.kind) for s in tracks.subtitles] == [("s1", "sdh")]
 
 
 def test_clearkey_cenc_exports_drm_and_keys(tmp_path: Path) -> None:

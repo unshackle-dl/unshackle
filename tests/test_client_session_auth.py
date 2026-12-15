@@ -75,6 +75,31 @@ def test_rnet_session_sends_client_and_set_cookies():
     }
 
 
+def test_a_path_cookie_a_server_set_reaches_the_client():
+    import rnet
+
+    from unshackle.core.session import RnetSession
+
+    svc = RnetSession()
+    svc.absorb_cookies(
+        SimpleNamespace(
+            url="https://cdn.example.com/videos/title/master.mpd",
+            cookies=[rnet.Cookie("tok", "fresh", path="/videos/title/")],
+        )
+    )
+    _, cookies = client_session_auth(session_entry(service_instance=SimpleNamespace(session=svc), client_auth=True))
+    assert cookies == [
+        {"name": "tok", "value": "fresh", "domain": "cdn.example.com", "path": "/videos/title/", "secure": False}
+    ]
+
+    client = requests.Session()
+    apply_session_cookies(client, {"session_cookie_jar": cookies})
+    segment = client.prepare_request(requests.Request("GET", "https://cdn.example.com/videos/title/init.mp4"))
+    assert segment.headers["Cookie"] == "tok=fresh"
+    other = client.prepare_request(requests.Request("GET", "https://cdn.example.com/videos/other/init.mp4"))
+    assert "Cookie" not in other.headers
+
+
 def call_session_handler(handler, body, service, **entry_fields):
     """The JSON body that a session route handler answers for a remote session with these fields."""
     import asyncio
@@ -110,9 +135,6 @@ class StubService:
 
     def get_chapters(self, title):
         raise NotImplementedError
-
-    def decrypts_samples(self, track):
-        return False
 
     def fairplay_bridge(self):
         return None
@@ -178,7 +200,6 @@ def test_remote_get_tracks_scopes_server_cookies():
         _tracks_by_title={},
         _chapters_by_title={},
         _title_alias={},
-        _sample_decrypt_tracks=set(),
         _server_cdm_request=None,
         session=requests.Session(),
         service_tag="EXAMPLE",

@@ -80,7 +80,7 @@ async def _run_batch(monkeypatch, tracks, cdm_type, calls):
     monkeypatch.setattr(handlers, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
     monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
     monkeypatch.setattr(server_keys, "find_title_for_track", lambda tid, session: SimpleNamespace())
-    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg: cdm_type)
+    monkeypatch.setattr(server_keys, "detect_cdm_type_for_service", lambda tag, cfg, client=None: cdm_type)
     monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
     monkeypatch.setattr(server_keys, "handle_single_server_cdm", fake_single)
     monkeypatch.setattr(handlers.config, "serve", {"users": {}}, raising=False)

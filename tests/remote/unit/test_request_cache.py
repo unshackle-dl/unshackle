@@ -4,10 +4,8 @@ The directory holds only what the client sent, goes back to the client when it l
 itself, and is always removed when the request ends.
 """
 
-import asyncio
 import base64
 import json
-import types
 import zlib
 
 import click
@@ -95,6 +93,20 @@ async def test_seeded_cache_is_read_and_returned_then_removed(seen, tmp_path):
     assert returned["data"] == "new"
     assert not seen["cache_dir"].exists()
     assert not request_dirs(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_a_text_cache_is_seeded_as_text(seen, tmp_path, caplog):
+    Cacher("SRC").get("tokens").set("old")
+    text = (tmp_path / "SRC" / "tokens.json").read_text(encoding="utf-8")
+    data = {"service": "EXAMPLE", "title_id": "t", "cache_text": {"tokens": text}}
+    response = await handlers.list_titles_handler(data)
+
+    assert seen["seeded"] == "old"
+    assert set(json.loads(response.body)["cache"]) == {"tokens"}
+    assert not request_dirs(tmp_path)
+    assert "cache_text" not in caplog.text
+    assert {"cache", "cache_text"} <= handlers.LIST_HANDLER_TRANSPORT_KEYS
 
 
 @pytest.mark.asyncio
@@ -199,23 +211,3 @@ async def test_list_tracks_service_sees_dl_params(seen):
     assert seen["parent_params"]["a_lang"] == ["es-419"]
     assert seen["parent_params"]["acodec"] == [Audio.Codec.EC3]
     assert "dl_params" in handlers.LIST_HANDLER_TRANSPORT_KEYS
-
-
-@pytest.mark.asyncio
-async def test_samples_answers_a_service_exit_in_decrypts_samples(monkeypatch):
-    class Service:
-        def decrypts_samples(self, track):
-            raise SystemExit(1)
-
-    session = types.SimpleNamespace(
-        tracks={"t": object()}, service_instance=Service(), service_tag="EXAMPLE", lock=asyncio.Lock()
-    )
-
-    async def get_session(session_id, request=None):
-        return session
-
-    monkeypatch.setattr(handlers, "get_validated_session", get_session)
-    monkeypatch.setattr(handlers, "require_authenticated", lambda s: None)
-    with pytest.raises(handlers.APIError) as e:
-        await handlers.session_samples_handler("sid", "t", "1", b"")
-    assert e.value.error_code.value == "SERVICE_ERROR"

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from langcodes import Language
 from pymediainfo import MediaInfo
 
 from unshackle.core.config import config
@@ -13,6 +14,7 @@ from unshackle.core.titles.episode import Episode
 from unshackle.core.tracks import Audio, Subtitle, Video
 
 SAMPLE_DIR = "Sample"
+SIDECAR_VARIANT_TAGS = {"pt-BR", "es-419", "es-MX", "fr-CA", "zh-Hant", "zh-Hans", "zh-TW", "zh-HK", "zh-CN"}
 
 
 def template_type(title: Any) -> str:
@@ -33,8 +35,21 @@ def track_file_suffix(track: Any) -> str:
     if isinstance(track, Audio):
         return f"{lang_suffix}.{track.codec.name if track.codec is not None else 'audio'}"
     if isinstance(track, Subtitle):
-        return f"{lang_suffix}{'.forced' if track.forced else ''}{'.sdh' if track.sdh else ''}"
+        return f"{lang_suffix}{'.forced' if track.forced else ''}{'.sdh' if track.kind == 'sdh' else ''}"
     return ""
+
+
+def sidecar_language(language: Language) -> str:
+    """The language part of a sidecar name: the language subtag, or a region or script tag Jellyfin reads as a language."""
+    lang = language.prefer_macrolanguage()
+    return next(
+        (
+            tag
+            for part in (lang.script, lang.territory)
+            if part and (tag := f"{lang.language}-{part}") in SIDECAR_VARIANT_TAGS
+        ),
+        lang.language or "und",
+    )
 
 
 def no_mux_extension(track: Any, path: Path, media_info: MediaInfo) -> str:

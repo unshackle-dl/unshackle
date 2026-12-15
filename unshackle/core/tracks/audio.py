@@ -9,9 +9,10 @@ import subprocess
 import time
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from unshackle.core import binaries
+from unshackle.core.config import config
 from unshackle.core.tracks.track import (
     MPEGH_SAMPLE_ENTRIES,
     Track,
@@ -19,6 +20,9 @@ from unshackle.core.tracks.track import (
     prepare_for_mp4box,
 )
 from unshackle.core.utils.subprocess import log_tool_run, run_step
+
+if TYPE_CHECKING:
+    from unshackle.core.tracks.chapters import Chapters
 
 log = logging.getLogger("Audio")
 
@@ -336,11 +340,15 @@ class Audio(Track):
             return {}
         return stream
 
-    def to_music_container(self, start: float = 0.0, duration: float | None = None) -> None:
+    def to_music_container(
+        self, start: float = 0.0, duration: float | None = None, *, chapters: Chapters | None = None
+    ) -> None:
         """Remux the track into the container of the codec FFprobe reads from the file, cut to the sample window.
 
         The declared codec is used only when FFprobe cannot read the file. Every failure raises and keeps the
         downloaded file. Audio Vivid raises: FFprobe reads it as MP3, and no music container carries it.
+        `chapters` are on the title timeline; the file gets the ones in its window. FLAC, Ogg and WAV get
+        none: FFmpeg writes no chapters into FLAC or WAV, and none into Ogg when the track has no tags.
         """
         if not self.path or not self.path.exists():
             raise ValueError("Cannot remux a Track that has not been downloaded.")
@@ -356,21 +364,43 @@ class Audio(Track):
             raise ValueError(f"Sample window starts at {start:.0f}s, after the {stream['duration']:.0f}s track ends")
 
         source = self.path
-        if self.codec in MP4BOX_CODECS or has_mp4_only_audio_entry(source):
-            output = self.mp4box_music_container(source, start, duration)
-        else:
-            output = self.ffmpeg_music_container(source, stream, start, duration)
+        mp4box = self.codec in MP4BOX_CODECS or has_mp4_only_audio_entry(source)
+        chapter_file = None
+        if chapters:
+            remaining = stream.get("duration", 0) - start
+            length = duration or remaining
+            if duration and remaining > 0:
+                length = min(duration, remaining)
+            path = source.with_name(f"{source.stem}_chapters.txt")
+            try:
+                window = chapters.window(self.sample_start + start, length, config.chapter_fallback_name)
+                if window:
+                    text = window.dumps() if mp4box else window.ffmetadata(length)
+                    path.write_text(text, encoding="utf-8", newline="\n")
+                    chapter_file = path
+            except Exception as e:  # noqa: BLE001
+                path.unlink(missing_ok=True)
+                log.warning(f"Chapters skipped for audio track {self.id}: {e}")
+        try:
+            if mp4box:
+                output = self.mp4box_music_container(source, start, duration, chapter_file)
+            else:
+                output = self.ffmpeg_music_container(source, stream, start, duration, chapter_file)
+        finally:
+            if chapter_file:
+                chapter_file.unlink(missing_ok=True)
         source.unlink()
         self.path = output
 
     def ffmpeg_music_container(
-        self, source: Path, stream: dict[str, Any], start: float, duration: float | None
+        self, source: Path, stream: dict[str, Any], start: float, duration: float | None, chapters: Path | None = None
     ) -> Path:
         """Remux with FFmpeg. FLAC is encoded, never copied: FFmpeg's FLAC muxer writes a real sample count
         only from an encoder. Float PCM and PCM above 24 bits go to WAV: FLAC has no float samples, and FFmpeg
         writes 32-bit FLAC only as an experimental feature. 16- and 24-bit float, which FFmpeg cannot write,
         widen to 32-bit float. DTS goes to Matroska, because FFmpeg writes it into
-        MP4 with an mp4a sample entry. Only AAC, ALAC and AC-3 take the ipod muxer (the M4A brand)."""
+        MP4 with an mp4a sample entry. Only AAC, ALAC and AC-3 take the ipod muxer (the M4A brand).
+        `chapters` is an FFmpeg metadata file. A plain `-map_metadata -1` would also drop the chapter titles."""
         if not binaries.FFMPEG:
             raise OSError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
 
@@ -407,11 +437,16 @@ class Audio(Track):
                 *(["-ss", f"{start:.3f}"] if start > 0 else []),
                 "-i",
                 source,
+                *(["-f", "ffmetadata", "-i", str(chapters)] if chapters else []),
                 *(["-t", str(duration)] if duration else []),
                 "-map",
                 "0:a:0",
-                "-map_metadata",
+                "-map_metadata:g",
                 "-1",
+                "-map_metadata:s",
+                "-1",
+                "-map_chapters",
+                "1" if chapters else "-1",
                 "-fflags",
                 "+bitexact",
                 "-flags:a",
@@ -424,8 +459,14 @@ class Audio(Track):
         )
         return output
 
-    def mp4box_music_container(self, source: Path, start: float, duration: float | None) -> Path:
-        """Rewrite the track as an unfragmented .m4a with MP4Box, for the codecs FFmpeg cannot write into MP4."""
+    def mp4box_music_container(
+        self, source: Path, start: float, duration: float | None, chapters: Path | None = None
+    ) -> Path:
+        """Rewrite the track as an unfragmented .m4a with MP4Box, for the codecs FFmpeg cannot write into MP4.
+
+        `chapters` is an OGM chapter file, added after the cut as Nero chapters only: GPAC writes no QuickTime
+        chapter track into an audio-only file.
+        """
         if not binaries.MP4Box:
             raise OSError(f"MP4Box (GPAC) not found, the {getattr(self.codec, 'value', None)} remux needs it")
         candidate = source.with_name(f"{source.stem}_init.mp4")
@@ -458,6 +499,12 @@ class Audio(Track):
             raise
         finally:
             candidate.unlink(missing_ok=True)
+        if chapters:
+            try:
+                run_step([binaries.MP4Box, "-for-test", "-chap", chapters, output], label="music MP4Box chapters")
+            except RuntimeError as e:
+                log.debug(e)
+                log.warning(f"Chapters skipped for audio track {self.id}: MP4Box -chap failed")
         return output
 
     def get_track_name(self) -> str | None:

@@ -15,9 +15,9 @@ from langcodes import Language
 from unshackle.core.cdm.detect import is_playready_cdm, is_widevine_cdm
 from unshackle.core.constants import AnyTrack
 from unshackle.core.credential import Credential
-from unshackle.core.manifests import DASH  # also: HLS, ISM - see get_tracks() alternates
+from unshackle.core.manifests import DASH, HLS  # also: ISM - see get_tracks() alternates
 from unshackle.core.search_result import SearchResult
-from unshackle.core.service import Service
+from unshackle.core.service import Service, TimeoutHTTPAdapter
 from unshackle.core.titles import Episode, Movie, Movies, Series, Title_T, Titles_T
 from unshackle.core.tracks import Attachment, Chapter, Chapters, Subtitle, Tracks, Video
 from unshackle.core.utilities import is_close_match
@@ -43,12 +43,14 @@ class EXAMPLE(Service):
         PlayReady:
             SL3000: 2160p
         ClearKey: 1080p (DRM-free fallback)
+        FairPlay (--fairplay): 2160p
 
     Tips:
         - Input may be a full URL or a bare ID/slug:
             https://domain.com/details/20914   ->   20914
         - -m / --movie forces movie parsing when the API type is ambiguous.
         - -d / --device selects a client profile block from config.yaml.
+        - --fairplay licenses the HLS asset with FairPlay through the fairplay DRM plugin.
 
     Feature map (where to look):
         __init__              TrackRequest read/override, CDM-aware codec gating
@@ -57,6 +59,7 @@ class EXAMPLE(Service):
         search                SearchResult generator
         get_titles            Movies / Series + data passthrough
         get_tracks            DASH variant fan-out (default) + HLS/ISM alternates
+        fetch_fairplay_hls    --fairplay: HLS FairPlay asset, licence URLs in track.extra
         fetch_dash_manifest  range override, HDR10+ flip, DV-composite, Atmos,
                               descriptive audio, channel fixups, cover-art attachment,
                               VUI normalise, bitrate-window awareness,
@@ -65,7 +68,8 @@ class EXAMPLE(Service):
         get_widevine_*        service certificate + license (per-segment PSSH through `track`)
         get_playready_license PlayReady challenge POST
         get_clearkey_license  DASH org.w3.clearkey JWK Set POST (Laurl fallback)
-        get_fairplay_bridge_license  commented out: FairPlay-only HLS tracks, opt-in only
+        get_fairplay_*        certificate + licence for the fairplay DRM plugin (native FairPlay)
+        get_fairplay_bridge_license  commented out: FairPlay content key issued to PlayReady/Widevine
     """
 
     # ALIASES: extra CLI tags that resolve to this service (e.g. `dl EX ...`).
@@ -113,16 +117,21 @@ class EXAMPLE(Service):
         default="android_tv",
         help="Client profile block to use from config.yaml.",
     )
+    @click.option("--fairplay", is_flag=True, default=False, help="License the HLS asset with FairPlay, not DASH.")
     @click.pass_context
     def cli(ctx: click.Context, **kwargs: Any) -> EXAMPLE:
         return EXAMPLE(ctx, **kwargs)
 
-    def __init__(self, ctx: click.Context, title: str, movie: bool, device: str) -> None:
+    def __init__(
+        self, ctx: click.Context, title: str, movie: bool = False, device: str = "android_tv", fairplay: bool = False
+    ) -> None:
         # Store CLI args BEFORE super().__init__ if the base needs them; here order
         # doesn't matter, but storing first is the common convention.
         self.title = title
         self.movie = movie
         self.device = device
+        self.fairplay = fairplay
+        self.license_data: dict[str, Any] = {}
 
         # super().__init__ wires up self.config, self.log, self.session (rnet TLS),
         # self.cache, self.title_cache, self.request_input, self.current_region,
@@ -137,8 +146,9 @@ class EXAMPLE(Service):
         # inspecting the object - never hand-roll `isinstance` checks in a service.
         # Many services pick a device profile / manifest variant off this, because a
         # PlayReady box and a Widevine box often need different stream endpoints.
-        self.is_playready = is_playready_cdm(self.cdm)
-        self.is_widevine = is_widevine_cdm(self.cdm)
+        # --fairplay licenses through the fairplay DRM plugin, so the CDM picks no profile and clamps nothing.
+        self.is_playready = not fairplay and is_playready_cdm(self.cdm)
+        self.is_widevine = not fairplay and is_widevine_cdm(self.cdm)
 
         # Swap the client profile to match the CDM - a PlayReady box and a Widevine
         # box frequently register as different device types with the service.
@@ -321,6 +331,9 @@ class EXAMPLE(Service):
     # codec x range in the TrackRequest, handles HYBRID (HDR10 + DV merge), and -
     # when --best-available is set - skips combos the service can't deliver.
     def get_tracks(self, title: Title_T) -> Tracks:
+        if self.fairplay:
+            return self.fetch_fairplay_hls(title)
+
         def fetch_variant(title: Title_T, codec: Video.Codec | None, range_: Video.Range) -> Tracks:
             vcodec_str = "H265" if codec == Video.Codec.HEVC else "H264"
             self.log.info(f" + Fetching {vcodec_str} {range_.name} manifest")
@@ -350,6 +363,22 @@ class EXAMPLE(Service):
     # ── ALTERNATE B - ISM (Microsoft Smooth Streaming) ──────────────────────────
     #   from unshackle.core.manifests import ISM
     #   return ISM.from_url(url=ism_url, session=self.session).to_tracks(title.language)
+
+    def fetch_fairplay_hls(self, title: Title_T) -> Tracks:
+        """The HLS FairPlay asset; its master playlist holds every codec and range, so it needs no fan-out."""
+        streams = self.session.post(
+            url=self.config["endpoints"]["streams"],
+            params={"token": self.token, "guid": title.id},
+            data={"type": "HLS", "drm": "fairplay"},
+        ).json()["media"]
+
+        tracks = HLS.from_url(url=streams["url"], session=self.session).to_tracks(language=title.language)
+        for track in tracks.videos + tracks.audio:
+            track.extra["fairplay_certificate_url"] = streams["drm"]["certificate_url"]
+            track.extra["fairplay_license_url"] = streams["drm"]["url"]
+            # Wins over a Widevine/PlayReady key tag of a multi-DRM playlist; reads as None without the plugin.
+            track.drm_preference = "fairplay"
+        return tracks
 
     def fetch_dash_manifest(
         self, title: Title_T, vcodec: str = "H264", range_: Video.Range = Video.Range.SDR
@@ -525,11 +554,28 @@ class EXAMPLE(Service):
         response.raise_for_status()
         return response.content
 
-    # unshackle has no FairPlay CDM and never sends a FairPlay challenge. For a FairPlay-only track it can send a
-    # PlayReady or Widevine challenge for the KIDs of the init segments to the licence server of the platform, which
-    # works only when that server issues the same content key to PlayReady or Widevine. Defining this method opts the
-    # service in; a server that does not issue the content key refuses the challenge and can flag the device, so
-    # enable it only after a licence-only run (`--cdm-only --skip-dl`) proves the route.
+    # Native FairPlay: the private, optional fairplay DRM plugin builds the SPC from the certificate and calls
+    # get_fairplay_license. Without the plugin, dl leaves each FairPlay-only track out with one line. Over --remote the
+    # server runs the plugin and these callbacks, so a client needs no plugin.
+    def get_fairplay_service_certificate(self, *, title: Title_T, track: AnyTrack) -> bytes:
+        response = self.session.get(url=track.extra["fairplay_certificate_url"])
+        response.raise_for_status()
+        return response.content
+
+    def get_fairplay_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:
+        """Send the SPC (`challenge`) and return the CKC as bytes or base64 text; a retried SPC is refused, so no retries."""
+        license_url = track.extra["fairplay_license_url"]
+        # An rnet session ignores mount(); there, pass max_retries=0 to post() instead.
+        self.session.mount(license_url.split("?")[0], TimeoutHTTPAdapter())
+        response = self.session.post(url=license_url, data=challenge)
+        response.raise_for_status()
+        return response.content
+
+    # The FairPlay bridge: pick it instead of the native callbacks above only when the licence server of the platform
+    # issues the content key of a FairPlay-only track to PlayReady or Widevine. unshackle then sends a PlayReady or
+    # Widevine challenge for the KIDs of the init segments. A server that does not issue the content key refuses the
+    # challenge and can flag the device, so enable it only after a licence-only run (`--cdm-only --skip-dl`) proves
+    # the route.
     #
     # def get_fairplay_bridge_license(
     #     self, *, challenge: bytes, title: Title_T, track: AnyTrack, drm_system: str

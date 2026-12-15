@@ -127,6 +127,40 @@ def test_matches_wanted_table(tokens, wants_plain, wants_part2):
     assert make_episode(part=2).matches_wanted(wanted) is wants_part2
 
 
+OPEN_RANGE_TABLE = [
+    ("S28E1000-S69", 28, 1000, None, True),
+    ("S28E1000-S69", 28, 1500, None, True),
+    ("S28E1000-S69", 28, 999, None, False),
+    ("S28E893-S69", 28, 1100, None, True),
+    ("S28E893-S69", 69, 5000, None, True),
+    ("S28E893-S69", 70, 1, None, False),
+    ("S28E893-S30E5", 29, 2000, None, True),
+    ("S28E893-S30E5", 30, 5, None, True),
+    ("S28E893-S30E5", 30, 6, None, False),
+    ("S01", 1, 1500, 2, True),
+    ("S01,-S01E05", 1, 5, None, False),
+    ("S01,-S01E05", 1, 5, 2, False),
+    ("S01,-S01E05", 1, 4, None, True),
+    ("S01,-S01E05", 1, 1500, None, True),
+    ("S01-S05,-S03", 3, 1, None, False),
+    ("S01-S05,-S03", 3, 1500, None, False),
+    ("S01-S05,-S03", 4, 1500, None, True),
+    ("S01,-S01E10-S01", 1, 9, None, True),
+    ("S01,-S01E10-S01", 1, 1500, None, False),
+    ("S01,-S01E01.2", 1, 1, 2, False),
+    ("S01,-S01E01.2", 1, 1, 1, True),
+]
+
+
+@pytest.mark.parametrize("tokens,season,number,part,selected", OPEN_RANGE_TABLE)
+def test_an_open_range_selects_every_episode_number(tokens, season, number, part, selected):
+    """An open season selects episode 1000 and up, through convert as on the CLI and again on parsed keys."""
+    wanted = SeasonRange().convert(tokens)
+    episode = make_episode(season=season, number=number, part=part)
+    assert episode.matches_wanted(wanted) is selected
+    assert episode.matches_wanted(SeasonRange().convert(wanted)) is selected
+
+
 def test_a_part_exclusion_leaves_the_other_parts_alone():
     wanted = SeasonRange().parse_tokens("S01", "-S01E01.2")
     assert make_episode(part=1).matches_wanted(wanted) is True

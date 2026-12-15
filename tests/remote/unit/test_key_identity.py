@@ -89,7 +89,9 @@ def test_a_job_is_refused_for_a_key_with_its_own_identity(server, monkeypatch):
         ({"cdm": "dev"}, "mapping of service tag"),
         ({"cdm": {"default": "dev"}}, "a key has no default entry"),
         ({"service_config": {"DEFAULT": {"device_id": "x"}}}, "a key has no default entry"),
-        ({"cdm": {"EXAMPLE": {"widevine": "dev", "tiers": "x"}}}, "device name or a mapping of DRM system"),
+        ({"cdm": {"EXAMPLE": {"widevine": "dev", "tiers": "x"}}}, "device name, or a mapping of DRM system"),
+        ({"cdm": {"EXAMPLE": {"tv": "dev", ">=1080": "x"}}}, "device name, or a mapping of DRM system"),
+        ({"cdm": {"EXAMPLE": {"wv": "dev"}}}, "device name, or a mapping of DRM system"),
         ({"cdm": {"EXAMPLE": "missing"}}, "no CDM device named 'missing'"),
         ({"service_config": {"EXAMPLE": "device_id"}}, "mapping of config key"),
     ],
@@ -104,6 +106,7 @@ def test_a_known_device_passes_validation(server, monkeypatch):
     monkeypatch.setattr(key_policy, "device_system", lambda name, cfg: "playready")
     assert KeyPolicy({"cdm": {"EXAMPLE": {"playready": "dev"}}, "service_config": {}}).entry_error("u") is None
     assert KeyPolicy({"cdm": {"EXAMPLE": {"default": "dev"}}, "service_config": None}).entry_error("u") is None
+    assert KeyPolicy({"cdm": {"EXAMPLE": {"TV": "dev", "default": "dev"}}}).entry_error("u") is None
     assert KeyPolicy({"cdm": {"EXAMPLE": {"widevine": "dev"}}}).entry_error("u") is not None
 
 

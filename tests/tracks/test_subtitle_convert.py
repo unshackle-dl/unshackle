@@ -22,6 +22,7 @@ import pytest
 from bs4 import XMLParsedAsHTMLWarning
 
 from unshackle.core import binaries
+from unshackle.core.manifests.ism_init import box, full_box
 from unshackle.core.tracks import subtitle_convert as sc
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.tracks.track import Track
@@ -63,8 +64,9 @@ INSTALLED_SUBTITLEEDIT = binaries.SubtitleEdit
 
 @pytest.fixture(autouse=True)
 def no_subtitleedit(monkeypatch):
-    """Default every test to a SubtitleEdit-less environment; tests opt in when needed."""
+    """Default every test to a SubtitleEdit-less environment with no subtitle config; tests opt in when needed."""
     monkeypatch.setattr(binaries, "SubtitleEdit", None)
+    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
 
 
 def make_sub(tmp_path, name: str, text: str, codec: Codec) -> Subtitle:
@@ -110,7 +112,6 @@ def test_pin_unavailable_falls_back_to_ranked_chain():
 
 
 def test_fallback_runs_when_first_backend_fails(tmp_path, monkeypatch):
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
 
     def boom(self, source, src, target, out):
         raise RuntimeError("backend exploded")
@@ -130,7 +131,6 @@ def test_no_backend_for_unsupported_target_raises(tmp_path):
 
 
 def test_ass_to_srt_kept_as_is_when_not_forced(tmp_path, monkeypatch):
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
     sub = make_sub(tmp_path, "x.ass", ASS_SAMPLE, Codec.SubStationAlphav4)
     out = sub.convert(Codec.SubRip, forced=False)
     assert sub.codec == Codec.SubStationAlphav4  # unchanged
@@ -139,7 +139,6 @@ def test_ass_to_srt_kept_as_is_when_not_forced(tmp_path, monkeypatch):
 
 
 def test_ass_to_srt_converts_when_forced(tmp_path, monkeypatch):
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
     sub = make_sub(tmp_path, "x.ass", ASS_SAMPLE, Codec.SubStationAlphav4)
     out = sub.convert(Codec.SubRip, forced=True)
     assert sub.codec == Codec.SubRip
@@ -165,7 +164,6 @@ def test_layered_ass_converts_in_start_time_order(tmp_path, monkeypatch, backend
 
 
 def test_ass_to_ssa_keeps_file_order(tmp_path, monkeypatch):
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
     sub = make_sub(tmp_path, "x.ass", LAYERED_ASS_SAMPLE, Codec.SubStationAlphav4)
     out = sub.convert(Codec.SubStationAlpha, forced=True)
     text = out.read_text("utf8")
@@ -199,7 +197,6 @@ SCC_SAMPLE = """Scenarist_SCC V1.0
 def test_scc_converts_to_the_requested_format_or_srt(tmp_path, monkeypatch, sub_format, expected):
     from unshackle.commands.dl import convert_scc
 
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
     sub = make_sub(tmp_path, "x.scc", SCC_SAMPLE, Codec.SCC)
     assert convert_scc(sub, sub_format) == expected
     assert sub.codec == expected
@@ -266,7 +263,6 @@ CJK_RTL_VTT = """WEBVTT
     [r"[؀-ۿ]", r"[가-힣]", r"[一-鿿]"],  # Arabic, Hangul, CJK
 )
 def test_non_latin_scripts_survive_vtt_to_srt(tmp_path, monkeypatch, pattern):
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
     sub = make_sub(tmp_path, "x.vtt", CJK_RTL_VTT, Codec.WebVTT)
     out = sub.convert(Codec.SubRip, forced=True)
     text = out.read_text("utf8")
@@ -325,16 +321,30 @@ def test_sdh_stripping_ass_without_subtitleedit_content_matches_codec(tmp_path, 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
 
+def test_ttml_parse_keeps_cue_text_that_looks_like_a_prefix_or_a_negative_size():
+    ttml = (
+        '<tt:tt xmlns:tt="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling" xml:lang="en">'
+        '<tt:head><tt:layout><tt:region xml:id="r1" tts:origin = "-5% 80%" tts:extent="100% 20%"/></tt:layout>'
+        "</tt:head><tt:body><tt:div>"
+        '<tt:p begin="00:00:01.000" end="00:00:02.000" region="r1">Matt: Scott: hello</tt:p>'
+        '<tt:p tt:begin="00:00:03.000" tt:end="00:00:04.000" region="r1">It fell -10% today</tt:p>'
+        "</tt:div></tt:body></tt:tt>"
+    )
+    captions = Subtitle.parse(ttml.encode(), Subtitle.Codec.TimedTextMarkupLang).get_captions("en")
+    assert [c.get_text() for c in captions] == ["Matt: Scott: hello", "It fell -10% today"]
+    assert str(captions[0].layout_info.origin) == "<Point (0%, 80%)>"
+
+
+def cue_times(captions) -> list[tuple[float, float, str]]:
+    return [(c.start / 1000, c.end / 1000, c.get_text()) for c in captions]
+
+
 def caption_total(caption_set) -> int:
     return sum(len(caption_set.get_captions(lang)) for lang in caption_set.get_languages())
 
 
 def build_stpp_mp4(*ttml_fragments: str) -> bytes:
     """A minimal stpp-style MP4: ftyp + one mdat per TTML fragment (what fTTML.parse reads)."""
-
-    def box(box_type: bytes, payload: bytes) -> bytes:
-        return struct.pack(">I", 8 + len(payload)) + box_type + payload
-
     data = box(b"ftyp", b"isom" + struct.pack(">I", 0) + b"isomiso6")
     for frag in ttml_fragments:
         data += box(b"mdat", frag.encode("utf8"))
@@ -342,7 +352,6 @@ def build_stpp_mp4(*ttml_fragments: str) -> bytes:
 
 
 def test_segmented_fvtt_parses_and_converts(tmp_path, monkeypatch):
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
     data = (FIXTURES / "segmented.wvtt.mp4").read_bytes()
 
     caption_set = Subtitle.parse(data, Codec.fVTT)
@@ -352,7 +361,7 @@ def test_segmented_fvtt_parses_and_converts(tmp_path, monkeypatch):
     seg.write_bytes(data)
     sub = Subtitle(url="https://example.test/x", language="en", codec=Codec.fVTT)
     sub.path = seg
-    # download() converts fVTT -> WebVTT (not "forced"); chain is subby then pycaption.
+    # download() converts fVTT -> WebVTT (not "forced") with pycaption.
     out = sub.convert(Codec.WebVTT)
     assert sub.codec == Codec.WebVTT
     assert cue_count(out) == 2
@@ -392,7 +401,6 @@ def test_segmented_fttml_joins_a_cue_split_at_a_segment_boundary():
 
 def downloaded_subtitle(tmp_path, monkeypatch, codec, data: bytes, descriptor: Track.Descriptor, track_data: dict):
     """A Subtitle whose base download is a no-op, so download() runs only the post-processing on data."""
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
     monkeypatch.setattr(Track, "download", lambda *args, **kwargs: None)
     sub = Subtitle(url="https://example.test/x", language="en", codec=codec, descriptor=descriptor, data=track_data)
     sub.path = tmp_path / f"seg.{codec.extension}"
@@ -537,7 +545,6 @@ def test_fttml_with_viewport_units_converts(tmp_path, monkeypatch):
     Only the size attributes pycaption parses are rewritten: a negative one becomes 0, while an ``rh``
     font size and the same units in cue text stay as they are.
     """
-    monkeypatch.setattr("unshackle.core.config.config.subtitle", {}, raising=False)
     frag = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling"'
@@ -597,3 +604,327 @@ def test_ttml_parse_raises_no_bs4_warning(data, codec, cues):
     with warnings.catch_warnings():
         warnings.simplefilter("error", XMLParsedAsHTMLWarning)
         assert caption_total(Subtitle.parse(data, codec)) == cues
+
+
+def build_wvtt_mp4(samples: list[tuple[int, int, list[str]]], base_time: int = 0, sizes: str = "trun") -> bytes:
+    """The fixture's init (timescale 1000) and one fragment; a sample is (duration, composition offset, cue texts).
+
+    sizes puts the sample sizes in the trun, as the tfhd default ("tfhd"), nowhere ("none"), or one byte short ("short").
+    """
+    fixture = (FIXTURES / "segmented.wvtt.mp4").read_bytes()
+    payloads = [
+        b"".join(box(b"vttc", box(b"payl", t.encode())) for t in texts) or box(b"vtte", b"") for *_, texts in samples
+    ]
+    lengths = [len(p) - (sizes == "short" and i == 0) for i, p in enumerate(payloads)]
+    in_trun = sizes in ("trun", "short")
+    entries = b"".join(
+        struct.pack(">III", d, n, cto) if in_trun else struct.pack(">II", d, cto)
+        for (d, cto, _), n in zip(samples, lengths, strict=True)
+    )
+    trun = full_box(b"trun", 0, 0xB01 if in_trun else 0x901, struct.pack(">Ii", len(samples), 0) + entries)
+    tfhd = (
+        full_box(b"tfhd", 0, 0x020010, struct.pack(">II", 1, lengths[0]))
+        if sizes == "tfhd"
+        else full_box(b"tfhd", 0, 0x020000, struct.pack(">I", 1))
+    )
+    traf = tfhd + full_box(b"tfdt", 0, 0, struct.pack(">I", base_time)) + trun
+    moof = box(b"moof", full_box(b"mfhd", 0, 0, struct.pack(">I", 1)) + box(b"traf", traf))
+    return fixture[: fixture.index(b"styp") - 4] + moof + box(b"mdat", b"".join(payloads))
+
+
+@pytest.mark.parametrize(
+    "samples, base_time, cues",
+    [
+        pytest.param(
+            [(1000, 0, ["A", "B"]), (1000, 0, ["C"])],
+            0,
+            [(0, 1000, "A"), (0, 1000, "B"), (1000, 2000, "C")],
+            id="two-cues-in-one-sample",
+        ),
+        pytest.param(
+            [(1000, 100, ["A"]), (1000, 100, ["B"]), (1000, 100, ["C"])],
+            1000,
+            [(1100, 2100, "A"), (2100, 3100, "B"), (3100, 4100, "C")],
+            id="composition-offsets",
+        ),
+        pytest.param(
+            [(500, 0, []), (1000, 0, ["A"]), (1000, 0, ["B", "C"])],
+            0,
+            [(500, 1500, "A"), (1500, 2500, "B"), (1500, 2500, "C")],
+            id="empty-sample-first",
+        ),
+        pytest.param(
+            [(1000, 0, ["A"]), (1000, 0, ["A", "B"]), (1000, 0, ["A"])],
+            0,
+            [(0, 3000, "A"), (1000, 2000, "B")],
+            id="cue-across-samples",
+        ),
+    ],
+)
+def test_segmented_fvtt_reads_every_cue_of_a_sample_at_its_own_time(samples, base_time, cues):
+    captions, _ = Subtitle.merge_segmented_wvtt(build_wvtt_mp4(samples, base_time))
+
+    assert cue_times(captions) == cues
+
+
+@pytest.mark.parametrize("sizes", ["tfhd", "none", "short"])
+def test_segmented_fvtt_without_trun_sizes_reads_one_cue_per_sample(sizes):
+    data = build_wvtt_mp4([(1000, 0, ["A"]), (1000, 0, ["B"])], sizes=sizes)
+
+    captions, _ = Subtitle.merge_segmented_wvtt(data)
+
+    assert cue_times(captions) == [(0, 1000, "A"), (1000, 2000, "B")]
+
+
+def test_segmented_fvtt_download_keeps_overlapping_cues(tmp_path, monkeypatch):
+    data = build_wvtt_mp4([(1000, 0, ["A", "B"]), (1000, 0, ["C"])])
+    sub = dash_subtitle(tmp_path, monkeypatch, Codec.fVTT, data, '<SegmentTemplate timescale="1000" duration="2000"/>')
+
+    sub.download(None, None)  # type: ignore[arg-type]
+
+    assert sub.path.read_text("utf8") == "WEBVTT\n\n00:00.000 --> 00:01.000\nA\nB\n\n00:01.000 --> 00:02.000\nC\n"
+
+
+def ttml_with(params: str, *cues: str) -> bytes:
+    """A TTML document with ttp parameters on the root and the given p elements in one div."""
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter" xml:lang="en" {params}>'
+        f"<body><div>{''.join(cues)}</div></body></tt>"
+    ).encode()
+
+
+@pytest.mark.parametrize(
+    "params, begin, end, times",
+    [
+        pytest.param('ttp:tickRate="10000000"', "15000000t", "25000000t", (1500, 2500), id="ticks"),
+        pytest.param('ttp:frameRate="25"', "50t", "75t", (2000, 3000), id="ticks-default-to-frames"),
+        pytest.param('ttp:frameRate="25" ttp:subFrameRate="2"', "100t", "150t", (2000, 3000), id="ticks-subframes"),
+        pytest.param("", "3t", "4.5t", (3000, 4500), id="ticks-default-one-per-second"),
+        pytest.param('ttp:frameRate="24"', "00:00:01:23", "00:00:03:00", (1958, 3000), id="clock-frames"),
+        pytest.param('ttp:frameRate="25"', "50f", "75f", (2000, 3000), id="frames"),
+        pytest.param(
+            'ttp:frameRate="30" ttp:frameRateMultiplier="1000 1001"', "00:00:01:29", "60f", (1968, 2002), id="ntsc"
+        ),
+        pytest.param(
+            'ttp:frameRate="24" ttp:subFrameRate="2"', "00:00:01:12.1", "00:00:02:00.1", (1521, 2021), id="sub-frames"
+        ),
+        pytest.param("", "00:00:01.12345", "00:00:02.5", (1123, 2500), id="long-fraction"),
+        pytest.param("", "00:00:01:15", "2.5s", (1500, 2500), id="frames-default-30"),
+    ],
+)
+def test_ttml_time_expressions_follow_the_timing_parameters(params, begin, end, times):
+    data = ttml_with(params, f'<p begin="{begin}" end="{end}">At {begin}: 50f and 3t</p>')
+
+    (caption,) = Subtitle.parse(data, Codec.TimedTextMarkupLang).get_captions("en")
+
+    assert (caption.start / 1000, caption.end / 1000, caption.get_text()) == (*times, f"At {begin}: 50f and 3t")
+
+
+def test_ttml_times_add_the_begin_of_each_parent():
+    data = (
+        b'<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en"><body begin="10s"><div begin="5s">'
+        b'<p begin="1s" end="2s">One</p><p begin="3s" dur="1s">Two</p><p begin="00:00:04" end="5s"><span begin="9s">'
+        b"Three</span></p></div></body></tt>"
+    )
+
+    captions = Subtitle.parse(data, Codec.TimedTextMarkupLang).get_captions("en")
+
+    assert cue_times(captions) == [
+        (16000, 17000, "One"),
+        (18000, 19000, "Two"),
+        (19000, 20000, "Three"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "params, markup",
+    [
+        pytest.param('ttp:tickRate="1000"', '<p begin="1s" end="2s">a<br>b</p>', id="unclosed-br"),
+        pytest.param(
+            'ttp:tickRate="1000"', '<!-- <div begin="100s"> --><p begin="1s" end="2s">a</p>', id="tag-in-comment"
+        ),
+        pytest.param('xmlns:p="http://www.w3.org/ns/ttml#parameter" p:tickRate="1000"', "", id="other-prefix"),
+    ],
+)
+def test_ttml_markup_outside_the_timing_moves_no_cue(params, markup):
+    data = ttml_with(params, markup, '<p begin="3000t" end="4000t">Later</p>')
+
+    captions = Subtitle.parse(data, Codec.TimedTextMarkupLang).get_captions("en")
+
+    assert (captions[-1].start / 1000, captions[-1].end / 1000, captions[-1].get_text()) == (3000, 4000, "Later")
+
+
+def test_fttml_with_tick_times_downloads_and_converts_to_srt(tmp_path, monkeypatch):
+    frag = ttml_with('ttp:tickRate="10000000"', '<p begin="15000000t" end="25000000t">Ticked</p>').decode()
+    sub = dash_subtitle(
+        tmp_path, monkeypatch, Codec.fTTML, build_stpp_mp4(frag), '<SegmentTemplate timescale="1000" duration="6000"/>'
+    )
+
+    sub.download(None, None)  # type: ignore[arg-type]
+    out = sub.convert(Codec.SubRip, forced=True)
+
+    assert out.read_text("utf8").strip() == "1\n00:00:01,500 --> 00:00:02,500\nTicked"
+
+
+STYLED_TTML = (
+    '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling" '
+    'xmlns:ttp="http://www.w3.org/ns/ttml#parameter" xml:lang="en" ttp:tickRate="10000000">'
+    '<head><layout><region xml:id="top" tts:origin="10% 5%" tts:extent="80% 15%"/>'
+    '<region xml:id="bottom" tts:origin="10% 80%" tts:extent="80% 15%"/></layout></head><body><div>'
+    '<p begin="10000000t" end="20000000t" region="top">Top line</p>'
+    '<p begin="30000000t" end="40000000t" region="bottom"><span tts:fontStyle="italic">Italic line</span></p>'
+    "</div></body></tt>"
+)
+
+POSITIONED_VTT = """WEBVTT
+
+00:00:01.000 --> 00:00:02.000 line:0
+Top zero
+
+00:00:03.000 --> 00:00:04.000 line:10%
+Top ten
+
+00:00:05.000 --> 00:00:06.000
+<i>Bottom</i> <b>bo</b> <u>un</u> <ruby>漢<rt>かん</rt></ruby>字
+"""
+
+
+def dialogues(path) -> list[str]:
+    return re.findall(r"(?m)^Dialogue: (.*)$", path.read_text("utf8"))
+
+
+def test_ttml_to_webvtt_keeps_italics_and_the_top_region(tmp_path, monkeypatch):
+    clock_ttml = STYLED_TTML.replace('ttp:tickRate="10000000"', "").replace("0000000t", "s")
+    sub = make_sub(tmp_path, "x.ttml", clock_ttml, Codec.TimedTextMarkupLang)
+
+    out = sub.convert(Codec.WebVTT, forced=True).read_text("utf8")
+
+    assert re.findall(r"--> \S+ (.*)\n(.*)", out) == [
+        ("align:start position:10% line:5% size:80%", "Top line"),
+        ("align:start size:80%", "<i>Italic line</i>"),
+    ]
+
+
+@pytest.mark.parametrize("target", [Codec.SubStationAlphav4, Codec.SubStationAlpha])
+def test_ttml_to_substation_keeps_italics_the_top_region_and_tick_times(tmp_path, monkeypatch, target):
+    sub = make_sub(tmp_path, "x.ttml", STYLED_TTML, Codec.TimedTextMarkupLang)
+
+    out = sub.convert(target, forced=True)
+
+    assert [
+        d.split(",", 1)[1].replace(",*Default,NTP,0000,0000,0000,", ",Default,,0,0,0,") for d in dialogues(out)
+    ] == [
+        "0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8}Top line",
+        "0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\i1}Italic line{\\i0}",
+    ]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [f"x.{target.value.lower()}"]
+
+
+def test_webvtt_to_ass_keeps_top_cues_italics_and_ruby_reading(tmp_path, monkeypatch):
+    sub = make_sub(tmp_path, "x.vtt", POSITIONED_VTT, Codec.WebVTT)
+
+    out = sub.convert(Codec.SubStationAlphav4, forced=True)
+
+    assert dialogues(out) == [
+        "0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8}Top zero",
+        "0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\an8}Top ten",
+        "0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\\i1}Bottom{\\i0} {\\b1}bo{\\b0} {\\u1}un{\\u0} 漢(かん)字",
+    ]
+
+
+def test_subtitleedit_webvtt_to_ass_puts_every_cue_on_layer_0(tmp_path, monkeypatch):
+    """SubtitleEdit gives each WebVTT cue its own layer, so overlapping cues draw over each other."""
+    monkeypatch.setattr(binaries, "SubtitleEdit", "/usr/bin/seconv")
+
+    def fake_seconv(name, args, *_, **__):
+        (tmp_path / "x.ass").write_text(
+            "\ufeff[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}One\n"
+            "Dialogue: 1,0:00:02.00,0:00:04.00,Default,,0,0,0,,Two\n"
+            "Dialogue: 12,0:00:05.00,0:00:06.00,Default,,0,0,0,,Dialogue: 3,\n",
+            encoding="utf8",
+        )
+
+    monkeypatch.setattr(sc, "run_tool", fake_seconv)
+    sub = make_sub(tmp_path, "x.vtt", POSITIONED_VTT, Codec.WebVTT)
+
+    out = sub.convert(Codec.SubStationAlphav4, forced=True)
+
+    assert dialogues(out) == [
+        "0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}One",
+        "0,0:00:02.00,0:00:04.00,Default,,0,0,0,,Two",
+        "0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Dialogue: 3,",
+    ]
+    assert out.read_text("utf8").startswith("\ufeff[Events]")
+
+
+@pytest.mark.skipif(not INSTALLED_SUBTITLEEDIT, reason="SubtitleEdit is not installed")
+def test_installed_subtitleedit_webvtt_to_ass_puts_every_cue_on_layer_0(tmp_path, monkeypatch):
+    monkeypatch.setattr(binaries, "SubtitleEdit", INSTALLED_SUBTITLEEDIT)
+    sub = make_sub(tmp_path, "x.vtt", POSITIONED_VTT, Codec.WebVTT)
+
+    out = sub.convert(Codec.SubStationAlphav4, forced=True)
+
+    assert [d.split(",")[0] for d in dialogues(out)] == ["0", "0", "0"]
+
+
+def test_ttml_parse_keeps_the_cues_of_every_div():
+    data = (
+        b'<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en"><body>'
+        b'<div><p begin="00:00:01.000" end="00:00:02.000">One</p></div>'
+        b'<div begin="10s"><p begin="00:00:01.000" end="00:00:02.000">Two</p>'
+        b'<div xml:lang="fr"><p begin="00:00:03.000" end="00:00:04.000">Trois</p>'
+        b'<div><p begin="00:00:05.000" end="00:00:06.000">Quatre</p></div></div></div>'
+        b"</body></tt>"
+    )
+
+    caption_set = Subtitle.parse(data, Codec.TimedTextMarkupLang)
+
+    assert cue_times(caption_set.get_captions("en")) == [(1000, 2000, "One"), (11000, 12000, "Two")]
+    assert cue_times(caption_set.get_captions("fr")) == [(13000, 14000, "Trois"), (15000, 16000, "Quatre")]
+
+
+def test_ttml_cue_at_the_bottom_of_a_tall_bottom_aligned_region_stays_at_the_bottom(tmp_path, monkeypatch):
+    ttml = STYLED_TTML.replace(
+        'tts:origin="10% 80%" tts:extent="80% 15%"',
+        'tts:origin="10% 10%" tts:extent="80% 80%" tts:displayAlign="after"',
+    )
+    sub = make_sub(tmp_path, "x.ttml", ttml, Codec.TimedTextMarkupLang)
+
+    out = sub.convert(Codec.SubStationAlphav4, forced=True)
+
+    assert [d.rsplit(",", 1)[1] for d in dialogues(out)] == ["{\\an8}Top line", "{\\i1}Italic line{\\i0}"]
+
+
+def test_ttml_to_srt_keeps_italics_and_the_top_region(tmp_path, monkeypatch):
+    sub = make_sub(tmp_path, "x.ttml", STYLED_TTML, Codec.TimedTextMarkupLang)
+
+    out = sub.convert(Codec.SubRip, forced=True).read_text("utf8")
+
+    assert re.findall(r"--> .*\n(.*)", out) == ["{\\an8}Top line", "<i>Italic line</i>"]
+
+
+def test_webvtt_to_ass_keeps_angle_brackets_and_a_top_and_a_bottom_cue_of_one_time(tmp_path, monkeypatch):
+    vtt = (
+        "WEBVTT\n\n00:00:01.000 --> 00:00:02.000 line:0\nSign\n\n"
+        "00:00:01.000 --> 00:00:02.000\nDialogue\n\n00:00:03.000 --> 00:00:04.000\na &lt; b and c &gt; d\n"
+    )
+    sub = make_sub(tmp_path, "x.vtt", vtt, Codec.WebVTT)
+
+    out = sub.convert(Codec.SubStationAlphav4, forced=True)
+
+    assert sorted(d.rsplit(",", 1)[1] for d in dialogues(out)) == ["Dialogue", "a < b and c > d", "{\\an8}Sign"]
+
+
+def test_ttml_cues_of_parallel_divs_come_out_in_time_order():
+    data = (
+        b'<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en"><body>'
+        b'<div><p begin="1s" end="2s">One</p><p begin="5s" end="6s">Three</p></div>'
+        b'<div><p begin="3s" end="4s">Two</p></div>'
+        b"</body></tt>"
+    )
+
+    captions = Subtitle.parse(data, Codec.TimedTextMarkupLang).get_captions("en")
+
+    assert [c.get_text() for c in captions] == ["One", "Two", "Three"]

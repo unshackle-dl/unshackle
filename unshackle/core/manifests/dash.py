@@ -550,8 +550,8 @@ class DASH:
                     *(d for d in manifest_drm if not any(type(d) is type(e) for e in existing_drm)),
                 ]
 
-        if track.drm and track.drm_preference and not DOWNLOAD_ALL_DRM.is_set():
-            wanted = DRM_PREFERENCE_TYPES[track.drm_preference]
+        wanted = DRM_PREFERENCE_TYPES.get(track.drm_preference or "")
+        if track.drm and wanted and not DOWNLOAD_ALL_DRM.is_set():
             preferred = [drm_obj for drm_obj in track.drm if isinstance(drm_obj, wanted)]
             if preferred:
                 track.drm = preferred
@@ -665,7 +665,7 @@ class DASH:
             track.drm = [clearkey]
 
         drm = track.get_drm_for_cdm(cdm)
-        unlicensable = not drm and not ctx.sample_decrypter
+        unlicensable = not drm
         if unlicensable and init_data and has_encrypted_entry(init_data):
             raise DASH.unsupported_systems(protections)
         license_drm(track, drm, ctx, track_kid, probe=lambda: track.get_key_id(url=segments[0][0], session=session))

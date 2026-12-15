@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import copy
 import logging
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from unshackle.core import plugins
 from unshackle.core.api import licence_cap
-from unshackle.core.cdm.choice import drm_system
+from unshackle.core.cdm.choice import drm_system, is_quality_key, quality_key
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.config import config
 from unshackle.core.launch import load_service_config
@@ -75,10 +77,12 @@ class KeyPolicy:
 
     ``entry`` is None for an API key with no entry: the ``api_secret``, any caller in no-key mode, and a call with
     no request. Such an API key is admin and holds every grant except ``server_proxy``, which only an entry gives.
+    ``quality`` is the tallest height a remote session asked for, pinned at its create; None outside of one.
     """
 
     entry: dict[str, Any] | None = None
     serve: dict[str, Any] = field(default_factory=dict, repr=False)
+    quality: int | None = None
 
     @classmethod
     def of(cls, api_key: str | None, serve: dict[str, Any] | None = None) -> KeyPolicy:
@@ -155,6 +159,18 @@ class KeyPolicy:
         """The licence cap of ``service``, as :func:`licence_cap.cap_for` reads the setting; None for no cap."""
         return licence_cap.cap_for(self.max_height_setting, Services.get_tag(service) if service else None)
 
+    def served_keyformats(self, service: str) -> frozenset[str] | None:
+        """The KEYFORMAT values of the DRM plugins that ``server_cdm_drm`` names for ``service``; None when it narrows no grant.
+
+        Then the server licenses only those DRM plugins for the service, and the client's own device licenses the rest.
+        """
+        setting = self._entry.get("server_cdm_drm")
+        named = ci_get(setting, Services.get_tag(service)) if isinstance(setting, dict) else None
+        if not isinstance(named, list) or not self.allows("server_cdm", service):
+            return None
+        found = [plugins.get(str(drm).lower()) for drm in named]
+        return frozenset(keyformat for plugin in found if plugin for keyformat in plugin.keyformats)
+
     def devices(self, kind: Literal["devices", "playready_devices"]) -> list[str]:
         """The API key's device names of ``kind``; every device the server loaded for an API key with no entry."""
         if self.configured:
@@ -167,15 +183,28 @@ class KeyPolicy:
         return own if isinstance(own, dict) else {}
 
     def cdm_config(self) -> Any:
-        """The config the CDM lookups read: ``config`` itself unless the API key maps a device of its own.
+        """The config the CDM lookups read: ``config`` itself unless the API key maps a device or ``quality`` is set.
 
-        Each service entry of the key's own ``cdm`` replaces the server's whole entry for that service.
+        Each service entry of the key's own ``cdm`` replaces the server's whole entry for that service. With
+        ``quality``, the value of the quality key that covers it replaces the entry, so every lookup agrees.
         """
         own = self._own_cdm
-        if not own:
+        if not own and not self.quality:
             return config
         tags = {str(tag).lower() for tag in own}
-        return KeyCdmConfig({**{t: e for t, e in (config.cdm or {}).items() if str(t).lower() not in tags}, **own})
+        cdm = {**{t: e for t, e in (config.cdm or {}).items() if str(t).lower() not in tags}, **own}
+        return KeyCdmConfig({tag: self._at_quality(entry) for tag, entry in cdm.items()})
+
+    def _at_quality(self, entry: Any) -> Any:
+        """What a ``cdm`` entry gives at ``quality``; the entry itself when no quality key covers it.
+
+        A malformed quality key, which serve logs when it loads the config, also gives the entry itself.
+        """
+        key = None
+        if self.quality and isinstance(entry, dict):
+            with suppress(ValueError):
+                key = quality_key(entry, self.quality)
+        return entry[key] if key else entry
 
     def service_config(self, service: str) -> dict[str, Any]:
         """The key's own ``service_config`` block for ``service``; empty when it sets none."""
@@ -244,14 +273,38 @@ class KeyPolicy:
         return (
             rate_limit_error(where, entry.get("rate_limit"))
             or licence_cap.setting_error(where, entry.get("server_cdm_max_height"))
+            or self._server_drm_error(where)
             or _identity_error(where, entry, app_config or config)
         )
+
+    def _server_drm_error(self, where: str) -> str | None:
+        """Why ``server_cdm_drm`` cannot narrow the ``server_cdm`` grant, or None when it can (unset included).
+
+        The setting can name only a DRM plugin that licenses through the service: the server's Widevine or PlayReady
+        device would license data that the service picked for the client's device.
+        """
+        setting = self._entry.get("server_cdm_drm")
+        if setting is None:
+            return None
+        if not isinstance(setting, dict) or not all(
+            isinstance(named, list) and all(isinstance(drm, str) for drm in named) for named in setting.values()
+        ):
+            return f"{where}.server_cdm_drm must be a mapping of service tag to a list of DRM plugin ids"
+        for tag, named in setting.items():
+            if not self.allows("server_cdm", str(tag)):
+                return f"{where}.server_cdm_drm.{tag}: the key has no server_cdm grant for {tag}"
+            for drm in named:
+                plugin = plugins.get(drm.lower())
+                if plugin is None or plugin.licensing != "service":
+                    return f"{where}.server_cdm_drm.{tag}: no DRM plugin '{drm}' that licenses through the service"
+        return None
 
 
 def _identity_error(where: str, entry: dict[str, Any], app_config: Any) -> str | None:
     """Why the ``services``, ``cdm`` or ``service_config`` of an entry cannot work; None when it can.
 
-    A tag that names no service the server has is logged, not refused: a later services refresh can add it.
+    A tag of these or of ``server_cdm_drm`` that names no service the server has is logged, not refused: a later
+    services refresh can add it.
     """
     if isinstance(entry.get("services"), dict):
         return f"{where}.services must be a list of service tags; per-service settings go under service_config"
@@ -264,23 +317,32 @@ def _identity_error(where: str, entry: dict[str, Any], app_config: Any) -> str |
     for tag, value in cdm.items():
         named = {"default": value} if isinstance(value, str) else value if isinstance(value, dict) else {}
         named = {str(system).lower(): device for system, device in named.items()}
+        systems = [system for system in named if system != "default" and drm_system(system)]
+        kinds = [system for system in named if system != "default" and system not in systems]
         if (
             not named
-            or not all(system == "default" or drm_system(system) == system for system in named)
+            or (systems and kinds)
+            or any(drm_system(system) != system for system in systems)
+            or any(map(is_quality_key, kinds))
             or not all(isinstance(device, str) for device in named.values())
         ):
-            return f"{where}.cdm.{tag} must be a device name or a mapping of DRM system or default to device names"
+            return (
+                f"{where}.cdm.{tag} must be a device name, or a mapping of DRM system or client kind, and default, "
+                "to device names"
+            )
         for system, device in named.items():
             found = device_system(device, app_config)
-            if found is None or system != "default" and found != system:
-                return f"{where}.cdm.{tag}: no {'CDM' if system == 'default' else system} device named '{device}'"
+            wanted = drm_system(system)
+            if found is None or wanted and found != wanted:
+                return f"{where}.cdm.{tag}: no {wanted or 'CDM'} device named '{device}'"
     for tag, value in service_config.items():
         if not isinstance(value, dict):
             return f"{where}.service_config.{tag} must be a mapping of config key to value"
-    if not cdm and not service_config:
+    narrowed = entry.get("server_cdm_drm") or {}
+    if not cdm and not service_config and not narrowed:
         return None
     known = {tag.lower() for tag in Services.get_tags()}
-    for tag in [*cdm, *service_config]:
+    for tag in [*cdm, *service_config, *narrowed]:
         if str(tag).lower() not in known:
             log.warning(f"{where}: no service {tag} on this server")
     return None

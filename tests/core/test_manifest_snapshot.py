@@ -271,3 +271,40 @@ def test_a_snapshot_without_track_ids_still_restores():
         client.add(track_from_dict(track_to_dict(track)))
     restore(client, saved)
     assert {t.id: media(t) for t in client} == {t.id: media(t) for t in tracks}
+
+
+UND_MPD = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S"><Period id="0">
+<AdaptationSet id="0" contentType="audio" mimeType="audio/mp4">
+<Representation id="1" codecs="flac" bandwidth="1000000" audioSamplingRate="44100">
+<BaseURL>https://example.com/a.mp4?ql=CD</BaseURL><SegmentBase indexRange="0-100"/></Representation>
+<Representation id="2" codecs="flac" bandwidth="2000000" audioSamplingRate="96000">
+<BaseURL>https://example.com/b.mp4?ql=HD</BaseURL><SegmentBase indexRange="0-100"/></Representation>
+</AdaptationSet></Period></MPD>"""
+
+
+def und_tracks(languages: tuple[str, str]) -> Tracks:
+    """Tracks parsed with a placeholder language and then set to these, so a re-parse cannot rebuild their ids."""
+    tracks = DASH.from_text(UND_MPD, url="https://example.com/tracks/X").to_tracks(language="zxx")
+    for track, language in zip(tracks.audio, languages, strict=True):
+        track.language = language
+    return tracks
+
+
+UND_LANGUAGES = pytest.mark.parametrize(
+    "languages", [("und", "und"), ("und-Latn", "und-Latn"), ("fr", "und")], ids=["every-und", "und-script", "mixed"]
+)
+
+
+@UND_LANGUAGES
+def test_tracks_a_service_set_to_und_restore_with_no_parse_language(languages):
+    tracks = und_tracks(languages)
+    client = round_trip(tracks)
+    assert {str(t.id): t.data["dash"]["representation"].get("id") for t in client} == {
+        str(t.id): t.data["dash"]["representation"].get("id") for t in tracks
+    }
+
+
+@UND_LANGUAGES
+def test_an_import_does_not_add_a_reparsed_copy_of_a_track_its_fragment_restores(tmp_path, languages):
+    imported = export_and_import(tmp_path, und_tracks(languages))
+    assert sorted(t.data["dash"]["representation_id"] for t in imported) == ["1", "2"]

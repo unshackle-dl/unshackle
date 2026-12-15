@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import json
 import logging
 import math
 import random
@@ -17,6 +18,7 @@ import re
 import shlex
 import sys
 import time
+import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import partial
@@ -40,11 +42,12 @@ from rich.rule import Rule
 from rich.spinner import Spinner
 
 from unshackle.core import login, process_exit
+from unshackle.core.cdm.choice import SYSTEMS
 from unshackle.core.config import config
 from unshackle.core.console import SyncLive, console
 from unshackle.core.constants import AnyTrack, DownloadCancelled, RunCancel
 from unshackle.core.credential import Credential
-from unshackle.core.drm import CustomDRM, cbcs, custom_drm, real_kids
+from unshackle.core.drm import CustomDRM, custom_drm, real_kids
 from unshackle.core.drm.cenc import PLACEHOLDER_KIDS
 from unshackle.core.drm.discovery import track_pssh
 from unshackle.core.launch import launch_keys
@@ -56,7 +59,7 @@ from unshackle.core.remote_protocol import (
     HEALTH_ROUTE,
     KEYS_ROUTE,
     LICENSE_ROUTE,
-    SAMPLES_ROUTE,
+    NO_HELP,
     SEARCH_ROUTE,
     SEGMENT_FILTER_ROUTE,
     SEGMENTS_ROUTE,
@@ -154,6 +157,18 @@ def session_plugins(cdm_for: Callable[..., Any] | None) -> dict[str, ClientPlugi
     return listed
 
 
+def cache_login(cache_files: dict[str, str]) -> ClientLogin:
+    """The login entry for the cache files: ``cache_text`` up to ``TEXT_CACHE_BYTES`` of JSON, else ``cache``."""
+    if len(json.dumps(cache_files, ensure_ascii=False).encode("utf-8")) <= TEXT_CACHE_BYTES:
+        return {"cache_text": cache_files}
+    return {
+        "cache": {
+            key: base64.b64encode(zlib.compress(text.encode("utf-8"))).decode("ascii")
+            for key, text in cache_files.items()
+        }
+    }
+
+
 def sendable_preferences(preferences: Any) -> dict[str, Any]:
     """The entries of the client's own ``preferences`` block that a remote server takes."""
     if not isinstance(preferences, dict):
@@ -175,6 +190,13 @@ RATE_LIMIT_TRIES = 3
 TUNNEL_SLOT_POLL = 15
 PROBE_TIMEOUT = 30.0
 KEYS_TIMEOUT = 5.0
+COMPRESS_MIN_BYTES = 4096
+"""A smaller request body goes uncompressed: below about one TCP packet the codec saves no round trip."""
+REQUEST_LEVEL = 4
+"""The brotli level of a request body: the client pays this CPU, not the server."""
+TEXT_CACHE_BYTES = 4 * 1024 * 1024
+"""The largest cache that goes as ``cache_text``, as JSON; a larger one goes zlib-compressed per file, so the
+body stays under the server's 8 MiB login limit."""
 REOPEN_WAIT = 1800.0  # seconds a lost session waits for its server to come back; covers a deploy's whole drain
 CANCEL_POLL = 0.5
 
@@ -344,18 +366,13 @@ class RemoteClient:
         endpoint: str,
         data: Mapping[str, Any] | None = None,
         expect: tuple[str, ...] = (),
-        body: bytes | None = None,
     ) -> dict[str, Any]:
         """Send one request and return its JSON body; an error outside ``expect`` exits, one inside it returns.
 
-        A raw ``body`` goes as ``application/octet-stream``, and a binary answer comes back under ``"body"``.
         A 401, or a JSON 403, with no error code is a rejected API key; a 403 page is a gateway block, such as a WAF.
         """
-        payload: dict[str, Any] = (
-            {"json": data} if body is None else {"data": body, "headers": {"Content-Type": "application/octet-stream"}}
-        )
         try:
-            resp = self.send(method, endpoint, self.timeout, **payload)
+            resp = self.send(method, endpoint, self.timeout, **self.json_payload(data))
         except requests.ConnectionError as e:
             if isinstance(e.args[0] if e.args else None, urllib3.exceptions.ReadTimeoutError):
                 raise self.timed_out(endpoint) from None
@@ -371,8 +388,6 @@ class RemoteClient:
             raise RemoteError(
                 f"Request to remote server failed on {endpoint}: {type(e).__name__}", ClientErrorKind.UNKNOWN
             ) from None
-        if resp.status_code < 400 and "octet-stream" in resp.headers.get("Content-Type", ""):
-            return {"body": resp.content}
         try:
             detail = resp.json()
         except ValueError:
@@ -409,6 +424,24 @@ class RemoteClient:
                 )
             raise RemoteError(f"Server error [{error_code}]: {error_msg}", error_code)
         return detail
+
+    @staticmethod
+    def json_payload(data: Mapping[str, Any] | None) -> dict[str, Any]:
+        """The requests arguments for a JSON body; a large one goes brotli-compressed, and the server inflates it."""
+        if data is None:
+            return {"json": data}
+        try:
+            raw = json.dumps(data, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        except ValueError:
+            return {"json": data}
+        if len(raw) < COMPRESS_MIN_BYTES:
+            return {"json": data}
+        from unshackle.core.api.compression import ENCODERS
+
+        return {
+            "data": ENCODERS["br"](raw, REQUEST_LEVEL),
+            "headers": {"Content-Type": "application/json", "Content-Encoding": "br"},
+        }
 
     def send(
         self, method: str, endpoint: str, timeout: float, background: bool = False, **kwargs: Any
@@ -470,20 +503,6 @@ class RemoteClient:
 
     def get(self, endpoint: str) -> dict[str, Any]:
         return self.request("get", endpoint)
-
-
-def sample_batches(samples: list[bytes]) -> Iterator[list[bytes]]:
-    """Split samples into consecutive batches of at most cbcs.SAMPLE_BATCH_BYTES (a larger sample goes alone)."""
-    batch: list[bytes] = []
-    size = 0
-    for sample in samples:
-        if batch and size + len(sample) > cbcs.SAMPLE_BATCH_BYTES:
-            yield batch
-            batch, size = [], 0
-        batch.append(sample)
-        size += len(sample)
-    if batch:
-        yield batch
 
 
 def segment_uri_filter(uris: Iterable[Any]) -> Callable[[Any], bool]:
@@ -565,7 +584,7 @@ def resolve_server(server_name: str | None) -> tuple[str, str, dict]:
 
 REMOTE_LIST_TTL = 300.0
 REMOTE_LIST_FAILURE_TTL = 30.0
-_remote_lists: dict[str | None, tuple[float, list[dict] | str | None]] = {}
+_remote_lists: dict[tuple[str | None, bool], tuple[float, list[dict] | str | None]] = {}
 _remote_list_locks: dict[str | None, Lock] = {}
 
 
@@ -575,8 +594,10 @@ def remote_client(server_name: str | None) -> RemoteClient:
     return RemoteClient(url, api_key, services_config.get("_auth_headers"), services_config.get("_timeout"))
 
 
-def remote_service_list(server_name: str | None) -> list[dict] | None:
+def remote_service_list(server_name: str | None, lean: bool = False) -> list[dict] | None:
     """The services a ``remote_services`` server offers, cached for ``REMOTE_LIST_TTL``; None when it is unreachable.
+
+    With ``lean`` the list may leave out the help texts; a cached full list answers a lean call too.
 
     A server that rejects the API key raises a ClickException coded AUTH_FAILED. A failure is cached for
     ``REMOTE_LIST_FAILURE_TTL``, so a server that is down does not stall every caller for its timeout, and a blip
@@ -584,9 +605,13 @@ def remote_service_list(server_name: str | None) -> list[dict] | None:
     """
 
     def cached() -> tuple[float, list[dict] | str | None] | None:
-        hit = _remote_lists.get(server_name)
-        ttl = REMOTE_LIST_FAILURE_TTL if hit and not isinstance(hit[1], list) else REMOTE_LIST_TTL
-        return hit if hit and time.monotonic() - hit[0] < ttl else None
+        for key in ((server_name, False), (server_name, True)):
+            hit = _remote_lists.get(key)
+            failed = hit is not None and not isinstance(hit[1], list)
+            ttl = REMOTE_LIST_FAILURE_TTL if failed else REMOTE_LIST_TTL
+            if hit and time.monotonic() - hit[0] < ttl and (lean or failed or key[1] is False):
+                return hit
+        return None
 
     def answer(listed: list[dict] | str | None) -> list[dict] | None:
         if isinstance(listed, str):
@@ -601,13 +626,14 @@ def remote_service_list(server_name: str | None) -> list[dict] | None:
         services: list[dict] | str | None = None
         try:
             with quiet():
-                services = remote_client(server_name).get(SERVICES_ROUTE).get("services") or []
+                route = f"{SERVICES_ROUTE}?{urlencode([NO_HELP])}" if lean else SERVICES_ROUTE
+                services = remote_client(server_name).get(route).get("services") or []
         except (Exception, SystemExit) as e:
             if isinstance(e, RemoteError) and e.kind == APIErrorCode.AUTH_FAILED:
                 services = e.message
             else:
                 log.warning(f"Could not list the services of remote server '{server_name}': {e}")
-        _remote_lists[server_name] = (time.monotonic(), services)
+        _remote_lists[(server_name, lean)] = (time.monotonic(), services)
         return answer(services)
 
 
@@ -656,7 +682,9 @@ def make_remote_service(
         services_config["_server_cdm"] = own.pop("server_cdm")
     if apply_overrides and own is not None:
         services_config[service_tag] = own
-    info = next((s for s in remote_service_list(server_name) or [] if str(s.get("tag", "")).lower() == tag), {})
+    info = next(
+        (s for s in remote_service_list(server_name, lean=True) or [] if str(s.get("tag", "")).lower() == tag), {}
+    )
     services_config["_server_accounts"] = info.get("server_accounts")
     services_config["_client_config"] = info.get("client_config")
     services_config["_anonymous_search"] = info.get("anonymous_search")
@@ -844,7 +872,8 @@ def key_batch(reply: LicenseReply, tracks: Tracks, server_id: Callable[[Any], st
     """The KeyBatch of a batch licence ``reply`` to a request for the video and audio of ``tracks``.
 
     A stub names the KIDs of the track's own DRM that have a content key, else every KID of the reply; the stub of a
-    bridged track names its bridge KIDs.
+    bridged track names its bridge KIDs. A track that ``drm_types`` gives a plugin DRM type gets that type as its
+    ``system``, for a keys-only DRM, and the ``key_ivs`` of its stand-in KIDs that have a content key.
     """
     keys_by_track = reply.get("keys", {})
     file_keys = reply.get("file_keys", {})
@@ -852,6 +881,7 @@ def key_batch(reply: LicenseReply, tracks: Tracks, server_id: Callable[[Any], st
     server_type = reply.get("drm_type", drm_type)
     drm_types = reply.get("drm_types", {})
     bridge_kids = reply.get("bridge_kids", {})
+    key_ivs = reply.get("key_ivs", {})
     answered = set(reply.get("clear_tracks", [])) | set(reply.get("capped_tracks") or {})
     asked_ids = {server_id(track.id) for track in tracks.videos + tracks.audio}
     entries: dict[str, HeldKeys] = {}
@@ -876,6 +906,7 @@ def key_batch(reply: LicenseReply, tracks: Tracks, server_id: Callable[[Any], st
             kids=tuple(kids),
             bridged=bool(bridged),
             file_key=file_key,
+            ivs={UUID(hex=kid): iv for kid, iv in key_ivs.get(sid, {}).items() if kid in track_keys},
         )
     return KeyBatch(entries, frozenset(unanswered))
 
@@ -935,6 +966,13 @@ class RemoteService(TitleSource):
     """This client's own server CDM choice; None leaves it to the server."""
     _fairplay_bridge = False
     """The last tracks reply said the service on the server has the FairPlay bridge hook."""
+    cdm_client: str | None = None
+    """The ``cdm_client`` of the service on the server, from the last tracks reply."""
+
+    @property
+    def cdm_clients(self) -> tuple[str, ...]:
+        """The client kinds of this run's own ``cdm`` entry, which bound the kind that a tracks reply names."""
+        return tuple(getattr(getattr(self.ctx, "obj", None), "cdm_clients", ()))
 
     def __init__(
         self,
@@ -968,7 +1006,6 @@ class RemoteService(TitleSource):
         self.served_keys: set[tuple[UUID, str]] = set()
         self.server_vault = ServerVault(self)
         self._segment_filters: dict[str, Callable[[Any], bool]] = {}
-        self._sample_decrypt_tracks: set[str] = set()
         self._input_bridge: Any = None  # a serve relaying for a REST client sets one, as it does for a Service
         # what a login waiting on the user (a pair code, an approval link) last showed; None otherwise
         self.auth_notice: str | None = None
@@ -1090,8 +1127,8 @@ class RemoteService(TitleSource):
             login["credentials"] = credentials
         if cookies := load_cookies_for_transport(self.service_tag, profile):
             login["cookies"] = cookies
-        if cache := self.load_cache_files(profile):
-            login["cache"] = cache
+        if cache_files := self.load_cache_files(profile):
+            login.update(cache_login(cache_files))
         return login
 
     def require_reachable_proxy(self, proxy: str | None) -> None:
@@ -1210,6 +1247,7 @@ class RemoteService(TitleSource):
             if expected is False:
                 create_data["server_cdm"] = False
             create_data["cdm_type"] = cdm_system(cdm) or "widevine"
+            create_data["cdm_clients"] = list(getattr(self.ctx.obj, "cdm_clients", ()))
             if isinstance(level := getattr(cdm, "security_level", None), int):
                 create_data["cdm_security_level"] = level
             if isinstance(system_id := getattr(cdm, "system_id", None), int):
@@ -1241,7 +1279,9 @@ class RemoteService(TitleSource):
             raise RemoteError("The remote server sent malformed session: another session_id", ClientErrorKind.UNKNOWN)
         self.lifetime.adopt(create_data["session_id"])
         answer = LicensingMode.from_created(result)
-        self.adopt_session_cdm(replace(answer, server_vault=False) if cdm_only else answer, expected)
+        self.adopt_session_cdm(
+            replace(answer, server_vault=False, served=frozenset()) if cdm_only else answer, expected
+        )
         lent = bool(self.licensing and self.licensing.server_device)
         if cdm_only and lent:
             raise click.ClickException(
@@ -1299,10 +1339,15 @@ class RemoteService(TitleSource):
         self.licensing = answer
         if was_lent:
             return
+        if answer.served:
+            self.log.info(
+                f"The server licenses only DRM plugin key tags of {self.service_tag} for this API key; "
+                "your own device licenses the rest"
+            )
         if expected is False and answer.server_cdm:
             self.log.warning("The server CDM licenses this remote session, so your own device is not used")
             return
-        if expected and not answer.server_cdm and answer.max_height is None:
+        if expected and not answer.server_cdm and answer.max_height is None and not answer.served:
             self.report_local_fallback()
         if answer.max_height is None:
             return
@@ -1500,9 +1545,11 @@ class RemoteService(TitleSource):
             tracks = apply_tracks_reply(result, title, self.session)
         session_fields = cast(TracksReply, result)
         self.server_cdm_type = session_fields.get("server_cdm_type", "widevine")
-        self._sample_decrypt_tracks.update(session_fields.get("sample_decrypt_tracks") or [])
         self._fairplay_bridge = bool(session_fields.get("fairplay_bridge"))
+        served = self.licensing.served if self.licensing else frozenset()
+        self.server_keyformats = frozenset(session_fields.get("carried_keyformats") or ()) | served
         self.LICENSE_FIRST = bool(session_fields.get("license_first"))
+        self.cdm_client = kind if isinstance(kind := session_fields.get("cdm_client"), str) else None
 
         for track in [*tracks.videos, *tracks.audio, *tracks.subtitles]:
             if track.descriptor == Track.Descriptor.HLS:
@@ -1514,32 +1561,6 @@ class RemoteService(TitleSource):
         self._chapters_by_title[title_id] = result.get("chapters", [])
 
         return tracks
-
-    def decrypts_samples(self, track: AnyTrack) -> bool:
-        return self.server_track_id(track.id) in self._sample_decrypt_tracks
-
-    def get_sample_decrypter(self, track: AnyTrack, entry: int) -> bytes | cbcs.SampleDecrypter:
-        """Ask the server how `entry` decrypts. A decrypter sends the samples to the server in batches."""
-
-        def samples(body: bytes) -> dict[str, Any]:
-            def call(sid: str | None) -> dict[str, Any]:
-                query = urlencode({"track_id": self.server_track_id(track.id), "entry": entry})
-                return self.client.request("post", SAMPLES_ROUTE.format(session_id=sid) + f"?{query}", body=body)
-
-            return self.track_call(call)
-
-        answer = samples(b"")
-        if answer.get("key"):
-            return bytes.fromhex(answer["key"])
-
-        def decrypt(batches: list[bytes]) -> list[bytes]:
-            plaintexts: list[bytes] = []
-            for batch in sample_batches(batches):
-                frame = samples(cbcs.pack_samples(batch))["body"]
-                plaintexts.extend(cbcs.unpack_samples(frame))
-            return plaintexts
-
-        return decrypt
 
     def remote_segment_filter(self, track_id: str) -> Callable[[Any], bool]:
         """The server's ``OnSegmentFilter`` result for one HLS track, fetched on first use.
@@ -1574,7 +1595,9 @@ class RemoteService(TitleSource):
 
         The server decides which CDM device to use and tells the client through server_cdm_type. A track the
         server refused goes to this machine's own device; a capped track this machine's device cannot license
-        waits in ``deferred_refusals``, so dl reads the local vaults before ``license_track`` raises it.
+        waits in ``deferred_refusals``, so dl reads the local vaults before ``license_track`` raises it, unless only the
+        server licenses it and it has no DRM yet, so no KID for a local vault. A track the server lists as failed stops
+        the title with its one line.
         """
         # track ids can repeat across titles, so a refusal for the last title must not carry over
         self.client_licensed.clear()
@@ -1595,6 +1618,7 @@ class RemoteService(TitleSource):
         self.log.debug(f"Requesting server CDM keys (server_cdm_type={drm_type})")
 
         capped: dict[str, Any] = {}
+        failed: dict[str, str] = {}
         batch = KeyBatch()
         try:
             with console.status("Retrieving Remote License...", spinner="dots"):
@@ -1612,6 +1636,7 @@ class RemoteService(TitleSource):
                     ),
                 )
             capped = resp.get("capped_tracks") or {}
+            failed = resp.get("failed_tracks") or {}
             batch = key_batch(resp, title.tracks, self.server_track_id, drm_type)
             for entry in batch.tracks.values():
                 self.served_keys.update(entry.keys.items())
@@ -1625,13 +1650,16 @@ class RemoteService(TitleSource):
             self.log.warning("Failed to resolve server CDM keys: %s", e)
 
         for track in title.tracks:
+            server_id = self.server_track_id(track.id)
+            if failure := failed.get(server_id):
+                raise coded(click.ClickException(failure), APIErrorCode.DRM_ERROR)
             # a lent-device miss still gets the local vaults, which dl reads before asking the server again
-            refusal = capped.get(self.server_track_id(track.id))
+            refusal = capped.get(server_id)
             if refusal is not None and refusal.get("reason") != "server_device":
                 try:
                     self.license_locally(track, refusal)
                 except click.ClickException as e:
-                    if not licensing.keys_from_server:
+                    if not licensing.keys_from_server or (refusal.get("drm_type") and not track.drm):
                         raise
                     self.deferred_refusals[str(track.id)] = e.message
                     self.log.debug(f"{e.message}; trying the local vaults first")
@@ -1643,7 +1671,8 @@ class RemoteService(TitleSource):
         """Hand a track the server CDM refused to license live, or failed to license (``why``), to this machine's device.
 
         dl then licenses it through the challenge relay. An HLS track with no DRM yet passes, as its
-        media playlist names the DRM and the downloader honours ``drm_preference``. On the server's device
+        media playlist names the DRM and the downloader honours ``drm_preference``, unless the refusal names the DRM
+        type of a DRM only the server licenses. On the server's device
         there is no such licence: the error names ``kid``, else each KID of ``drm`` with no content key.
         """
         from unshackle.core.cdm.detect import cdm_label, cdm_system, plugin_device
@@ -1677,7 +1706,13 @@ class RemoteService(TitleSource):
             else "The server CDM refused this track"
         )
         height = getattr(track, "height", None)
-        if (custom := custom_drm(track)) is not None:
+        custom = custom_drm(track)
+        if served := refusal.get("drm_type") or (custom and custom.plugin.licensing == "service" and custom.label):
+            raise coded(
+                click.ClickException(f"{why}, and only the server licenses the {served} DRM of {track}"),
+                APIErrorCode.DRM_ERROR,
+            )
+        if custom is not None:
             drm_class = custom.label
             if plugin_device(self.ctx.obj.cdm_for, custom.plugin_id) is None:
                 raise coded(
@@ -1848,7 +1883,8 @@ class RemoteService(TitleSource):
                     )
                 )
             if resp.get("error_code") != APIErrorCode.SERVER_CDM_CAPPED:
-                self.server_cdm_type = resp.get("drm_type", server_type)
+                if resp.get("drm_type") in SYSTEMS:
+                    self.server_cdm_type = resp["drm_type"]
                 licence = held_keys(resp.get("keys", {}), set(resp.get("vault_keys", [])))
                 self.served_keys.update(licence.keys.items())
         except DownloadCancelled:
@@ -2036,11 +2072,15 @@ class RemoteService(TitleSource):
 
         Each cache key is the file path relative to the service cache directory,
         with posix separators and no ``.json`` suffix, so it equals the ``Cacher``
-        cache key the service reads it with (``session_web/<sha1>``).
+        cache key the service reads it with (``session_web/<sha1>``). Each value is the file's text; a file that is
+        not UTF-8, or holds a type the server refuses (:func:`safe_cache_payload`), stays back.
         """
-        import zlib
-
-        from unshackle.core.api.sanitize import MAX_SESSION_CACHE_BYTES, MAX_SESSION_CACHE_KEYS, safe_cache_key
+        from unshackle.core.api.sanitize import (
+            MAX_SESSION_CACHE_BYTES,
+            MAX_SESSION_CACHE_KEYS,
+            safe_cache_key,
+            safe_cache_payload,
+        )
 
         cache_dir = config.directories.cache / self.service_tag
         if not cache_dir.is_dir():
@@ -2057,8 +2097,16 @@ class RemoteService(TitleSource):
                 self.log.debug(f"Withholding cache file from the remote server: {key}")
                 continue
             content = f.read_bytes()
-            size += len(content)
-            files[key] = base64.b64encode(zlib.compress(content)).decode("ascii")
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                self.log.debug(f"Withholding cache file that is not UTF-8 text from the remote server: {key}")
+                continue
+            if safe_cache_payload(text):
+                files[key] = text
+                size += len(content)
+            else:
+                self.log.debug(f"Withholding cache file the remote server refuses: {key}")
         if size > MAX_SESSION_CACHE_BYTES:
             self.log.warning(
                 f"The {self.service_tag} cache has {size} bytes to send and a remote server takes "

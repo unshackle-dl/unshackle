@@ -7,8 +7,10 @@ stubbing the route table for selected paths.
 
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
 
+import brotli
 import pytest
 from aiohttp import web
 
@@ -188,6 +190,27 @@ async def test_services_load_errors_go_to_the_admin_key_only(
     assert admin["load_errors"] == ["BAD: failed to import - ImportError: boom"]
 
 
+async def test_services_help_0_leaves_out_only_the_help_texts(
+    make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch, example_service: None
+) -> None:
+    from unshackle.core.api import routes
+    from unshackle.core.config import config
+
+    entry = {
+        "tag": "EXAMPLE",
+        "help": "Long text.",
+        "url": "u",
+        "cli_params": [{"name": "x", "type": "text", "help": "Opt text."}],
+    }
+    monkeypatch.setattr(routes, "service_catalogue", lambda tags: {tag: dict(entry, tag=tag) for tag in tags})
+    monkeypatch.setattr(config, "serve", {"api_secret": "admin"})
+    client = await aiohttp_client(make_app(remote_only=True))
+    full = await (await client.get("/api/services", headers={"X-Secret-Key": "admin"})).json()
+    lean = await (await client.get("/api/services?help=0", headers={"X-Secret-Key": "admin"})).json()
+    assert full["services"][0] == entry
+    assert lean["services"][0] == {"tag": "EXAMPLE", "url": "u", "cli_params": [{"name": "x", "type": "text"}]}
+
+
 @pytest.mark.parametrize(
     "path", ["/api/maintenance/clear-cache", "/api/maintenance/clear-temp", "/api/maintenance/refresh-services"]
 )
@@ -264,9 +287,30 @@ async def test_a_login_route_reads_a_body_above_the_application_limit(
     assert (await refused.json())["error_code"] == APIErrorCode.INVALID_INPUT.value
 
 
+async def test_a_compressed_body_past_the_login_limit_is_refused_before_it_inflates(
+    make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def echo(data: dict, request: web.Request) -> web.Response:
+        return web.json_response({"size": len(data["cache"]["a"])})
+
+    monkeypatch.setattr(routes, "session_create_handler", echo)
+    client = await aiohttp_client(make_app())
+    small = json.dumps({"cache": {"a": "x" * 1000}}).encode()
+    bomb = json.dumps({"cache": {"a": "x" * (routes.MAX_LOGIN_BODY_BYTES + 1)}}).encode()
+    headers = {"Content-Type": "application/json", "Content-Encoding": "br"}
+
+    taken = await client.post("/api/session/create", data=brotli.compress(small), headers=headers)
+    refused = await client.post("/api/session/create", data=brotli.compress(bomb), headers=headers)
+    unknown = await client.post("/api/session/create", data=small, headers={**headers, "Content-Encoding": "lz4"})
+
+    assert await taken.json() == {"size": 1000}
+    assert "inflates to more than" in (await refused.json())["message"]
+    assert (await unknown.json())["message"].startswith("unsupported Content-Encoding lz4")
+
+
 async def test_another_route_keeps_the_application_body_limit(make_app, aiohttp_client) -> None:
     client = await aiohttp_client(make_app())
 
     refused = await client.post("/api/list-titles", json={"cache": {"a": "x" * ABOVE_APP_LIMIT}})
 
-    assert "Too Large" in (await refused.json())["details"]["error"]
+    assert (await refused.json())["message"].startswith(f"request body is larger than {1024**2} bytes")

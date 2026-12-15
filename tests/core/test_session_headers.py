@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from datetime import timedelta
 from http.cookiejar import Cookie, CookieJar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 import rnet
@@ -382,3 +384,61 @@ def test_the_latest_write_answers_a_lookup_by_name() -> None:
     assert session.cookies.get("tok") == "set"
     assert session.cookies.get("tok", domain="") == "dict"
     assert [c.value for c in session.cookies.jar] == ["set"]
+
+
+def test_a_server_cookie_for_a_new_path_joins_the_store_but_not_the_jar() -> None:
+    """Every cookie a response sets is kept with its own domain and path; only file cookies are saved."""
+    jar = CookieJar()
+    jar.set_cookie(make_cookie("tok", "stale", "cdn.example.com", "/videos/old/"))
+    adapter = RnetCookieAdapter(None)
+    adapter.update(jar)
+
+    adapter.absorb(
+        SimpleNamespace(
+            url="https://cdn.example.com/videos/new/master.mpd",
+            cookies=[
+                rnet.Cookie("tok", "fresh", path="/videos/new/"),
+                rnet.Cookie("dflt", "1"),
+                rnet.Cookie("root", "1", path="/"),
+                rnet.Cookie("wide", "1", domain="example.com", path="/videos/"),
+                rnet.Cookie("upper", "1", domain="EXAMPLE.com", path="/videos/"),
+                rnet.Cookie("foreign", "1", domain="other.example", path="/videos/"),
+                rnet.Cookie("tld", "1", domain="com", path="/videos/"),
+                rnet.Cookie("gone", "", path="/videos/", max_age=timedelta(0)),
+                rnet.Cookie("short", "1", path="/videos/", max_age=timedelta(seconds=60)),
+            ],
+        )
+    )
+
+    assert {(c.domain, c.path, c.name, c.value) for c in adapter.snapshot()} == {
+        ("cdn.example.com", "/videos/old/", "tok", "stale"),
+        ("cdn.example.com", "/videos/new/", "tok", "fresh"),
+        ("cdn.example.com", "/videos/new", "dflt", "1"),
+        (".example.com", "/videos/", "wide", "1"),
+        (".example.com", "/videos/", "upper", "1"),
+        ("cdn.example.com", "/videos/", "short", "1"),
+    }
+    assert [c.value for c in adapter.jar] == ["stale"]
+    assert adapter.get("tok") == "stale"
+    assert "dflt" not in adapter
+    assert next(c for c in adapter.snapshot() if c.name == "short").expires is not None
+
+
+def test_an_expired_server_cookie_leaves_the_snapshot() -> None:
+    adapter = RnetCookieAdapter(None)
+    adapter.add(make_cookie("file", "1", "cdn.example.com", "/v/"))
+    expired = make_cookie("srv", "1", "cdn.example.com", "/v/")
+    expired.expires = 1
+    adapter.add(expired, from_server=True)
+    assert [c.name for c in adapter.snapshot()] == ["file"]
+
+
+def test_a_cookie_on_an_ip_host_refuses_a_partial_domain() -> None:
+    adapter = RnetCookieAdapter(None)
+    adapter.absorb(
+        SimpleNamespace(
+            url="https://10.0.0.5/seg.mp4",
+            cookies=[rnet.Cookie("part", "1", domain="0.5", path="/a/"), rnet.Cookie("own", "1", path="/a/")],
+        )
+    )
+    assert [(c.domain, c.name) for c in adapter.snapshot()] == [("10.0.0.5", "own")]

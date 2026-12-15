@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import time
 from pathlib import Path
 from uuid import UUID
 
 import mediaexport
 import pytest
 
-from tests.core.test_export import make_writer
+from tests.core.test_export import StubSource, make_writer
+from unshackle.core import export_writer
 from unshackle.core.config import config
-from unshackle.core.export_name import export_name, move_export, quality_parts, season_episodes
+from unshackle.core.export_name import export_name, move_export, quality_parts, season_episodes, working_path
+from unshackle.core.export_writer import ExportWriter
 from unshackle.core.titles import Episode, Movie, Song
 from unshackle.core.tracks import Audio, Subtitle, Video
+from unshackle.core.utilities import claim_path
 
 KID = UUID(hex="00000000000000000000000000000001")
 
@@ -176,6 +182,57 @@ def test_collision_gets_a_suffix(tmp_path: Path) -> None:
     assert move_export(moved, "Example.Movie.2024-EXAMPLE") == moved
 
 
+def test_a_run_that_takes_the_name_before_the_move_keeps_its_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second run moves its export to the same name right before the first run replaces the file there."""
+    runs = [tmp_path / f"export_EXAMPLE_{n}.json" for n in (1, 2)]
+    for run in runs:
+        run.write_text(run.stem)
+    replace = os.replace
+
+    def replace_after_second_run(current: Path, target: Path) -> None:
+        monkeypatch.setattr(os, "replace", replace)
+        move_export(runs[1], "Example.Movie.2024-EXAMPLE")
+        replace(current, target)
+
+    monkeypatch.setattr(os, "replace", replace_after_second_run)
+    move_export(runs[0], "Example.Movie.2024-EXAMPLE")
+
+    assert {p.name: p.read_text() for p in tmp_path.iterdir()} == {
+        "Example.Movie.2024-EXAMPLE.json": "export_EXAMPLE_1",
+        "Example.Movie.2024-EXAMPLE-2.json": "export_EXAMPLE_2",
+    }
+
+
+def test_a_name_taken_after_an_existence_check_is_not_claimed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    taken = tmp_path / "Example.Movie.2024-EXAMPLE.json"
+    taken.write_text("{}")
+    monkeypatch.setattr(Path, "exists", lambda self, **_: False)
+
+    assert claim_path(taken).name == "Example.Movie.2024-EXAMPLE-2.json"
+    assert taken.read_text() == "{}"
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["not moved", "moved"])
+def test_a_failed_move_leaves_only_the_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved: bool) -> None:
+    replace = os.replace
+
+    def fail(current: Path, target: Path) -> None:
+        if moved:
+            replace(current, target)
+        raise OSError("no reply")
+
+    current = tmp_path / "export_EXAMPLE_1.json"
+    current.write_text("mine")
+    monkeypatch.setattr(os, "replace", fail)
+
+    with pytest.raises(OSError, match="no reply"):
+        move_export(current, "Example.Movie.2024-EXAMPLE")
+
+    assert [p.read_text() for p in tmp_path.iterdir()] == ["mine"]
+
+
 def test_export_is_renamed_as_titles_arrive_and_stays_valid(tmp_path: Path) -> None:
     writer = make_writer(tmp_path)
     writer.namer.seasons = seasons_of((1, 2))
@@ -192,6 +249,32 @@ def test_export_is_renamed_as_titles_arrive_and_stays_valid(tmp_path: Path) -> N
     final = tmp_path / "Example.Show.S01.1080p.h264.sdr.dash-EXAMPLE.json"
     assert [p.name for p in tmp_path.iterdir()] == [final.name]
     assert [e.id for e in mediaexport.read(final).titles] == ["ep-1-1", "ep-1-2"]
+
+
+def test_two_runs_that_start_in_the_same_second_write_two_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The second run records its title between the first write of the first run and the rename of that file."""
+    monkeypatch.setattr(time, "time", lambda: 1_700_000_000.0)
+    runs = [ExportWriter(working_path(tmp_path, "EXAMPLE"), "EXAMPLE", StubSource(), False) for _ in range(2)]
+    titles = [episode(1, 1), episode(1, 2)]
+    for title in titles:
+        title.tracks.add(video(f"v{title.number}"))
+
+    def move_after_second_run(current: Path, name: str) -> Path:
+        monkeypatch.setattr(export_writer, "move_export", move_export)
+        runs[1].record(titles[1], titles[1].tracks.videos[0])
+        return move_export(current, name)
+
+    monkeypatch.setattr(export_writer, "move_export", move_after_second_run)
+    with caplog.at_level(logging.WARNING, logger="download"):
+        runs[0].record(titles[0], titles[0].tracks.videos[0])
+
+    assert "Could not rename export" not in caplog.text
+    assert {p.name: [e.id for e in mediaexport.read(p).titles] for p in tmp_path.iterdir()} == {
+        "Example.Show.S01E01.1080p.h264.sdr.dash-EXAMPLE.json": ["ep-1-1"],
+        "Example.Show.S01E02.1080p.h264.sdr.dash-EXAMPLE.json": ["ep-1-2"],
+    }
 
 
 def test_a_range_value_with_a_space_has_none_in_the_name() -> None:

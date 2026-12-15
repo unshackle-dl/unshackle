@@ -213,7 +213,7 @@ subs = [p for p in sys.argv[i].removeprefix("--subs=").split("\n") if p]
     nothing about whether the season is complete on disk. Downloading a single episode fires
     the post-script for that season as soon as the episode lands.
 
-    A title that track selection skips (`--skip-missing`, `-ado`, `-fso`) counts as done. The
+    A title that track selection skips (`--skip-missing`, `-ado`, or `-fso` with `-S`) counts as done. The
     `season` post-script still fires for the episodes that landed, so the folder can be missing
     the skipped episodes. A run that skips every title fails, and then no `season` post-script fires.
 

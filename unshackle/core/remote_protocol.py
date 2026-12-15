@@ -14,6 +14,8 @@ from typing import Any, NotRequired, TypedDict, TypeVar
 
 HEALTH_ROUTE = "/api/health"
 SERVICES_ROUTE = "/api/services"
+NO_HELP = ("help", "0")
+"""The query item of a ``SERVICES_ROUTE`` list without the help texts, which a run that shows no help asks for."""
 SEARCH_ROUTE = "/api/search"
 SESSION_CREATE_ROUTE = "/api/session/create"
 SESSION_ROUTE = "/api/session/{session_id}"
@@ -21,7 +23,6 @@ TITLES_ROUTE = SESSION_ROUTE + "/titles"
 TRACKS_ROUTE = SESSION_ROUTE + "/tracks"
 SEGMENTS_ROUTE = SESSION_ROUTE + "/segments"
 SEGMENT_FILTER_ROUTE = SESSION_ROUTE + "/segment_filter"
-SAMPLES_ROUTE = SESSION_ROUTE + "/samples"
 LICENSE_ROUTE = SESSION_ROUTE + "/license"
 KEYS_ROUTE = SESSION_ROUTE + "/keys"
 BAD_KEY_ROUTE = SESSION_ROUTE + "/keys/bad"
@@ -107,6 +108,7 @@ class ClientLogin(TypedDict, total=False):
     credentials: dict[str, Any]
     cookies: str
     cache: dict[str, str]
+    cache_text: dict[str, str]
 
 
 class ClientInfo(TypedDict):
@@ -162,6 +164,7 @@ class SessionCreate(ClientLogin, total=False):
     generate_dv: bool
     dl_params: dict[str, Any]
     plugins: dict[str, ClientPlugin]
+    cdm_clients: list[str]
     client: ClientInfo
 
 
@@ -176,6 +179,7 @@ class SessionCreated(TypedDict, total=False):
     server_cdm_max_height: int | None
     server_vault: bool
     server_device: bool
+    server_keyformats: list[str]
 
 
 class Licensor(StrEnum):
@@ -195,17 +199,22 @@ class Licensor(StrEnum):
 class LicensingMode:
     """Who licenses a remote session, its licence cap and its access to the server vault, fixed at session create.
 
-    Only a client-device session, lent or not, can read the server vault. On the wire it is the fields
-    ``server_cdm``, ``server_cdm_max_height``, ``server_vault`` and ``server_device``.
+    Only a client-device session, lent or not, can read the server vault. ``served`` names the EXT-X-KEY KEYFORMAT
+    values whose tags the server still licenses through the service in a client-device session with the server vault,
+    for an API key whose ``server_cdm_drm`` names the DRM plugins of the service. On the wire it is the fields
+    ``server_cdm``, ``server_cdm_max_height``, ``server_vault``, ``server_device`` and ``server_keyformats``.
     """
 
     licensor: Licensor
     max_height: int | None = None
     server_vault: bool = False
+    served: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.server_vault and not self.client_device:
             raise ValueError(f"A {self.licensor} session cannot read the server vault")
+        if self.served and not (self.licensor is Licensor.CLIENT_DEVICE and self.server_vault):
+            raise ValueError(f"A {self.licensor} session without the server vault has no server licence of a key tag")
 
     @classmethod
     def from_created(cls, reply: SessionCreated) -> LicensingMode:
@@ -215,22 +224,26 @@ class LicensingMode:
             return cls(Licensor.LENT_DEVICE, reply.get("server_cdm_max_height"), vault)
         if reply.get("server_cdm"):
             return cls(Licensor.SERVER_CDM, reply.get("server_cdm_max_height"))
-        return cls(Licensor.CLIENT_DEVICE, reply.get("server_cdm_max_height"), vault)
+        served = frozenset(reply.get("server_keyformats") or ()) if vault else frozenset()
+        return cls(Licensor.CLIENT_DEVICE, reply.get("server_cdm_max_height"), vault, served)
 
     def created_fields(self) -> SessionCreated:
-        """The licensing fields of the reply to a remote session creation."""
-        return SessionCreated(
+        """The licensing fields of the reply to a remote session creation; ``server_keyformats`` only when it serves some."""
+        fields = SessionCreated(
             server_cdm=self.server_cdm,
             server_cdm_max_height=self.max_height,
             server_vault=self.server_vault,
             server_device=self.server_device,
         )
+        if self.served:
+            fields["server_keyformats"] = sorted(self.served)
+        return fields
 
     def lent(self) -> LicensingMode:
-        """This client-device mode after the service took the server's device in its place."""
+        """This client-device mode after the service took the server's device in its place, which licenses nothing live."""
         if self.licensor is not Licensor.CLIENT_DEVICE:
             raise ValueError(f"A {self.licensor} session has no client device to lend the server's device")
-        return replace(self, licensor=Licensor.LENT_DEVICE)
+        return replace(self, licensor=Licensor.LENT_DEVICE, served=frozenset())
 
     @property
     def server_cdm(self) -> bool:
@@ -283,15 +296,20 @@ class TracksRequest(TypedDict):
 
 
 class TracksReply(TypedDict, total=False):
-    """The remote session fields of a tracks reply, beside the title, tracks and chapters in the form of ``core.wire``."""
+    """The remote session fields of a tracks reply, beside the title, tracks and chapters in the form of ``core.wire``.
+
+    ``carried_keyformats`` names the EXT-X-KEY KEYFORMAT values whose tags the server licenses for the remote session.
+    ``cdm_client`` is the ``cdm_client`` of the service on the server, sent when it has one.
+    """
 
     session_headers: dict[str, str]
     session_cookies: dict[str, str]
     session_cookie_jar: list[dict[str, Any]]
     server_cdm_type: str
-    sample_decrypt_tracks: list[str]
     fairplay_bridge: bool
+    carried_keyformats: list[str]
     license_first: bool
+    cdm_client: str
 
 
 class SegmentsRequest(TypedDict):
@@ -328,7 +346,11 @@ class LicenseReply(TypedDict, total=False):
     track gets no content keys: ``capped_tracks`` holds its refusal details, ``reason`` and ``max_height``.
     ``file_keys`` maps track id to the content key the server licensed for a track's whole-file cipher.
     ``bridge_kids`` maps the id of a FairPlay-only track that the server licensed through the bridge to the KIDs of
-    its init segments.
+    its init segments. ``drm_type`` names the CDM system that licensed, or for a plugin DRM its DRM type; ``drm_types``
+    maps track id to either. ``failed_tracks`` maps the id of a track whose DRM only the server licenses, and which it
+    could not license, to the one line that stops the client. ``key_ivs`` maps the id of a track whose ``keys`` hold a
+    stand-in KID (of a ``SAMPLE-AES`` EXT-X-KEY tag with no init segment, or of a tag over an init segment with a
+    placeholder Key ID) to the IV the licence gave for each such KID, or None.
     """
 
     license: str | None
@@ -340,6 +362,8 @@ class LicenseReply(TypedDict, total=False):
     drm_type: str
     drm_types: dict[str, str]
     capped_tracks: dict[str, dict[str, Any]]
+    failed_tracks: dict[str, str]
+    key_ivs: dict[str, dict[str, str | None]]
 
 
 class BadKeyReport(TypedDict):

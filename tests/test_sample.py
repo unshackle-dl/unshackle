@@ -184,6 +184,51 @@ def test_subtitle_trim_keeps_the_cues_of_the_window_from_zero(tmp_path: Path) ->
     assert subtitle.sample_start == 120
 
 
+def test_subtitle_trim_keeps_the_webvtt_cue_settings(tmp_path: Path) -> None:
+    subtitle = Subtitle(id_="s", url="https://x/s", codec=Subtitle.Codec.WebVTT, language="en")
+    subtitle.path = tmp_path / "s.vtt"
+    subtitle.path.write_text(
+        "WEBVTT\n\nSTYLE\n::cue { color: yellow }\n\n"
+        "00:00:05.000 --> 00:00:06.000 line:10%\nbefore\n\n"
+        "c2\n00:01:59.000 --> 00:02:01.500 line:10% position:20% align:start\n<i>top</i>\nsecond line\n\n"
+        "NOTE kept\n\n"
+        "02:10.000 --> 02:12.000 align:end\ninside\n\n"
+        "00:10:00.000 --> 00:10:01.000\nafter\n"
+    )
+
+    assert subtitle.trim(120, 180) is True
+
+    assert subtitle.path.read_text() == (
+        "WEBVTT\n\nSTYLE\n::cue { color: yellow }\n\n"
+        "c2\n00:00:00.000 --> 00:00:01.500 line:10% position:20% align:start\n<i>top</i>\nsecond line\n\n"
+        "NOTE kept\n\n"
+        "00:00:10.000 --> 00:00:12.000 align:end\ninside\n"
+    )
+    assert subtitle.sample_start == 120
+
+
+def test_subtitle_trim_cuts_a_webvtt_with_cr_line_ends(tmp_path: Path) -> None:
+    subtitle = Subtitle(id_="s", url="https://x/s", codec=Subtitle.Codec.WebVTT, language="en")
+    subtitle.path = tmp_path / "s.vtt"
+    subtitle.path.write_bytes(
+        b"WEBVTT\r\r00:00:05.000 --> 00:00:06.000\rbefore\r\r00:02:10.000 --> 00:02:12.000 line:0\rinside\r"
+    )
+
+    assert subtitle.trim(120, 180) is True
+
+    assert subtitle.path.read_text() == "WEBVTT\n\n00:00:10.000 --> 00:00:12.000 line:0\ninside\n"
+
+
+def test_subtitle_trim_leaves_a_ttml_that_pysubs2_cannot_read_whole(tmp_path: Path) -> None:
+    subtitle = Subtitle(id_="s", url="https://x/s", codec=Subtitle.Codec.TimedTextMarkupLang, language="en")
+    subtitle.path = tmp_path / "s.ttml"
+    text = '<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="150t" end="160t">tick</p></div></body></tt>'
+    subtitle.path.write_text(text)
+
+    assert subtitle.trim(120, 180) is False
+    assert subtitle.path.read_text() == text
+
+
 def mux_command(tmp_path: Path, mux_args: Callable[..., list[str]]) -> list[str]:
     video, audio = make_video(), make_audio()
     trimmed = Subtitle(id_="s1", url="https://x/s1", codec=Subtitle.Codec.SubRip, language="en")

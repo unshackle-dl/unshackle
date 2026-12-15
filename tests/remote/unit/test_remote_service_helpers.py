@@ -150,6 +150,18 @@ def test_match_track_by_attributes_matches_probed_hdr10p_to_local_hdr10() -> Non
     assert match_track(remote, [sdr, hdr10]) is hdr10
 
 
+@pytest.mark.parametrize("kind", ["cc", "sdh", ""])
+def test_match_track_keeps_cc_sdh_and_plain_subtitles_apart(kind: str) -> None:
+    def subtitle(id_: str, kind: str) -> Subtitle:
+        return deserialize_subtitle(
+            {"id": id_, "codec": "WebVTT", "language": "en", "sdh": kind == "sdh", "cc": kind == "cc"}
+        )
+
+    local = [subtitle(f"l-{k}", k) for k in ("", "sdh", "cc")]
+    matched = match_track(subtitle("z", kind), local)
+    assert matched is not None and matched.id == f"l-{kind}"
+
+
 def test_build_title_episode() -> None:
     info = {
         "type": "episode",
@@ -279,10 +291,8 @@ def test_load_cache_files_forwards_nested_keys(tmp_path, monkeypatch) -> None:
     """A service that keeps its cache in subfolders (session_web/<sha1>.json) must have
     those files forwarded under the Cacher key, and the credential filter must still apply
     to the basename of a nested file."""
-    import base64
     import json
     import logging
-    import zlib
     from types import SimpleNamespace
 
     from unshackle.core.config import config
@@ -320,7 +330,7 @@ def test_load_cache_files_forwards_nested_keys(tmp_path, monkeypatch) -> None:
         "MSL/web/keys",
         "MSL/web/keys.v2",
     }
-    payload = json.loads(zlib.decompress(base64.b64decode(sent[f"session_web/{active.sha1}"])))
+    payload = json.loads(sent[f"session_web/{active.sha1}"])
     assert payload == {"k": f"session_web/{active.sha1}"}
 
 

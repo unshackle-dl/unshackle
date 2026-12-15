@@ -89,7 +89,7 @@ async def test_each_api_key_gets_its_own_pooled_session(pool):
 @pytest.fixture
 def remote_config(monkeypatch):
     monkeypatch.setattr(config, "remote_services", {"srv": {"url": "https://srv", "api_key": "k"}})
-    monkeypatch.setattr(remote_service, "remote_service_list", lambda name: SERVICES)
+    monkeypatch.setattr(remote_service, "remote_service_list", lambda name, lean=False: SERVICES)
     monkeypatch.setattr(handlers, "request_policy", lambda request=None: KeyPolicy())
 
 
@@ -116,7 +116,7 @@ def test_remote_server_rejects(remote_config, data, code):
 @pytest.mark.parametrize(("entry", "proxy"), [({"server_proxy": True}, {"proxy": "ca"}), ({}, {})])
 def test_a_relayed_request_gets_the_geofence_proxy_only_under_server_proxy(remote_config, monkeypatch, entry, proxy):
     fenced = {**INFO, "geofence": ["ca"]}
-    monkeypatch.setattr(remote_service, "remote_service_list", lambda name: [fenced])
+    monkeypatch.setattr(remote_service, "remote_service_list", lambda name, lean=False: [fenced])
     monkeypatch.setattr(handlers, "request_policy", lambda request=None: KeyPolicy(entry))
     data = {"remote": "srv", "service": "example"}
     assert asyncio.run(handlers.relay_target(data)) == ("srv", fenced, {**data, "service": "EXAMPLE", **proxy})
@@ -128,7 +128,7 @@ def test_remote_server_applies_the_allowlist_and_reports_an_unreachable_server(r
         handlers.remote_server({"remote": "srv", "service": "EXAMPLE"})
     assert e.value.error_code == APIErrorCode.INVALID_SERVICE
 
-    monkeypatch.setattr(remote_service, "remote_service_list", lambda name: None)
+    monkeypatch.setattr(remote_service, "remote_service_list", lambda name, lean=False: None)
     with pytest.raises(APIError) as e:
         handlers.remote_server({"remote": "srv", "service": "EXAMPLE"})
     assert e.value.error_code == APIErrorCode.SERVICE_UNAVAILABLE
@@ -138,6 +138,11 @@ def test_make_remote_service_passes_only_cli_options(remote_config, monkeypatch)
     built = {}
     monkeypatch.setattr(remote_service, "resolve_server", lambda name: ("https://srv", "k", {"EXAMPLE": {"x": 1}}))
     monkeypatch.setattr(remote_service, "RemoteService", lambda *a, **kw: built.update(args=a, **kw))
+    asked: list[bool] = []
+    listed = remote_service.remote_service_list
+    monkeypatch.setattr(
+        remote_service, "remote_service_list", lambda name, lean=False: asked.append(lean) or listed(name, lean=lean)
+    )
 
     remote_service.make_remote_service(
         None, "srv", "EXAMPLE", "id", {"service_params": {"extras": "y", "service": "OTHER", "proxy": "x"}}, False
@@ -148,6 +153,7 @@ def test_make_remote_service_passes_only_cli_options(remote_config, monkeypatch)
     remote_service.make_remote_service(None, "srv", "EXAMPLE", "id", {"extras": "z", "service": "OTHER", "quality": 1})
     assert built["service_params"] == {"extras": "z"}
     assert built["args"][5]["EXAMPLE"] == {"x": 1}
+    assert asked == [True, True]
 
 
 def test_quiet_mutes_a_remote_error_the_caller_reports(caplog):
@@ -176,6 +182,23 @@ def test_an_unreachable_server_list_logs_one_warning(monkeypatch, caplog):
     assert [r.levelname for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == ["WARNING"]
 
 
+def test_a_lean_list_asks_without_help_and_a_full_list_answers_it(monkeypatch):
+    asked = []
+
+    class Server:
+        def get(self, endpoint):
+            asked.append(endpoint)
+            return {"services": SERVICES}
+
+    monkeypatch.setattr(remote_service, "remote_client", lambda name: Server())
+    monkeypatch.setattr(remote_service, "_remote_lists", {})
+
+    assert remote_service.remote_service_list("srv", lean=True) == SERVICES
+    assert remote_service.remote_service_list("srv") == SERVICES
+    assert remote_service.remote_service_list("srv", lean=True) == SERVICES
+    assert asked == ["/api/services?help=0", "/api/services"]
+
+
 def test_a_relayed_login_keeps_its_qr_code_until_the_login_ends(monkeypatch):
     import logging
 
@@ -193,3 +216,18 @@ def test_a_relayed_login_keeps_its_qr_code_until_the_login_ends(monkeypatch):
     assert remote.auth_qr == "https://login.example/scan"
     messages.login_done()
     assert remote.auth_qr is None and shown == [None]
+
+
+def test_only_a_help_run_asks_for_the_full_list(monkeypatch) -> None:
+    import sys
+
+    from unshackle.core import remote_service
+    from unshackle.core.services import Services
+
+    asked: list[bool] = []
+    monkeypatch.setattr(remote_service, "resolve_server", lambda name: None)
+    monkeypatch.setattr(remote_service, "remote_service_list", lambda name, lean=False: asked.append(lean) or [])
+    for argv in (["unshackle", "dl", "EXAMPLE", "-h"], ["unshackle", "dl", "EXAMPLE", "https://example.com/t"]):
+        monkeypatch.setattr(sys, "argv", argv)
+        Services.fetch_remote_services("local")
+    assert asked == [False, True]

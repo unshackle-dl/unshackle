@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import functools
+import hashlib
 import hmac
 import json
 import logging
@@ -13,7 +14,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -50,12 +51,12 @@ from unshackle.core.api.session_store import (
 )
 from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
-from unshackle.core.cdm.choice import choose_cdm, drm_system
-from unshackle.core.cdm.detect import cdm_system, cdm_type_stub
+from unshackle.core.cdm.choice import choose_cdm, drm_system, is_quality_key, reported_client, service_clients
+from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub
 from unshackle.core.cdm.loader import default_device, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
-from unshackle.core.drm import cbcs, custom_drm, device_licensed, real_kids, whole_file_cipher
+from unshackle.core.drm import custom_drm, plugin_licensed, real_kids, vaulted_drms, whole_file_cipher
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
@@ -86,7 +87,7 @@ from unshackle.core.remote_protocol import (
 from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
 from unshackle.core.services import Services
 from unshackle.core.session import RnetSession
-from unshackle.core.title_source import service_licence
+from unshackle.core.title_source import carried_keyformats, service_licence
 from unshackle.core.titles import Episode, Song
 from unshackle.core.tracks import Tracks
 from unshackle.core.tunnel import (
@@ -131,27 +132,34 @@ LIST_HANDLER_TRANSPORT_KEYS = {
     "query",
     "service_params",
     "cache",
+    "cache_text",
     "dl_params",
 }
 
 
-def load_full_cdm(service: str, profile: str | None, cdm_type: str | None = None, app_config: Any = None) -> Any | None:
+def load_full_cdm(
+    service: str,
+    profile: str | None,
+    cdm_type: str | None = None,
+    app_config: Any = None,
+    cdm_client: str | None = None,
+) -> Any | None:
     """Load a real CDM object for the given service.
 
     Services often touch ``ctx.obj.cdm.security_level`` / ``.device_type`` / ``.system_id``
     inside ``__init__``, so the lightweight ``resolve_server_cdm`` stub is not enough
     for list_titles / list_tracks / search. :func:`choose_cdm` picks the device as for
-    ``dl.get_cdm``, without the quality tiers (no track context yet). It falls back to the stub
-    if the configuration has no device, or if loading fails. ``app_config`` is an API key's
-    view from :meth:`KeyPolicy.cdm_config`; None reads the server's own ``cdm``. A DRM plugin ``cdm_type`` whose
-    system the config names no device of gets the plugin's default device.
+    ``dl.get_cdm``. It falls back to the stub if the configuration has no device, or if loading fails.
+    ``app_config`` is an API key's view from :meth:`KeyPolicy.cdm_config`, which applies the quality keys
+    for the height of a remote session; None reads the server's own ``cdm``. A DRM plugin ``cdm_type`` whose
+    system the config names no device of gets the plugin's default device. ``cdm_client`` is the service's ``cdm_client``.
     """
     from unshackle.core.cdm import load_cdm
 
     app_config = app_config or config
     if not isinstance(cdm_type, str):
         cdm_type = None
-    cdm_name = choose_cdm(app_config.cdm, service, profile, cdm_type).name
+    cdm_name = choose_cdm(app_config.cdm, service, profile, cdm_type, client=cdm_client).name
     wanted = drm_system(cdm_type)
     found = device_system(cdm_name, app_config) if cdm_name else None
     if (not cdm_name or found not in (None, wanted)) and (default := default_device(wanted)):
@@ -233,6 +241,19 @@ def warn_ignored(ignored: Iterable[str]) -> None:
         log.warning(f"Ignoring flat '{sanitize_log(k)}' as a service option, send it under 'service_params'")
 
 
+def follow_served_client(service: Any) -> None:
+    """Make the device of a served service follow the client kind that it reports, when its launch loaded a server device."""
+    if follow := getattr(getattr(getattr(service, "ctx", None), "obj", None), "follow_client", None):
+        follow(service)
+
+
+def followed_tracks(service: Any, title: Any) -> Any:
+    """The tracks of ``title``, after which the device follows the client kind that the service reports."""
+    tracks = probed_tracks(service, title)
+    follow_served_client(service)
+    return tracks
+
+
 def instantiate_service(
     parent_ctx: Any,
     service_module: Any,
@@ -295,17 +316,20 @@ def key_namespace(api_key: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", api_key.encode(), b"unshackle-session-ns", 100_000).hex()[:12]
 
 
-def write_client_cache(cache_data: Any, cache_tag: str) -> None:
-    """Write a client-sent ``cache`` map into the cache directory ``cache_tag``.
+CLIENT_DIGESTS = ".client_digests"
 
-    Each cache key is a file path relative to that directory, and each value is the file as
-    base64 of zlib-compressed bytes. The function skips an unsafe key, a file that names a type
-    other than a datetime or a file it cannot write. It raises INVALID_INPUT, before it writes a file, for a
-    map that is not an object, has too many entries, holds a value that is not compressed text, or inflates
-    to more than ``MAX_SESSION_CACHE_BYTES`` in total.
+
+def write_client_cache(cache_data: Any, cache_tag: str, text: bool = False) -> None:
+    """Write a client-sent cache map (base64 zlib values, or text values with ``text``) into ``cache_tag``.
+
+    A bad map raises INVALID_INPUT before any file is written; an unsafe key or payload is skipped. The digest of
+    each written file lets :func:`collect_cache_files` return only the files the remote session changed.
     """
-    if not isinstance(cache_data, dict) or len(cache_data) > MAX_SESSION_CACHE_KEYS:
-        raise APIError(APIErrorCode.INVALID_INPUT, f"cache must hold at most {MAX_SESSION_CACHE_KEYS} entries")
+    field = "cache_text" if text else "cache"
+    if not isinstance(cache_data, dict):
+        raise APIError(APIErrorCode.INVALID_INPUT, f"{field} must be an object")
+    if len(cache_data) > MAX_SESSION_CACHE_KEYS:
+        raise APIError(APIErrorCode.INVALID_INPUT, f"{field} must hold at most {MAX_SESSION_CACHE_KEYS} entries")
     files: dict[str, str] = {}
     budget = MAX_SESSION_CACHE_BYTES
     for key, content in cache_data.items():
@@ -314,51 +338,77 @@ def write_client_cache(cache_data: Any, cache_tag: str) -> None:
             log.warning(f"Rejecting unsafe session cache key: {sanitize_log(key)}")
             continue
         if not isinstance(content, str):
-            raise APIError(APIErrorCode.INVALID_INPUT, "cache values must be base64 strings")
+            raise APIError(APIErrorCode.INVALID_INPUT, f"{field} values must be strings")
         try:
-            inflated = safe_inflate(base64.b64decode(content), budget)
+            inflated = content.encode("utf-8") if text else safe_inflate(base64.b64decode(content), budget)
+            if len(inflated) > budget:
+                raise InflateLimitError("cache files exceed the budget")
             budget -= len(inflated)
             decompressed = inflated.decode("utf-8")
         except InflateLimitError:
+            verb = "hold" if text else "inflate to"
             raise APIError(
-                APIErrorCode.INVALID_INPUT, f"cache files inflate to more than {MAX_SESSION_CACHE_BYTES} bytes"
+                APIErrorCode.INVALID_INPUT, f"cache files {verb} more than {MAX_SESSION_CACHE_BYTES} bytes"
             ) from None
         except (ValueError, zlib.error):
-            raise APIError(
-                APIErrorCode.INVALID_INPUT, f"cache value {sanitize_log(key)} is not compressed text"
-            ) from None
+            kind = "text" if text else "compressed text"
+            raise APIError(APIErrorCode.INVALID_INPUT, f"cache value {sanitize_log(key)} is not {kind}") from None
         if not safe_cache_payload(decompressed):
             log.warning(f"Rejecting session cache file {sanitize_log(key)}: it holds a type a peer may not send")
             continue
         files[safe_name] = decompressed
     cache_dir = config.directories.cache / cache_tag
     cache_dir.mkdir(parents=True, exist_ok=True)
+    digests: dict[str, str] = {}
     for safe_name, decompressed in files.items():
         target = cache_dir / f"{safe_name}.json"
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(decompressed, encoding="utf-8")
+            digests[safe_name] = hashlib.sha256(target.read_bytes()).hexdigest()
         except OSError as e:
             log.warning(f"Skipping session cache key {sanitize_log(safe_name)}: {e}")
+    with suppress(OSError):
+        (cache_dir / CLIENT_DIGESTS).write_text(json.dumps(digests), encoding="utf-8")
+
+
+def client_cache(data: dict[str, Any]) -> tuple[Any, bool]:
+    """The cache map a request carries and whether it is the plain text ``cache_text`` form."""
+    if data.get("cache_text"):
+        return data["cache_text"], True
+    return data.get("cache"), False
+
+
+def client_digests(cache_dir: Path) -> dict[str, str]:
+    """The digests :func:`write_client_cache` recorded in ``cache_dir``, or none when the client sent no cache."""
+    try:
+        digests = json.loads((cache_dir / CLIENT_DIGESTS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return digests if isinstance(digests, dict) else {}
 
 
 def collect_cache_files(cache_tag: str) -> dict[str, str]:
     """Read the cache directory ``cache_tag`` back as a ``cache`` map for the client.
 
     The map has the same form that :func:`write_client_cache` reads. It leaves out the
-    ``titles_`` files, because they hold no login state.
+    ``titles_`` files, because they hold no login state, and each file still byte-equal to the one the
+    client sent, because the client has that file already.
     """
     cache_data: dict[str, str] = {}
     cache_dir = config.directories.cache / cache_tag
     if cache_dir.is_dir():
+        sent = client_digests(cache_dir)
         for f in sorted(cache_dir.rglob("*.json")):
             key = f.relative_to(cache_dir).as_posix()[: -len(".json")]
             if f.stem.startswith("titles_") or not safe_cache_key(key):
                 continue
             try:
-                cache_data[key] = base64.b64encode(zlib.compress(f.read_bytes())).decode("ascii")
+                content = f.read_bytes()
             except OSError:
-                pass
+                continue
+            if sent.get(key) != hashlib.sha256(content).hexdigest():
+                cache_data[key] = base64.b64encode(zlib.compress(content)).decode("ascii")
     return cache_data
 
 
@@ -401,9 +451,9 @@ class RequestCache:
         service_instance.cache = keyed_cache(
             self.tag, service_instance, normalized_service, api_key, policy, temporary=True
         )
-        cache_data = data.get("cache")
+        cache_data, text = client_cache(data)
         if cache_data:
-            write_client_cache(cache_data, self.tag)
+            write_client_cache(cache_data, self.tag, text)
         self.client_auth = client_login or bool(cache_data)
 
     async def json_response(self, payload: dict[str, Any]) -> web.Response:
@@ -854,6 +904,7 @@ def remote_search(data: dict[str, Any], server: str, query: str, request: web.Re
 
 
 LIST: Final = "list"
+LIST_TITLES: Final = "list-titles"
 SEARCH: Final = "search"
 
 
@@ -868,6 +919,7 @@ class SessionLaunch:
     input_bridge: InputBridge
     cache_dir: str
     client_plugins: dict[str, ClientPlugin] | None = None
+    cdm_clients: tuple[str, ...] | None = None
 
 
 class Launched(NamedTuple):
@@ -880,7 +932,7 @@ class Launched(NamedTuple):
 
 
 def launch_served(
-    purpose: Literal["list", "search"] | SessionLaunch,
+    purpose: Literal["list", "list-titles", "search"] | SessionLaunch,
     data: dict[str, Any],
     service: str,
     title: str,
@@ -891,7 +943,8 @@ def launch_served(
     """Build the service that ``data`` asks for, for a list, a search or a remote session.
 
     The purpose picks the CDM rule, the login material, the cache and the transport keys. A list or search
-    service comes back authenticated; a remote session authenticates later, when the client can answer its prompts.
+    service comes back authenticated, unless its ``ANONYMOUS_SEARCH`` or ``ANONYMOUS_LIST_TITLES`` flag skips
+    the login; a remote session authenticates later, when the client can answer its prompts.
     """
     session = purpose if isinstance(purpose, SessionLaunch) else None
     api_key = caller_key(request)
@@ -913,6 +966,7 @@ def launch_served(
     licensing = session.licensing if session else None
     client_identity = False
     cdm: Any
+    follow_client = None
     if session and session.licensing.client_device:
         client_config = getattr(service_module, "CLIENT_CONFIG", ())
         if client_config:
@@ -937,15 +991,40 @@ def launch_served(
             )
         else:
             follows_client = True
-        cdm = load_full_cdm(service, profile, data.get("cdm_type") if follows_client else None, key_config)
+        cdm_type = data.get("cdm_type") if follows_client else None
+        cdm = load_full_cdm(service, profile, cdm_type, key_config)
+        if drm_system(cdm_type) in (None, "widevine", "playready"):
+            followed_name = choose_cdm(key_config.cdm, service, profile, cdm_type).name
+
+            def follow_client(served: Any) -> None:
+                """Load the server's device for the client kind that ``served`` reports, when it names another device."""
+                nonlocal followed_name
+                kind = reported_client(served)
+                name = choose_cdm(key_config.cdm, service, profile, cdm_type, client=kind).name
+                if name == followed_name:
+                    return
+                parent_ctx.obj.cdm = load_full_cdm(service, profile, cdm_type, key_config, cdm_client=kind)
+                followed_name = name
+                log.info(f"Loaded {cdm_label(parent_ctx.obj.cdm)} CDM {name} for {service} client {kind}")
 
     server_licenses = session.licensing.server_cdm if session else policy.allows("server_cdm", service)
+    service_instance: Any = None
 
     def server_cdm_for(system: str, quality: int | None = None) -> Any:
-        """The server's device of ``system``, for a service that licenses with it itself, as a plugin DRM does."""
-        return load_full_cdm(service, profile, system, key_config)
+        """The server's device of ``system``, for a service that licenses with it itself, as a plugin DRM does.
+
+        When the device of the session's height is of another system, the whole entry gives it, as in ``dl.cdm_for``.
+        It reads the service's ``cdm_client`` at call time.
+        """
+        view = key_config
+        cdm_client = reported_client(service_instance)
+        name = choose_cdm(view.cdm, service, profile, system, client=cdm_client).name
+        if not name or device_system(name, view) not in (None, drm_system(system)):
+            view = replace(policy, quality=None).cdm_config()
+        return load_full_cdm(service, profile, system, view, cdm_client=cdm_client)
 
     listed_plugins = (session.client_plugins if session else None) or {}
+    own_kinds = session.cdm_clients if session and session.licensing.client_device else None
 
     def client_cdm_for(system: str, quality: int | None = None) -> Any:
         """A stand-in of the client's device of the plugin ``system``, with the device facts the client sent.
@@ -957,7 +1036,9 @@ def launch_served(
         device = listed_plugins.get(system, {}).get("device")
         return None if device is None else cdm_type_stub(system, facts=device)
 
-    anonymous = purpose == SEARCH and getattr(service_module, "ANONYMOUS_SEARCH", False)
+    anonymous = (purpose == SEARCH and getattr(service_module, "ANONYMOUS_SEARCH", False)) or (
+        purpose == LIST_TITLES and getattr(service_module, "ANONYMOUS_LIST_TITLES", False)
+    )
     cookies, credential = (
         (None, None) if anonymous else server_login_material(data, service, account, profile, session is not None)
     )
@@ -975,6 +1056,10 @@ def launch_served(
             proxy_providers=proxy_providers,
             profile=profile,
             cdm_for=server_cdm_for if server_licenses else client_cdm_for if session else None,
+            cdm_clients=service_clients(key_config.cdm, service, config.credentials)
+            if own_kinds is None
+            else own_kinds,
+            follow_client=follow_client,
         ),
         data,
         keys,
@@ -997,6 +1082,7 @@ def launch_served(
     else:
         transport_keys = SESSION_TRANSPORT_KEYS if session else LIST_HANDLER_TRANSPORT_KEYS
         service_instance = instantiate_service(parent_ctx, service_module, title, data, transport_keys)
+    follow_served_client(service_instance)
 
     if session:
         # the service asked for the server's device in __init__, so the session never licenses live
@@ -1024,6 +1110,7 @@ def launch_served(
     service_instance._input_bridge = session.input_bridge if session else NoUserBridge()
     if not session and not anonymous:
         service_instance.authenticate(cookies, credential)
+        follow_served_client(service_instance)
     return Launched(service_instance, cookies, credential, licensing)
 
 
@@ -1122,9 +1209,12 @@ def choose_session_cdm(policy: KeyPolicy, service: str, data: dict[str, Any]) ->
     A client that sends ``server_cdm: false`` with a device licenses with that device, unless it also set
     one of the service's ``SERVER_DEVICE_OPTIONS``.
     When ``-q`` asks for more than the cap, the client's own device licenses, and a client with no device gets a refusal.
+    A ``server_cdm_drm`` entry for the service gives the remote session to the client's device, under the API key's cap.
     """
     if not policy.allows("server_cdm", service):
         return False, None
+    if policy.served_keyformats(service) is not None:
+        return False, policy.max_height(service)
     if data.get("server_cdm") is False and data.get("cdm_type"):
         if not server_device_requested(Services.load(service), data):
             return False, None
@@ -1138,7 +1228,10 @@ def session_licensing(policy: KeyPolicy, service: str, data: dict[str, Any]) -> 
     if use_server_cdm:
         return LicensingMode(Licensor.SERVER_CDM, max_height)
     if data.get("cdm_type"):
-        return LicensingMode(Licensor.CLIENT_DEVICE, max_height, policy.allows("server_vault", service))
+        served = policy.served_keyformats(service) or frozenset()
+        if served:
+            served &= carried_keyformats(Services.load(service))
+        return LicensingMode(Licensor.CLIENT_DEVICE, max_height, policy.allows("server_vault", service), served)
     return LicensingMode(Licensor.NO_DEVICE, max_height)
 
 
@@ -1529,7 +1622,7 @@ async def list_titles_handler(data: dict[str, Any], request: web.Request | None 
             service_instance = lease.service
         else:
             launched = await asyncio.to_thread(
-                launch_served, LIST, data, normalized_service, title_id, profile, request, request_cache
+                launch_served, LIST_TITLES, data, normalized_service, title_id, profile, request, request_cache
             )
             service_instance = launched.service
             titles = await asyncio.to_thread(service_instance.get_titles)
@@ -1604,6 +1697,12 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
                         details={"wanted": wanted_param, "service": normalized_service},
                     ) from e
             elif season is not None and episode is not None:
+                if not (str(season).isdigit() and str(episode).isdigit()):
+                    raise APIError(
+                        APIErrorCode.INVALID_PARAMETERS,
+                        f"Invalid season or episode: {sanitize_log(str(season))}x{sanitize_log(str(episode))}",
+                        details={"service": normalized_service},
+                    )
                 wanted = [f"{season}x{episode}{part_key_suffix(part)}"]
 
             if wanted:
@@ -1651,7 +1750,7 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
 
                     for title in sorted_titles:
                         try:
-                            tracks = await call(probed_tracks, service_instance, title)
+                            tracks = await call(followed_tracks, service_instance, title)
                             episodes_data.append(
                                 {"title": serialize_title(title, service_instance), **serialize_tracks(tracks, title)}
                             )
@@ -2869,6 +2968,7 @@ def client_config_overlay(
 
 
 MAX_CLIENT_PLUGINS_BYTES = 16384
+MAX_CLIENT_KINDS = 32
 
 
 def client_plugins(listed: Any) -> dict[str, ClientPlugin] | None:
@@ -2896,10 +2996,28 @@ def client_plugins(listed: Any) -> dict[str, ClientPlugin] | None:
     return listed
 
 
+def client_kinds(listed: Any) -> tuple[str, ...] | None:
+    """The client kinds of its own ``cdm`` entry that a remote client sent when it created the remote session; None for none."""
+    if listed is None:
+        return None
+    if not (
+        isinstance(listed, list)
+        and len(listed) <= MAX_CLIENT_KINDS
+        and all(isinstance(kind, str) and 0 < len(kind) <= 64 for kind in listed)
+    ):
+        raise APIError(
+            APIErrorCode.INVALID_INPUT, f"cdm_clients must be a list of at most {MAX_CLIENT_KINDS} client kinds"
+        )
+    return tuple(kind for kind in map(str.lower, listed) if kind != "default" and not is_quality_key(kind))
+
+
 def refuse_missing_plugins(session: Any, tracks: Tracks) -> None:
-    """Refuse a title with a plugin DRM track that the remote client cannot decrypt, before its track list goes out."""
+    """Refuse a title with a plugin DRM track that the remote client cannot decrypt, before its track list goes out.
+
+    A DRM that the service licenses crosses as a keys-only DRM, which needs no plugin.
+    """
     listed = session.client_plugins
-    needed = {drm.plugin_id for t in [*tracks.videos, *tracks.audio] if (drm := custom_drm(t))}
+    needed = {drm.plugin_id for t in [*tracks.videos, *tracks.audio] if (drm := custom_drm(t)) and not drm.served_only}
     if missing := sorted(needed - set(listed or ())):
         why = "and your unshackle sends no plugin list" if listed is None else "which your unshackle does not have"
         raise APIError(APIErrorCode.DRM_ERROR, f"This title needs the DRM plugin {missing[0]!r}, {why}")
@@ -3022,7 +3140,7 @@ async def create_session(
     normalized_service = pending.service_tag
     proxy_param, proxy_providers = await asyncio.to_thread(decide_proxy)
 
-    policy = request_policy(request)
+    policy = replace(request_policy(request), quality=licence_cap.requested_height(data.get("quality")))
     session_id = pending.session_id
     session_cache_dir = f"_sessions/{api_key_namespace(request)}/{uuid.uuid4()}/{normalized_service}"
 
@@ -3039,19 +3157,27 @@ async def create_session(
 
     licensing = session_licensing(policy, normalized_service, data)
     listed_plugins = client_plugins(data.get("plugins"))
+    listed_kinds = client_kinds(data.get("cdm_clients"))
     bridge = InputBridge()
     log_buffer = None if server_account else SessionLogBuffer()
     service_class_name = getattr(Services.load(normalized_service), "__name__", normalized_service)
 
     purpose = SessionLaunch(
-        (proxy_param, proxy_providers), policy, server_account, licensing, bridge, session_cache_dir, listed_plugins
+        (proxy_param, proxy_providers),
+        policy,
+        server_account,
+        licensing,
+        bridge,
+        session_cache_dir,
+        listed_plugins,
+        listed_kinds,
     )
 
     def build_service() -> Launched:
         with capture_service_logs(service_class_name, log_buffer), pinning(pinned):
             return launch_served(purpose, data, normalized_service, title_id, profile, request)
 
-    cache_data = data.get("cache", {})
+    cache_data, as_text = client_cache(data)
     client = data.get("client")
     store = get_session_store()
     try:
@@ -3061,7 +3187,7 @@ async def create_session(
         if log_buffer:
             service_instance.log = SessionLogMirror(service_instance.log, log_buffer)
         if cache_data and session_cache_tag:
-            await asyncio.to_thread(write_client_cache, cache_data, session_cache_tag)
+            await asyncio.to_thread(write_client_cache, cache_data, session_cache_tag, as_text)
         session = await store.create(
             normalized_service,
             service_instance,
@@ -3092,6 +3218,7 @@ async def create_session(
     async def run_auth() -> None:
         try:
             await asyncio.to_thread(service_instance.authenticate, cookies, credential)
+            await asyncio.to_thread(follow_served_client, service_instance)
             if not server_account:
                 session.client_auth = True
             bridge.login_status = AuthStatus.AUTHENTICATED
@@ -3193,7 +3320,8 @@ def client_session_auth(session: Any) -> tuple[dict[str, str], list[dict[str, An
 def session_policy(session: Any, request: web.Request | None) -> KeyPolicy:
     """The API key policy a remote session was created with, so a reload cannot change it for that session.
 
-    An API key with no ``cdm`` entry of its own for the service still follows the server's ``cdm`` after a reload.
+    An API key with no ``cdm`` entry of its own for the service still follows the server's ``cdm`` after a reload,
+    at the height pinned in it.
     """
     pinned = getattr(session, "policy", None)
     return pinned if isinstance(pinned, KeyPolicy) else request_policy(request)
@@ -3258,7 +3386,7 @@ async def session_tracks_handler(
         service_instance = session.service_instance
         async with session.work():
             try:
-                tracks = await asyncio.to_thread(probed_tracks, service_instance, title)
+                tracks = await asyncio.to_thread(followed_tracks, service_instance, title)
             finally:
                 session.touch()
 
@@ -3278,6 +3406,7 @@ async def session_tracks_handler(
             session_headers, session_cookies = client_session_auth(session)
 
         policy = session_policy(session, request)
+        kind = reported_client(service_instance)
         candidates = await asyncio.to_thread(
             server_keys.server_drm_candidates,
             session.service_tag,
@@ -3285,6 +3414,7 @@ async def session_tracks_handler(
             "",
             [*tracks.videos, *tracks.audio],
             server_keys.loaded_cdm_system(session),
+            kind,
         )
         server_cdm_type = candidates[0] if candidates else "playready"
 
@@ -3293,12 +3423,12 @@ async def session_tracks_handler(
             session_cookies=cookie_values(session_cookies),
             session_cookie_jar=session_cookies,
             server_cdm_type=server_cdm_type,
-            sample_decrypt_tracks=[
-                str(t.id) for t in [*tracks.videos, *tracks.audio] if service_instance.decrypts_samples(t)
-            ],
             fairplay_bridge=service_instance.fairplay_bridge() is not None,
+            carried_keyformats=sorted(carried_keyformats(service_instance)) if session.licensing.server_cdm else [],
             license_first=service_instance.LICENSE_FIRST,
         )
+        if kind:
+            session_fields["cdm_client"] = kind
 
         reply = await asyncio.to_thread(
             serialize_tracks_reply,
@@ -3585,59 +3715,6 @@ async def session_segment_filter_handler(
     return web.json_response(SegmentFilterReply(unwanted=unwanted))
 
 
-async def session_samples_handler(
-    session_id: str, track_id: str, entry: str, frame: bytes, request: web.Request | None = None
-) -> web.Response:
-    """Run the service's sample decrypter for one `stsd` entry of a track that `decrypts_samples` names.
-
-    An empty `frame` asks how the entry decrypts: its content key, or `decrypter`. A `cbcs.pack_samples`
-    frame of block-aligned ciphertexts gets a frame of their plaintexts back. The decrypter can use a
-    process or an account of the server, so the `server_cdm` grant gates it.
-    """
-    session = await get_validated_session(session_id, request)
-    require_authenticated(session)
-
-    index = int(entry) if entry.isascii() and entry.isdigit() else 0
-    if not track_id or index < 1:
-        raise APIError(APIErrorCode.INVALID_INPUT, "Required: track_id, and entry as a 1-based stsd index")
-    track = session.tracks.get(track_id)
-    if not track:
-        raise APIError(
-            APIErrorCode.TRACK_NOT_FOUND,
-            f"Track not found in session: {track_id}",
-            details={"track_id": track_id, "session_id": session_id},
-        )
-    service = session.service_instance
-    if not request_policy(request).allows("server_cdm", session.service_tag):
-        raise APIError(
-            APIErrorCode.FORBIDDEN, f"This API key may not decrypt {session.service_tag} samples on the server"
-        )
-
-    def run() -> web.Response:
-        if not service.decrypts_samples(track):
-            raise APIError(APIErrorCode.INVALID_INPUT, f"The service does not decrypt the samples of track {track_id}")
-        decrypter = service.get_sample_decrypter(track, index)
-        if isinstance(decrypter, (bytes, bytearray)):
-            return web.json_response({"key": bytes(decrypter).hex()})
-        if not frame:
-            return web.json_response({"decrypter": True})
-        try:
-            samples = cbcs.unpack_samples(frame)
-        except ValueError as e:
-            raise APIError(APIErrorCode.INVALID_INPUT, str(e)) from None
-        return web.Response(body=cbcs.pack_samples(decrypter(samples)), content_type="application/octet-stream")
-
-    try:
-        async with session.work():
-            return await asyncio.to_thread(run)
-    except APIError:
-        raise
-    except (Exception, SystemExit):
-        # `from None`: a debug-mode traceback would otherwise carry the service's exception chain
-        log.exception(f"Error decrypting samples for track {sanitize_log(str(track_id))}")
-        raise APIError(APIErrorCode.SERVICE_ERROR, "Could not decrypt the samples of this track") from None
-
-
 async def session_license_handler(
     data: LicenseRequest, session_id: str, request: web.Request | None = None
 ) -> web.Response:
@@ -3693,6 +3770,10 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             response["capped_tracks"] = batch.capped_tracks
         if batch.bridge_kids:
             response["bridge_kids"] = batch.bridge_kids
+        if batch.failed_tracks:
+            response["failed_tracks"] = batch.failed_tracks
+        if batch.key_ivs:
+            response["key_ivs"] = batch.key_ivs
         return web.json_response(response)
 
     if not track_id:
@@ -3710,11 +3791,23 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
         title = server_keys.find_title_for_track(track_id, session)
         service = session.service_instance
 
+        pssh_b64 = data.get("pssh")
+        if pssh_b64 or mode == "server_cdm":
+            try:
+                ensure_track_drm(
+                    track,
+                    getattr(service, "session", None),
+                    bridge=service.fairplay_bridge() is not None,
+                    claims=carried_keyformats(service),
+                )
+            except click.ClickException as e:
+                raise APIError(APIErrorCode.DRM_ERROR, e.message) from None
+
         custom = custom_drm(track)
-        if device_licensed(custom) and mode == "server_cdm":
+        if plugin_licensed(custom) and mode == "server_cdm":
             plugin_sources: dict[str, str] = {}
-            keys = server_keys.plugin_keys(session, track, custom, plugin_sources)
-            return web.json_response(LicenseReply(keys=keys, vault_keys=list(plugin_sources)))
+            keys = server_keys.plugin_keys(session, track, plugin_sources, title=title)
+            return web.json_response(LicenseReply(keys=keys, vault_keys=list(plugin_sources), drm_type=custom.label))
 
         cipher = whole_file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):
@@ -3729,10 +3822,6 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
                     APIErrorCode.SERVICE_ERROR, redact_all(str(e)) or "Could not license the track"
                 ) from None
             return web.json_response(LicenseReply(file_keys={track_id: key}))
-
-        pssh_b64 = data.get("pssh")
-        if pssh_b64 or mode == "server_cdm":
-            ensure_track_drm(track, getattr(service, "session", None), bridge=service.fairplay_bridge() is not None)
 
         if mode == "server_cdm":
             # The server's config.cdm mapping decides the DRM system, as in the batch path.
@@ -3877,8 +3966,13 @@ async def session_keys_handler(data: TrackKeys, session_id: str, request: web.Re
     def named_kids() -> set[str]:
         track = session.tracks.get(track_id) if isinstance(track_id, str) else None
         if track is not None:
-            ensure_track_drm(track, getattr(service, "session", None), bridge=service.fairplay_bridge() is not None)
-        return {kid.hex for t in list(session.tracks.values()) for drm in t.drm or [] for kid in real_kids(drm)}
+            ensure_track_drm(
+                track,
+                getattr(service, "session", None),
+                bridge=service.fairplay_bridge() is not None,
+                claims=carried_keyformats(service),
+            )
+        return {kid.hex for t in list(session.tracks.values()) for drm in vaulted_drms(t) for kid in real_kids(drm)}
 
     def store(named: set[str]) -> tuple[Any, dict[Any, str]]:
         vaults = server_keys.load_server_vaults(service.__class__.__name__)

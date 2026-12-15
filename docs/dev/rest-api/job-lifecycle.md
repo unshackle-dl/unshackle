@@ -198,7 +198,7 @@ With `--debug-api`, it also adds `error_traceback` and `worker_stderr`.
     episodes sequentially. As each new episode begins, `progress` and the track counts
     (`completed_tracks` / `total_tracks`) **reset to zero** and count up again for that
     episode alone. The top-level bar therefore tracks the *current* episode, not the
-    batch as a whole. To derive true overall completion, compare the growing
+    batch as a whole. To derive true overall completion, compare the media files in the growing
     `output_files` array against `parameters.wanted` rather than trusting `progress`.
 
 ## Terminal states in detail
@@ -206,7 +206,7 @@ With `--debug-api`, it also adds `error_traceback` and `worker_stderr`.
 ### Completed
 
 A `completed` job has its `output_files` populated with the paths of the muxed
-results, and `progress` is `100`. This is the state you want.
+results, each followed by its sidecar files (subtitle sidecars and kept audio), and `progress` is `100`. This is the state you want.
 
 ### Failed
 

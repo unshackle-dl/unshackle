@@ -36,8 +36,8 @@ class _SentCreate(Exception):
     pass
 
 
-def sent_create(cdm_for: Any, local_cdm: Any = WIDEVINE_CDM) -> dict:
-    """The session create body that a client whose ``cdm_for`` gives its plugin devices sends."""
+def sent_create(cdm_for: Any, local_cdm: Any = WIDEVINE_CDM, kinds: tuple[str, ...] = ()) -> dict:
+    """The session create body that a client whose ``cdm_for`` gives its plugin devices, with client kinds ``kinds``, sends."""
 
     def post(path: str, data: dict) -> dict:
         raise _SentCreate(data)
@@ -45,6 +45,7 @@ def sent_create(cdm_for: Any, local_cdm: Any = WIDEVINE_CDM) -> dict:
     svc = remote_session(local_cdm, {})
     svc.ctx.obj.cdm_for = cdm_for
     svc.ctx.obj.cdm_entry = False
+    svc.ctx.obj.cdm_clients = kinds
     svc.licensing = None
     svc._server_cdm_request = None
     svc.service_tag = "EXAMPLE"
@@ -129,9 +130,6 @@ def tracks_reply(client_plugins: Any) -> tuple[Any, Any]:
         def get_chapters(self, title: Any) -> list:
             return []
 
-        def decrypts_samples(self, track: Any) -> bool:
-            return False
-
     async def run() -> tuple[Any, Any]:
         store = store_mod.get_session_store()
         entry = await store.create(
@@ -210,7 +208,9 @@ def launched_cdm_for(monkeypatch: pytest.MonkeyPatch, licensor: Licensor, client
     """The ``cdm_for`` that the service of a remote session gets on the server."""
     seen: dict[str, Any] = {}
     monkeypatch.setattr(key_policy, "load_service_config", lambda tag: {})
-    monkeypatch.setattr(handlers, "load_full_cdm", lambda service, profile, cdm_type, cfg: f"server {cdm_type}")
+    monkeypatch.setattr(
+        handlers, "load_full_cdm", lambda service, profile, cdm_type, cfg, cdm_client=None: f"server {cdm_type}"
+    )
     monkeypatch.setattr(handlers.Services, "load", lambda tag: SimpleNamespace())
 
     def instantiate(parent_ctx: click.Context, *rest: Any) -> Any:
@@ -247,3 +247,22 @@ def test_a_server_cdm_session_keeps_the_server_device(monkeypatch: pytest.Monkey
     sent = {"example": {"version": "1.0", "device": DEVICE_FACTS}}
     cdm_for = launched_cdm_for(monkeypatch, Licensor.SERVER_CDM, sent)
     assert cdm_for("example") == "server example"
+
+
+def test_the_server_device_of_a_plugin_follows_the_client_the_service_reports_after_launch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(key_policy, "load_service_config", lambda tag: {})
+    monkeypatch.setattr(handlers, "load_full_cdm", lambda service, profile, cdm_type, cfg, cdm_client=None: cdm_client)
+    monkeypatch.setattr(handlers.Services, "load", lambda tag: SimpleNamespace())
+    service = SimpleNamespace(cdm_client=None, cdm_clients=("tv",))
+    seen: dict[str, Any] = {}
+
+    def instantiate(parent_ctx: click.Context, *rest: Any) -> Any:
+        seen["cdm_for"] = parent_ctx.obj.cdm_for
+        return service
+
+    monkeypatch.setattr(handlers, "instantiate_service", instantiate)
+    launch_session("EXAMPLE", "t", {"cdm_type": "widevine"}, licensor=Licensor.SERVER_CDM, client_plugins={})
+    service.cdm_client = "tv"
+    assert seen["cdm_for"]("example") == "tv"

@@ -127,7 +127,7 @@ class ClearKey:
         if not isinstance(session, (Session, RnetSession, type(None))):
             raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not a {type(session)}")
 
-        if not m3u_key.method.startswith("AES"):
+        if not m3u_key.method.startswith("AES") and m3u_key.method != "SAMPLE-AES":
             raise ValueError(f"Provided M3U Key is not an AES Clear Key, {m3u_key.method}")
         if not m3u_key.uri:
             raise ValueError("No URI in M3U Key, unable to get Key.")

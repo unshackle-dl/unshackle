@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import json
 import logging
 import re
 import time
@@ -11,8 +12,9 @@ from aiohttp import web
 from aiohttp.http import SERVER_SOFTWARE
 from aiohttp_swagger3 import SwaggerDocs, SwaggerInfo, SwaggerUiSettings
 
-from unshackle.core import __code_hash__, __version__
+from unshackle.core import __code_hash__, __version__, plugins
 from unshackle.core import services as services_module
+from unshackle.core.api.compression import InflateLimitError, UnsupportedEncodingError, inflate_body
 from unshackle.core.api.download_manager import shutdown_download_manager
 from unshackle.core.api.errors import APIError, build_error_response, categorize_exception, handle_api_exception
 from unshackle.core.api.events import close_event_streams
@@ -68,7 +70,6 @@ from unshackle.core.api.handlers import (
     session_info_handler,
     session_keys_handler,
     session_license_handler,
-    session_samples_handler,
     session_segment_filter_handler,
     session_segments_handler,
     session_titles_handler,
@@ -78,14 +79,13 @@ from unshackle.core.api.handlers import (
 )
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.api.session_channel import close_channels
-from unshackle.core.drm import cbcs
 from unshackle.core.remote_protocol import (
     BAD_KEY_ROUTE,
     CHANNEL_ROUTE,
     HEALTH_ROUTE,
     KEYS_ROUTE,
     LICENSE_ROUTE,
-    SAMPLES_ROUTE,
+    NO_HELP,
     SEARCH_ROUTE,
     SEGMENT_FILTER_ROUTE,
     SEGMENTS_ROUTE,
@@ -97,6 +97,7 @@ from unshackle.core.remote_protocol import (
     APIErrorCode,
 )
 from unshackle.core.services import Services
+from unshackle.core.title_source import plugin_licence
 from unshackle.core.tunnel import CHECK_ROUTE as TUNNEL_CHECK_ROUTE
 from unshackle.core.tunnel import ROUTE as TUNNEL_ROUTE
 from unshackle.core.tunnel import close_tunnels
@@ -185,10 +186,22 @@ MAX_LOGIN_BODY_BYTES = 8 * 1024 * 1024
 async def json_body(request: web.Request, max_size: int | None = None) -> Any:
     """The request's JSON object; raises INVALID_INPUT when it does not parse or is not an object.
 
-    ``max_size`` replaces the body limit of the application for this read.
+    ``max_size`` replaces the body limit of the application for this read, before and after inflating.
     """
+    limit = max_size or request.client_max_size
+    encoding = request.headers.get("Content-Encoding", "").strip().lower()
     try:
-        data = await (request.clone(client_max_size=max_size) if max_size else request).json()
+        raw = await (request.clone(client_max_size=max_size) if max_size else request).read()
+        body = inflate_body(raw, encoding, limit)
+    except (InflateLimitError, UnsupportedEncodingError) as e:
+        raise APIError(APIErrorCode.INVALID_INPUT, str(e)) from None
+    except web.HTTPRequestEntityTooLarge:
+        raise APIError(APIErrorCode.INVALID_INPUT, f"request body is larger than {limit} bytes") from None
+    except Exception as e:
+        message = f"request body does not decode as {encoding}" if encoding else "Invalid JSON request body"
+        raise APIError(APIErrorCode.INVALID_INPUT, message, details={"error": str(e)}) from e
+    try:
+        data = json.loads(body)
     except Exception as e:
         raise APIError(APIErrorCode.INVALID_INPUT, "Invalid JSON request body", details={"error": str(e)}) from e
     if not isinstance(data, dict):
@@ -348,6 +361,14 @@ def json_value(value: Any) -> Any:
     return enum_name(value)
 
 
+def without_help(entry: dict[str, Any]) -> dict[str, Any]:
+    """A catalogue entry without the help texts of the service and of its options."""
+    lean = {key: value for key, value in entry.items() if key != "help"}
+    if params := entry.get("cli_params"):
+        lean["cli_params"] = [{key: value for key, value in p.items() if key != "help"} for p in params]
+    return lean
+
+
 def service_catalogue(tags: list[str]) -> dict[str, dict[str, Any]]:
     """The catalogue entry of each tag, or the defaults for one that fails; slow on the first call after a reload."""
     entries: dict[str, dict[str, Any]] = {}
@@ -435,6 +456,7 @@ def service_details(tag: str) -> dict[str, Any]:
         getattr(service_module, "get_widevine_license", None) is not _BaseService.get_widevine_license
         or getattr(service_module, "get_playready_license", None) is not _BaseService.get_playready_license
         or hasattr(service_module, "get_fairplay_bridge_license")
+        or any(plugin_licence(service_module, plugin_id) is not None for plugin_id in plugins.plugins())
     )
 
     # Prefer the service's explicit AUTH_METHODS; otherwise infer from authenticate().
@@ -472,6 +494,13 @@ async def services(request: web.Request) -> web.Response:
     summary: Show services
     description: Get all available streaming services with their details
     parameters:
+      - name: help
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: ['0']
+        description: 0 leaves out the help text of each service and of each of its options.
       - name: remote
         in: query
         required: false
@@ -572,9 +601,12 @@ async def services(request: web.Request) -> web.Response:
         allowed = policy.services
         if allowed is not None:
             service_tags = [t for t in service_tags if t in allowed]
+        lean = request.query.get(NO_HELP[0]) == NO_HELP[1]
         if remote := request.query.get("remote"):
             remote_info = await asyncio.to_thread(remote_services_info, remote, allowed)
-            return web.json_response({"services": remote_info, "load_errors": []})
+            return web.json_response(
+                {"services": [without_help(s) if lean else s for s in remote_info], "load_errors": []}
+            )
         services_info = []
         catalogue = await asyncio.to_thread(service_catalogue, service_tags)
 
@@ -585,7 +617,7 @@ async def services(request: web.Request) -> web.Response:
             if policy.allows("server_accounts", tag) and (server_accounts := server_account_regions(tag)) is not None:
                 service_data["server_accounts"] = server_accounts
 
-            services_info.append(service_data)
+            services_info.append(without_help(service_data) if lean else service_data)
 
         # an import error names services outside the caller's allowlist
         load_errors = (
@@ -659,6 +691,12 @@ async def search(request: web.Request) -> web.Response:
                   Your own cache files, on a --remote-only server only: cache key to base64 of the
                   zlib-compressed file. The request runs on a cache directory of its own, which the
                   server removes when the request ends.
+              cache_text:
+                type: object
+                additionalProperties:
+                  type: string
+                description: |
+                  The cache field with each value as the file's text. The server reads it in place of cache.
     responses:
       '200':
         description: Search results
@@ -711,7 +749,7 @@ async def list_titles(request: web.Request) -> web.Response:
     Show titles for a service and title ID.
     ---
     summary: Show titles
-    description: Get available titles for a service and title ID
+    description: Get available titles for a service and title ID. A service that sets ANONYMOUS_LIST_TITLES lists its titles with no login, and ignores credentials and cookies.
     requestBody:
       required: true
       content:
@@ -751,6 +789,12 @@ async def list_titles(request: web.Request) -> web.Response:
                   Your own cache files, on a --remote-only server only: cache key to base64 of the
                   zlib-compressed file. The request runs on a cache directory of its own, which the
                   server removes when the request ends.
+              cache_text:
+                type: object
+                additionalProperties:
+                  type: string
+                description: |
+                  The cache field with each value as the file's text. The server reads it in place of cache.
     responses:
       '200':
         description: List of titles
@@ -917,6 +961,12 @@ async def list_tracks(request: web.Request) -> web.Response:
                   Your own cache files, on a --remote-only server only: cache key to base64 of the
                   zlib-compressed file. The request runs on a cache directory of its own, which the
                   server removes when the request ends.
+              cache_text:
+                type: object
+                additionalProperties:
+                  type: string
+                description: |
+                  The cache field with each value as the file's text. The server reads it in place of cache.
     responses:
       '200':
         description: Track information
@@ -1154,8 +1204,9 @@ async def download(request: web.Request) -> web.Response:
                 type: boolean
                 default: false
                 description: >-
-                  Download forced subtitle tracks and no other subtitle tracks. Implies `forced_subs`. Not valid with
-                  `no_subs`, `video_only`, `audio_only` or `chapters_only`.
+                  Download forced subtitle tracks and no other subtitle tracks. Implies `forced_subs`. A title with no
+                  forced subtitle track downloads without subtitles; `require_subs` fails a title with no forced track
+                  in its languages. Not valid with `no_subs`, `video_only`, `audio_only` or `chapters_only`.
               forced_s_lang:
                 type: array
                 items:
@@ -1482,7 +1533,7 @@ async def download(request: web.Request) -> web.Response:
       '403':
         description: >-
           A gated parameter is not permitted, or the API key has its own cdm or
-          service_config entry for the service (FORBIDDEN), or the job goes above the
+          service_config entry for the service, or a server_cdm_drm entry for it (FORBIDDEN), or the job goes above the
           server_cdm_max_height of the API key (SERVER_CDM_CAPPED)
     """
     data = await json_body(request)
@@ -2207,6 +2258,11 @@ async def session_create(request: web.Request) -> web.Response:
               cache:
                 type: object
                 additionalProperties: true
+              cache_text:
+                type: object
+                additionalProperties:
+                  type: string
+                description: The cache field with each value as the file's text. The server reads it in place of cache.
               client_region:
                 type: string
                 description: Two-letter country the client sits in
@@ -2267,7 +2323,8 @@ async def session_create(request: web.Request) -> web.Response:
                   that both peers load; absent when the client has none.
                   A server CDM session loads the device of this system when the server's
                   cdm entry for the service names both systems, unless the request sets one
-                  of the service's SERVER_DEVICE_OPTIONS: then the entry's first-listed device
+                  of the service's SERVER_DEVICE_OPTIONS: then the entry's first-listed device.
+                  A quality key of the entry that covers the tallest `quality` takes the place of the entry
               cdm_security_level:
                 type: integer
                 description: |
@@ -2307,6 +2364,16 @@ async def session_create(request: web.Request) -> web.Response:
                         `device_facts`, from the plugin device that the client licenses with.
                         The server gives them to the service only in a remote session that the
                         client's device licenses.
+              cdm_clients:
+                type: array
+                maxItems: 32
+                items:
+                  type: string
+                description: |
+                  The client kinds of the client's own cdm entry for the service, sent with `cdm_type`.
+                  In a remote session that the client's device licenses, the service reads them in
+                  `cdm_clients`; a client that sends none gets the client kinds of the server's entry. A value
+                  of another shape is INVALID_INPUT.
               client:
                 type: object
                 additionalProperties: true
@@ -2350,6 +2417,14 @@ async def session_create(request: web.Request) -> web.Response:
                   description: |
                     True when the service runs on the server's own device. Every content key then comes
                     from a vault, and the server makes no live licence.
+                server_keyformats:
+                  type: array
+                  items:
+                    type: string
+                  description: |
+                    Only in a client-device remote session for an API key with server_cdm_drm for the
+                    service: the KEYFORMAT values of the HLS EXT-X-KEY tags that the server still licenses
+                    through the service
       '400':
         description: Invalid request
       '403':
@@ -2588,56 +2663,6 @@ async def session_segment_filter(request: web.Request) -> web.Response:
 
 
 @api_handler
-async def session_samples(request: web.Request) -> web.Response:
-    """
-    Decrypt the samples of a track on the server.
-    ---
-    summary: Decrypt samples
-    description: >-
-      For a track the tracks response lists in sample_decrypt_tracks. An empty body asks how the
-      stsd entry decrypts: the JSON answer is its content key (hex) in key, or decrypter true. A
-      body of samples gets their plaintexts back in the same frame: a big-endian uint32 count,
-      one uint32 length per sample, then the samples, each ciphertext cut to whole AES blocks. The
-      body is application/octet-stream and is not in this schema, so the docs page cannot send it.
-      Needs the server_cdm grant for the service.
-    parameters:
-      - name: session_id
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: track_id
-        in: query
-        required: true
-        schema:
-          type: string
-      - name: entry
-        in: query
-        required: true
-        description: "1-based stsd sample entry index"
-        schema:
-          type: integer
-    responses:
-      '200':
-        description: "JSON key (hex) or decrypter: true, or a sample frame of plaintexts in order"
-      '403':
-        description: The API key has no server_cdm grant for the service
-      '404':
-        description: Remote session or track not found
-      '426':
-        description: CLIENT_OUTDATED when the client has not attached the remote session channel
-    """
-    frame = await request.clone(client_max_size=2 * cbcs.SAMPLE_BATCH_BYTES).read()
-    return await session_samples_handler(
-        request.match_info["session_id"],
-        request.query.get("track_id", ""),
-        request.query.get("entry", ""),
-        frame,
-        request,
-    )
-
-
-@api_handler
 @heartbeat
 @categorized
 async def session_license(request: web.Request) -> web.Response:
@@ -2692,6 +2717,8 @@ async def session_license(request: web.Request) -> web.Response:
           only its own vaults for that track and makes no licence. `bridge_kids`, absent when empty, maps
           each FairPlay-only track id that the server licensed through the FairPlay bridge to the KID hex
           strings of its init segments; the client gets the content key of each of these KIDs or stops the track.
+          `key_ivs`, absent when empty, maps a track id to the IV hex string (or null) that the licence gave for
+          each stand-in KID of a `SAMPLE-AES` EXT-X-KEY tag with no init segment; the client decrypts those segments with it.
           After 30 s the route sends 200 and a newline every 30 s. A failure after that time
           arrives as the error body with status 200.
       '404':
@@ -3636,7 +3663,6 @@ ROUTES: list[tuple[str, str, Handler, bool]] = [
     ("POST", TRACKS_ROUTE, session_tracks, True),
     ("POST", SEGMENTS_ROUTE, session_segments, True),
     ("POST", SEGMENT_FILTER_ROUTE, session_segment_filter, True),
-    ("POST", SAMPLES_ROUTE, session_samples, True),
     ("POST", LICENSE_ROUTE, session_license, True),
     ("POST", KEYS_ROUTE, session_keys, True),
     ("POST", BAD_KEY_ROUTE, session_bad_key, True),
@@ -3671,7 +3697,9 @@ def setup_routes(
     """Setup API routes. When remote_only=True, only the remote session endpoints operate.
     When cdm_only=True, only /api/health operates. When dashboard=True, this also registers
     the /api/dashboard/ routes. When docs=True, each route goes through Swagger so it is
-    documented at /api/docs/; Swagger request validation stays off."""
+    documented at /api/docs/; Swagger request validation stays off. It turns off aiohttp's request
+    decompression, because :func:`json_body` inflates a body itself and stops at the body limit."""
+    app._handler_args = {**(app._handler_args or {}), "auto_decompress": False}
     router: Any = swagger_docs(app) if docs else app.router
     add: dict[str, Callable[..., Any]] = {
         "GET": router.add_get,

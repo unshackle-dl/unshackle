@@ -29,7 +29,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 
 from unshackle.core import binaries, login, plugins, process_exit
-from unshackle.core.cdm.choice import choose_cdm
+from unshackle.core.cdm.choice import choose_cdm, quality_key, reported_client, service_clients
 from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub, is_remote_cdm
 from unshackle.core.cdm.loader import default_device
 from unshackle.core.config import (
@@ -58,17 +58,17 @@ from unshackle.core.downloaders import (
     retries_exhausted,
     set_speed_limit,
 )
-from unshackle.core.drm import held_key, own_cipher, verify
+from unshackle.core.drm import drm_type_name, held_key, own_cipher, verify
 from unshackle.core.drm.discovery import fairplay_only
-from unshackle.core.drm.key_resolution import ContentKeyResolver, needs_no_cdm_system
+from unshackle.core.drm.key_resolution import ContentKeyResolver, no_cdm_source
 from unshackle.core.drm.verify import has_encrypted_sample_entry
 from unshackle.core.events import events
-from unshackle.core.export_name import season_episodes
+from unshackle.core.export_name import season_episodes, working_path
 from unshackle.core.export_writer import ExportWriter
 from unshackle.core.launch import LaunchKeys, launch, load_service_config
 from unshackle.core.music.renderer import MusicRenderer
 from unshackle.core.mux_step import mux_title
-from unshackle.core.placement import SAMPLE_DIR, Placement, sample_name
+from unshackle.core.placement import SAMPLE_DIR, Placement, sample_name, sidecar_language
 from unshackle.core.providers.tvdb import SEASON_TYPES
 from unshackle.core.proxies.resolve import (
     is_loopback,
@@ -83,7 +83,7 @@ from unshackle.core.service import grow_session_pool
 from unshackle.core.services import ROUTING_PARAMS, Services
 from unshackle.core.temp import low_free_space, temp_root, with_task_temp
 from unshackle.core.title_metadata import Enrichment, TitleMetadata, apply_enrich
-from unshackle.core.title_source import KeyArrival, TitleSource
+from unshackle.core.title_source import KeyArrival, TitleSource, carried_keyformats
 from unshackle.core.titles import Movie, Movies, Music, Series, Song, Title_T
 from unshackle.core.titles.episode import Episode
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
@@ -92,6 +92,8 @@ from unshackle.core.tracks.selection import Kept, Skip, TrackSelection, generate
 from unshackle.core.tracks.subtitle_convert import PYCAPTION_WRITERS, SUBSTATION, build_ass_style
 from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_data_reference_indexes
 from unshackle.core.utilities import (
+    FONT_SUFFIXES,
+    claim_path,
     find_font_with_fallbacks,
     get_debug_logger,
     get_system_fonts,
@@ -166,6 +168,74 @@ def convert_scc(subtitle: Subtitle, sub_format: Subtitle.Codec | str | None) -> 
     if subtitle.path and not subtitle.path.read_text("utf8").strip():
         logging.getLogger("Subtitle").warning(f"SCC subtitle {subtitle.language} has no CC1 captions")
     return target
+
+
+def add_stripped_copies(tracks: Tracks, subtitles: Iterable[Subtitle]) -> list[Subtitle]:
+    """
+    Add a plain copy of each SDH or CC subtitle whose language variant has no plain track, and return the copies.
+
+    The caller strips each copy. An SDH track goes before a CC track, so it gives the copy.
+    """
+    copies: list[Subtitle] = []
+    plain_langs = [x.language for x in tracks.subtitles if x.kind == "normal"]
+    for subtitle in sorted(subtitles, key=lambda x: x.cc):
+        if subtitle.kind != "sdh" or matching_languages(subtitle.language, plain_langs, exact=True):
+            continue
+        plain_langs.append(subtitle.language)
+        plain = deepcopy(subtitle)
+        plain.id += "_stripped"
+        plain.sdh = plain.cc = False
+        plain.data["stripped_copy"] = True
+        if subtitle.path:
+            plain.path = subtitle.path.with_stem(f"{subtitle.path.stem}_stripped")
+            shutil.copy2(subtitle.path, plain.path)
+        tracks.add(plain)
+        copies.append(plain)
+    return copies
+
+
+def strip_or_drop(tracks: Tracks, subtitles: Iterable[Subtitle], log: logging.Logger) -> None:
+    """Strip SDH from each subtitle still in ``tracks``; one that fails is left out with a warning.
+
+    A failed track is left out because its text would go out unstripped.
+    """
+    for subtitle in [s for s in subtitles if s in tracks.subtitles]:
+        try:
+            subtitle.strip_hearing_impaired()
+        except Exception as e:  # noqa: BLE001
+            tracks.subtitles.remove(subtitle)
+            if subtitle.path:
+                subtitle.path.unlink(missing_ok=True)
+            log.warning(
+                f"Could not strip SDH from {subtitle.id}, leaving it out: {next(iter(str(e).splitlines()), repr(e))}"
+            )
+
+
+def replace_sdh_tracks(tracks: Tracks, subtitles: Iterable[Subtitle]) -> list[Subtitle]:
+    """
+    Drop each SDH or CC subtitle whose language variant has a plain track, make the rest plain, and return those.
+
+    A plain track covers only its own variant, as -sl selects them: a plain en-GB does not cover en-US SDH.
+    The caller strips each one returned.
+    """
+    cleaned: list[Subtitle] = []
+    plain_langs = [x.language for x in tracks.subtitles if x.kind == "normal"]
+    for subtitle in [x for x in subtitles if x.kind == "sdh"]:
+        if matching_languages(subtitle.language, plain_langs, exact=True):
+            tracks.subtitles.remove(subtitle)
+        else:
+            plain_langs.append(subtitle.language)
+            subtitle.data["sdh_source"] = {"sdh": subtitle.sdh, "cc": subtitle.cc}
+            subtitle.sdh = subtitle.cc = False
+            cleaned.append(subtitle)
+    return cleaned
+
+
+def prepare_strip(tracks: Tracks, subtitles: Iterable[Subtitle], strip_sdh: bool | str) -> list[Subtitle]:
+    """The subtitles to strip under the strip_sdh value: the replaced tracks, the stripped copies, or none."""
+    if strip_sdh == "replace":
+        return replace_sdh_tracks(tracks, subtitles)
+    return add_stripped_copies(tracks, subtitles) if strip_sdh else []
 
 
 def subtitle_look(
@@ -271,7 +341,7 @@ def remux_music_tracks(title: Any, log: logging.Logger, sample: tuple[int, int] 
     for track in title.tracks.audio:
         window = (max(sample[0] - track.sample_start, 0), sample[1] - sample[0]) if sample else (0.0, None)
         try:
-            track.to_music_container(*window)
+            track.to_music_container(*window, chapters=title.tracks.chapters)
         except Exception as e:  # noqa: BLE001
             log.warning(f"Could not remux audio track {track.id} for music: {e}")
 
@@ -519,6 +589,9 @@ class DiskCheck:
 
 
 class dl:
+    title_source: TitleSource | None = None
+    followed_client: str | None = None
+
     def find_custom_font(self, font_name: str) -> Path | None:
         """
         Find font in custom fonts directory.
@@ -533,8 +606,7 @@ class dl:
             return None
         family_dir = Path(config.directories.fonts, font_name)
         if family_dir.exists():
-            fonts = list(family_dir.glob("*.*tf"))
-            return fonts[0] if fonts else None
+            return next((path for path in family_dir.iterdir() if path.suffix.lower() in FONT_SUFFIXES), None)
         return None
 
     def prepare_temp_font(self, font_name: str, matched_font: Path, system_fonts: dict[str, Path]) -> Path:
@@ -549,10 +621,9 @@ class dl:
         Returns:
             Path to temp font file
         """
-        matched_name = next((name for name, path in system_fonts.items() if path == matched_font), None)
-
-        if matched_name and matched_name.lower() != font_name.lower():
-            self.log.info(f"Using '{matched_name}' as fallback for '{font_name}'")
+        names = [name for name, path in system_fonts.items() if path == matched_font]
+        if names and font_name.lower() not in (name.lower() for name in names):
+            self.log.info(f"Using '{names[0]}' as fallback for '{font_name}'")
 
         safe_name = font_name.replace(" ", "_").replace("/", "_")
         temp_path = config.directories.temp / f"font_{safe_name}{matched_font.suffix}"
@@ -579,6 +650,7 @@ class dl:
 
         font_count = 0
         missing_fonts = []
+        attached: set[Path] = set()
 
         for font_name in set(font_names):
             if custom_font := self.find_custom_font(font_name):
@@ -587,6 +659,9 @@ class dl:
                 continue
 
             if system_font := find_font_with_fallbacks(font_name, system_fonts):
+                if system_font in attached:
+                    continue
+                attached.add(system_font)
                 temp_path = self.prepare_temp_font(font_name, system_font, system_fonts)
                 title.tracks.add(Attachment(path=temp_path, name=f"{font_name} ({system_font.stem})"))
                 font_count += 1
@@ -616,9 +691,10 @@ class dl:
         output_dir: Path,
         target_codec: Subtitle.Codec | None = None,
         source_path: Path | None = None,
+        taken: Collection[Path] = (),
     ) -> Path:
-        """Make the sidecar path: {base}.{lang}[.forced][.sdh].{ext}"""
-        lang_suffix = str(subtitle.language) if subtitle.language else "und"
+        """Make the sidecar path: {base}[.N].{lang}[.forced][.sdh].{ext}, with N from 2 when the path is in ``taken``."""
+        lang_suffix = sidecar_language(subtitle.language)
         forced_suffix = ".forced" if subtitle.forced else ""
         sdh_suffix = ".sdh" if (subtitle.sdh or subtitle.cc) else ""
 
@@ -626,8 +702,13 @@ class dl:
         if not target_codec and not subtitle.codec and source_path and source_path.suffix:
             extension = source_path.suffix.lstrip(".")
 
-        filename = f"{base_filename}.{lang_suffix}{forced_suffix}{sdh_suffix}.{extension}"
-        return output_dir / filename
+        tail = f"{lang_suffix}{forced_suffix}{sdh_suffix}.{extension}"
+        path = output_dir / f"{base_filename}.{tail}"
+        n = 2
+        while path in taken:
+            path = output_dir / f"{base_filename}.{n}.{tail}"
+            n += 1
+        return path
 
     def output_subtitle_sidecars(
         self,
@@ -664,7 +745,7 @@ class dl:
                 target_codec = Subtitle.Codec.from_mime(sidecar_format)
 
             sidecar_path = self.generate_sidecar_subtitle_path(
-                subtitle, base_filename, output_dir, target_codec, source_path=source_path
+                subtitle, base_filename, output_dir, target_codec, source_path=source_path, taken=created_paths
             )
 
             if not target_codec or subtitle.codec == target_codec:
@@ -1342,9 +1423,12 @@ class dl:
             from collections import defaultdict
             from datetime import datetime
 
-            debug_log_path = config.directories.logs / config.filenames.debug_log.format_map(
-                defaultdict(str, service=self.service, time=datetime.now().strftime("%Y%m%d-%H%M%S"))
-            )
+            now = datetime.now().strftime("%Y%m%d-%H%M%S")
+            name = config.filenames.debug_log.format_map(defaultdict(str, service=self.service, time=now))
+            debug_log_path = config.directories.logs / name
+            if now in name:
+                debug_log_path.parent.mkdir(parents=True, exist_ok=True)
+                debug_log_path = claim_path(debug_log_path)
             init_debug_logger(log_path=debug_log_path, enabled=True, log_keys=config.debug_keys)
             self.debug_logger = get_debug_logger()
 
@@ -1479,20 +1563,9 @@ class dl:
                     self.log.debug("No vaults are currently active")
 
         with console.status("Loading DRM CDM...", spinner="dots"):
-            try:
-                self.cdm = self.get_cdm(self.service, self.profile)
-            except ValueError as e:
-                if self.debug_logger:
-                    self.debug_logger.log_error("load_cdm", e, service=self.service)
-                raise click.ClickException(f"Failed to load CDM, {e}") from None
-
+            self.cdm = self.load_run_cdm()
             if self.cdm:
-                cdm_info = cdm_summary(self.cdm)
-                where = " Remote" if cdm_info["remote"] else ""
-                level = cdm_info.get("security_level")
-                tier = f" (L{level})" if isinstance(level, int) else f" ({level})" if level else ""
-                self.log.info(f"Loaded {cdm_info['drm_type']}{where} CDM: {cdm_info['device']}{tier}")
-                log_event("load_cdm", level="INFO", service=self.service, context={"cdm": cdm_info})
+                self.log_loaded_cdm(self.cdm)
 
         if ctx.params.get("local_proxy"):
             require_alone_local_proxy(ctx)
@@ -1543,6 +1616,7 @@ class dl:
                 profile=self.profile,
                 cdm_entry=self.cdm_from_service_entry(),
                 cdm_for=self.cdm_for,
+                cdm_clients=self.run_cdm_clients(),
             ),
         )
 
@@ -1663,6 +1737,8 @@ class dl:
         if self.cdm_override and service.key_arrival is KeyArrival.EXPORT:
             self.log.warning("--cdm is ignored: an import uses the keys in the export")
         self._remote_service = service.key_source
+        self.title_source = service
+        self.follow_cdm_client()
         start_time = time.monotonic()
 
         lang, lang_excl = partition_exclusions(lang)
@@ -1723,9 +1799,8 @@ class dl:
 
         if export:
             config.directories.exports.mkdir(parents=True, exist_ok=True)
-            # a working name until the first write, which renames it after what it holds
             self.export = ExportWriter(
-                config.directories.exports / f"export_{self.service}_{int(time.time())}.json",
+                working_path(config.directories.exports, self.service),
                 self.service,
                 service,
                 proxy_requested=self.proxy_requested,
@@ -1786,33 +1861,35 @@ class dl:
             },
         )
 
-        with console.status(
-            "Preparing Remote Service Session..." if self.is_remote else "Preparing Service Session...",
-            spinner="dots",
-        ):
-            try:
-                cookies = login.get_cookie_jar(self.service, self.profile)
-                credential = login.get_credentials(self.service, self.profile)
-                service.authenticate(cookies, credential)
-                service.cookie_file = getattr(cookies, "filename", None)
-                if cookies or credential:
-                    self.log.info("Authenticated with Service")
-                    log_event(
-                        "authenticate",
-                        level="INFO",
-                        service=self.service,
-                        context={
-                            "has_cookies": bool(cookies),
-                            "has_credentials": bool(credential),
-                            "profile": self.profile,
-                        },
-                    )
-            except Exception as e:
-                if self.debug_logger:
-                    self.debug_logger.log_error(
-                        "authenticate", e, service=self.service, context={"profile": self.profile}
-                    )
-                raise
+        if not (list_titles and getattr(service, "ANONYMOUS_LIST_TITLES", False)):
+            with console.status(
+                "Preparing Remote Service Session..." if self.is_remote else "Preparing Service Session...",
+                spinner="dots",
+            ):
+                try:
+                    cookies = login.get_cookie_jar(self.service, self.profile)
+                    credential = login.get_credentials(self.service, self.profile)
+                    service.authenticate(cookies, credential)
+                    self.follow_cdm_client()
+                    service.cookie_file = getattr(cookies, "filename", None)
+                    if cookies or credential:
+                        self.log.info("Authenticated with Service")
+                        log_event(
+                            "authenticate",
+                            level="INFO",
+                            service=self.service,
+                            context={
+                                "has_cookies": bool(cookies),
+                                "has_credentials": bool(credential),
+                                "profile": self.profile,
+                            },
+                        )
+                except Exception as e:
+                    if self.debug_logger:
+                        self.debug_logger.log_error(
+                            "authenticate", e, service=self.service, context={"profile": self.profile}
+                        )
+                    raise
 
         with console.status(
             "Fetching Remote Title Metadata..." if self.is_remote else "Fetching Title Metadata...", spinner="dots"
@@ -2004,6 +2081,11 @@ class dl:
             "generate_dv": generate_dv,
         }
 
+        strip_sdh = config.subtitle.get("strip_sdh", True)
+        if strip_sdh not in (True, False, "replace"):
+            self.log.warning(f"subtitle.strip_sdh {strip_sdh!r} is not true, false or replace, using true")
+            strip_sdh = True
+
         selection = TrackSelection(
             quality=quality,
             vcodec=vcodec,
@@ -2070,8 +2152,8 @@ class dl:
         def skip_title(title: Any, reason: str, kind_only: bool = False) -> None:
             """Skip a title that has no track the selection asks for, and report it to the API job.
 
-            Only a kind-only miss (-ado, -fso, no track left) skips without --skip-missing; any other miss
-            stops the run. A run with one title always stops, because it has nothing else to download.
+            Only a kind-only Skip skips without --skip-missing; any other miss stops the run. A run with one
+            title always stops, because it has nothing else to download.
             """
             if wanted_total <= 1 or not (kind_only or skip_missing):
                 stop = f"{title}: {reason}"
@@ -2168,7 +2250,7 @@ class dl:
                                 "bitrate": v.bitrate,
                                 "range": str(v.range),
                                 "language": str(v.language) if v.language else None,
-                                "drm": [str(type(d).__name__) for d in v.drm] if v.drm else [],
+                                "drm": [drm_type_name(d) for d in v.drm] if v.drm else [],
                             }
                             for v in title.tracks.videos
                         ],
@@ -2179,7 +2261,7 @@ class dl:
                                 "channels": a.channels,
                                 "language": str(a.language) if a.language else None,
                                 "descriptive": a.descriptive,
-                                "drm": [str(type(d).__name__) for d in a.drm] if a.drm else [],
+                                "drm": [drm_type_name(d) for d in a.drm] if a.drm else [],
                             }
                             for a in title.tracks.audio
                         ],
@@ -2189,6 +2271,7 @@ class dl:
                                 "language": str(s.language) if s.language else None,
                                 "forced": s.forced,
                                 "sdh": s.sdh,
+                                "cc": s.cc,
                             }
                             for s in title.tracks.subtitles
                         ],
@@ -2201,23 +2284,7 @@ class dl:
                 codecs = map(SUBTITLE_CODEC.convert, dedupe_codecs)
                 title.tracks.dedupe_subtitle_codecs([c for c in codecs if isinstance(c, Subtitle.Codec)])
 
-            # a plain track covers an SDH track only when it is the same variant, as -sl selects them,
-            # so en-US SDH is stripped next to a plain en-GB: -sl en-US would otherwise keep only the SDH
-            if config.subtitle.get("strip_sdh", True):
-                plain_langs = [x.language for x in title.tracks.subtitles if not x.sdh and not x.forced]
-                for subtitle in title.tracks.subtitles:
-                    if subtitle.sdh and not matching_languages(subtitle.language, plain_langs, exact=True):
-                        plain_langs.append(subtitle.language)
-                        non_sdh_sub = deepcopy(subtitle)
-                        non_sdh_sub.id += "_stripped"
-                        non_sdh_sub.sdh = False
-                        title.tracks.add(non_sdh_sub)
-                        events.subscribe(
-                            events.Types.TRACK_MULTIPLEX,
-                            lambda track, sub_id=non_sdh_sub.id: (
-                                (track.strip_hearing_impaired()) if track.id == sub_id else None
-                            ),
-                        )
+            to_strip = prepare_strip(title.tracks, title.tracks.subtitles, strip_sdh)
 
             if real_video_bitrate:
                 with console.status("Probing real video bitrates...", spinner="dots"):
@@ -2337,12 +2404,14 @@ class dl:
                 self.cdm = cdm_type_stub(server_cdm_type)
                 if self._remote_service.key_arrival is KeyArrival.EXPORT:
                     self.log.info("Using keys from the export; no CDM required")
-                elif needs_no_cdm_system([*title.tracks.videos, *title.tracks.audio]):
-                    self.log.info("Using keys from the server; no local CDM required")
+                elif source := no_cdm_source([*title.tracks.videos, *title.tracks.audio]):
+                    self.log.info(f"Using {source}; no local CDM required")
                 else:
                     self.log.info(f"Using server CDM ({cdm_label(self.cdm)}); no local CDM required")
 
             video_tracks = title.tracks.videos
+            if not server_cdm_type:
+                self.follow_cdm_client()
             if video_tracks and not server_cdm_type:
                 highest_quality = max((track.height for track in video_tracks if track.height), default=0)
                 system = cdm_system(self.cdm)
@@ -2420,7 +2489,6 @@ class dl:
                             adaptive_workers=adaptive_workers,
                             progress=partial(without_skip_states, progress) if licence_only else progress,
                             on_segments=disk_check.add_segments if disk_check and not licence_only else None,
-                            sample_decrypter=service.sample_decrypter(track),
                             fairplay_bridge=service.fairplay_bridge() is not None,
                         )
                         if self.export and not licence_only:
@@ -2541,15 +2609,13 @@ class dl:
                 subtitle_output_mode = config.subtitle.get("output_mode", "mux")
                 sidecar_format = config.subtitle.get("sidecar_format", "srt")
                 skip_subtitle_mux = subtitle_output_mode == "sidecar" and (title.tracks.videos or title.tracks.audio)
-                sidecar_subtitles: list[Subtitle] = []
+                sidecar_output = subtitle_output_mode in ("sidecar", "both") and not no_mux
                 sidecar_original_paths: dict[str, Path] = {}
                 sidecar_files: dict[Path | None, list[Path]] = {}
-                if subtitle_output_mode in ("sidecar", "both") and not no_mux:
-                    sidecar_subtitles = [s for s in title.tracks.subtitles if s.path and s.path.exists()]
-                    if sidecar_format == "original":
-                        config.directories.temp.mkdir(parents=True, exist_ok=True)
-                        for subtitle in sidecar_subtitles:
-                            assert subtitle.path is not None
+                if sidecar_output and sidecar_format == "original":
+                    config.directories.temp.mkdir(parents=True, exist_ok=True)
+                    for subtitle in title.tracks.subtitles:
+                        if subtitle.path and subtitle.path.exists():
                             original_path = (
                                 config.directories.temp / f"sidecar_original_{subtitle.id}{subtitle.path.suffix}"
                             )
@@ -2582,6 +2648,7 @@ class dl:
                         for subtitle in title.tracks.subtitles:
                             if subtitle.path and subtitle.path.exists():
                                 subtitle.trim(*sample)
+                    strip_or_drop(title.tracks, to_strip, self.log)
                     for (src, dst), count in sub_conversions.items():
                         log_event(
                             "subtitle_convert",
@@ -2645,6 +2712,14 @@ class dl:
                                     if has_manifest_cc and video_track.closed_captions[0].get("language")
                                     else title.language or video_track.language
                                 )
+                                if strip_sdh == "replace" and matching_languages(
+                                    cc_lang, [s.language for s in title.tracks.subtitles if not s.forced], exact=True
+                                ):
+                                    self.log.info(
+                                        f"Skipped the Closed Captions of Video track {video_track_n + 1}: "
+                                        f"a {cc_lang} subtitle is already there"
+                                    )
+                                    continue
                                 track_id = f"ccextractor-{video_track.id}"
                                 cc = video_track.ccextractor(
                                     track_id=track_id,
@@ -2653,17 +2728,18 @@ class dl:
                                     language=cc_lang,
                                     original=False,
                                 )
-                                if cc:
-                                    cc.cc = True
-                                    title.tracks.add(cc)
-                                    self.log.info(f"Extracted a Closed Caption from Video track {video_track_n + 1}")
-                                else:
-                                    self.log.info(f"No Closed Captions were found in Video track {video_track_n + 1}")
                             except OSError:
                                 self.log.error(
                                     "Cannot extract Closed Captions as the ccextractor executable was not found..."
                                 )
                                 break
+                            if not cc:
+                                self.log.info(f"No Closed Captions were found in Video track {video_track_n + 1}")
+                                continue
+                            cc.cc = True
+                            title.tracks.add(cc)
+                            self.log.info(f"Extracted a Closed Caption from Video track {video_track_n + 1}")
+                            strip_or_drop(title.tracks, prepare_strip(title.tracks, [cc], strip_sdh), self.log)
 
                 # Now repack the decrypted tracks
                 if progress_sink and any(getattr(t, "needs_repack", False) for t in title.tracks):
@@ -2728,6 +2804,9 @@ class dl:
                         self.completed_files.append(final_path)
                         self.log.debug(f"Saved: {final_path.name}")
                 elif isinstance(title, (Movie, Episode)):
+                    sidecar_subtitles = (
+                        [s for s in title.tracks.subtitles if s.path and s.path.exists()] if sidecar_output else []
+                    )
                     try:
                         outputs, mux_sidecars = mux_title(
                             title,
@@ -2774,6 +2853,9 @@ class dl:
                                 final_path.unlink()
                             shutil.move(muxed_path, final_path)
                         self.completed_files.append(final_path)
+                        self.completed_files.extend(
+                            p for p in sidecar_files.get(muxed_path, []) if p not in self.completed_files
+                        )
                         for kept in kept_audio:
                             assert kept.path is not None
                             kept_path = placement.track_file(
@@ -2870,22 +2952,42 @@ class dl:
 
         A selected video or audio track with no DRM that is FairPlay-only leaves the candidates and the selection runs
         again; each pass removes a track, so the loop ends. A FairPlay bridge hook keeps the HLS ones, as DASH has no
-        bridge. An import has the keys of such a track in its export. A kind that loses each of its tracks skips the
-        title.
+        bridge. So does an EXT-X-KEY tag that a DRM plugin licenses, unless the plugin needs a service callback that is
+        missing; over --remote the server names the tags it licenses for the remote session, and keeps only an fMP4 track that
+        decrypts whole with the content keys it sends, or an MPEG-TS or packed-audio track under its SAMPLE-AES tag.
+        So does an identity SAMPLE-AES tag of an MPEG-TS or packed-audio playlist. An import has the keys of such a track in its export. A kind that loses each
+        of its tracks skips the title.
         """
         hook = service.fairplay_bridge() is not None
         gate = service.key_arrival is not KeyArrival.EXPORT
-        reason = "DASH has no FairPlay bridge" if hook else f"{self.service} has no FairPlay bridge hook"
+        claimants = [plugin for plugin in plugins.plugins().values() if plugin.keyformats]
+        remote = service.key_source is not None
+        carried = service.server_keyformats if remote else carried_keyformats(service)
+        own = {keyformat for p in claimants if p.licensing != "service" for keyformat in p.keyformats}
+        claims, served_claims = (own, carried) if remote else (carried | own, frozenset())
+        if hook:
+            reason = "DASH has no FairPlay bridge"
+        elif remote:
+            reason = f"the server does not license this DRM for {self.service} in this remote session"
+        else:
+            reason = f"{self.service} has no FairPlay bridge hook"
+            uncarried = [p for p in claimants if p.licensing == "service" and not carried & set(p.keyformats)]
+            if uncarried:
+                reason += f" or {', '.join(f'get_{p.id}_license' for p in uncarried)}"
+        served_only: set[str] = set()
 
         def prepare(track: AnyTrack) -> bool:
             track.load_drm_if_needed(service)
-            return (
+            left = (
                 gate
                 and isinstance(track, (Video, Audio))
                 and (not hook or track.descriptor is Track.Descriptor.DASH)
                 and not track.drm
-                and fairplay_only(track, service.session)
+                and fairplay_only(track, service.session, claims, served_claims)
             )
+            if left and served_claims and not fairplay_only(track, service.session, claims | served_claims):
+                served_only.add(track.id)
+            return left
 
         candidates = Tracks(title.tracks)
         probed: dict[str, bool] = {}
@@ -2901,7 +3003,11 @@ class dl:
             title.tracks = Tracks(candidates)
             title.tracks.videos = [video for video in title.tracks.videos if not probed.get(video.id)]
             title.tracks.audio = [audio for audio in title.tracks.audio if not probed.get(audio.id)]
-        if left_out := [track for track in candidates if probed.get(track.id)]:
+        left_out = [track for track in candidates if probed.get(track.id)]
+        if served_only:
+            undecryptable = "--remote cannot decrypt the key tags of their playlists"
+            reason = undecryptable if {t.id for t in left_out} <= served_only else f"{reason}, or {undecryptable}"
+        if left_out:
             count = len(left_out)
             self.log.info(f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {reason}")
         if isinstance(outcome, Skip):
@@ -2999,6 +3105,55 @@ class dl:
             cdm = self.load_named_cdm(self.service, self.profile, name)
         return cdm
 
+    @property
+    def cdm_client(self) -> str | None:
+        """The client kind the service reports in ``cdm_client``, read live; it keys the device of a ``cdm`` entry."""
+        return reported_client(self.title_source)
+
+    def follow_cdm_client(self) -> None:
+        """Load the device for the client kind the service reports, when the kind changed since the last call.
+
+        Over ``--remote`` only the licence device of dl follows: ``ctx.obj.cdm`` stays the first device of the
+        remote session, which the stand-in device of the server describes.
+        """
+        client = self.cdm_client
+        if self.cdm_override or client == self.followed_client:
+            return
+        self.followed_client = client
+        cdm = self.load_run_cdm()
+        if cdm is self.cdm:
+            return
+        if cdm:
+            self.log_loaded_cdm(cdm, client)
+        else:
+            self.log.debug(f"The cdm entry of {self.service} gives no device for service client {client}")
+        self.cdm = cdm
+        if not self._remote_service and self.title_source and (ctx := self.title_source.ctx) and ctx.obj:
+            ctx.obj.cdm = cdm
+
+    def run_cdm_clients(self) -> tuple[str, ...]:
+        """The client kinds of the service's ``cdm`` entry, without its credential profile names; none with ``--cdm``."""
+        return () if self.cdm_override else service_clients(config.cdm, self.service, config.credentials)
+
+    def load_run_cdm(self) -> Any:
+        """The device of the run with no quality known; raises a ClickException when it does not load."""
+        try:
+            return self.get_cdm(self.service, self.profile)
+        except ValueError as e:
+            if self.debug_logger:
+                self.debug_logger.log_error("load_cdm", e, service=self.service)
+            raise click.ClickException(f"Failed to load CDM, {e}") from None
+
+    def log_loaded_cdm(self, cdm: Any, client: str | None = None) -> None:
+        """Log the loaded device, with the service client kind that picked it."""
+        cdm_info = cdm_summary(cdm)
+        where = " Remote" if cdm_info["remote"] else ""
+        level = cdm_info.get("security_level")
+        tier = f" (L{level})" if isinstance(level, int) else f" ({level})" if level else ""
+        picked = f" for service client {client}" if client else ""
+        self.log.info(f"Loaded {cdm_info['drm_type']}{where} CDM{picked}: {cdm_info['device']}{tier}")
+        log_event("load_cdm", level="INFO", service=self.service, context={"cdm": cdm_info, "cdm_client": client})
+
     def cdm_from_service_entry(self) -> bool:
         """Whether the service's own ``cdm`` entry named the loaded device, not ``--cdm`` or the ``default`` entry."""
         return (
@@ -3027,68 +3182,12 @@ class dl:
             return None
 
         if isinstance(cdm_name, dict):
-            if quality:
-                quality_match = None
-                quality_keys = []
-
-                for key in cdm_name.keys():
-                    if (
-                        isinstance(key, str)
-                        and any(op in key for op in [">=", ">", "<=", "<"])
-                        or (isinstance(key, str) and key.isdigit())
-                    ):
-                        quality_keys.append(key)
-
-                def sort_quality_key(key: str) -> tuple[int, int]:
-                    if key.isdigit():
-                        return (0, int(key))  # Exact matches first
-                    elif key.startswith(">="):
-                        return (1, -int(key[2:]))  # >= descending
-                    elif key.startswith(">"):
-                        return (1, -int(key[1:]))  # > descending
-                    elif key.startswith("<="):
-                        return (2, int(key[2:]))  # <= ascending
-                    elif key.startswith("<"):
-                        return (2, int(key[1:]))  # < ascending
-                    return (3, 0)  # Other keys last
-
-                quality_keys.sort(key=sort_quality_key)
-
-                for key in quality_keys:
-                    if key.isdigit() and quality == int(key):
-                        quality_match = cdm_name[key]
-                        self.log.debug(f"Selected CDM based on exact quality match {quality}p: {quality_match}")
-                        break
-                    elif key.startswith(">="):
-                        threshold = int(key[2:])
-                        if quality >= threshold:
-                            quality_match = cdm_name[key]
-                            self.log.debug(f"Selected CDM based on quality {quality}p >= {threshold}p: {quality_match}")
-                            break
-                    elif key.startswith(">"):
-                        threshold = int(key[1:])
-                        if quality > threshold:
-                            quality_match = cdm_name[key]
-                            self.log.debug(f"Selected CDM based on quality {quality}p > {threshold}p: {quality_match}")
-                            break
-                    elif key.startswith("<="):
-                        threshold = int(key[2:])
-                        if quality <= threshold:
-                            quality_match = cdm_name[key]
-                            self.log.debug(f"Selected CDM based on quality {quality}p <= {threshold}p: {quality_match}")
-                            break
-                    elif key.startswith("<"):
-                        threshold = int(key[1:])
-                        if quality < threshold:
-                            quality_match = cdm_name[key]
-                            self.log.debug(f"Selected CDM based on quality {quality}p < {threshold}p: {quality_match}")
-                            break
-
-                if quality_match:
-                    cdm_name = quality_match
+            if quality and (key := quality_key(cdm_name, quality)):
+                cdm_name = cdm_name[key]
+                self.log.debug(f"Selected CDM for quality {quality}p by its quality key {key}: {cdm_name}")
 
             if isinstance(cdm_name, dict):
-                cdm_name = choose_cdm(config.cdm, service, profile, drm, entry=cdm_name).device
+                cdm_name = choose_cdm(config.cdm, service, profile, drm, entry=cdm_name, client=self.cdm_client).device
                 if not cdm_name:
                     return None
 

@@ -4,12 +4,15 @@ for the hardcoded-message TypeError footgun), and tool_run logging."""
 
 from __future__ import annotations
 
+import datetime
 import json
 import threading
 from pathlib import Path
 
 import pytest
 
+from tests.core.test_launch_context import cli_dl
+from unshackle.core.config import config
 from unshackle.core.utilities import (
     close_debug_logger,
     get_debug_logger,
@@ -120,6 +123,60 @@ def test_a_body_file_of_an_earlier_run_is_never_overwritten(debug_log: Path):
 
     assert logger.write_body(logger.body_number(), ["GET", "h", "a"], ".txt", b"later") is None
     assert (folder / "0001_GET_h_a.txt").read_bytes() == b"earlier"
+
+
+def start_dl_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, template: str) -> Path:
+    """Start two ``dl`` runs of EXAMPLE in one second, each with one body file, and return their logs folder."""
+
+    class FrozenClock(datetime.datetime):
+        @classmethod
+        def now(cls, tz: datetime.tzinfo | None = None) -> FrozenClock:
+            return cls(2026, 1, 1, tzinfo=tz)
+
+    logs = tmp_path / "logs"
+    monkeypatch.setattr(datetime, "datetime", FrozenClock)
+    monkeypatch.setattr(config, "debug", True)
+    monkeypatch.setattr(config.directories, "logs", logs)
+    monkeypatch.setattr(config.filenames, "debug_log", template)
+    for _ in range(2):
+        try:
+            cli_dl(monkeypatch, tmp_path)
+            logger = get_debug_logger()
+            logger.write_body(logger.body_number(), ["GET", "h", "a"], ".txt", logger.session_id.encode())
+        finally:
+            close_debug_logger()
+    return logs
+
+
+@pytest.mark.usefixtures("example_service")
+def test_two_dl_runs_in_one_second_write_two_logs_and_two_body_folders(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    logs = start_dl_runs(monkeypatch, tmp_path, "debug_{service}_{time}.jsonl")
+
+    names = ["debug_EXAMPLE_20260101-000000", "debug_EXAMPLE_20260101-000000-2"]
+    assert sorted(p.name for p in logs.iterdir()) == sorted([*names, *(f"{name}.jsonl" for name in names)])
+    sessions = [{e["session_id"] for e in read_entries(logs / f"{name}.jsonl")} for name in names]
+    assert [len(ids) for ids in sessions] == [1, 1]
+    assert [{(logs / name / "0001_GET_h_a.txt").read_text()} for name in names] == sessions
+
+
+@pytest.mark.usefixtures("example_service")
+@pytest.mark.parametrize(
+    ("template", "name"),
+    [
+        ("debug_{service}.jsonl", "debug_EXAMPLE.jsonl"),
+        ("debug_{service}_{time:.8}.jsonl", "debug_EXAMPLE_20260101.jsonl"),
+    ],
+    ids=["no time", "date only"],
+)
+def test_dl_runs_append_to_the_one_log_of_a_template_without_the_full_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, template: str, name: str
+) -> None:
+    logs = start_dl_runs(monkeypatch, tmp_path, template)
+
+    assert [p.name for p in logs.glob("*.jsonl")] == [name]
+    assert len({e["session_id"] for e in read_entries(logs / name)}) == 2
 
 
 def test_body_numbers_stay_unique_across_threads(debug_log: Path):

@@ -25,11 +25,10 @@ from unshackle.core.drm import (
     CustomDRM,
     PlayReady,
     Widevine,
-    cbcs,
+    drm_type_name,
     held_key,
     own_cipher,
 )
-from unshackle.core.drm.cbcs import SampleDecrypter
 from unshackle.core.drm.segment_decrypt import SegmentPool
 from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry
 from unshackle.core.events import events
@@ -122,10 +121,10 @@ def licensing(ctx: DownloadContext) -> Iterator[None]:
 
 
 LICENSABLE: dict[Track.Descriptor, tuple[type, ...]] = {
-    Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR),
-    Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC),
+    Track.Descriptor.URL: (Widevine, PlayReady, ClearKeyCENC, ClearKeyCTR, CustomDRM),
+    Track.Descriptor.DASH: (Widevine, PlayReady, ClearKeyCENC, CustomDRM),
     Track.Descriptor.HLS: (Widevine, PlayReady, CustomDRM),
-    Track.Descriptor.ISM: (Widevine, PlayReady),
+    Track.Descriptor.ISM: (Widevine, PlayReady, CustomDRM),
 }
 """The DRM systems the licence step licenses, by the kind of manifest the track comes from.
 
@@ -181,7 +180,7 @@ def license_drm(
     with licensing(ctx):
         if not ctx.license_widevine:
             raise coded(
-                ValueError(f"No licence callback for the {type(drm).__name__} DRM of track {track.id}"),
+                ValueError(f"No licence callback for the {drm_type_name(drm)} DRM of track {track.id}"),
                 APIErrorCode.DRM_ERROR,
             )
         ctx.progress(downloaded="LICENSING")
@@ -369,7 +368,7 @@ def merge_downloaded(
             ctx.progress(advance=1)
 
 
-def check_decrypted(track: AnyTrack, path: Path, drm: DRM_T | None) -> None:
+def check_decrypted(track: AnyTrack, path: Path, drm: DRM_T) -> None:
     """Raise if a fragment of `path` still carries encryption, and mark the track for a repack when its moov does.
 
     A cipher that is not CENC leaves no fragments to check. An encrypted sample entry that survives the decrypt
@@ -405,30 +404,15 @@ def decrypt_output(
     events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=None)
 
 
-def decrypt_samples(track: AnyTrack, ctx: DownloadContext, decrypter: Callable[[int], bytes | SampleDecrypter]) -> None:
-    """Decrypt ctx.save_path with the service sample decrypter, check it, and emit TRACK_DECRYPTED with no DRM."""
-    cbcs.decrypt_file(ctx.save_path, lambda _layout, entry: decrypter(entry.index))
-    check_decrypted(track, ctx.save_path, None)
-    events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=None, segment=None)
-
-
 def complete_track(
     track: AnyTrack, ctx: DownloadContext, drm: DRM_T | None, decrypt: bool = True, kid: UUID | None = None
 ) -> None:
-    """Hand the merged file to the track, decrypt it, and remove the segment directory.
-
-    The track decrypts with `drm` (key ID `kid`), with the service sample decrypter of ctx, or both.
-    """
+    """Hand the merged file to the track, decrypt it with `drm` (key ID `kid`), and remove the segment directory."""
     track.path = ctx.save_path
 
-    samples = None if DOWNLOAD_CANCELLED.is_set() else ctx.sample_decrypter
-    if drm or samples:
-        ctx.progress(downloaded="Decrypting", completed=0, total=None)
     if drm:
+        ctx.progress(downloaded="Decrypting", completed=0, total=None)
         decrypt_output(track, ctx, drm, decrypt, kid)
-    if samples:
-        decrypt_samples(track, ctx, samples)
-    if drm or samples:
         ctx.progress(downloaded="Decrypted", completed=100, total=100)
 
     SegmentStore(track, ctx.save_dir).complete()
@@ -444,7 +428,6 @@ __all__ = (
     "text_subtitle_bytes",
     "complete_track",
     "decrypt_output",
-    "decrypt_samples",
     "fetch_segments",
     "license_drm",
     "licensing",

@@ -17,7 +17,6 @@ from concurrent.futures import Future
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -238,7 +237,7 @@ class FakeSegmentDecrypter:
 
     track_keys: list[str] = []
 
-    def __init__(self, drm, init_content, workdir, max_workers):
+    def __init__(self, drm, init_content, workdir, max_workers, ivs=()):
         self.submitted: list = []
 
     def init_bytes(self) -> bytes:
@@ -375,7 +374,10 @@ def test_dash_segment_plugin_decrypts_each_segment_then_finishes(
     track = dash_track(server)
     track.drm = [drm]
     ctx = make_ctx(tmp_path, "dash.mp4")
+    licensed: list[object] = []
+    ctx.license_widevine = lambda drm, **kw: licensed.append(drm)
     DASH.download_track(track, ctx)
+    assert licensed == [drm]
     assert ctx.save_path.read_bytes() == INIT + b"".join(PARTS).upper()
     assert FINISHED == [ctx.save_path]
     assert decrypted == [(drm, False)]
@@ -684,47 +686,6 @@ def test_track_downloaded_fires_once_on_the_decrypted_file(
     drm, head = downloaded[0]
     assert not drm
     assert (head == MARK) == encrypted
-
-
-@pytest.mark.parametrize(
-    "kind, merge_segments",
-    [("dash", True), ("hls", False), ("hls", True), ("ism", True), ("url", False)],
-    ids=["dash", "hls-post-merge", "hls-rolling", "ism", "url"],
-)
-def test_a_service_sample_decrypt_runs_before_track_downloaded(server, tmp_path, monkeypatch, kind, merge_segments):
-    monkeypatch.setattr(config.directories, "temp", tmp_path)
-    monkeypatch.setattr(config, "merge_segments", merge_segments)
-    monkeypatch.setattr(segment_pipeline, "assert_fragments_decrypted", lambda *a, **kw: None)
-    entries: list[int] = []
-
-    def decrypt_file(path, key_for):
-        entries.append(key_for(None, SimpleNamespace(index=1)))
-        path.write_bytes(MARK + path.read_bytes())
-
-    monkeypatch.setattr(segment_pipeline.cbcs, "decrypt_file", decrypt_file)
-    order: list[tuple[str, object]] = []
-
-    def downloaded(track):
-        order.append(("downloaded", track.path.read_bytes()[: len(MARK)]))
-
-    def decrypted(track, drm, segment):
-        order.append(("decrypted", drm))
-
-    events.subscribe(events.Types.TRACK_DOWNLOADED, downloaded)
-    events.subscribe(events.Types.TRACK_DECRYPTED, decrypted)
-    try:
-        make_track(server, kind, encrypted=False).download(
-            requests.Session(),
-            partial(lambda *a, **kw: None),
-            progress=partial(lambda **kw: None),
-            sample_decrypter=lambda entry: f"key{entry}",
-        )
-    finally:
-        events.unsubscribe(events.Types.TRACK_DOWNLOADED, downloaded)
-        events.unsubscribe(events.Types.TRACK_DECRYPTED, decrypted)
-
-    assert entries == ["key1"]
-    assert order == [("decrypted", None), ("downloaded", MARK)]
 
 
 def test_a_url_track_decrypts_with_its_track_kid(server, tmp_path, monkeypatch):

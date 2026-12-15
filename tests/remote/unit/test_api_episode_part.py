@@ -163,6 +163,12 @@ def test_discrete_no_match_error_reports_the_part_qualified_key(monkeypatch, spl
     assert result["details"]["wanted"] == "1x1.9"
 
 
+@pytest.mark.parametrize("episode", ["5+", "x+"])
+def test_discrete_fields_refuse_a_non_number(monkeypatch, split_titles, episode) -> None:
+    result = run_list_tracks(monkeypatch, split_titles, season=1, episode=episode)
+    assert result["status"] == 400
+
+
 def test_discrete_partless_error_key_unchanged(monkeypatch, split_titles) -> None:
     result = run_list_tracks(monkeypatch, split_titles, season=9, episode=9)
     assert result["details"]["wanted"] == "9x9"
@@ -189,6 +195,8 @@ def test_tokens_parse_from_a_list_or_a_separated_string(wanted: Any) -> None:
         ("S01", "-S01E01"),
         ("S01E01.1-S01E01.3",),
         ("S01E02",),
+        ("S01", "-S01E02"),
+        ("S01-S02", "-S01"),
     ],
 )
 def test_rest_filter_agrees_with_cli_filter(monkeypatch, split_titles, wanted_tokens) -> None:

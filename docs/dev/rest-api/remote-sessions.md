@@ -28,7 +28,6 @@ in the wire form of `unshackle/core/wire.py`. To set up `dl --remote`, read
 | `POST` | `/api/session/{session_id}/tracks` | [The tracks, chapters and manifests of a title](#post-apisessionsession_idtracks). |
 | `POST` | `/api/session/{session_id}/segments` | [The URL, DRM, headers and cookies of the selected tracks](#post-apisessionsession_idsegments). |
 | `POST` | `/api/session/{session_id}/segment_filter` | [The HLS segments the service drops](#post-apisessionsession_idsegment_filter). |
-| `POST` | `/api/session/{session_id}/samples` | [Decrypt the samples of a track the service decrypts itself](#post-apisessionsession_idsamples). |
 | `POST` | `/api/session/{session_id}/license` | [A licence relay, a certificate, or the content keys of the server CDM](#post-apisessionsession_idlicense). |
 | `POST` | `/api/session/{session_id}/keys` | [Store the content keys the client proved](#post-apisessionsession_idkeys). |
 | `POST` | `/api/session/{session_id}/keys/bad` | [Report a server-vault content key that did not decrypt](#post-apisessionsession_idkeysbad). |
@@ -58,8 +57,8 @@ DELETE /api/session/{id}               → the end, with the changed cache files
   remote session that does not exist, or that ended, gets `404 SESSION_NOT_FOUND`.
 - **Errors.** A failure is the [standard error body](errors.md#the-standard-error-shape) with an
   `error_code` from `APIErrorCode`. The server never answers with a `5xx` status.
-- **Body size.** The create request and `POST /api/search` take a body of up to 8 MiB, the
-  `samples` route up to 16 MiB, and every other route up to 1 MiB.
+- **Body size.** The create request and `POST /api/search` take a body of up to 8 MiB, and every
+  other route up to 1 MiB.
 - **Older clients.** The server accepts only the current client flow. A create without
   `session_id` or with `cdm_relay`, and a service route of a remote session whose client never opened the remote session
   channel, get `426 CLIENT_OUTDATED`.
@@ -75,7 +74,7 @@ the read timeout of the client starts again at each byte.
 A failure after the first 30 seconds arrives with status `200`: see
 [Late failures with status `200`](errors.md#late-failures-with-status-200).
 
-A slow response is not gzip-compressed. Gzip output cannot start before the body is ready, and
+A slow response is not compressed. Compressed output cannot start before the body is ready, and
 the newlines must go out at once.
 
 ## Login states
@@ -90,7 +89,7 @@ The login state (`AuthStatus`) tells where the login of a remote session stands:
 
 A prompt or a CDM call that waits for the client does not change the login state: it stays
 `authenticating` during that time. Each service route
-(`titles`, `tracks`, `segments`, `segment_filter`, `samples`, `license`, `keys`, `keys/bad`) answers
+(`titles`, `tracks`, `segments`, `segment_filter`, `license`, `keys`, `keys/bad`) answers
 `400 INVALID_INPUT` while the login state is `authenticating`, and `401 AUTH_FAILED` after a failed
 login.
 
@@ -121,15 +120,24 @@ The create response gives the mode in four fields, and the client reads them bac
 | `server_device` | `false` | `false` | `true` | `false` |
 | `server_vault` | `false` | the grant | the grant | `false` |
 | `server_cdm_max_height` | the licence cap, or `null` | the licence cap, or `null` | the licence cap, or `null` | the licence cap, or `null` |
+| `server_keyformats` | absent | the served key formats, or absent | absent | absent |
 
-The client reads the no-device mode as the client-device mode.
+The client reads the no-device mode as the client-device mode. `server_keyformats` is present only in a
+client-device mode with `server_vault` for an API key whose `server_cdm_drm` names DRM plugins for the
+service: it lists the `KEYFORMAT` values of the HLS key tags that the server still licenses through the
+service, after its vault and under the licence cap. The list holds only the plugins that the service has a
+licence callback for. The client keeps the tracks of these tags in the
+selection and takes their content keys from the batch request of the server vault. A client with
+`--cdm-only` ignores the field. An older client ignores it and leaves the tracks out; an older server does
+not send it.
 
 The server picks the server CDM when the API key has the `server_cdm` grant for the service, unless
 the client sends `server_cdm: false` with a `cdm_type`, or `quality` asks for more than the licence
 cap with a `cdm_type`. Above the licence cap without a `cdm_type`, the server refuses the create
 with `403 SERVER_CDM_CAPPED`. A request that sets one of the service's `SERVER_DEVICE_OPTIONS` keeps the
-server CDM. Without the server CDM, a create with `cdm_type` gets the client-device mode, and any other
-create gets the no-device mode. A service
+server CDM. An API key with `server_cdm_drm` for the service never gets the server CDM: these rules,
+the licence cap check of the create and `SERVER_DEVICE_OPTIONS` do not apply to it. Without the server
+CDM, a create with `cdm_type` gets the client-device mode, and any other create gets the no-device mode. A service
 that calls `lend_server_device()` turns a client-device mode into the lent-device mode.
 
 The user's view of each mode is in [Who licenses the tracks](../../guide/remote-sessions.md#who-licenses-the-tracks).
@@ -201,6 +209,7 @@ the background, and answers at once with the login state `authenticating`. The b
 | `credentials` | `{username, password, extra?}` for the profile. |
 | `cookies` | The Netscape cookie file of the profile, zlib-compressed and base64-encoded. |
 | `cache` | The cache files of the service: a map of cache key to the zlib-compressed, base64-encoded file. See [Cache files](#cache-files). |
+| `cache_text` | The same map with each value as the file's text. The client sends it when the map is at most 4 MiB of JSON, else `cache`. When both arrive, the server reads `cache_text`. |
 | `profile` | The credentials profile. At the top level it never means a service's own `--profile` option. |
 | `proxy` | A full proxy URI, `tunnel:<id>` for a `--local-proxy` tunnel, or, with `server_proxy`, a country code or `provider:country`. |
 | `no_proxy` | `true` to accept the server's own connection. |
@@ -211,7 +220,8 @@ the background, and answers at once with the login state `authenticating`. The b
 | `cdm_security_level`, `cdm_system_id`, `cdm_device_type` | The device facts of the client's CDM. `cdm_system_id` and `cdm_device_type` are for Widevine only. |
 | `service_config` | The identity config keys that the service lists in `client_config`, and the client's `preferences` block. At most 16384 bytes of JSON. |
 | `plugins` | The DRM plugins of the client: id to `{version, device?}`. `device` holds the plain values of the device attributes that the plugin names in `device_facts`. At most 16384 bytes of JSON. |
-| `range_`, `vcodec`, `quality`, `best_available`, `generate_dv` | The `dl` track selection, so that the service fetches the right manifests. |
+| `cdm_clients` | The client kinds of the client's own `cdm` entry for the service, in lower case, sent with `cdm_type`: at most 32 strings of at most 64 characters. In a client-device remote session the service gets them in `cdm_clients`. In other remote sessions, and when the client sends none, the service gets the client kinds of the server's entry, or of the API key's own entry. An older server ignores the field. |
+| `range_`, `vcodec`, `quality`, `best_available`, `generate_dv` | The `dl` track selection, so that the service fetches the right manifests. The tallest `quality` also selects the server's device when its `cdm` entry has quality keys. |
 | `dl_params` | The other `dl` values that a service reads (see below). |
 | `service_params` | The service's own CLI options, by option name or flag spelling. |
 | `client` | A free object that the dashboard shows as it is. The CLI sends `version`, `code_hash`, `platform` and a redacted `argv`. The server drops it above 4096 bytes of JSON. |
@@ -279,7 +289,7 @@ keys from track data, and keeps the cache on the server.
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `200` | - | Remote session created; the login runs. |
-| `400` | `INVALID_INPUT` | No `service` or `title_id`, a `session_id` that is not the canonical text of a version 4 UUID, a bad `cache`, `plugins` or `preferences` value, or a `proxy_region` that is not a country code. |
+| `400` | `INVALID_INPUT` | No `service` or `title_id`, a `session_id` that is not the canonical text of a version 4 UUID, a bad `cache`, `plugins`, `cdm_clients` or `preferences` value, or a `proxy_region` that is not a country code. |
 | `400` | `INVALID_PARAMETERS` | A bad `range_`, `vcodec`, `quality`, `dl_params` or service option value. |
 | `400` | `INVALID_PROXY` | A proxy that the API key may not use, or a region that differs from the server's. |
 | `403` | `SERVER_CDM_CAPPED` | `quality` asks for more than the licence cap, and the create has no `cdm_type`. |
@@ -332,7 +342,7 @@ check the route before a real run. `unshackle tunnel-test` calls it.
 ### `GET /api/session/{session_id}/channel`
 
 The remote session channel: a WebSocket that carries only the messages the server starts, and the client's
-answers. Titles, tracks, licences, samples, the segment filter, content key reports, the create and
+answers. Titles, tracks, licences, the segment filter, content key reports, the create and
 the delete stay HTTP requests. Pass `since=<seq>` to get only the log records after that sequence
 number.
 
@@ -341,7 +351,7 @@ Each message is a JSON text frame with a `type` field (`ChannelMessage`):
 | `type` | From | Fields | Meaning |
 |---|---|---|---|
 | `prompt` | server | `id`, `prompt`, `qr` | The service asks the user for input. `qr`, when present, is the text of a QR code to draw with it. |
-| `cdm_call` | server | `id`, `call` | The service calls the client's CDM. `call` has the shape of [`cdm_call`](#cdm-calls). |
+| `cdm_call` | server | `id`, `call` | The service calls the client's CDM. `call` is an object with `op`, the CDM operation, and its arguments. |
 | `log` | server | `seq`, `level`, `message`, `ts`, `qr` | One record of the service log. `qr`, when present, is the text of a QR code to draw under the message. |
 | `status` | server | `status`, `error` | The login state, on attach and at each change. |
 | `drain` | server | `draining` | The operator started or stopped a drain before a restart. |
@@ -359,8 +369,8 @@ stops reconnecting, and its next request finds the remote session gone. The serv
 The client opens the remote session channel right after the create answers, and keeps it open for the
 life of the remote session. When the channel drops, the client connects again with a backoff from 1 to
 30 seconds. A refused upgrade at the start ends the run with an error that names the host and the
-status. A service route (`titles`, `tracks`, `segments`, `segment_filter`, `samples`, `license`,
-`keys` and `keys/bad`) of a remote session whose client never opened the channel gets
+status. A service route (`titles`, `tracks`, `segments`, `segment_filter`, `license`, `keys`
+and `keys/bad`) of a remote session whose client never opened the channel gets
 `426 CLIENT_OUTDATED`.
 
 | Status | Error code | Meaning |
@@ -414,8 +424,9 @@ for example when a service merges a second manifest under the same URL. `track_i
 that each entry restores, and the client matches such a track only in the manifest of that entry. For
 DASH, `filtered_period_ids` names the filtered periods, which the download skips.
 `track_manifests` holds a one-track fragment for each track that the manifest cannot identify, such
-as an AdaptationSet that the service built itself. The client parses that fragment in place of the
-whole manifest. The fragment starts at the period of the track and keeps the content periods after it.
+as an AdaptationSet that the service built itself, or a DASH track with no language (`und`). The
+client parses that fragment in place of the whole manifest. The fragment starts at the period of the
+track and keeps the content periods after it.
 
 `hls_playlists` holds the media playlist text of each HLS track that the service holds as text, with
 the URL of the track. A `file:` URL is never sent: such an entry has `url` set to `null`. The client
@@ -445,9 +456,10 @@ file on the server travels as base64, and the client writes it to its own temp d
       "session_cookie_jar": [ { "name": "sid", "value": "...", "domain": ".example.com", "path": "/", "secure": true } ],
       "server_cdm": false,
       "server_cdm_type": "widevine",
-      "sample_decrypt_tracks": [],
       "fairplay_bridge": false,
-      "license_first": false
+      "carried_keyformats": [],
+      "license_first": false,
+      "cdm_client": "tv"
     }
     ```
 
@@ -460,9 +472,10 @@ The remote session fields (`TracksReply`):
 | `session_cookies` | The same cookies as names and values only. |
 | `server_cdm` | `true` in a server-CDM remote session. |
 | `server_cdm_type` | The DRM system that a server-CDM licence takes first for the tracks of this title. |
-| `sample_decrypt_tracks` | The IDs of the tracks that the service decrypts itself, through the `samples` route. |
 | `fairplay_bridge` | `true` when the service licenses FairPlay-only tracks through a bridge on the server. |
+| `carried_keyformats` | The `KEYFORMAT` values of the HLS key tags that the server licenses through the service in a server-CDM remote session. The client keeps the tracks of these tags in the selection. Empty in other remote sessions; a client-device remote session gets its served key formats in `server_keyformats` of the create response. |
 | `license_first` | The `LICENSE_FIRST` value of the service. When `true`, the client licenses every track of a title before any track downloads, as with `--license-first`. |
+| `cdm_client` | The `cdm_client` of the service after `get_tracks()`; absent when the service reports none. In a client-device remote session, the client loads the device of its own `cdm` entry for this client kind before it licenses the title. An older client ignores it. |
 
 | Status | Error code | Meaning |
 | --- | --- | --- |
@@ -522,34 +535,6 @@ that lacks the route, makes the client keep every segment.
 | `404` | `TRACK_NOT_FOUND` | An unknown track ID. |
 | `422` | `SERVICE_ERROR` | The playlist request or the filter failed. |
 
-### `POST /api/session/{session_id}/samples`
-
-Decrypt the samples of a track that the service decrypts itself after the download. The tracks
-response lists those track IDs in `sample_decrypt_tracks`. The client downloads the file, then sends
-the samples of each `stsd` sample entry here, and writes the plaintexts back in place. This is the one
-route that carries media bytes. The query string names the track and the 1-based entry:
-`?track_id=a-1&entry=2`.
-
-- An empty body asks how the entry decrypts. The JSON response is `{ "key": "<hex>" }`, which the
-  client then uses itself, or `{ "decrypter": true }`.
-- An `application/octet-stream` body is a sample frame: a big-endian `uint32` count, one `uint32`
-  length for each sample, then the samples. Each sample is a ciphertext cut to whole AES blocks. The
-  response is a frame of the same shape with the plaintexts in the same order.
-
-The client sends at most 8 MiB of samples in one request, and the route accepts a body of up to
-16 MiB. The server does not compress the frames. The route needs the `server_cdm` grant for the
-service, whatever the licensing mode, because the decrypter can use a process or an account of the
-server.
-
-| Status | Error code | Meaning |
-| --- | --- | --- |
-| `200` | - | The content key, `decrypter`, or the plaintext frame. |
-| `400` | `INVALID_INPUT` | No `track_id`, a bad `entry`, a malformed frame, or a track that the service does not decrypt. |
-| `403` | `FORBIDDEN` | The API key has no `server_cdm` grant for the service. |
-| `404` | `TRACK_NOT_FOUND` | An unknown track ID. |
-| `413` | - | The body is larger than 16 MiB. |
-| `422` | `SERVICE_ERROR` | The decrypter of the service failed. |
-
 ### `POST /api/session/{session_id}/license`
 
 A licence relay, a service certificate, or the content keys of the server CDM (`LicenseRequest` and
@@ -596,16 +581,18 @@ answers only from the server vault.
 | `challenge` | The base64 CDM challenge (relay mode). |
 | `pssh` | A base64 PSSH. Server-CDM mode licenses this PSSH, but only when its KIDs are KIDs of the track. Relay mode gives it to the licence callback of the service as `pssh` (Widevine) or `pssh_b64` (PlayReady), the PSSH of the header that the challenge is for. A relay-mode PSSH that names a KID that the track does not carry goes to no callback. |
 | `kid` | The KID that the client found for the track, for the server vault lookup of a single track. |
-| `drm_type` | `widevine` (default), `playready`, or the id of a DRM plugin that both peers load. In server-CDM mode the server's `cdm` mapping for the service decides the DRM system, and the response `drm_type` names the system that licensed. A mapping with a device for each system takes the system of the device that the remote session loaded. With no mapping, the client's value decides when the track carries that system; else a system that the track carries decides, PlayReady first. A track whose DRM is a whole-file cipher takes `clearkeyctr` with no `pssh`: the service on the server licenses it. A track of a DRM plugin that licenses locally takes the plugin id with no `pssh` and `mode` `server_cdm`: the server answers in `keys` with the content key from a server vault or from a licence of its own plugin device, only in a server-CDM remote session, and only under the licence cap. |
+| `drm_type` | `widevine` (default), `playready`, or the id of a DRM plugin that both peers load. In server-CDM mode the server's `cdm` mapping for the service decides the DRM system, and the response `drm_type` names the system that licensed. A mapping with a device for each system takes the system of the device that the remote session loaded. With no mapping, the client's value decides when the track carries that system; else a system that the track carries decides, PlayReady first. A track whose DRM is a whole-file cipher takes `clearkeyctr` with no `pssh`: the service on the server licenses it. A track of a DRM plugin that licenses locally takes the plugin id with no `pssh` and `mode` `server_cdm`: the server answers in `keys` with the content key from a server vault or from a licence of its own plugin device, only in a server-CDM remote session, and only under the licence cap. A track of a DRM plugin that licenses through the service takes `cenckeys` in the same way: the server licenses it through the service callback, and the client never sends a challenge. |
 | `mode` | `proxy` (default) or `server_cdm`. |
 | `is_certificate` | `true` for a service certificate request (relay mode). |
 | `keys` (response) | KID to content key for `track_id`, or track ID to that map for `track_ids`. |
 | `vault_keys` (response) | The KIDs whose content key came from a server vault, not the CDM. The client proves such a content key with a decode before it trusts it. Absent when each content key came from the CDM. |
-| `capped_tracks` (response) | For a batch: the tracks above the licence cap, each with `reason` and `max_height`. They get no content keys, and the client licenses them with its own device. |
+| `capped_tracks` (response) | For a batch: the tracks above the licence cap, each with `reason` and `max_height`, and `drm_type` for a plugin DRM that only the server licenses. They get no content keys, and the client licenses them with its own device, or stops such a plugin track with one line. |
+| `failed_tracks` (response) | For a batch: each track of a plugin DRM that only the server licenses and that the server cannot license, with the one line that stops the client. Examples are an init segment that names no key ID and a failed service licence. When the `tenc` key ID of an init segment is all zeros and the playlist has exactly one key tag of the plugin, the server takes the key ID from its `pssh` boxes. |
 | `clear_tracks` (response) | The requested track IDs that carry no DRM, so they have no keys. Absent when each requested track is encrypted. |
 | `file_keys` (response) | The content keys of whole-file ciphers, by track ID. Absent when no requested track holds such a cipher. |
 | `bridge_kids` (response) | For a batch: the KIDs of the init segments of each FairPlay-only track that the server licensed through the FairPlay bridge, by track ID. The client needs the content key of each of these KIDs, or the download of that track stops. |
-| `drm_type` / `drm_types` (response) | The DRM system that licensed, for the request or for each track. The client takes it for its next call. |
+| `key_ivs` (response) | For a batch: by track ID, the IV hex string that the licence gave for each stand-in KID of the track, or `null` when it gave none. A stand-in KID is the KID that the server makes from the URI of a `SAMPLE-AES` key tag with no init segment (MPEG-TS, packed audio), or of a key tag over an init segment with a placeholder Key ID in a playlist with two or more such tags. The client decrypts those segments with the content key and this IV, and puts neither in a key vault or the run cache. The `IV` of the tag goes first. An older client ignores the field. |
+| `drm_type` / `drm_types` (response) | The DRM system that licensed, for the request or for each track, or the DRM type of a plugin DRM (for example `FairPlay`). The client takes a `widevine` or `playready` value for its next call. |
 
 | Status | Error code | Meaning |
 | --- | --- | --- |
@@ -695,9 +682,10 @@ API key and IP address that still runs under this ID ends too: it makes no remot
     }
     ```
 
-`cache` is present only when the remote session made cache files and the login belongs to the client
-in a remote session that does not run on the server's device. It holds every file of the cache
-directory of the remote session except the `titles_*` files. See [Cache files](#cache-files).
+`cache` is present only when the remote session made or changed cache files and the login belongs to
+the client in a remote session that does not run on the server's device. It holds each file of the
+cache directory of the remote session whose bytes differ from what the client sent, except the
+`titles_*` files. See [Cache files](#cache-files).
 
 | Status | Error code | Meaning |
 | --- | --- | --- |
@@ -710,11 +698,12 @@ directory of the remote session except the `titles_*` files. See [Cache files](#
 
 A cache key is the file path relative to the service cache directory, with `/` separators and no
 `.json` suffix: the `Cacher` cache key that the service reads it with. A file in a subdirectory, such as
-`session_web/<sha1>`, keeps its place. The value is the file, zlib-compressed and base64-encoded.
+`session_web/<sha1>`, keeps its place. In `cache` the value is the file, zlib-compressed and
+base64-encoded. In `cache_text` it is the text of the file, so the brotli body of the request compresses the text itself.
 
 - Both sides refuse a cache key with a drive letter, a root, a `..` segment, an empty segment, or more
   than 8 segments, before it becomes a path.
-- Both sides refuse a `cache` map with more than 256 entries. The server refuses a map whose files
+- Both sides refuse a `cache` or `cache_text` map with more than 256 entries. The server refuses a map whose files
   inflate to more than 16 MiB in total with `400 INVALID_INPUT`, before it writes a file. The client
   gives a warning when it has more to send, and stops saving the returned files at 16 MiB.
 - Both sides refuse a cache file that is not JSON, or that names a type other than a date or time. The

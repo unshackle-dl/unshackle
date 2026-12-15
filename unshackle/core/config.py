@@ -41,10 +41,10 @@ LANGUAGE_KEYS = frozenset(
 OPAQUE_KEYS = frozenset({"tag_rules"})
 
 
-def restore_bool_languages(data: Any) -> Any:
-    """Put back the language tags ``no`` and ``yes``, which YAML reads as booleans."""
+def restore_yaml_scalars(data: Any) -> Any:
+    """Put back what YAML misreads: the language tags ``no`` and ``yes`` (booleans) and number keys of a ``cdm`` map."""
     if isinstance(data, list):
-        return [restore_bool_languages(item) for item in data]
+        return [restore_yaml_scalars(item) for item in data]
     if not isinstance(data, dict):
         return data
 
@@ -53,12 +53,14 @@ def restore_bool_languages(data: Any) -> Any:
         if key in OPAQUE_KEYS:
             fixed[key] = value
             continue
+        if key == "cdm":
+            value = text_keys(value)
         if key in LANGUAGE_KEYS:
             if isinstance(value, bool):
                 value = BOOL_LANGUAGE_TAGS[value]
             elif isinstance(value, list):
                 value = [BOOL_LANGUAGE_TAGS[i] if isinstance(i, bool) else i for i in value]
-        fixed[key] = restore_bool_languages(value)
+        fixed[key] = restore_yaml_scalars(value)
 
     return fixed
 
@@ -72,6 +74,11 @@ def check_filename_replacements(value: Any) -> dict[str, str]:
     ):
         raise SystemExit(f"ERROR: filename_replacements must map text to text, not {value!r}")
     return {unicodedata.normalize("NFC", k): v for k, v in value.items()}
+
+
+def text_keys(value: Any) -> Any:
+    """``value`` with each mapping key as text, nested ones too: YAML reads a bare ``1080:`` key as a number."""
+    return {str(key): text_keys(item) for key, item in value.items()} if isinstance(value, dict) else value
 
 
 def resolve_decryption(decryption_map: dict, default: str, service: str) -> str:
@@ -220,6 +227,7 @@ class Config:
         if not isinstance(self.codec_names, dict):
             raise SystemExit(f"ERROR: codec_names must be a mapping, not {self.codec_names!r}")
         self.dual_multi_mode: str = (kwargs.get("dual_multi_mode") or "strict").lower()
+        self.filename_audio: str = str(kwargs.get("filename_audio") or "original").lower()
         self.generate_dv_mode: str = str(kwargs.get("generate_dv_mode") or "v29").lower()
         self.hdr10plus_probe: bool = kwargs.get("hdr10plus_probe", True)
         if not isinstance(self.hdr10plus_probe, bool):
@@ -403,7 +411,7 @@ class Config:
             raise FileNotFoundError(f"Config file path ({path}) was not found")
         if not path.is_file():
             raise FileNotFoundError(f"Config file path ({path}) is not to a file.")
-        return cls(**restore_bool_languages(load_yaml(path) or {}))
+        return cls(**restore_yaml_scalars(load_yaml(path) or {}))
 
 
 def duplicate_key_lines(root: Any) -> list[tuple[int, int]]:

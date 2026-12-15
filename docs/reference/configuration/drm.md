@@ -45,10 +45,60 @@ cdm:
     default: chromecdm_l3
 ```
 
-Quality keys can hold `1080`, `>=1080`, `>720`, `<=576`, `<480` style comparisons. DRM keys
-are `widevine` / `playready`. unshackle matches the quality keys first, but only when a video
+Quality keys can hold `1080`, `>=1080`, `>720`, `<=576`, `<480` style comparisons. A number key
+is a quality key with or without quotes: `1080:` and `"1080":` are the same key, and a number key is
+never a client kind. DRM keys are `widevine` / `playready`. unshackle matches the quality keys first, but only when a video
 height is known. If the value is still a dict after that, unshackle uses
-`widevine`/`playready` when present, or else the credential profile name, then `default`.
+`widevine`/`playready` when present, or else the credential profile name, then the client kind of
+the service, then `default`.
+
+A service that can use two APIs, such as a TV API with a device login and a web API with cookies,
+can report the API it uses in its `cdm_client` attribute. That client kind then selects a config key
+of the entry with no `--profile`:
+
+```yaml
+cdm:
+  EXAMPLE1:
+    tv: android_l1
+    web: chromecdm_l3
+    default: chromecdm_l3
+```
+
+When `dl` loads the device, a `--profile` that the entry has comes before the client kind, and
+`--cdm` comes before both. A client kind matches a config key without regard to case. A client kind
+that is not in `cdm_clients` (below), such as a profile name or a quality key, counts as no client
+kind. When the service reports a quality key, or a client kind that the entry does not list, unshackle
+logs one warning for each run, or for each remote session on a server. A client kind that the entry does not have gets `default`. With no `default` and no top-level `default`, the
+licence stops with an error that names the service and the client kind.
+
+An entry with `widevine` or `playready` keys ignores the client kind. `dl` reads the client kind before and after
+`authenticate()` and after each `get_tracks()`, and logs the device that it loads for it. A
+service that reads `ctx.obj.cdm` sets the client kind before it reads the device.
+
+Before the service starts, unshackle gives it the client kinds of the entry in `cdm_clients`, in
+lower case. These are the config keys that are not `widevine`, `playready`, a DRM plugin id, a
+quality key or `default`, and that name a device. unshackle leaves out a key that is a profile name of
+the `credentials` entry of the service, and a client kind under a quality key. With `--cdm`, the list
+is empty. A service can read the list to select its API, and then set the
+client kind of that API. For the entry above, `cdm_clients` is `("tv", "web")`.
+
+Over `--remote`, the service runs on the server, and the entry that licenses gives the client kinds:
+
+- In a remote session that the server CDM licenses, the service gets the client kinds of the server
+  entry for the service. An API key with its own [`cdm`](services.md#serve) entry for the service
+  gets the client kinds of that entry. The licence reads the client kind of the service when it
+  licenses, and it ignores the profile. A client kind that the entry does not have gets the `default`
+  of the entry, else the top-level `default` of the server.
+- In a remote session that your own device licenses, `dl` sends the client kinds of your own entry
+  when it opens the remote session, and the service on the server gets them. The server sends the
+  client kind of the service with the tracks of each title, and `dl` loads the device of your entry
+  for it before it licenses that title. The remote session starts on the `default` of your entry, so
+  your entry needs a `default`.
+
+In a remote session that the server CDM licenses, the server reads the client kind of the service at
+the same points as `dl`, and the service reads the device of that kind in `ctx.obj.cdm`. In a
+remote session that your own device licenses, `ctx.obj.cdm` on the server stays the device that the
+remote session started with.
 
 When an entry holds `widevine` and `playready`, their order sets which device unshackle loads
 first. A track that offers the two DRM systems licenses with that system. A track that offers
@@ -59,7 +109,19 @@ On a server, an entry that holds `widevine` and `playready` gives a remote sessi
 of the DRM system of the client's local CDM. The service then makes its manifest for that system,
 so the client's vault keys and its own device apply to the tracks. A client with no local CDM gets
 the device that the entry lists first. A service option that runs the remote session on the server's
-device, such as a server-identity flag, always gets the device that the entry lists first.
+device, such as a server-identity flag, gets the device that the entry lists first, whatever the
+client's local CDM.
+
+On a server, the tallest height in the client's `-q` selects one quality key of the service's entry when
+a remote session starts. The value of that quality key takes the place of the whole entry until the
+remote session ends: the service uses its device, and that device licenses every track. The server then
+does not use the `widevine` and `playready` keys beside it. To have a device of each DRM system at that
+height, give the quality key a dict of the two. Only a service that asks for a device of another DRM
+system itself, as for a DRM plugin, gets it from the rest of the entry.
+
+With no `-q`, or with no quality key for the height, a remote session reads the entry as if it had no
+quality keys. When the height in a quality key is not a whole number, the server logs a warning at
+startup or reload, and remote sessions ignore the quality keys of that entry.
 
 A quality key can also hold a dict of `widevine` / `playready` devices, and so can the
 top-level `default` entry:
@@ -235,6 +297,10 @@ cannot decrypt a segment without its init segment. It applies to DASH tracks and
 tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.
+
+SAMPLE-AES over HLS ([MPEG-TS and packed audio](../../guide/drm-and-cdm.md#sample-aes-over-hls)) also decrypts
+each segment as it arrives, with no tool and whatever `decryption` says, on a track with one `EXT-X-KEY` and no
+`EXT-X-DISCONTINUITY`.
 
 A DRM plugin that decrypts each segment does so as the segments arrive, whatever this option
 and `decryption` say, on an HLS track with no `EXT-X-DISCONTINUITY`. The plugin then runs its

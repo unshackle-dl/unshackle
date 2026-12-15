@@ -86,11 +86,16 @@ def restored_ids(snapshot: Any, url: str) -> set[str]:
     These are the tracks with a one-track fragment and the tracks of each other saved whole manifest.
     """
     picked = whole_manifest(snapshot, url)
-    ids = {str(e["track_id"]) for e in entries(snapshot, "track_manifests") if e.get("track_id") is not None}
+    ids = fragment_ids(snapshot)
     for entry in entries(snapshot, "manifests"):
         if entry is not picked:
             ids |= track_ids(entry)
     return ids
+
+
+def fragment_ids(snapshot: Any) -> set[str]:
+    """The ids of the tracks that have a one-track fragment."""
+    return {str(e["track_id"]) for e in entries(snapshot, "track_manifests") if e.get("track_id") is not None}
 
 
 def track_ids(entry: dict[str, Any]) -> set[str]:
@@ -162,7 +167,7 @@ def whole_manifests(tracks: Tracks, level: int, counts: dict[int, int]) -> list[
             id(data["manifest"]), {"kind": kind, "data": data, "size": size, "ids": [], "fragmented": True}
         )
         tree["ids"].append(str(track.id))
-        tree["fragmented"] = tree["fragmented"] and has_fragment(data, counts)
+        tree["fragmented"] = tree["fragmented"] and has_fragment(track, counts)
 
     out: list[dict[str, Any]] = []
     for url, by_tree in trees.items():
@@ -182,12 +187,21 @@ def whole_manifests(tracks: Tracks, level: int, counts: dict[int, int]) -> list[
     return out
 
 
-def has_fragment(dash: dict[str, Any], counts: dict[int, int]) -> bool:
-    """Whether ``fragments`` saves a one-track MPD for a track with this DASH data."""
+def has_fragment(track: Track, counts: dict[int, int]) -> bool:
+    """Whether ``fragments`` saves a one-track MPD for this track.
+
+    A track with no language gets one too: a re-parse needs a language, and the track id hashes the
+    language the service parsed with, which the client cannot know.
+    """
+    dash = track.data.get("dash") or {}
     manifest, adaptation_set = dash.get("manifest"), dash.get("adaptation_set")
     if manifest is None or adaptation_set is None:
         return False
-    return adaptation_set.getroottree().getroot() is not manifest or counted(manifest, ".//Representation", counts) <= 1
+    return (
+        adaptation_set.getroottree().getroot() is not manifest
+        or counted(manifest, ".//Representation", counts) <= 1
+        or str(track.language).startswith("und")
+    )
 
 
 def one_track_period(period: Any, adaptation_set: Any, representation: Any) -> Any:
@@ -209,15 +223,15 @@ def fragments(tracks: Tracks, level: int, counts: dict[int, int]) -> list[dict[s
     """A one-track MPD for each track the client cannot find again in its whole manifest.
 
     A service can build an AdaptationSet of its own that never joins the manifest tree, or a
-    manifest that holds only its own track, which an attribute match cannot tell apart. The
-    fragment starts at the track's period and keeps the track's part of each content period
-    after it, so the download still stitches them; the filtered periods are left out.
+    manifest that holds only its own track, which an attribute match cannot tell apart, or give a
+    track no language. The fragment starts at the track's period and keeps the track's part of
+    each content period after it, so the download still stitches them; the filtered periods are left out.
     """
     out: list[dict[str, Any]] = []
     for track in tracks:
-        dash = track.data.get("dash") or {}
-        if not has_fragment(dash, counts):
+        if not has_fragment(track, counts):
             continue
+        dash = track.data["dash"]
         manifest = dash["manifest"]
         adaptation_set = dash["adaptation_set"]
 
@@ -438,6 +452,6 @@ def match_track(remote_track: Track, local_tracks: list) -> Track | None:
             if same_bitrate(lt.bitrate, remote_track.bitrate):
                 return lt
         elif isinstance(remote_track, Subtitle):
-            if lt.forced == remote_track.forced and lt.sdh == remote_track.sdh:
+            if (lt.forced, lt.sdh, lt.cc) == (remote_track.forced, remote_track.sdh, remote_track.cc):
                 return lt
     return None

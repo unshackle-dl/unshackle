@@ -13,7 +13,7 @@ from uuid import UUID
 import pytest
 
 from tests.core.test_all_drm import playready, widevine
-from unshackle.core import temp
+from unshackle.core import plugins, temp
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import ClearKey, ClearKeyCENC, ClearKeyCTR, CustomDRM, verify
 from unshackle.core.events import events
@@ -249,7 +249,7 @@ def licence_calls(tmp_path: Path) -> tuple[DownloadContext, list[tuple[Any, Any]
     return make_ctx(tmp_path, license_widevine=lambda drm, track_kid: calls.append((drm, track_kid))), calls
 
 
-LICENSED = {URL: {WV, PR, CKC, CTR}, DASH_: {WV, PR, CKC}, HLS_: {WV, PR, LOCAL}, ISM_: {WV, PR}}
+LICENSED = {URL: {WV, PR, CKC, CTR, LOCAL}, DASH_: {WV, PR, CKC, LOCAL}, HLS_: {WV, PR, LOCAL}, ISM_: {WV, PR, LOCAL}}
 
 
 @pytest.mark.parametrize("descriptor", list(LICENSED), ids=lambda d: d.name)
@@ -311,6 +311,23 @@ def test_the_licence_step_finds_the_track_kid(tmp_path, example_plugins, descrip
 
     assert [c[1] for c in calls] == [expected]
     assert not (kid and probes), "a KID the caller holds needs no probe"
+
+
+@pytest.mark.parametrize(
+    "descriptor, probe, expected",
+    [(DASH_, lambda: PROBED_KID, PROBED_KID), (ISM_, None, PSSH_KID)],
+    ids=["dash-probed", "ism-drm-kid"],
+)
+def test_the_licence_step_finds_the_kid_of_a_cenc_plugin(tmp_path, monkeypatch, descriptor, probe, expected):
+    from tests.core.test_claimed_key_tag import CLAIMED
+
+    monkeypatch.setattr(plugins, "PLUGINS", {CLAIMED.id: CLAIMED})
+    ctx, calls = licence_calls(tmp_path)
+
+    drm = CustomDRM(CLAIMED.id, kids=[PSSH_KID])
+    license_drm(SimpleNamespace(descriptor=descriptor, id="EXAMPLE"), drm, ctx, None, probe)  # type: ignore[arg-type]
+
+    assert calls == [(drm, expected)]
 
 
 def test_a_licence_failure_cancels_the_other_tracks_and_shows_failed(tmp_path):
@@ -385,38 +402,6 @@ def test_complete_track_passes_the_track_kid_and_flags_a_repack(tmp_path, seen, 
 
     assert kids == [KID]
     assert track.needs_repack
-
-
-def test_complete_track_runs_the_service_sample_decrypter(tmp_path, seen, monkeypatch):
-    asked: list[int] = []
-
-    def decrypt_file(path, key_for):
-        key_for(None, SimpleNamespace(index=2))
-        path.write_bytes(b"clear:" + path.read_bytes())
-
-    monkeypatch.setattr(segment_pipeline.cbcs, "decrypt_file", decrypt_file)
-    ctx = make_ctx(tmp_path, sample_decrypter=lambda entry: asked.append(entry) or b"k" * 16)
-    ctx.save_path.write_bytes(b"merged")
-    track = SimpleNamespace(path=None, drm=None, needs_repack=False)
-
-    complete_track(track, ctx, None)  # type: ignore[arg-type]
-
-    assert asked == [2]
-    assert seen == [("decrypted", None)]
-    assert ctx.save_path.read_bytes() == b"clear:merged"
-    assert ctx.statuses == ["Decrypting", "Decrypted", "Downloaded"]
-    assert not track.needs_repack
-
-
-def test_complete_track_skips_the_sample_decrypter_after_a_cancel(tmp_path, seen):
-    ctx = make_ctx(tmp_path, sample_decrypter=lambda entry: pytest.fail("decrypter asked after a cancel"))
-    ctx.save_path.write_bytes(b"partial")
-    DOWNLOAD_CANCELLED.set()
-
-    complete_track(SimpleNamespace(path=None, drm=None), ctx, None)  # type: ignore[arg-type]
-
-    assert seen == []
-    assert ctx.save_path.read_bytes() == b"partial"
 
 
 def test_complete_track_without_drm_skips_the_decryption(tmp_path, seen):

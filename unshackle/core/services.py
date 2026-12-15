@@ -10,14 +10,15 @@ import time
 from collections.abc import Iterable
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import click
 from click.core import ParameterSource
+from rich.text import Text
 
 from unshackle.core import binaries
 from unshackle.core.config import config
-from unshackle.core.constants import DEFAULT_SAMPLE
+from unshackle.core.constants import DEFAULT_SAMPLE, HELP_OPTIONS
 from unshackle.core.service import Service
 from unshackle.core.service_repo import DirtyServiceRepo, head, is_repo_spec, refresh_repo, resolve_service_repo
 from unshackle.core.utilities import import_module_by_path
@@ -368,6 +369,45 @@ def check_load_errors(tag: str | None = None) -> None:
 ROUTING_PARAMS = ("remote", "server")
 
 
+def help_run() -> bool:
+    """Whether this run shows help, so that only it fetches or renders the help texts."""
+    return any(arg in HELP_OPTIONS for arg in sys.argv[1:])
+
+
+def config_help(tag: str, command: click.Command) -> Text | None:
+    """The ``dl:`` block of unshackle.yaml that gives each option of a service command a default, or None.
+
+    The config key is the parameter name, which the ``dl`` default_map matches. The block takes the styles of
+    the options panel from the help theme in force.
+    """
+    import rich_click.rich_click as styles
+
+    from unshackle.core.wire import enum_name
+
+    key, value, sep = styles.STYLE_OPTION, styles.STYLE_METAVAR, styles.STYLE_METAVAR_SEPARATOR
+    block = Text.assemble(("unshackle.yaml", styles.STYLE_OPTIONS_PANEL_TITLE_STYLE), ":\n  ", ("dl", key), ":\n    ")
+    block.append(tag, key).append(":")
+    empty = len(block)
+    for param in command.params:
+        # Not isinstance: the rich-click patch makes click.Option a subclass that service options are not.
+        if param.param_type_name != "option" or getattr(param, "hidden", False) or not param.name:
+            continue
+        if isinstance(param.type, click.types.BoolParamType):
+            values = ["true", "false"]
+        elif isinstance(param.type, click.Choice):
+            values = [enum_name(c) for c in param.type.choices]
+        else:
+            values = [f"<{param.type.name}>"]
+        block.append("\n      ").append(param.name, key).append(": ")
+        if param.multiple:
+            block.append("[", sep)
+        for i, v in enumerate(values):
+            block.append("|" if i else "", sep).append(v, value)
+        if param.multiple:
+            block.append("]", sep)
+    return block if len(block) > empty else None
+
+
 class Services(click.Group):
     """Lazy-loaded command group of project services."""
 
@@ -427,7 +467,7 @@ class Services(click.Group):
         routing = Services.routing(ctx, tag)
         remote = routing.get("remote") or (ctx.parent and ctx.parent.params.get("remote"))
         if remote:
-            return Services.make_remote_command(name, routing.get("server"))
+            return Services.with_config_help(ctx, name, Services.make_remote_command(name, routing.get("server")))
 
         ensure_loaded(tag)
         check_load_errors(tag)
@@ -447,7 +487,7 @@ class Services(click.Group):
             doc = service.__doc__
             if doc and doc.strip() and cli.help in (None, "", doc):
                 cli.help = Services.docstring_help(doc)
-            return cli
+            return Services.with_config_help(ctx, name, cli)
 
         raise click.ClickException(f"Service '{tag}' has no 'cli' method configured.")
 
@@ -463,6 +503,18 @@ class Services(click.Group):
         if cmd_name:
             ctx.params.update(Services.routing(ctx, Services.get_tag(cmd_name)))
         return cmd_name, cmd, rest
+
+    @staticmethod
+    def with_config_help(ctx: click.Context, name: str, cli: click.Command) -> click.Command:
+        """End the help of a ``dl`` help run with the service's config block; a service's own epilog wins.
+
+        The block takes the name as typed, because the ``dl`` default_map looks the service up by it.
+        ``search`` shares this group but has no dl config, and other runs skip the work.
+        """
+        if ctx.info_name == "dl" and not cli.epilog and help_run() and (block := config_help(name, cli)):
+            # rich-click joins the lines of a plain-string epilog; a Text keeps them.
+            cli.epilog = cast(str, block)
+        return cli
 
     @staticmethod
     def is_import(ctx: click.Context) -> bool:
@@ -509,11 +561,14 @@ class Services(click.Group):
 
     @staticmethod
     def fetch_remote_services(server_name: str | None) -> list[dict] | None:
-        """Fetch the service list from the remote server (cached); None when it is unreachable."""
+        """Fetch the service list from the remote server (cached); None when it is unreachable.
+
+        The help texts come only for a run that shows help, as nothing else reads them.
+        """
         from unshackle.core.remote_service import remote_service_list, resolve_server
 
         resolve_server(server_name)  # a bad --server raises its ClickException, not "unreachable"
-        return remote_service_list(server_name)
+        return remote_service_list(server_name, lean=not help_run())
 
     @staticmethod
     def make_remote_command(name: str, server_name: str | None) -> click.Command:

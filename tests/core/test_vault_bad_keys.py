@@ -8,7 +8,7 @@ import pytest
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
 from unshackle.core.drm import key_resolution
 from unshackle.core.drm.key_resolution import ContentKeyResolver
-from unshackle.core.title_source import HeldKeys, KeyBatch
+from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch
 from unshackle.core.vault import RateLimited
 from unshackle.core.vaults import Vaults
 from unshackle.vaults.API import API
@@ -99,6 +99,7 @@ class BatchDRM(SimpleNamespace):
 SERVER = SimpleNamespace(
     batch_keys=lambda title: KeyBatch({t.id: HeldKeys(t.drm[0].batch, own_drm=True) for t in title.tracks}),
     server_vault=None,
+    key_arrival=KeyArrival.SERVER,
 )
 
 

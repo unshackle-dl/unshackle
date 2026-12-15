@@ -14,11 +14,13 @@ from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 import click
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
 
-from unshackle.core import binaries
+from unshackle.core import binaries, plugins
+from unshackle.core.cdm.choice import SYSTEMS
 from unshackle.core.cdm.detect import cdm_system, is_playready_cdm, plugin_device
 from unshackle.core.console import console
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack, DownloadCancelled
@@ -31,19 +33,30 @@ from unshackle.core.drm import (
     PlayReady,
     Widevine,
     custom_drm,
-    device_licensed,
+    drm_type_name,
     drop_null_keys,
     is_null_key,
+    plugin_licensed,
     real_kids,
+    vaulted_drms,
     verify,
     whole_file_cipher,
 )
 from unshackle.core.drm.cenc import drm_stub
+from unshackle.core.drm.custom import PEER_KEYS, not_over_remote, wrong_key
 from unshackle.core.manifests import HLS
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.title_source import HeldKeys, KeyBatch, TitleSource, service_licence
+from unshackle.core.title_source import (
+    HeldKeys,
+    KeyArrival,
+    KeyBatch,
+    TitleSource,
+    carry_plugin_licence,
+    service_licence,
+)
 from unshackle.core.titles import Title_T
-from unshackle.core.tracks import Video
+from unshackle.core.tracks import Track, Video
+from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES
 from unshackle.core.utilities import log_event
 from unshackle.core.utils.redact import redact_secrets
 from unshackle.core.utils.subprocess import ffmpeg_decodes
@@ -55,11 +68,30 @@ if TYPE_CHECKING:
     from unshackle.core.utilities import DebugLogger
 
 
-def needs_no_cdm_system(tracks: list[AnyTrack]) -> bool:
-    """True when ``tracks`` are some, each with DRM, all of it a whole-file cipher or a plugin DRM: no CDM licenses them."""
-    return bool(tracks) and all(
-        track.drm and all(isinstance(drm, (ClearKeyCTR, CustomDRM)) for drm in track.drm) for track in tracks
-    )
+def no_cdm_source(tracks: list[AnyTrack]) -> str | None:
+    """Where the server content keys of ``tracks`` come from when no CDM licenses them; None when a CDM licenses one
+    of them or none is encrypted.
+
+    An HLS track whose ``drm_preference`` names a plugin that claims EXT-X-KEY tags counts as that plugin, before
+    those tags give it a DRM object. A plugin this client has not loaded (the server's) counts by its id. A
+    whole-file cipher and a plugin that holds its content key give no label.
+    """
+    labels: set[str | None] = set()
+    for track in tracks:
+        preference = track._drm_preference if track.descriptor is Track.Descriptor.HLS else None
+        if preference and preference not in DRM_PREFERENCE_TYPES:
+            plugin = plugins.get(preference)
+            if plugin is None or plugin.keyformats:
+                labels.add((plugin.drm_type or plugin.label) if plugin else preference)
+                continue
+        for drm in track.drm or []:
+            if not isinstance(drm, (ClearKeyCTR, CustomDRM)):
+                return None
+            labels.add(drm.label if plugin_licensed(drm) else None)
+    if not labels:
+        return None
+    label = labels.pop() if len(labels) == 1 else None
+    return f"server {label} licensing" if label else "keys from the server"
 
 
 def truncate_pssh_for_display(pssh_string: str, drm_type: str) -> str:
@@ -75,9 +107,13 @@ def truncate_pssh_for_display(pssh_string: str, drm_type: str) -> str:
 
 
 class CdmChooser(Protocol):
-    """The CDM a run licenses with, which resolution can switch, and a chooser for one DRM system."""
+    """The CDM a run licenses with, which resolution can switch, the client kind that picked it, and a chooser for one
+    DRM system."""
 
     cdm: Any
+
+    @property
+    def cdm_client(self) -> str | None: ...
 
     def cdm_for(self, system: str, quality: int | None = None) -> object | None: ...
 
@@ -123,6 +159,7 @@ class ContentKeyResolver:
         self.debug_logger = debug_logger
         self.all_drm_attempted: defaultdict[type, set[UUID]] = defaultdict(set)
         self.all_drm_warned: set[str] = set()
+        self.key_origins: dict[tuple[UUID, str], str] = {}
 
     @property
     def server_vault(self) -> ServerVault | None:
@@ -163,12 +200,14 @@ class ContentKeyResolver:
         vaults, the ciphertext is restored, and the licence runs again; ``Vaults`` tells the
         vault that served it. Every vault skips a flagged pair, so each pass burns at most one
         vault; when the vaults run out the CDM answers, and a CDM key is not checked, except that of a
-        bridged FairPlay-only track or a track of a DRM plugin that licenses locally: one that does not decode stops the track. A CDM
+        bridged FairPlay-only track or a track of a DRM plugin that a device or the service licenses: one that does not
+        decode stops the track. A CDM
         that returns the flagged key clears the flag and stores the content key again, because
         then the decode check was wrong.
 
         With ``decrypt=False`` the downloader already decrypted the segments in place, so a
-        failure can only flag and raise; the next run skips the flagged pair. A locally licensed plugin track also loses its output.
+        failure can only flag and raise; the next run skips the flagged pair. A licensed plugin track also loses its output.
+        A DRM that is not ``vaulted`` has a stand-in KID: its content key reaches no ledger entry and no vault, whatever the decode says.
 
         After a decrypt that passes, the ledger gets the proven KIDs of ``track``: each licence key, and each
         vault key the decode check passed. A bridged track gives only the licence keys that the decode check decoded.
@@ -227,8 +266,9 @@ class ContentKeyResolver:
             found = {kid: self.vaults.source_of(kid, key) for kid, key in keys.items()}
             return {kid: source for kid, source in found.items() if source is not None}
 
-        local = device_licensed(drm)
-        bridged = bool(getattr(drm, "bridged", False)) or local
+        by_plugin = plugin_licensed(drm)
+        bridged = bool(getattr(drm, "bridged", False)) or by_plugin
+        vaulted = getattr(drm, "vaulted", True)
         backup = path.with_name(path.name + ".enc")
         backup.unlink(missing_ok=True)  # a killed run leaves one behind; its bytes may not match
         checking = bool((vault_kids() or bridged) and decrypt and binaries.FFMPEG)
@@ -264,15 +304,10 @@ class ContentKeyResolver:
             """Delete the output and stop the track for the content key of ``kid``."""
             path.unlink(missing_ok=True)
             name = drm.label if isinstance(drm, CustomDRM) else "licence"
-            raise coded(
-                click.ClickException(
-                    f"The {name} content key of KID {kid.hex} does not decrypt track {getattr(track, 'id', path.name)}"
-                ),
-                APIErrorCode.DRM_ERROR,
-            )
+            raise wrong_key(name, kid, getattr(track, "id", path.name))
 
         def refuse_bad_licence_keys() -> set[UUID]:
-            """Stop a bridged or locally licensed plugin track whose licence key does not decode; flag the pair.
+            """Stop a bridged or licensed plugin track whose licence key does not decode; flag the pair.
 
             A multi-DRM licence server can issue a PlayReady or Widevine content key that is not the FairPlay one,
             and a plugin decrypter can report no error for a wrong key. Returns the KIDs that the check decoded.
@@ -282,8 +317,9 @@ class ContentKeyResolver:
             sourced = vault_kids()
             licensed = judged_kids({kid: None for kid in real_kids(drm) if kid in keys and kid not in sourced})
             if bad := failed_kids(licensed):
-                for kid in bad:
-                    self.vaults.flag_bad_key(kid, drop(kid), licence=True)
+                if vaulted:
+                    for kid in bad:
+                        self.vaults.flag_bad_key(kid, drop(kid), licence=True)
                 refuse(next(kid for kid in licensed if kid in bad))
             return set(licensed)
 
@@ -326,7 +362,8 @@ class ContentKeyResolver:
                     if not failed:
                         decoded = refuse_bad_licence_keys()
                         passed = kids if checked else {}
-                        self.vaults.proven(keys, proven_kids(passed, decoded), track, self.server_vault)
+                        if vaulted:
+                            self.vaults.proven(keys, proven_kids(passed, decoded), track, self.server_vault)
                         return
                 bad = {kid: drop(kid) for kid in {*failed, *stale}}
                 retry = backup.exists() and licence
@@ -339,7 +376,7 @@ class ContentKeyResolver:
                         self.log.debug(f"{key} from {kids[kid].name} was bad")
                     self.vaults.flag_bad_key(kid, key)
                 if not retry:
-                    if local:
+                    if by_plugin:
                         refuse(min(bad))
                     raise ValueError("The content key from the vault did not decrypt the track; run again")
                 path.unlink()
@@ -360,9 +397,14 @@ class ContentKeyResolver:
             return
         batch = source.batch_keys(title)
         self.install_keys(batch, title)
+        imported = source.key_arrival is KeyArrival.EXPORT
         for track in title.tracks:
+            entry = batch.tracks.get(str(track.id), HeldKeys())
             for drm in track.drm or []:
                 drop_null_keys(drm)
+                for kid, key in getattr(drm, "content_keys", {}).items():
+                    if imported or entry.keys.get(kid) == key:
+                        self.key_origins[(kid, key)] = self._server_origin(drm, kid in entry.vault_kids)
         server_vault = source.server_vault
         vault_keys = (
             set()
@@ -387,14 +429,17 @@ class ContentKeyResolver:
         """Put the content keys of ``batch`` on the DRM of each track of ``title``.
 
         This is the one place that picks the DRM a server or export key goes on: the track's plugin DRM, its
-        whole-file cipher, else a stub of the batch entry, or the track's own DRM when the entry keeps it.
+        whole-file cipher, else a stub of the batch entry, a keys-only DRM for an entry of a plugin DRM type, or the
+        track's own DRM when the entry keeps it. Each stand-in KID of the entry gets its own keys-only DRM that is not
+        vaulted, with the IV of its licence in its data; a plugin DRM of the track stays for its other keys.
         """
         for track in title.tracks:
             track_id = str(track.id)
             entry = batch.tracks.get(track_id, HeldKeys())
             if (custom := custom_drm(track)) is not None:
-                custom.content_keys.update(entry.keys)
-                continue
+                custom.content_keys.update({kid: key for kid, key in entry.keys.items() if kid not in entry.ivs})
+                if not entry.ivs:
+                    continue
             if (cipher := whole_file_cipher(track)) is not None:
                 if entry.file_key is not None:
                     try:
@@ -408,16 +453,33 @@ class ContentKeyResolver:
 
                     self.log.debug("Server CDM returned no content keys for track %s", track_log_label(track))
                 continue
+            if entry.ivs:
+                track.drm = [custom] if custom is not None else []
+                for kid, iv in entry.ivs.items():
+                    stand_in = CustomDRM(
+                        PEER_KEYS.id,
+                        kids=[kid],
+                        label=entry.system,
+                        data={"iv": iv} if iv else None,
+                        vaulted=False,
+                        drm_type=entry.system,
+                    )
+                    stand_in.content_keys[kid] = entry.keys[kid]
+                    track.drm.append(stand_in)
+                self.log.debug(f"Track {track.id}: set DRM to {entry.system} with {len(entry.ivs)} stand-in key(s)")
+                continue
             drm: Any
             if entry.own_drm and track.drm:
                 drm = next(iter(track.drm))
+            elif entry.system not in SYSTEMS:
+                drm = CustomDRM(PEER_KEYS.id, kids=entry.kids, label=entry.system, drm_type=entry.system)
             elif entry.bridged:
                 drm = HLS.bridge_stub(entry.system, list(entry.kids))
             else:
                 drm = drm_stub(entry.system, [kid.hex for kid in entry.kids])
             drm.content_keys.update(entry.keys)
             track.drm = [drm]
-            self.log.debug(f"Track {track.id}: set DRM to {drm.__class__.__name__} with {len(entry.keys)} key(s)")
+            self.log.debug(f"Track {track.id}: set DRM to {drm_type_name(drm)} with {len(entry.keys)} key(s)")
 
     def _prefer_vault_keys(
         self, server_vault: ServerVault | None, title: Title_T, vault_keys: set[tuple[UUID, str]]
@@ -431,10 +493,11 @@ class ContentKeyResolver:
         flagged vault key takes it before any vault. A server vault key is unproven, so
         ``Vaults`` holds it as an offer and it gets the same check when its turn comes. Only the KIDs
         the DRM names are looked up, each once, so sibling keys add no remote vault requests.
+        The key tree names the client vault of a content key it holds, also when the server sent the same content key.
         """
         looked_up: dict[UUID, tuple[str | None, Any]] = {}
         for track in title.tracks:
-            for drm in getattr(track, "drm", None) or []:
+            for drm in vaulted_drms(track):
                 content_keys = getattr(drm, "content_keys", {})
                 named = set(real_kids(drm) or content_keys)
                 for kid, server_key in list(content_keys.items()):
@@ -443,7 +506,10 @@ class ContentKeyResolver:
                     if kid not in looked_up:
                         looked_up[kid] = self.vaults.get_key(kid)
                     vault_key, vault = looked_up[kid]
-                    if not vault_key or vault_key == server_key:
+                    if not vault_key:
+                        continue
+                    self.key_origins[(kid, vault_key)] = self._vault_origin(vault)
+                    if vault_key == server_key:
                         continue
                     drm.content_keys[kid] = vault_key
                     if server_vault is not None and (kid, server_key) in vault_keys:
@@ -461,7 +527,7 @@ class ContentKeyResolver:
         resolved = {
             kid: key
             for track in title.tracks
-            for drm in (getattr(track, "drm", None) or [])
+            for drm in vaulted_drms(track)
             for kid, key in getattr(drm, "content_keys", {}).items()
             if kid not in self.LICENSE_KEY_CACHE
             and (kid, key) not in vault_keys
@@ -526,13 +592,14 @@ class ContentKeyResolver:
         if not key:
             return False
         drm.content_keys[kid] = key
+        self.key_origins.setdefault((kid, key), "cache")
         if cek_tree is not None:
-            self._add_key_label(cek_tree, kid, key, track_kid, "from cache")
+            self._add_key_label(cek_tree, kid, key, track_kid, "cache")
         log_event(
             "license_cache_hit",
             level="INFO",
             service=self.tag,
-            context={"kid": kid.hex, "content_key": key, "track": str(track), "drm_type": type(drm).__name__},
+            context={"kid": kid.hex, "content_key": key, "track": str(track), "drm_type": drm_type_name(drm)},
         )
         return True
 
@@ -550,8 +617,9 @@ class ContentKeyResolver:
             return False
         drm.content_keys[kid] = key
         self.LICENSE_KEY_CACHE[kid] = key
+        self.key_origins[(kid, key)] = self._vault_origin(vault)
         if cek_tree is not None:
-            self._add_key_label(cek_tree, kid, key, track_kid, f"from {vault}")
+            self._add_key_label(cek_tree, kid, key, track_kid)
         if self.debug_logger:
             self.debug_logger.log_vault_query(
                 vault_name=str(vault),
@@ -562,7 +630,7 @@ class ContentKeyResolver:
                     "content_key": key,
                     "track": str(track),
                     "from_cache": True,
-                    "drm_type": type(drm).__name__,
+                    "drm_type": drm_type_name(drm),
                 },
             )
         return True
@@ -623,6 +691,7 @@ class ContentKeyResolver:
         A licence can answer a KID with a blank or null key; a vault key for that KID wins.
         Every content key of the licence goes to the vaults and to the server key source's vault at once; for a
         bridged DRM or a plugin DRM, the server key source's vault gets them only once ``decrypt_verified`` passes the track.
+        A plugin DRM that is not ``vaulted`` skips the run cache and the vaults: its KID comes from an EXT-X-KEY URI.
         """
         pssh: str | None = None
         if isinstance(drm, ClearKeyCENC):
@@ -661,8 +730,9 @@ class ContentKeyResolver:
 
             all_kids = self._with_track_kid(drm, track_kid)
             stop_at_miss = self.vaults_only and not cdm_only
+            vaulted = getattr(drm, "vaulted", True)
             missing = self._take_known_keys(
-                drm, all_kids, track, track_kid, cek_tree, not force, not cdm_only, stop_at_miss
+                drm, all_kids, track, track_kid, cek_tree, not force, vaulted and not cdm_only, stop_at_miss
             )
             if missing and stop_at_miss:
                 msg = f"No Vault has a Key for {missing[0].hex} and --vaults-only was used"
@@ -671,7 +741,7 @@ class ContentKeyResolver:
                     level="ERROR",
                     service=self.tag,
                     message=msg,
-                    context={"kid": missing[0].hex, "track": str(track), "drm_type": type(drm).__name__},
+                    context={"kid": missing[0].hex, "track": str(track), "drm_type": drm_type_name(drm)},
                 )
                 show_error(msg)
                 raise drm.Exceptions.CEKNotFound(msg)
@@ -691,7 +761,7 @@ class ContentKeyResolver:
                     message=f"Requesting {name} license from service",
                     context={
                         "track": str(track),
-                        "drm_type": type(drm).__name__,
+                        "drm_type": drm_type_name(drm),
                         "kids_needed": [k.hex for k in all_kids if k not in drm.content_keys],
                     },
                 )
@@ -719,7 +789,7 @@ class ContentKeyResolver:
                                 context={
                                     "track": str(track),
                                     "exception_type": type(e).__name__,
-                                    "drm_type": type(drm).__name__,
+                                    "drm_type": drm_type_name(drm),
                                 },
                             )
                         show_error(msg)
@@ -731,20 +801,24 @@ class ContentKeyResolver:
                         service=self.tag,
                         context={
                             "track": str(track),
-                            "drm_type": type(drm).__name__,
+                            "drm_type": drm_type_name(drm),
                             "keys_count": len(drm.content_keys),
                             "kids": [k.hex for k in drm.content_keys.keys()],
                         },
                     )
 
+                origin = self._licence_origin(drm)
                 for kid, key in drm.content_keys.items():
-                    self._add_key_label(cek_tree, kid, f"[red]{key}[/]" if is_null_key(key) else key, track_kid)
+                    if from_vaults.get(kid) != key:
+                        self.key_origins[(kid, key)] = origin
+                    self._add_key_label(cek_tree, kid, key, track_kid)
                 drop_null_keys(drm)
                 drm.content_keys.update(from_vaults)
-                self.LICENSE_KEY_CACHE.update(drm.content_keys)
                 licensed = {k: v for k, v in drm.content_keys.items() if k not in from_vaults}
-                checked_later = getattr(drm, "bridged", False) or device_licensed(drm)
-                self.vaults.licensed(licensed, track, None if checked_later else self.server_vault)
+                checked_later = getattr(drm, "bridged", False) or plugin_licensed(drm)
+                if vaulted:
+                    self.LICENSE_KEY_CACHE.update(drm.content_keys)
+                    self.vaults.licensed(licensed, track, None if checked_later else self.server_vault)
 
             if track_kid and track_kid not in drm.content_keys:
                 msg = f"No Content Key for KID {track_kid.hex} was returned in the License"
@@ -755,23 +829,58 @@ class ContentKeyResolver:
                 table.add_row()
                 table.add_row(cek_tree)
 
-    @staticmethod
-    def _add_key_label(tree: Tree, kid: UUID, key: str, track_kid: UUID | None = None, source: str = "") -> None:
-        """Add ``kid:key`` to a content key tree once, with ``*`` on the track's own KID and ``source`` after it."""
-        if any(f"{kid.hex}:{key}" in str(x.label) for x in tree.children):
+    def _add_key_label(
+        self, tree: Tree, kid: UUID, key: str, track_kid: UUID | None = None, origin: str | None = None
+    ) -> None:
+        """Add ``kid:key`` to a content key tree once, with ``*`` on the track's own KID and the origin of the content key.
+
+        Without ``origin`` the line takes the origin recorded where the content key entered the run.
+        """
+        line = f"{kid.hex}:{f'[red]{key}[/]' if is_null_key(key) else key}"
+        if any(line in str(x.label) for x in tree.children):
             return
-        label = f"[text2]{kid.hex}:{key}"
+        label = f"[text2]{line}"
         if kid == track_kid:
             label += "*"
-        if source:
-            label += f" {source}"
+        if origin := origin or self.key_origins.get((kid, key)):
+            label += f" from {escape(origin)}"
         tree.add(label)
 
-    def _plugin_licence(self, drm: CustomDRM, track: AnyTrack) -> None:
+    def _vault_origin(self, vault: KeySource | None) -> str:
+        """The name of a vault for the content key tree; the server's vaults are never named."""
+        return "server vault" if vault is not None and vault is self.server_vault else str(vault)
+
+    @staticmethod
+    def _licence_origin(drm: Any) -> str:
+        """Where a licence that this machine asked for got its content keys."""
+        if isinstance(drm, ClearKeyCENC):
+            return "licence server"
+        return f"{drm.label} plugin" if isinstance(drm, CustomDRM) else "CDM"
+
+    def _server_origin(self, drm: Any, from_vault: bool) -> str:
+        """Where a content key that the server key source sent came from."""
+        if self.source is not None and self.source.key_arrival is KeyArrival.EXPORT:
+            return "import"
+        if from_vault:
+            return "server vault"
+        return f"server {drm.label} plugin" if isinstance(drm, CustomDRM) else "server CDM"
+
+    def _plugin_licence(self, drm: CustomDRM, track: AnyTrack, title: Title_T) -> None:
         """License a plugin DRM with this machine's device of its plugin, which loads only when no content-key source answered.
 
         The device is the one a service reads with no quality while it lists, as the plugin data can be bound to it.
+        A plugin that licenses through the service gets a callable that carries its challenge to the service callback,
+        which only a local service has.
         """
+        if drm.plugin.licensing == "service":
+            if self.source is not None:
+                raise not_over_remote(drm.label, track.id)
+            if not carry_plugin_licence(self.service, drm, title, track):
+                raise coded(
+                    click.ClickException(f"{self.tag} has no get_{drm.plugin_id}_license to license track {track.id}"),
+                    APIErrorCode.DRM_ERROR,
+                )
+            return
         cdm = plugin_device(self.cdms.cdm_for, drm.plugin_id)
         if cdm is None:
             raise coded(
@@ -906,7 +1015,7 @@ class ContentKeyResolver:
         if not drm:
             return
         remote = self.source
-        server_cdm = bool(remote and remote.key_arrival.needs_no_cdm)
+        server_cdm = bool(remote and remote.key_arrival.needs_no_cdm) and getattr(drm, "vaulted", True)
         licensed_locally = bool(remote and remote.licenses_locally(track))
 
         if server_cdm and not licensed_locally:
@@ -930,6 +1039,8 @@ class ContentKeyResolver:
                     else:
                         answer = server_keys
                         drm.content_keys.update(answer.keys)
+                        for kid, key in answer.keys.items():
+                            self.key_origins[(kid, key)] = self._server_origin(drm, kid in answer.vault_kids)
                 drop_null_keys(drm)
 
                 server_vault = remote.server_vault
@@ -969,7 +1080,7 @@ class ContentKeyResolver:
             log_event(
                 "drm_content_keys",
                 level="INFO",
-                message=f"Server CDM resolved {len(drm.content_keys)} {drm_name} content key(s)",
+                message=f"Got {len(drm.content_keys)} {drm_name} content key(s) from the {remote.key_arrival.value}",
                 service=self.tag,
                 drm_type=drm_name,
                 key_count=len(drm.content_keys),
@@ -1046,7 +1157,8 @@ class ContentKeyResolver:
                     self.cdms.cdm = system_cdm
                     track_cdm = system_cdm
                 elif self.cdms.cdm is None:
-                    raise click.ClickException(f"No CDM configured for {self.tag} and no default CDM")
+                    kind = f" client {client}" if (client := self.cdms.cdm_client) else ""
+                    raise click.ClickException(f"No CDM configured for {self.tag}{kind} and no default CDM")
                 else:
                     raise ValueError(f"Title needs a {name} CDM but {self.tag} is configured with {other}.")
 
@@ -1060,7 +1172,7 @@ class ContentKeyResolver:
                         click.ClickException(f"The {drm.label} DRM of track {track.id} names no KID"),
                         APIErrorCode.DRM_ERROR,
                     )
-                get_keys = partial(self._plugin_licence, drm, track)
+                get_keys = partial(self._plugin_licence, drm, track, title)
                 track_kid = track_kid or drm.kid
             else:
                 certificate = partial(self.service.get_widevine_service_certificate, title=title, track=track)

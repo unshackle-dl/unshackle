@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from abc import abstractmethod
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,25 @@ def rename(name: str | None) -> str:
     """Return the user's `codec_names` override for a filename label, read here so per-service overrides are covered."""
     value = config.codec_names.get(name, name) if name else name
     return "" if value is None else str(value)
+
+
+OPEN_KEY = re.compile(r"(!?)(\d+)x(\d+)\+")
+
+
+def wanted_selects(wanted: Collection[str], season: int, number: int, *extra: str) -> bool:
+    """Whether parsed ``-w`` keys select ``{season}x{number}`` or one of the ``extra`` keys.
+
+    An open key ``{s}x{e}+`` takes episode e and every later one of season s. A ``!`` key excludes and wins.
+    """
+    keys = (f"{season}x{number}", *extra)
+    marks = {
+        m[1]
+        for k in wanted
+        if k.endswith("+") and (m := OPEN_KEY.fullmatch(k)) and int(m[2]) == season and int(m[3]) <= number
+    }
+    if "!" in marks or any(f"!{k}" in wanted for k in keys):
+        return False
+    return "" in marks or any(k in wanted for k in keys)
 
 
 class Title:
@@ -76,6 +97,7 @@ class Title:
 
         {atmos} also reads Audio.atmos of the title tracks in the file, since MediaInfo shows no
         JOC on AC-4: the track the file was parsed from, else each track of a codec the file holds.
+        With filename_audio first, the audio variables and {atmos} describe only the first audio track of the file.
 
         Extracts video, audio, HDR, HFR, and multi-language information shared
         across all title types. Subclasses should call this and extend the
@@ -84,13 +106,18 @@ class Title:
         primary_video_track = next(iter(media_info.video_tracks), None)
         original_lang_tag = spoken_language(self.language)
         spoken_audio = [spoken_language(t.language) for t in media_info.audio_tracks]
-        primary_audio_track = next(
-            (
-                t
-                for t, lang in zip(media_info.audio_tracks, spoken_audio, strict=True)
-                if original_lang_tag and lang == original_lang_tag
-            ),
-            next(iter(media_info.audio_tracks), None),
+        first_audio = config.filename_audio == "first"
+        primary_audio_track = (
+            next(iter(media_info.audio_tracks), None)
+            if first_audio
+            else next(
+                (
+                    t
+                    for t, lang in zip(media_info.audio_tracks, spoken_audio, strict=True)
+                    if original_lang_tag and lang == original_lang_tag
+                ),
+                next(iter(media_info.audio_tracks), None),
+            )
         )
         audio_languages = set(spoken_audio) - {""}
         unique_audio_languages = len(audio_languages)
@@ -190,7 +217,8 @@ class Title:
             file_path = next(
                 (Path(g.complete_name) for g in getattr(media_info, "general_tracks", ()) if g.complete_name), None
             )
-            file_codecs = {AUDIO_CODEC_MAP.get(t.format, t.format) for t in media_info.audio_tracks}
+            named_audio = [primary_audio_track] if first_audio else media_info.audio_tracks
+            file_codecs = {AUDIO_CODEC_MAP.get(t.format, t.format) for t in named_audio}
             file_audio = [a for a in self.tracks.audio if file_path and a.path == file_path]
             if not file_audio:
                 file_audio = [
@@ -198,9 +226,11 @@ class Title:
                     for a in self.tracks.audio
                     if a.codec and AUDIO_CODEC_MAP.get(a.codec.value, a.codec.value) in file_codecs
                 ]
-            has_atmos = any(
-                "JOC" in (t.format_additionalfeatures or "") or t.joc for t in media_info.audio_tracks
-            ) or any(a.atmos for a in file_audio)
+                if first_audio:
+                    file_audio = [a for a in file_audio if spoken_language(a.language) == spoken_audio[0]][:1]
+            has_atmos = any("JOC" in (t.format_additionalfeatures or "") or t.joc for t in named_audio) or any(
+                a.atmos for a in file_audio
+            )
 
             if heights:
                 channels_str = f"{len(positions) - heights - lfe}.{lfe}.{heights}"

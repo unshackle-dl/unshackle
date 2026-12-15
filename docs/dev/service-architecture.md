@@ -77,6 +77,8 @@ These are abstract. A service will not load unless it defines all three:
 - **`search()`**: raises `NotImplementedError` by default. Write it so that the
   `search` command can operate. unshackle calls `authenticate()` first, unless the
   service sets `ANONYMOUS_SEARCH`.
+- **`get_titles()`** for `dl --list-titles`: unshackle calls `authenticate()` first, unless
+  the service sets `ANONYMOUS_LIST_TITLES`.
 - **Licence callbacks**: see [DRM hooks](#drm-hooks) below.
 - **`request_input(prompt, qr=None)`**: prompts the user. It goes through the remote session input
   bridge, the REST download job relay, or the rich console.
@@ -291,7 +293,7 @@ URIs are absolute `http` or `https` URLs, and drops the track otherwise.
 `Video` adds `codec`, `range`, `bitrate`, `width`, `height`, `fps`, `scan_type`, and
 closed-caption descriptors. The relevant enums:
 
-- **`Video.Codec`**: `AVC` (H.264), `HEVC` (H.265), `VC1`, `VP8`, `VP9`, `AV1`, `LCEVC`.
+- **`Video.Codec`**: `AVC` (H.264), `HEVC` (H.265), `VVC` (H.266), `VC1`, `VP8`, `VP9`, `AV1`, `LCEVC`.
 - **`Video.Range`**: `SDR`, `HLG`, `HDR10`, `HDR10P` (HDR10+), `VIVID` (HDR Vivid), `DV` (Dolby
   Vision), and `HYBRID`. `HYBRID` is special: it tells the pipeline to select both an HDR10(+) or PQ HDR Vivid base and
   a DV track and merge the DV RPU onto the base track with `dovi_tool` (see
@@ -307,13 +309,22 @@ track, or the audio of an audio track. Use it for a video file with in-band audi
 service also gives as audio tracks, or for an audio version that comes as a whole video file.
 The value also goes to a `--remote` client. A track without it muxes everything in its file.
 
+When an audio track is a different mix of the film (a family-friendly mix, a commentary, an
+isolated score), set `track.data["audio_variant"] = True` on it and give each mix its own `name`.
+For each language (and each codec when `-a` names more than one), selection keeps the best
+unmarked track and also the best marked track of each name, after the `-a`, `--channels`,
+`--abitrate` and language filters. Marked tracks without a name count as one mix. The main
+track comes first and keeps the default flag; a marked track gets it only when its language has
+no unmarked track. The value also goes to a `--remote` client. Without the mark, selection
+keeps one track per language.
+
 ### `Audio`
 
 `Audio` adds `bitrate`, `channels`, `joc` (Joint Object Coding, the Atmos indicator),
 `descriptive`, `bit_depth` and `sample_rate` (Hz). DASH sets `sample_rate` from
 `audioSamplingRate`, ISM from `SamplingRate`, and HLS sets both from the `BIT-DEPTH` and
 `SAMPLE-RATE` attributes when the playlist has them. A service sets `bit_depth` itself. `Audio.Codec` covers `AAC`, `AC3` (`DD`), `EC3` (`DD+`), `AC4`,
-`OPUS`, `OGG` (Vorbis), `DTS`, `DTSX`, `DTSHD`, `MPEGH`, `AV3A` (Audio Vivid), `ALAC`, `FLAC`, and `MP3`. The `atmos` property is `True` when
+`OPUS`, `OGG` (Vorbis), `DTS`, `DTSX`, `DTSHD`, `MPEGH`, `AV3A` (Audio Vivid), `ALAC`, `FLAC`, `MP3`, and `PCM`. The `atmos` property is `True` when
 `joc` is set (or when `extra` flags it).
 
 ### `Subtitle`
@@ -432,7 +443,8 @@ service to talk to the platform's licence server. unshackle recognises six DRM c
 | `PlayReady` | PlayReady | CDM challenge (WRM header) → licence server → content keys (`.prd` device) |
 | `ClearKeyCENC` | W3C `org.w3.clearkey` or W3C common PSSH over CENC | JSON KID request → JWK set; no CDM |
 | `ClearKey` | HLS AES-128 | content key fetched directly from a URI; no CDM, no challenge |
-| `CustomDRM` | a system that a DRM plugin adds | `CustomDRM("<plugin id>", kids=..., data=...)`. For a plugin that holds its key, put the key in `data`. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. The plugin decrypts. Its README names the `data` it reads |
+| `SampleAES` | HLS SAMPLE-AES on MPEG-TS or packed audio | a `ClearKey` whose content key comes from the URI of the tag, or from a DRM plugin; unshackle builds it from the key tag |
+| `CustomDRM` | a system that a DRM plugin adds | `CustomDRM("<plugin id>", kids=..., data=...)`. For a plugin that holds its key, put the key in `data`. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. For an HLS key tag that a plugin licenses, unshackle builds the `CustomDRM` itself (see [An EXT-X-KEY tag that a DRM plugin licenses](#an-ext-x-key-tag-that-a-drm-plugin-licenses)). The plugin decrypts. Its README names the `data` it reads |
 | `ClearKeyCTR` | AES-128-CTR over a whole file | the service gives the IV and licenses the content key at the licence step; no CDM, no licence server |
 
 !!! warning "`ClearKey` vs `ClearKeyCENC`"
@@ -461,13 +473,94 @@ You do not open CDM sessions or operate shaka-packager yourself. The `Widevine`/
 classes drive the CDM handshake and call the decryption backend. Your callback is only the
 "send this challenge, give me back the licence" step.
 
+### An EXT-X-KEY tag that a DRM plugin licenses
+
+A DRM plugin can name the `KEYFORMAT` values of the HLS `EXT-X-KEY` tags that it licenses. For a track with
+such a tag, the service sets no DRM on the track. When unshackle downloads an fMP4 track, it builds a
+`CustomDRM` of the plugin for each pair of key tag and init segment key ID, with the URI of the tag in
+`data["uri"]`. It licenses that DRM after the run cache and the key vaults, as it licenses a Widevine or
+PlayReady tag. The init segment (`EXT-X-MAP`) must name a real key ID in its `tenc` box, or the track stops with
+one line. When the `tenc` key ID is all zeros and the playlist has exactly one key tag of the plugin, the `pssh`
+boxes of the init segment name the key ID, as for [the FairPlay bridge](#the-fairplay-bridge-hook).
+A `SAMPLE-AES` tag of an MPEG-TS or packed-audio track has no init segment: its `CustomDRM` gets a stand-in key ID
+made from the URI of the tag, skips the key vaults and the run cache, and core decrypts the segments with the
+content key. An export holds the content key under `x-unshackle` `stand_in_keys`, with the IV of its licence and
+the key URI, and an import gives it to the track with a key tag of that URI.
+
+When the playlist has two or more key tags of the plugin, an init segment with a placeholder key ID, such as all
+zeros, gives each tag its own stand-in key ID. The merge then decrypts each span with the content key of its
+tag, and two tags never share one key ID. A clear init segment takes no stand-in key ID. An init segment whose
+`pssh` boxes name the key ID of an init segment under another tag of the plugin stops the track.
+
+unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
+when `track.drm_preference` names the plugin id. A preference that names a plugin also turns off the
+[FairPlay bridge](#the-fairplay-bridge-hook) for that track.
+
+A plugin can name the DRM type that such a track shows, for example `FairPlay`, in the content-key tree, the logs and
+the REST track list, also over a label that a peer sends. That name changes no licence and no decryption. Before the
+licence step, the REST track list shows the DRM of the manifest for the track, or none.
+
+A plugin that licenses through the service sends its challenge to the service callback
+`get_<plugin id>_license`. The callback gets `challenge`, `title` and `track` as keyword arguments and
+returns the licence. A callback that declares `uri` in its signature also gets the URI of the `EXT-X-KEY` tag
+that the DRM licenses. The README of the plugin names the form of the licence:
+
+```python
+def get_example_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:
+    r = self.session.post(self.config["endpoints"]["licence"], data=challenge)
+    r.raise_for_status()
+    return r.content
+```
+
+Such a plugin can also get a certificate from the service. The optional callback
+`get_<plugin id>_service_certificate` gets `title` and `track` as keyword arguments and returns the
+certificate as DER bytes or as base64 text. Without the callback, or when it returns `None`, the plugin uses its
+own default. The plugin asks for it only during its licence, so a key from a key vault or the run cache sends no
+request. The README of the plugin names the certificate that it needs:
+
+```python
+def get_example_service_certificate(self, *, title: Title_T, track: AnyTrack) -> bytes:
+    r = self.session.get(self.config["endpoints"]["certificate"])
+    r.raise_for_status()
+    return r.content
+```
+
+Without the callback, `dl` leaves out of the selection each track that only such a tag licenses. It logs one
+line for each title, for example
+`Left out 1 FairPlay-only track: EXAMPLE has no FairPlay bridge hook or get_example_license`. The callback runs
+only on the machine that runs the service. Over `--remote`, the server runs it in a server-CDM remote session and
+sends the content keys to the client, so the client needs no plugin. When the service on the server has no
+callback, the client leaves these tracks out. For a `SAMPLE-AES` tag of an MPEG-TS or packed-audio track, the server also
+sends the IV that the licence gave (`data["iv"]` of the `CustomDRM`), and the client decrypts the segments with the
+content key and that IV. `unshackle import` uses
+the content keys of the export. A track that has no content key in the export, the run cache or the key vaults
+stops with `Cannot license the <label> DRM of track <id> over --remote or an import`.
+
+#### Native FairPlay in the EXAMPLE service
+
+The EXAMPLE service shows native FairPlay through the private `fairplay` DRM plugin. FairPlay is opt-in:
+
+- The `--fairplay` flag makes `get_tracks()` request the HLS FairPlay asset. Without the flag, the service
+  requests the DASH asset for Widevine or PlayReady.
+- `get_tracks()` puts the certificate URL and the licence URL of the asset in `track.extra`, and sets
+  `track.drm_preference = "fairplay"` on the FairPlay tracks.
+- `get_fairplay_service_certificate` and `get_fairplay_license` read these URLs from `track.extra`.
+
+The plugin is optional. Without it, `dl` leaves out each FairPlay-only track with one line.
+
 ### The FairPlay bridge hook
 
-unshackle has no FairPlay CDM and never sends a FairPlay challenge. For a FairPlay-only HLS track it can
+A FairPlay-only HLS track has two paths. In the first, a DRM plugin that licenses its EXT-X-KEY tag makes the
+FairPlay challenge, and the licence callback of the service sends it (see
+[An EXT-X-KEY tag that a DRM plugin licenses](#an-ext-x-key-tag-that-a-drm-plugin-licenses)). The bridge is the
+second path: for a FairPlay-only HLS track, unshackle can
 send a PlayReady or Widevine challenge for the KIDs of the init segments to the licence server of the
 platform. This works only when that server issues the same content key to PlayReady or Widevine. The
 bridge runs only for a service that defines `get_fairplay_bridge_license`. The base class does not
 define it.
+
+Use native FairPlay when the licence server of the platform accepts an SPC. Use the bridge only when that server
+issues the content key of the FairPlay track to PlayReady or Widevine.
 
 ```python
 def get_fairplay_bridge_license(
@@ -507,25 +600,6 @@ out FairPlay-only DASH tracks, because the bridge works for HLS only.
 
 A licence server that does not issue the content key refuses the challenge, and can flag the device. Test
 the route with a licence-only run (`--cdm-only --skip-dl`) before a service relies on it.
-
-### Decrypting a cbcs file yourself
-
-Some tracks cannot use the framework's decryption: a single cbcs file whose sample entries share
-a zero default KID, or a sample entry whose content key no CDM can license and only a separate
-process can use. For these, set no `drm` on the track and override two methods:
-
-- `decrypts_samples(track)` returns `True` for such a track.
-- `get_sample_decrypter(track, entry)` returns, for the 1-based `stsd` entry, the 16-byte
-  content key or a `cbcs.SampleDecrypter`. A `SampleDecrypter` gets the protected bytes of each sample of
-  one fragment, cut to whole AES blocks, and returns plaintexts of the same lengths. It handles
-  full-sample cbcs only, not pattern encryption.
-
-When the download of the track ends, unshackle calls `unshackle.core.drm.cbcs.decrypt_file`, and
-the progress row shows "Decrypting". `decrypt_file` writes the plaintext back in place and removes the
-protection boxes, so the muxer reads a clear file. Then your `on_track_decrypted` runs with `drm` set
-to `None`, and after it your `on_track_downloaded` runs and gets the clear file. In a remote session `get_sample_decrypter`
-runs on the server: the client sends the samples through the `samples` route, so a decrypter
-that needs a process on the server also works for a remote client.
 
 ### A playlist whose key tag unshackle cannot license
 

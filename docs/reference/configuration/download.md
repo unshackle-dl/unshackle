@@ -167,6 +167,9 @@ default, add a block under `dl:` and name it with the service tag.
   When a config key has no effect, look for that name in the option's definition in the service code.
 - **Value:** `true` for a flag, or the value that you would type after the option.
 
+`unshackle dl <TAG> --help` ends with an `unshackle.yaml` block that lists the config key of each
+option of that service and the values that it takes.
+
 ```yaml
 dl:
   EXAMPLE1:
@@ -246,8 +249,9 @@ ranges must all match the previous download, or the download silently restarts c
     - Single-file (non-segmented) downloads and DASH tracks collapsed to a single ranged
       download never make segment files, so this option does not apply to them (the
       downloader has its own in-flight partial-file handling for those).
-    - HLS resumes Widevine/PlayReady titles, unencrypted titles, and titles of a DRM plugin
-      that decrypts each segment. An AES-128 title always restarts. An HLS failure after the post-download merge step starts to join or decrypt
+    - HLS resumes Widevine/PlayReady titles, unencrypted titles, titles of a DRM plugin
+      that decrypts each segment, and SAMPLE-AES titles that
+      [`decrypt_segments`](drm.md#decrypt_segments) decrypts. An AES-128 title always restarts. An HLS failure after the post-download merge step starts to join or decrypt
       segments also restarts, and so does a failure of a multi-period DASH WebVTT subtitle
       during its merge step. A failure before that point, such as a failed init segment
       fetch, keeps the downloaded segments.
@@ -316,10 +320,10 @@ in or writes them as sidecar files. See [Subtitles](../../guide/subtitles.md) fo
 
 | Sub-key | Type | Default | Description |
 |---------|------|---------|-------------|
-| `strip_sdh` | bool | `true` | Strip SDH/CC cues (hearing-impaired annotations) into a clean track. |
+| `strip_sdh` | bool or str | `true` | `true` adds a stripped copy of an SDH or CC track when its language has no plain track, and keeps the SDH or CC track too. `replace` removes the SDH and CC tracks of a language that has a plain track, and turns one SDH or CC track into a stripped plain track for a language that has none. Forced tracks stay. `false` makes no stripped copy. A different value, `null` included, gives a warning and acts as `true`. Read [Automatic SDH stripping](../../guide/subtitles.md#automatic-sdh-stripping). |
 | `sdh_method` | str | `"auto"` | The engine that strips SDH cues: `auto`, `subby`, `subtitleedit` or `filter-subs`. See [SDH engines](#sdh-engines). |
 | `preserve_formatting` | bool | `true` | Pass WebVTT cue text through as written. `false` re-encodes it through pycaption, which merges identical cues but flattens styling. unshackle removes WebVTT-only cue markup either way. |
-| `convert_before_strip` | bool | `true` | Convert a subtitle that is not SRT to SRT before `filter-subs` strips SDH cues, also when `filter-subs` runs as the fallback of another engine. With `false`, `filter-subs` leaves a subtitle that is not SRT as it is. |
+| `convert_before_strip` | bool | `true` | Convert a subtitle that is not SRT to SRT before `subby` (under `sdh_method: auto` or `subby`) or `filter-subs` strips SDH cues, also when `filter-subs` runs as the fallback of another engine. With `false`, a subtitle that is not SRT stays as it is. |
 | `conversion_method` | str | `"auto"` | The first conversion backend to try: `auto`, `subtitleedit`, `subby`, `pysubs2` or `pycaption`. `auto` ranks the backends for each conversion. A named backend goes first, and unshackle uses the others only when it cannot convert the pair. See [Conversion backends](#conversion-backends). |
 | `output_mode` | str | `"mux"` | `mux` embeds subtitles in the MKV; `sidecar` writes separate files; `both` writes sidecars and still muxes. |
 | `sidecar_format` | str | `"srt"` | Format for sidecar files when `output_mode` is `sidecar` or `both`. |
@@ -345,8 +349,8 @@ gives `filter-subs`.
 
 | `sdh_method` | Engine that runs | Lyric lines (`♪ ... ♪`) |
 | --- | --- | --- |
-| `auto` | `subby` for an SRT track. For any other format, SubtitleEdit when you install it and `conversion_method` is `auto` or `subtitleedit`, otherwise `filter-subs`. | Kept, unless the fallback reaches `filter-subs`. |
-| `subby` | `subby`, but only for a track that is already SRT. Any other format falls through to `filter-subs`. | Kept for SRT, removed otherwise. |
+| `auto` | `subby` for an SRT track. For any other format, SubtitleEdit when you install it and `conversion_method` is `auto` or `subtitleedit`. Otherwise unshackle converts the track to SRT and strips it with `subby`. `filter-subs` runs only when `subby` fails. | Kept, unless the fallback reaches `filter-subs`. |
+| `subby` | `subby`. unshackle converts a track that is not SRT to SRT first. `filter-subs` runs only when `subby` fails on such a track. | Kept, unless the fallback reaches `filter-subs`. |
 | `subtitleedit` | SubtitleEdit when you install it, otherwise `filter-subs`. | Kept with SubtitleEdit, removed without it. |
 | `filter-subs` | `filter-subs` always. | Removed. |
 
@@ -357,7 +361,7 @@ gives `filter-subs`.
 | `subtitleedit` | Highest fidelity; keeps positioning and italics | SubtitleEdit installed |
 | `subby` | SRT output with clean-up | - |
 | `pysubs2` | Best fidelity for styled SSA/ASS | - (pure Python, always available) |
-| `pycaption` | Last-resort fallback; flattens styling | - |
+| `pycaption` | TTML input; elsewhere a last-resort fallback that flattens styling | - |
 
 What each backend keeps of the styling is in
 [What each backend preserves](../../guide/subtitles.md#what-each-backend-preserves).
@@ -565,6 +569,30 @@ dual_multi_mode: strict
     counts as its macrolanguage: `cmn` and `zh` are one language, and so are `arb` and `ar`.
     Norwegian `nb` (Bokmål) and `nn` (Nynorsk) count as `no`.
     Cantonese (`yue`) stays separate, so `cmn` and `yue` audio give `{dual}`.
+
+## `filename_audio`
+
+- **Type:** `str` &nbsp;·&nbsp; **Default:** `original`
+
+The audio track that gives the `{audio}`, `{audio_channels}`, `{audio_full}` and `{atmos}`
+filename variables.
+
+| Value | Track |
+|-------|-------|
+| `original` (default) | The track in the original language of the title. When no track has that language, the first audio track of the file. `{atmos}` is set when any audio track of the file has Atmos. |
+| `first` | The first audio track of the file. `{atmos}` is set only when that track has Atmos. |
+
+```yaml
+filename_audio: first
+```
+
+The language order of the audio tracks in the file comes from `audio.language_priority`, then from `-al`.
+For example, `-al pl,en` on an English title puts a Polish DDP 2.0 dub first and the English
+DDP 5.1 Atmos track second. With `original`, the file name has `DDP5.1.Atmos`. With `first`, it
+has `DDP2.0`.
+
+The setting does not change `{dual}`, `{multi}`, `{dubbed}` or `{lang_tag}`, the track order, or
+the default flag. unshackle reads any other value as `original`.
 
 ## `hdr10plus_probe`
 
