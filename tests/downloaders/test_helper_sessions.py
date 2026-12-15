@@ -1105,3 +1105,68 @@ def test_a_ca_folder_of_hashed_files_is_the_trust_store(
 def test_an_impersonate_option_made_without_its_arguments_fails_the_batch() -> None:
     with uncopyable("the impersonate setting ImpersonateOption keeps no readable preset"):
         helper.session_spec(RnetSession(impersonate=rnet.ImpersonateOption.random()))
+
+
+ONLY_B = "machine 127.0.0.1 login u password p\n"
+BOTH = ONLY_B + "machine localhost login a password q\n"
+A, B = "http://localhost:{port}", "http://127.0.0.1:{port}"
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+@pytest.mark.parametrize(
+    ("netrc", "url", "redirects", "options", "want"),
+    [
+        pytest.param(ONLY_B, A, {"/h": B + "/end"}, {}, [None, "Basic dTpw"], id="new-host-entry"),
+        pytest.param(
+            BOTH, A, {"/h": B + "/m", "/m": A + "/end"}, {}, ["Basic YTpx", "Basic dTpw", "Basic YTpx"], id="both-hosts"
+        ),
+        pytest.param("default login d password p\n", A, {"/h": B + "/end"}, {}, ["Basic ZDpw"] * 2, id="default-entry"),
+        pytest.param(
+            BOTH, A, {"/h": A + "/end"}, {"auth": ("s", "s")}, ["Basic czpz", "Basic YTpx"], id="session-auth"
+        ),
+        pytest.param("", A, {"/h": "http://x:y@127.0.0.1:{port}/end"}, {}, [None, None], id="userinfo-in-location"),
+        pytest.param("", "http://x:y@localhost:{port}", {}, {"auth": ("s", "s")}, ["Basic czpz"], id="userinfo-in-url"),
+        pytest.param(
+            'machine 127.0.0.1 login "" account acc password p\n',
+            A,
+            {"/h": B + "/end"},
+            {},
+            [None, "Basic YWNjOnA="],
+            id="account",
+        ),
+        pytest.param("machine 127.0.0.1 login u\n", A, {"/h": B + "/end"}, {}, [None, "Basic dTo="], id="no-password"),
+        pytest.param(ONLY_B, A, {"/h": B + "/end"}, {"trust_env": False}, [None, None], id="trust-env-off"),
+    ],
+)
+def test_a_redirect_hop_takes_the_netrc_login_of_its_host_as_requests_does(
+    netrc: str,
+    url: str,
+    redirects: dict[str, str],
+    options: dict[str, Any],
+    want: list[str | None],
+    serve: Callable[..., Recorder],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One server under two host names, localhost and 127.0.0.1, so that a hop can go to a new host."""
+    srv = serve()
+    port = srv.server_address[1]
+    srv.redirects = {path: (to.format(port=port), None) for path, to in redirects.items()}
+    rc = tmp_path / "netrc"
+    rc.write_text(netrc)
+    monkeypatch.setenv("NETRC", str(rc))
+    first = url.format(port=port) + "/h"
+
+    def make() -> Session:
+        session = Session()
+        session.auth = options.get("auth")
+        session.trust_env = options.get("trust_env", True)
+        return session
+
+    assert fetch(make, [first], tmp_path) == [PAYLOAD]
+    by_native = [(h["path"], h["authorization"]) for h in srv.hits]
+    srv.hits.clear()
+    make().get(first, headers={"Accept-Encoding": "identity"})
+
+    assert by_native == [(h["path"], h["authorization"]) for h in srv.hits]
+    assert [auth for _, auth in by_native] == want

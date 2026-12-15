@@ -184,6 +184,31 @@ def test_netrc_and_the_environment_are_read_once_per_host_and_again_for_each_job
     assert job["segments"][0]["proxy"] == "http://other-proxy.example:3128"
 
 
+def test_a_job_carries_the_netrc_login_of_each_host_when_requests_would_read_netrc(
+    netrc_env: Path, tmp_path: Path
+) -> None:
+    netrc_env.write_text(
+        "machine a.example login alice password one\nmachine z.example login u password \u20ac\ndefault login d password p\n",
+        encoding="utf-8",
+    )
+    items = [dict(url="https://a.example/0", save_path=tmp_path / "0")]
+    session = Session()
+    session.auth = ("bob", "two")
+
+    def logins() -> dict[str, str]:
+        return helper.build_job(items, helper.session_spec(session), 1, True)["netrc"]
+
+    assert logins() == {"a.example": "Basic YWxpY2U6b25l", "z.example": "", "default": "Basic ZDpw"}
+    netrc_env.write_text("machine\n")
+    assert logins() == {}
+    netrc_env.unlink()
+    assert logins() == {}
+    netrc_env.write_text("machine a.example login alice password one\n")
+    session.trust_env = False
+    assert logins() == {}
+    assert helper.build_job(items, helper.session_spec(RnetSession()), 1, True)["netrc"] == {}
+
+
 def chrome(**options: bool) -> Callable[[], RnetSession]:
     return lambda: RnetSession(impersonate=rnet.Impersonate.Chrome131, **options)
 

@@ -23,6 +23,7 @@ import io
 import itertools
 import json
 import logging
+import netrc
 import os
 import re
 import shutil
@@ -49,13 +50,13 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.x509.oid import PublicKeyAlgorithmOID
 from requests import HTTPError, PreparedRequest, Request, Response, Session
-from requests.auth import HTTPBasicAuth, HTTPProxyAuth
+from requests.auth import HTTPBasicAuth, HTTPProxyAuth, _basic_auth_str
 from requests.cookies import MockRequest, MockResponse, RequestsCookieJar, get_cookie_header
 from requests.exceptions import SSLError
 from requests.hooks import default_hooks
 from requests.sessions import merge_setting
 from requests.structures import CaseInsensitiveDict
-from requests.utils import get_netrc_auth, select_proxy
+from requests.utils import NETRC_FILES, get_netrc_auth, select_proxy
 from urllib3 import HTTPHeaderDict, HTTPResponse
 from urllib3.util.ssl_ import create_urllib3_context
 
@@ -79,7 +80,7 @@ from unshackle.core.utils.sslciphers import SSLCiphers
 log = logging.getLogger("boltcutter")
 # the package re-exports a requests() function under the submodule's name
 dl = importlib.import_module("unshackle.core.downloaders.requests")
-PROTOCOL = 7
+PROTOCOL = 8
 # rnet 2.4.2 stops at its tenth redirect, so its client follows nine
 RNET_REDIRECTS = 9
 
@@ -420,7 +421,8 @@ def build_job(
     of an rnet HTTP session go once at job level; a segment carries only its own headers and Cookie. A segment of
     a requests session carries the whole request that requests prepares for it. One URL of more than one worker, with no Range
     header and no file at its path, gets ranged parts; a speed limit asks for grants instead. The cookies of the
-    HTTP session also go to the jar of the helper, which sends them on a redirect to another host.
+    HTTP session also go to the jar of the helper, which sends them on a redirect to another host. A requests session
+    also sends the netrc login of each host, which the helper puts on a redirect hop to that host.
     """
     tune = tuning()
     for key in ("connect_timeout", "read_timeout"):
@@ -434,9 +436,11 @@ def build_job(
         session = spec["session"]
         mounts = [(p, index.get(a)) for p, a in session.adapters.items()]
         segments = prepared(session, items)
+        logins = netrc_logins(session)
         base: dict[str, Any] = {}
     else:
         base, segments = rnet_segments(items, spec)
+        logins = {}
     limiter = dl.speed_limiter
     first = items[0]
     ranged = (
@@ -477,10 +481,37 @@ def build_job(
         http2_only=bool(spec.get("http2_only")),
         segmented=segmented,
         hooks=bool(spec.get("hooks")),
+        netrc=logins,
         headers=header_list(base),
         tuning=tune,
         segments=segments,
     )
+
+
+def netrc_logins(session: Session) -> dict[str, str]:
+    """The Authorization of each host of the netrc file, as rebuild_auth sets it on a redirect hop to that host.
+
+    The file and the login are the ones get_netrc_auth picks; a default entry has the name "default". A file that cannot
+    be read or parsed gives no logins. An entry that Basic auth cannot encode in Latin-1 gives an empty login, so that its
+    host takes neither its own login nor the default one.
+    """
+    if not session.trust_env:
+        return {}
+    places = [os.environ["NETRC"]] if "NETRC" in os.environ else [f"~/{name}" for name in NETRC_FILES]
+    path = next((p for p in map(os.path.expanduser, places) if os.path.exists(p)), None)
+    if path is None:
+        return {}
+    try:
+        hosts = netrc.netrc(path).hosts
+    except (netrc.NetrcParseError, OSError, ValueError):
+        return {}
+    logins = {}
+    for host, (login, account, password) in hosts.items():
+        try:
+            logins[host] = _basic_auth_str(login or account, password)
+        except UnicodeEncodeError:
+            logins[host] = ""
+    return logins
 
 
 def prepared(session: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:

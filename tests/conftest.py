@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import socket
 import socketserver
 from collections.abc import Callable
@@ -40,6 +41,12 @@ def loopback_only(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
         return resolve(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", offline)
+
+
+@pytest.fixture(autouse=True)
+def no_user_netrc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give requests and the boltcutter job an empty netrc file in place of the user's own."""
+    monkeypatch.setenv("NETRC", os.devnull)
 
 
 @pytest.fixture(autouse=True)

@@ -66,7 +66,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 
     - The binary sends each request as the HTTP session would. From a requests session it takes each request as requests prepares it, with query params, auth, cookies, the proxy from the environment, the CA bundle or a folder of CA certificates with OpenSSL hash names, and the client certificate of the session, over HTTP/1.1. For the first request and for each redirect hop it takes the adapter that requests mounts for that URL. From an `SSLCiphers` adapter it takes the cipher list, the security level and the client certificate, and from another adapter the default TLS settings. From an rnet session it takes the browser preset and the fields of an `ImpersonateOption`, the headers, cookies, proxy, CA bundle, timeouts and HTTP version.
     - The cookies that a server sets go back into the HTTP session.
-    - It follows redirects as the HTTP session does: `max_redirects` of a requests session with the cookies of each new host, and nine for an rnet session.
+    - It follows redirects as the HTTP session does: `max_redirects` of a requests session with the cookies and the netrc login of each new host, and nine for an rnet session.
     - It refuses a certificate below the OpenSSL security level of the HTTP session.
     - It runs the response hooks of a requests session on each response, each redirect hop included, before it reads the body. A hook gets the status, the headers, the request that `boltcutter` sent, and the body of an error response (status 400 or higher) up to 1 MiB. A hook that raises fails the request, and `boltcutter` tries the request again. When the tries run out, the batch fails with the exception of the hook.
     - It runs the response hooks of an rnet session on the final response of each request, as `RnetSession` runs them. The rnet client follows the redirects, so a hook sees no redirect hop. A status that the rnet session retries reaches no hook. A hook of an rnet session gets the response cookies before it runs, as `RnetSession` stores them before its hooks.
@@ -76,6 +76,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 !!! note "Where boltcutter differs from the HTTP session"
     - The order of the cookies in a Cookie header can differ from the order that requests uses.
     - A requests session reads the proxy again for each redirect hop. `boltcutter` keeps the proxy of the first request.
+    - A netrc login with a character outside Latin-1 stops a requests session on the redirect hop to its host. `boltcutter` sends that hop with no netrc login.
     - A requests session picks the adapter of a redirect hop by the URL with the default port when the `Location` header gives one, such as `:443`. `boltcutter` removes a default port before it picks the adapter.
     - An rnet session ignores a cookie that a redirect hop sets when the HTTP session holds a cookie for that host. `boltcutter` sends it.
     - The Python cookie jar sends a cookie of the domain `localhost` only to the subdomains of `localhost`. `boltcutter` sends it only to `localhost`.
