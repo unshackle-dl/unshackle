@@ -247,14 +247,15 @@ These must be present for core downloading, decryption, and muxing to work:
 | FFprobe | `ffprobe` | Media analysis: inspecting tracks and container details |
 | MKVToolNix | `mkvmerge` | Muxing downloaded tracks into a final MKV |
 | mkvpropedit | `mkvpropedit` | Editing MKV metadata after muxing |
-| shaka-packager | `shaka-packager` / `packager` | Decrypting DRM-protected content (the default decryptor) |
-| boltcutter | `boltcutter` | Downloading every track and URL attachment, installed with unshackle on most systems ([boltcutter](#boltcutter)) |
+| shaka-packager | `shaka-packager` / `packager` | Decrypting the DRM-protected tracks that boltcutter refuses |
+| boltcutter | `boltcutter` | Downloading every track and URL attachment, and decrypting DRM-protected content (the default decryptor), installed with unshackle on most systems ([boltcutter](#boltcutter)) |
 
-!!! warning "shaka-packager is the default decryptor"
-    unshackle decrypts with shaka-packager unless you explicitly configure a
-    different decryptor. If it is missing, protected downloads will fail at the
-    decryption step. See the [configuration reference](../reference/configuration/drm.md#decryption) for the
-    `decryption` config key if you want to switch to `mp4decrypt`.
+!!! warning "shaka-packager is still required"
+    boltcutter refuses a track that it cannot decrypt with certainty, and unshackle
+    then decrypts that track with shaka-packager. If shaka-packager is missing, such a
+    download fails at the decryption step. See the
+    [configuration reference](../reference/configuration/drm.md#decryption) for the
+    `decryption` config key.
 
 !!! danger "Do not use shaka-packager 3.0 through 3.9.x"
     These versions stop with a segmentation fault on a single-track MP4 whose

@@ -1,7 +1,9 @@
-"""Whole-file CENC decryption with mp4decrypt or shaka-packager, shared by Widevine, PlayReady and ClearKeyCENC."""
+"""Whole-file CENC decryption with boltcutter, mp4decrypt or shaka-packager, shared by Widevine, PlayReady and ClearKeyCENC."""
 
 import contextlib
+import json
 import logging
+import signal
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -22,9 +24,11 @@ from unshackle.core.drm.verify import (
 )
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utilities import log_event
-from unshackle.core.utils.subprocess import ToolFailed, run_tool
+from unshackle.core.utils.subprocess import ToolFailed, log_tool_run, run_tool, tool_reason
 
 log = logging.getLogger(__name__)
+
+TOOLS = {"mp4decrypt": "mp4decrypt", "boltcutter": "boltcutter"}
 
 
 def mp4decrypt_or_shaka(drm: Any, path: Path) -> None:
@@ -47,8 +51,9 @@ def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
     if not path or not path.exists():
         raise ValueError("Tried to decrypt a file that does not exist.")
 
-    decrypter = decrypter_for(path)
-    tool = "mp4decrypt" if decrypter == "mp4decrypt" else "shaka-packager"
+    configured = str(getattr(config, "decryption", "")).lower()
+    decrypter = "boltcutter" if configured == "boltcutter" else decrypter_for(path)
+    tool = TOOLS.get(decrypter, "shaka-packager")
 
     log_event(
         "drm_decrypt",
@@ -61,9 +66,13 @@ def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
     )
 
     decrypt_start = monotonic()
+    if decrypter == "boltcutter" and (refusal := boltcutter(path, drm.mp4decrypt_key_args)):
+        decrypter = "mp4decrypt" if decrypter_for(path) == "mp4decrypt" else "shaka"
+        tool = TOOLS.get(decrypter, "shaka-packager")
+        log.debug(f"boltcutter cannot decrypt {path.name} ({refusal}), decrypting it with {tool}")
     if decrypter == "mp4decrypt":
         mp4decrypt_or_shaka(drm, path)
-    else:
+    elif decrypter != "boltcutter":
         drm.decrypt_with_shaka_packager(path)
 
     log_event(
@@ -76,6 +85,73 @@ def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
         duration_ms=round((monotonic() - decrypt_start) * 1000, 1),
         output_size=path.stat().st_size if path.exists() else 0,
     )
+
+
+def boltcutter(path: Path, key_args_for: Callable[[dict[int, UUID]], list[str]]) -> str | None:
+    """Decrypt ``path`` in place with boltcutter and the keys mp4decrypt would get; the reason when it cannot.
+
+    boltcutter refuses a file it cannot decrypt with certainty before it writes any output, and it writes a new
+    file, so a hard link to ``path`` keeps the ciphertext. The keys go on its stdin, never on its command line.
+    """
+    from unshackle.core.downloaders import helper
+
+    binary = helper.locate()
+    if binary is None:
+        return "no boltcutter binary"
+    keys: dict[str, dict[str, str]] = {"keys": {}, "track_keys": {}}
+    for value in key_args_for(kidless_track_kids(read_top_level_box(path, b"moov") or b""))[1::2]:
+        name, key = value.split(":")
+        keys["keys" if len(name) == 32 else "track_keys"][name] = key
+    output_path = path.with_stem(f"{path.stem}_decrypted")
+    request = json.dumps({"input": str(path), "output": str(output_path), **keys})
+    cmd = [str(binary), "decrypt"]
+    output_path.unlink(missing_ok=True)
+    start = monotonic()
+    try:
+        p = subprocess.Popen(  # noqa: S603 - the binary path comes from the operator's environment
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert p.stdin is not None and p.stdout is not None and p.stderr is not None
+        try:
+            p.stdin.write(request + "\n")
+            p.stdin.flush()
+            events = [json.loads(line) for line in p.stdout if line.startswith("{")]
+        finally:
+            # the end of its stdin cancels a run that is still going
+            with contextlib.suppress(OSError):
+                p.stdin.close()
+            stderr = p.stderr.read()
+            p.wait()
+            duration_ms = round((monotonic() - start) * 1000, 1)
+            log_tool_run("boltcutter decrypt", str(binary), p.returncode, duration_ms=duration_ms, handled=True)
+        if p.returncode in (-signal.SIGINT, 0xC000013A):  # STATUS_CONTROL_C_EXIT
+            raise KeyboardInterrupt()
+        last = events[-1] if events else {}
+        if last.get("ev") == "refused":
+            return f"{last.get('reason')}: {last.get('message')}"
+        if last.get("ev") == "error":
+            failed = ToolFailed("boltcutter", p.returncode, [*cmd, request], stderr=str(last.get("message")))
+            raise coded(failed, APIErrorCode.DRM_ERROR)
+        if last.get("ev") == "done":
+            if (size := output_path.stat().st_size) == path.stat().st_size:
+                output_path.replace(path)
+                return None
+            reason = f"an output of {size} bytes for an input of {path.stat().st_size}"
+        else:
+            reason = f"exit {p.returncode}, {last.get('message') or tool_reason(stderr) or 'no output'}"
+        # exit 2 with no event is a boltcutter that has no decrypt command
+        if last or p.returncode != 2:
+            log.warning(f"boltcutter failed on {path.name} ({reason})")
+        return reason
+    finally:
+        with contextlib.suppress(OSError):
+            output_path.unlink(missing_ok=True)
 
 
 def mp4decrypt(path: Path, key_args_for: Callable[[dict[int, UUID]], list[str]]) -> None:

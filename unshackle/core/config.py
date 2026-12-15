@@ -188,10 +188,10 @@ class Config:
         decryption_cfg = kwargs.get("decryption") or {}
         if isinstance(decryption_cfg, dict):
             self.decryption_map = {k.upper(): v for k, v in decryption_cfg.items()}
-            self.decryption = self.decryption_map.get("DEFAULT", "shaka")
+            self.decryption = self.decryption_map.get("DEFAULT", "boltcutter")
         else:
             self.decryption_map = {}
-            self.decryption = decryption_cfg or "shaka"
+            self.decryption = decryption_cfg or "boltcutter"
         self.decrypt_segments: bool = bool(kwargs.get("decrypt_segments", False))
         self.merge_segments: bool = bool(kwargs.get("merge_segments", False))
 

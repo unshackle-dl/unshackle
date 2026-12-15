@@ -1465,6 +1465,7 @@ class dl:
 
                 binary_versions: dict[str, dict[str, str | None] | None] = {}
                 for name, binary in [
+                    ("boltcutter", helper.locate()),
                     ("shaka_packager", binaries.ShakaPackager),
                     ("mp4decrypt", binaries.Mp4decrypt),
                     ("mkvmerge", binaries.MKVToolNix),

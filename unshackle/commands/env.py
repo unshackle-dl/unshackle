@@ -57,7 +57,7 @@ def get_dependencies() -> list[dict]:
             "name": "boltcutter",
             "binary": boltcutter,
             "required": True,
-            "desc": "Downloader",
+            "desc": "Downloader, DRM decryption",
             "cat": "Core",
         },
         {

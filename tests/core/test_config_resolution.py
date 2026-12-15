@@ -24,6 +24,13 @@ def test_resolve_decryption_per_service_and_default():
     assert resolve_decryption(c2.decryption_map, c2.decryption, "Example") == "mp4decrypt"
 
 
+def test_decryption_defaults_to_boltcutter():
+    assert Config().decryption == "boltcutter"
+    c = Config(decryption={"EXAMPLE": "mp4decrypt"})
+    assert resolve_decryption(c.decryption_map, c.decryption, "DEMO") == "boltcutter"
+    assert resolve_decryption(c.decryption_map, c.decryption, "EXAMPLE") == "mp4decrypt"
+
+
 def test_decryption_scalar_form():
     c = Config(decryption="mp4decrypt")
     assert c.decryption_map == {}

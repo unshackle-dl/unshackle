@@ -663,7 +663,7 @@ Things the service does not do:
   directly.
 - **Key vaults** cache `KID:KEY` pairs across runs, so repeat downloads skip the
   licence round-trip entirely.
-- **Decryption tooling** (shaka-packager or mp4decrypt) and the choice of local
+- **Decryption tooling** (boltcutter, shaka-packager or mp4decrypt) and the choice of local
   vs remote CDM are user configuration, not service concerns.
 
 See the [DRM & CDM reference](../guide/drm-and-cdm.md) for the full picture.

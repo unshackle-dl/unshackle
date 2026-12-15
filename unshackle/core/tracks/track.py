@@ -291,9 +291,8 @@ def assert_fragments_decrypted(path: Path) -> None:
     decrypt. Counting it would condemn a healthy file.
 
     The guarantee runs in one direction: a survivor proves a skip, while a clean pass is
-    only as good as the decrypter's own behaviour. shaka-packager (the default
-    `decryption` backend) remuxes into a single fragment and drops senc whether or not it
-    decrypted, so this cannot fire on shaka output. The walk does not use a buffer and reads
+    only as good as the decrypter's own behaviour. shaka-packager remuxes into a single
+    fragment and drops senc whether or not it decrypted, so this cannot fire on shaka output. The walk does not use a buffer and reads
     only box headers. It seeks over mdat and never reads it. A malformed box size aborts the
     walk with a warning and returns normally, so a file this function cannot parse is
     never escalated into a raise. The logged warning is the only signal of that. A caller

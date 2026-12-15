@@ -17,7 +17,7 @@ cdm:
   default: chromecdm_l3
   EXAMPLE2: android_l1
 
-decryption: shaka
+decryption: boltcutter
 
 credentials:
   EXAMPLE2: user@example.com:hunter2

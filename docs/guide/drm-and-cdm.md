@@ -47,9 +47,9 @@ licence-server handshake. The rest are special cases. A DRM plugin adds another 
 
 | System | Device file | Licence flow | Decryption |
 |--------|-------------|--------------|------------|
-| **Widevine** (Google) | `.wvd` | CDM challenge → licence server → CDM parses → keys | shaka-packager / mp4decrypt |
-| **PlayReady** (Microsoft) | `.prd` | CDM challenge (WRM header) → licence server → CDM parses → keys | shaka-packager / mp4decrypt |
-| **ClearKey (CENC)**, W3C EME `org.w3.clearkey` or the W3C common PSSH | none | JSON `{"kids":[...],"type":"temporary"}` → licence server returns a JWK Set. No CDM. | shaka-packager / mp4decrypt |
+| **Widevine** (Google) | `.wvd` | CDM challenge → licence server → CDM parses → keys | boltcutter / shaka-packager / mp4decrypt |
+| **PlayReady** (Microsoft) | `.prd` | CDM challenge (WRM header) → licence server → CDM parses → keys | boltcutter / shaka-packager / mp4decrypt |
+| **ClearKey (CENC)**, W3C EME `org.w3.clearkey` or the W3C common PSSH | none | JSON `{"kids":[...],"type":"temporary"}` → licence server returns a JWK Set. No CDM. | boltcutter / shaka-packager / mp4decrypt |
 | **ClearKey (HLS)**, AES-128 `EXT-X-KEY` | none | Key fetched directly from a URI or `data:` URL. No CDM, no challenge. | in-process AES-CBC |
 | **SAMPLE-AES (HLS)**, `EXT-X-KEY` with `METHOD=SAMPLE-AES` and no `KEYFORMAT` or `identity` | none | Key fetched directly from the URI, as for AES-128. No CDM, no challenge. | in-process AES-CBC |
 | **ClearKey (CTR)**, AES-128-CTR | none | The service gives the per-track key and IV. No CDM, no licence server. | in-process AES-CTR over the whole file |
@@ -453,13 +453,14 @@ who integrate a bespoke CDM API. See the developer note below.
 
 ## Decryption backends
 
-Once unshackle knows the content keys, one of two external tools decrypts the
+Once unshackle knows the content keys, one of three tools decrypts the
 encrypted file (for Widevine, PlayReady, and ClearKey-CENC):
 
-- **shaka-packager** is the default.
+- **boltcutter** is the default. unshackle installs it as its downloader.
+- **shaka-packager** decrypts a track that boltcutter refuses.
 - **mp4decrypt** is part of the Bento4 tools.
 
-Both must be discoverable in unshackle's bundled `binaries/` directory, the
+shaka-packager and mp4decrypt must be discoverable in unshackle's bundled `binaries/` directory, the
 `binaries` folder of your user data directory, or on your `PATH`. If the selected tool's binary is missing at decrypt time, unshackle raises an
 "executable not found but is required" error. See [dependencies](../getting-started/installation.md) for
 installation.
@@ -470,26 +471,27 @@ globally, or a per-service mapping:
 === "Global default"
 
     ```yaml title="unshackle.yaml"
-    decryption: shaka
+    decryption: boltcutter
     ```
 
 === "Per service"
 
     ```yaml title="unshackle.yaml"
     decryption:
-      default: shaka
+      default: boltcutter
       SOMESERVICE: mp4decrypt
     ```
 
 !!! info "How the value is interpreted"
-    The default is `shaka`. `mp4decrypt` selects mp4decrypt, and **anything else**
+    The default is `boltcutter`. `mp4decrypt` selects mp4decrypt, and **anything else**
     (including `shaka`) selects shaka-packager. The
     [`decryption` reference](../reference/configuration/drm.md#decryption) gives how unshackle
     reads the value, and the tracks that use mp4decrypt whatever this setting says.
 
-The two backends give equivalent output for a standard CENC title. In most
-conditions shaka-packager is the better backend. Switch a specific service to
-`mp4decrypt` if you find a track that shaka-packager cannot decrypt.
+The three backends give equivalent output for a standard CENC title. boltcutter is the
+fastest: it decrypts on all CPU cores and changes no byte offset of the file. When it
+cannot decrypt a track with certainty, it refuses the track before it writes anything,
+and unshackle decrypts that track with shaka-packager (or mp4decrypt) instead.
 
 !!! note "ClearKey (HLS) does not use these tools"
     unshackle decrypts an HLS AES-128 ClearKey title in-process with AES-CBC, and
@@ -549,7 +551,7 @@ EME request of the form:
 
 It sends this to the manifest's licence URL (or to whatever a service's ClearKey
 licence hook returns) and reads the JSON Web Key set back. You do not need a device
-file. The decrypted file still goes through shaka-packager or mp4decrypt like any
+file. The decrypted file still goes through boltcutter, shaka-packager or mp4decrypt like any
 other CENC track, so the `decryption` setting applies.
 
 A DASH manifest can also give the KID of a ClearKey track with only the W3C common PSSH
@@ -721,7 +723,7 @@ merged file once. The README of each plugin gives its device files, its tools an
   service, and two key tags that give one key ID two content keys stop it with one line.
 
   The client decrypts such a track whole, so an fMP4 track with a `METHOD=NONE` segment under an encrypted init segment also leaves
-  the selection. The client decrypts with mp4decrypt or shaka-packager and needs no plugin. A track above the
+  the selection. The client decrypts with boltcutter, mp4decrypt or shaka-packager and needs no plugin. A track above the
   licence cap stops with one line, because the client cannot license it. In a remote session that the client's
   device licenses, the client leaves such a track out, unless the API key has `server_cdm_drm` for the plugin. An import uses the content keys of its export.
 - **Export:** an export writes a plugin DRM under the plugin id, with the same fields as `--remote`.

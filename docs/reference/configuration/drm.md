@@ -245,23 +245,31 @@ remote_cdm:
 
 ## `decryption`
 
-- **Type:** `str` or `dict` &nbsp;·&nbsp; **Default:** `"shaka"`
+- **Type:** `str` or `dict` &nbsp;·&nbsp; **Default:** `"boltcutter"`
 
 Selects the tool that physically decrypts CENC-encrypted tracks. unshackle compares the value
-case-insensitively. `"mp4decrypt"` selects Bento4's mp4decrypt, and **anything else**
-(including `"shaka"`) selects shaka-packager. When the value is a dict, unshackle compares the
-service tag case-insensitively and uses the `default` entry as the fallback.
+case-insensitively. `"boltcutter"` selects boltcutter, the downloader that unshackle installs,
+which decrypts the fragments of a track on all CPU cores. `"mp4decrypt"` selects Bento4's
+mp4decrypt, and **anything else** (including `"shaka"`) selects shaka-packager. When the value is
+a dict, unshackle compares the service tag case-insensitively and uses the `default` entry as the
+fallback.
 
 unshackle decrypts HLS AES-128 ClearKey in-process and ignores this setting.
 
-unshackle decrypts a stereoscopic 3D (MV-HEVC) track with mp4decrypt whatever this setting says.
+boltcutter decrypts a fragmented MP4 (DASH, HLS fMP4 and ISM) with the `cenc`, `cens`, `cbc1`
+or `cbcs` scheme. Before it writes any output, it refuses a track that it cannot decrypt with
+certainty: an MP4 with no fragments, WebM, another scheme, a KID with no content key, or boxes that
+do not add up. unshackle then decrypts that track with the tool that `shaka` selects, and writes
+the reason to the debug log.
+
+With `shaka`, unshackle decrypts a stereoscopic 3D (MV-HEVC) track with mp4decrypt.
 shaka-packager refuses its Dolby Vision configuration (version 3), and before v3.5.0 it also drops
 the boxes of the second view.
 
-unshackle also uses mp4decrypt, whatever this setting says, for a fragmented track whose first
-`moof` gives a base data offset in its `tfhd` or has a `trun` with no data offset, as
-`MP4Box -frag` writes. shaka-packager reads every sample offset from the start of the `moof`, so
-it writes noise for such a track.
+With `shaka`, unshackle also uses mp4decrypt for a fragmented track whose first `moof` gives a
+base data offset in its `tfhd` or has a `trun` with no data offset, as `MP4Box -frag` writes.
+shaka-packager reads every sample offset from the start of the `moof`, so it writes noise for
+such a track.
 
 mp4decrypt finds a content key by the KID in the first `sinf` box of the track. When that box
 has no CENC `tenc` (for example, a PIFF `sinf` before the CENC one), unshackle also gives
@@ -272,14 +280,14 @@ retry needs shaka-packager installed.
 === "Global"
 
     ```yaml
-    decryption: shaka
+    decryption: boltcutter
     ```
 
 === "Per-service"
 
     ```yaml
     decryption:
-      default: shaka
+      default: boltcutter
       EXAMPLE1: mp4decrypt
     ```
 
@@ -292,8 +300,8 @@ after the download ends. The decryption runs during the download, so the wait af
 segment goes away. The output file is the same either way.
 
 This works with `mp4decrypt` only. Set [`decryption`](#decryption) to `mp4decrypt` for the
-service (or as the default); with `shaka` the option has no effect, because shaka-packager
-cannot decrypt a segment without its init segment. It applies to DASH tracks and to HLS
+service (or as the default); with any other value the option has no effect, because
+shaka-packager cannot decrypt a segment without its init segment. It applies to DASH tracks and to HLS
 tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.

@@ -113,7 +113,7 @@ jq -r 'select(.error) | .error.traceback[]' unshackle_debug_EXAMPLE_20260703-142
 jq 'select(.operation | startswith("drm_"))' unshackle_debug_EXAMPLE_20260703-142530.jsonl
 ```
 
-unshackle logs the binary-tool versions (shaka-packager, mp4decrypt, mkvmerge, FFmpeg, FFprobe) near the start of a `dl` run. Often that is the fastest way to make sure that a muxing or decryption failure is really a wrong-version problem.
+unshackle logs the binary-tool versions (boltcutter, shaka-packager, mp4decrypt, mkvmerge, FFmpeg, FFprobe) near the start of a `dl` run. Often that is the fastest way to make sure that a muxing or decryption failure is really a wrong-version problem.
 
 ---
 
@@ -259,7 +259,8 @@ The required tools (unshackle will not get far without them) are:
 | **FFprobe** | Media analysis |
 | **MKVToolNix** (`mkvmerge`) | MKV muxing |
 | **mkvpropedit** | MKV metadata |
-| **shaka-packager** | DRM decryption |
+| **boltcutter** | Downloads and DRM decryption |
+| **shaka-packager** | DRM decryption of the tracks that boltcutter refuses |
 
 Optional tools unlock extra capabilities. For example, `mp4decrypt` (alternative decryptor), `dovi_tool` / `HDR10Plus_tool` (Dolby Vision / HDR10+), `SubtitleEdit` / `CCExtractor` (subtitle conversion and CC extraction), `MPV` / `FFplay` (playback preview), and `git` (service repositories) or `docker` (Gluetun VPN, see [Proxies & VPN](proxies-and-vpn.md)).
 
@@ -306,7 +307,7 @@ Each command reports how many files it removed and how much space it freed, then
 !!! example "Decryption produces garbage or fails"
     **Symptom:** the download completes but the file will not play, or the decrypt step errors.
 
-    **Inspect:** enable `debug_keys` and operate unshackle with `-d`. Then examine the JSON debug log's `drm_*` and `vault_*` operations to see which content keys unshackle fetched, and from where. Also make sure that shaka-packager (or `mp4decrypt`) shows a sane version in the `download_init` binary-versions entry. See [DRM & CDM](drm-and-cdm.md).
+    **Inspect:** enable `debug_keys` and operate unshackle with `-d`. Then examine the JSON debug log's `drm_*` and `vault_*` operations to see which content keys unshackle fetched, and from where. Also make sure that boltcutter, shaka-packager (or `mp4decrypt`) show a sane version in the `download_init` binary-versions entry. See [DRM & CDM](drm-and-cdm.md).
 
 !!! example "A vault served a wrong content key"
     **Symptom:** a warning names a content key and the vault it came from, either `was bad, trying other vaults` (the decode check failed) or `is flagged bad, skipping` (an earlier run flagged it). The download stops with `The content key from the vault did not decrypt the track; run again`, `was bad and no other source has the key`, or `No vault or CDM produced a content key that decrypts the track` when no source is left to try. If the licence returns the same content key that the check flagged, unshackle keeps the key and the download continues. The warning `Licence returned the same content key for KID <kid>, keeping it` then shows that the decode check failed for a different cause.
