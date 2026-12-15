@@ -50,9 +50,20 @@ READ_TIMEOUT = 30
 # a probe asks for one byte, so a larger body is a host that ignored the range
 PROBE_DRAIN_LIMIT = 4096
 
-# re-request a tail segment stuck past max(HEDGE_FACTOR * median segment time, HEDGE_MIN_WAIT)
+# re-request a tail segment stuck past max(HEDGE_FACTOR * median segment time, HEDGE_MIN_WAIT), or past
+# max(HEDGE_FACTOR * median segment time, HEDGE_STALL_WAIT) when no byte of it arrived in HEDGE_STALL_WAIT
 HEDGE_FACTOR = 3
 HEDGE_MIN_WAIT = 5.0
+HEDGE_STALL_WAIT = 1.0
+
+# A small segment costs a round trip for few bytes. With the default worker count, each worker runs more requests at
+# once while the finished segments are small: enough to keep FAN_BYTES in flight per worker, as a 1 MiB segment does.
+# Over HTTP/2 they share the connection of the worker, at most FAN_MAX_H2 streams; over HTTP/1 each takes a connection,
+# at most FAN_MAX_H1 per worker and FAN_MAX_CONNECTIONS in all. A failure with no progress ends it for the batch.
+FAN_BYTES = 1024 * 1024
+FAN_MAX_H2 = 16
+FAN_MAX_H1 = 4
+FAN_MAX_CONNECTIONS = 64
 
 SPEED_ROLLING_WINDOW = 10  # seconds of history to keep for speed calculation
 
@@ -60,11 +71,13 @@ RANGE_PARALLEL_MIN_SIZE = 64 * 1024 * 1024
 RANGE_PARALLEL_MIN_PART_SIZE = 4 * 1024 * 1024
 # the workers take parts from a shared queue, so a slow connection holds one part of this size
 RANGE_PARALLEL_PART_SIZE = 16 * 1024 * 1024
+# on Linux, from this many part runners the parts share one writer: a handle each is faster for fewer, slower for more
+SHARED_WRITER_MIN_RUNNERS = 8
 
-# Tail-end boost (opt-in, adaptive only): when only a few segments remain and workers
-# would otherwise idle, split each remaining segment into intra-segment range parts so
-# aggregate throughput holds to the end instead of collapsing to (few)x(per-connection).
-TAIL_BOOST_MAX_PER_CYCLE = 4  # cap on segments probed/split per drain cycle so blocking probes can't stall the loop
+# Tail-end boost: when idle workers outnumber the segments not started, a running segment whose response shows it is
+# big and takes ranges goes to intra-segment range parts on the idle workers, and its request stops early in the body,
+# so throughput holds to the end instead of collapsing to (few)x(per-connection).
+TAIL_BOOST_MAX_PER_CYCLE = 4  # cap on segments split per drain cycle
 TAIL_BOOST_MIN_SEGMENT_SIZE = 8 * 1024 * 1024
 TAIL_BOOST_PART_SIZE = 4 * 1024 * 1024
 
@@ -319,7 +332,8 @@ def requests(
         cookies: A mapping of Cookie Key/Values or a `CookieJar` to use for all downloads.
         proxy: An optional proxy URI to route connections through for all downloads.
         max_workers: The maximum amount of connections to use for downloads. Defaults to
-            min(16, cpu_count + 4).
+            min(16, cpu_count + 4). A batch of small segments with the default may run more requests per worker
+            (see FAN_BYTES); a given value is a hard cap on the requests at once.
         session: An optional requests.Session or RnetSession to use. When you give one,
             boltcutter sends each request as this HTTP session would. With None, it sends them as a
             new requests.Session with `headers`, `cookies` and `proxy` would.
@@ -362,6 +376,7 @@ def requests(
     if not isinstance(urls, list):
         urls = [urls]
 
+    default_workers = not max_workers
     if not max_workers:
         max_workers = default_max_workers()
 
@@ -410,7 +425,7 @@ def requests(
         )
 
     try:
-        yield from helper.requests(urls, spec, max_workers, given > 1, adaptive)
+        yield from helper.requests(urls, spec, max_workers, given > 1, adaptive, default_workers)
     except DownloadCancelled:
         raise
     except Exception as failure:

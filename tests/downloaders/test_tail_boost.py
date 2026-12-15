@@ -1,42 +1,39 @@
 """Tail-boost success-path invariants.
 
-Pins the tail-boost engage path of a batch: when only a few segments remain
-and workers would otherwise idle, each remaining segment is probed for range support
-and split into intra-segment byte-range parts written into a pre-truncated ``.tp.!dev``
-target, finalized by the last part worker via os.replace. The invariants:
+Pins the tail-boost engage path of a batch: when idle workers outnumber the segments not started, a running segment
+whose response shows it is big and takes ranges is handed to intra-segment byte-range parts written into a
+pre-truncated ``.tp.!dev`` target, finalized by the last part worker via os.replace; its first request stops and
+deletes its partial. The invariants:
 
 - a boosted segment's final file is byte-identical to the served content, every
   segment reports exactly one advance=1 (part-mode byte advances are swallowed), and
   a clean run leaves no ``.!dev`` / ``.tp.!dev`` strays;
 - finalize is last-part-wins: on success save_path exists and the ``.tp.!dev`` target
   is gone;
-- a permanently failing part fails the batch and the boosted segment is never
-  os.replace'd into place (no corrupt finalized segment);
-- a part that fails for a reason a retry could fix puts its segment back on the normal
-  single-worker path, without aborting the sibling segments or the track.
+- a failed part puts its segment back on the normal single-worker path, without aborting
+  the sibling segments or the track; a server that refuses the ranges it announced still
+  sends the whole segment.
 
-Determinism: with ``max_workers`` < segment count <= 2*max_workers and adaptive=True,
-the leading ``max_workers`` segments submit upfront and the trailing few stay in
-``remaining`` (the tail top-up only releases boost-declined indices). The controller
-starts at the cap and never grows, so as soon as two leaders finish the spare workers
-outnumber the tail and the tail boost fires. Module timing/size constants are
+Determinism: with ``max_workers`` < segment count <= 2*max_workers, the leading ``max_workers`` segments run first
+with no idle worker, and the trailing few start once they finish, with idle workers beside them. A whole body
+trickles, so the takeover comes early in it, while a ranged part comes at once. Module timing/size constants are
 lowered via monkeypatch; boltcutter reads them from the job that the batch sends.
 """
 
 import importlib
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from requests import HTTPError
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 
-BODY = bytes((i * 7 + 11) % 256 for i in range(16384))  # 16 KiB, distinctive, range-sliceable
+BODY = bytes((i * 7 + 11) % 256 for i in range(65536))  # 64 KiB, distinctive, range-sliceable
 
-# lowered so a 16 KiB segment clears the min and splits into several 4 KiB parts
-BOOST_MIN = 4096
-BOOST_PART = 4096
+# lowered so a 64 KiB segment clears the min and splits into several 16 KiB parts
+BOOST_MIN = 16384
+BOOST_PART = 16384
 
 MAX_WORKERS = 6
 SEG_COUNT = 8  # > MAX_WORKERS and <= 2*MAX_WORKERS: leaders 0-5 submit, tail 6,7 boost
@@ -75,9 +72,15 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         self.send_response(200)
+        self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(len(BODY)))
         self.end_headers()
-        self.wfile.write(BODY)
+        for at in range(0, len(BODY), 4096):
+            time.sleep(0.02)
+            try:
+                self.wfile.write(BODY[at : at + 4096])
+            except OSError:
+                return
 
     def log_message(self, *args):
         pass
@@ -121,7 +124,7 @@ def seg_urls(srv):
 
 def run(srv, tmp_path, urls):
     advances = 0
-    for ev in dl.requests(urls, output_dir=tmp_path, filename="seg_{i:04}.bin", max_workers=MAX_WORKERS, adaptive=True):
+    for ev in dl.requests(urls, output_dir=tmp_path, filename="seg_{i:04}.bin", max_workers=MAX_WORKERS):
         a = ev.get("advance")
         if a:
             advances += a
@@ -139,7 +142,7 @@ def ranged_counts(srv):
 
 
 def boost_engaged(srv):
-    # a boosted path sees a 0-0 probe plus >=2 part windows; a normal segment sees no Range
+    # a boosted path sees >=2 part windows; a normal segment sees no Range
     return any(n > 1 for n in ranged_counts(srv).values())
 
 
@@ -173,19 +176,14 @@ def test_tail_boost_part_failure_falls_back_to_normal_path(server, tmp_path, mon
     assert not list(tmp_path.glob("*.tp.!dev"))
 
 
-def test_tail_boost_permanent_part_failure_still_fails_the_batch(server, tmp_path, monkeypatch):
+def test_tail_boost_refused_ranges_fall_back_to_the_whole_segment(server, tmp_path, monkeypatch):
     server.deny_offset_ranges = True  # every part window past the first is a 403
     monkeypatch.setattr(dl, "RETRY_WAIT", 0.01)
 
-    with pytest.raises(HTTPError) as raised:
-        run(server, tmp_path, seg_urls(server))
+    files, advances = run(server, tmp_path, seg_urls(server))
 
-    assert dl.permanent_status(raised.value) == 403
-
-    assert boost_engaged(server), "tail boost never engaged; the permanent-failure rule is untested"
-    # a 4xx will not get better on the normal path either, so the boosted tail segments
-    # (6, 7) are never finalized and the batch fails instead of paying a second full attempt
-    for i in (6, 7):
-        assert not (tmp_path / f"seg_{i:04}.bin").exists()
-    for f in tmp_path.glob("seg_*.bin"):
-        assert f.read_bytes() == BODY
+    assert boost_engaged(server), "tail boost never engaged; the refusal path is untested"
+    assert len(files) == SEG_COUNT
+    assert all(f.read_bytes() == BODY for f in files)
+    assert advances == SEG_COUNT
+    assert not list(tmp_path.glob("*.!dev"))

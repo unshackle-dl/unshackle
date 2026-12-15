@@ -3,8 +3,9 @@
 unshackle runs the boltcutter binary from the scripts folder of this environment, where uv sync installs it, else from
 the binaries folders or PATH; a missing binary, or one of another job protocol, fails the run. boltcutter keeps the
 .!dev partial and resume, the range verdicts, the retry budget and the proxy, and splits a large single URL into
-ranged parallel parts. A batch keeps the submission window, races a slow segment with a second request, and with
-adaptive on follows its worker target and tail boost. A process stays with its HTTP session and runs the next batch on
+ranged parallel parts. A batch keeps the submission window, races a slow or stalled segment with a second request,
+hands its last big segments to ranged parts on idle workers, runs more requests per worker for small segments when the
+worker count is the default, and with adaptive on follows its worker target. A process stays with its HTTP session and runs the next batch on
 the connections of the last one. Under a speed limit it asks this process for byte grants from the one TokenBucket.
 requests prepares each request of a requests session, so the URL, headers, auth, cookies and proxy are the ones
 requests would send; a redirect follows the limit and the cookie jar of the session kind. An HTTP session setting
@@ -80,7 +81,7 @@ from unshackle.core.utils.sslciphers import SSLCiphers
 log = logging.getLogger("boltcutter")
 # the package re-exports a requests() function under the submodule's name
 dl = importlib.import_module("unshackle.core.downloaders.requests")
-PROTOCOL = 8
+PROTOCOL = 9
 # rnet 2.4.2 stops at its tenth redirect, so its client follows nine
 RNET_REDIRECTS = 9
 
@@ -365,7 +366,7 @@ def rnet_spec(session: Any) -> dict[str, Any]:
 
 
 def tuning() -> dict[str, Any]:
-    """The retry, timeout, hedge, adaptive and tail-boost constants of requests.py, as they are now."""
+    """The retry, timeout, hedge, adaptive, tail-boost and fan-out constants of requests.py, as they are now."""
     from unshackle.core.session import MAX_BACKOFF
 
     return dict(
@@ -386,6 +387,7 @@ def tuning() -> dict[str, Any]:
         probe_drain_limit=dl.PROBE_DRAIN_LIMIT,
         hedge_factor=float(dl.HEDGE_FACTOR),
         hedge_min_wait=float(dl.HEDGE_MIN_WAIT),
+        hedge_stall_wait=float(dl.HEDGE_STALL_WAIT),
         submission_window=dl.submission_window(1),
         speed_window=float(dl.SPEED_ROLLING_WINDOW),
         adaptive_tick=float(dl.ADAPTIVE_TICK),
@@ -396,6 +398,11 @@ def tuning() -> dict[str, Any]:
         tail_boost_max_per_cycle=dl.TAIL_BOOST_MAX_PER_CYCLE,
         tail_boost_min_segment_size=dl.TAIL_BOOST_MIN_SEGMENT_SIZE,
         tail_boost_part_size=dl.TAIL_BOOST_PART_SIZE,
+        fan_bytes=dl.FAN_BYTES,
+        fan_max_h2=dl.FAN_MAX_H2,
+        fan_max_h1=dl.FAN_MAX_H1,
+        fan_max_connections=dl.FAN_MAX_CONNECTIONS,
+        shared_writer_min_runners=dl.SHARED_WRITER_MIN_RUNNERS,
     )
 
 
@@ -414,6 +421,7 @@ def build_job(
     workers: int,
     segmented: bool,
     adaptive: bool = False,
+    default_workers: bool = False,
 ) -> dict[str, Any]:
     """The JSON job for the items: each has url and save_path, and may have headers or proxies.
 
@@ -454,6 +462,7 @@ def build_job(
     return dict(
         workers=workers,
         adaptive=adaptive,
+        default_workers=default_workers,
         ranged=ranged,
         grant=grant_size(limiter.rate) if limiter is not None else 0,
         emulation=emulation_name(spec.get("impersonate")),
@@ -984,18 +993,24 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
 
 
 def requests(
-    items: list[dict[str, Any]], spec: dict[str, Any], max_workers: int, segmented: bool, adaptive: bool = False
+    items: list[dict[str, Any]],
+    spec: dict[str, Any],
+    max_workers: int,
+    segmented: bool,
+    adaptive: bool = False,
+    default_workers: bool = False,
 ) -> Generator[dict[str, Any], None, None]:
     """A batch through the helper, with the events of requests(); each item has url and save_path.
 
-    A segmented batch ends with its average speed.
+    default_workers tells boltcutter that max_workers is the default, not a cap the user gave. A segmented batch ends
+    with its average speed.
     """
     if DOWNLOAD_CANCELLED.is_set():
         raise DownloadCancelled()
     started = time.monotonic()
     total = 0
     try:
-        for event in run(build_job(items, spec, max_workers, segmented, adaptive), spec):
+        for event in run(build_job(items, spec, max_workers, segmented, adaptive, default_workers), spec):
             total += event.get("written") or 0
             yield event
     except Exception:

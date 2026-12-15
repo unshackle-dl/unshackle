@@ -1248,7 +1248,7 @@ class dl:
         "--workers",
         type=int,
         default=None,
-        help="Max workers/threads to download with per-track. Default depends on the downloader.",
+        help="Max workers/threads to download with per-track, and the limit on its requests at a time. Default depends on the downloader.",
     )
     @click.option(
         "--adaptive-workers",

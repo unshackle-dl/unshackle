@@ -237,7 +237,7 @@ Keep only certain track types, or skip certain track types.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--workers` | downloader default | Per-track download threads. |
+| `--workers` | downloader default | Per-track download threads, and the limit on the requests at a time of a track. Without it, a track of small segments can run more requests per thread. |
 | `--adaptive-workers` | off | Scale per-track segment workers dynamically (up to the `--workers` cap) based on measured CDN throughput and errors. |
 | `--continue-downloads` | off | Keep completed segment files across runs and resume a previously failed download. One-off enable of the [`continue_downloads`](../reference/configuration/download.md#continue_downloads) config option. |
 | `--downloads` | `1` | Number of tracks downloaded concurrently. |

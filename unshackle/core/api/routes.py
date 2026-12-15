@@ -1390,7 +1390,8 @@ async def download(request: web.Request) -> web.Response:
                 type: integer
                 minimum: 1
                 description: >-
-                  Maximum threads for each track download.
+                  Maximum threads for each track download, and the limit on its requests at a time. Without it, a
+                  track of small segments can run more requests per thread.
               adaptive_workers:
                 type: boolean
                 default: false

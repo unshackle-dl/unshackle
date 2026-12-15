@@ -1,5 +1,5 @@
-"""The boltcutter binary runs a segment batch: hedged tail segments, the adaptive worker target, the tail boost and the
-debug-log records.
+"""The boltcutter binary runs a segment batch: hedged tail segments, the adaptive worker target, the tail boost, the
+fan-out of small segments and the debug-log records.
 
 Each server orders the batch with events and deadlines: it holds a request until the helper has done the step under test.
 """
@@ -11,6 +11,7 @@ import random
 import socket
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,7 +32,8 @@ def payload(index: int, size: int) -> bytes:
 
 
 class Segments(ThreadingHTTPServer):
-    """A loopback server of /seg/<i>, each with a payload of its own; it records each request and its Range.
+    """A loopback server of /seg/<i>, each with a payload of its own; it records each request and its Range. With
+    trickle a whole body comes 4 KiB per 20 ms, and with ranges each answer sends Accept-Ranges.
 
     hook(handler, index, nth) runs before the answer, with the count of earlier requests for the same segment, and
     returns True when it answered the request itself.
@@ -46,6 +48,8 @@ class Segments(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.hits: list[tuple[int, str | None]] = []
         self.hook: Callable[[SegmentHandler, int, int], bool] = lambda handler, index, nth: False
+        self.trickle = False
+        self.ranges = False
 
     def urls(self, count: int) -> list[str]:
         return [f"http://127.0.0.1:{self.server_address[1]}/seg/{i}" for i in range(count)]
@@ -75,9 +79,18 @@ class SegmentHandler(BaseHTTPRequestHandler):
             body = body[start : end + 1]
         else:
             self.send_response(200)
+        if srv.ranges:
+            self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        step = 4096 if srv.trickle and not rng else max(1, len(body))
+        for at in range(0, len(body), step):
+            if at:
+                time.sleep(0.02)
+            try:
+                self.wfile.write(body[at : at + step])
+            except OSError:
+                return
 
     def answer(self, status: int) -> bool:
         self.send_response(status)
@@ -259,57 +272,75 @@ def test_the_adaptive_target_backs_off_on_an_error_burst_and_ramps_up_after_it(
 
 
 @pytest.mark.usefixtures("native", "small_tail")
-def test_the_tail_boost_splits_the_last_big_segments_into_ranged_parts(
-    segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_big_segments_go_to_ranged_parts_on_the_idle_workers(
+    segments: Callable[[int], Segments], tmp_path: Path
 ) -> None:
-    srv = segments(256 << 10)
+    srv = segments(128 << 10)
+    srv.trickle = srv.ranges = True
 
-    events = run(srv, 10, tmp_path, workers=4, adaptive=True)
+    events = run(srv, 2, tmp_path, workers=8)
 
-    parts = {i: [r for j, r in srv.hits if j == i and r not in (None, "bytes=0-0")] for i in range(10)}
-    boosted = [i for i, ranges in parts.items() if ranges]
-    assert boosted and set(boosted) <= {8, 9}
-    assert all(len(parts[i]) >= 2 and (i, "bytes=0-0") in srv.hits for i in boosted)
-    assert_complete(tmp_path, 10, srv.size, events)
+    parts = {i: [r for j, r in srv.hits if j == i and r] for i in range(2)}
+    assert all(len(ranges) >= 2 for ranges in parts.values()), parts
+    assert_complete(tmp_path, 2, srv.size, events)
 
 
 @pytest.mark.usefixtures("native", "small_tail")
-def test_without_adaptive_no_segment_is_split(
-    segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_segment_whose_server_takes_no_ranges_is_not_split(
+    segments: Callable[[int], Segments], tmp_path: Path
 ) -> None:
-    srv = segments(256 << 10)
+    srv = segments(128 << 10)
+    srv.trickle = True
 
-    events = run(srv, 10, tmp_path, workers=4)
+    events = run(srv, 2, tmp_path, workers=8)
 
-    assert [r for _, r in srv.hits] == [None] * 10
-    assert_complete(tmp_path, 10, srv.size, events)
+    assert [r for _, r in srv.hits] == [None] * 2
+    assert_complete(tmp_path, 2, srv.size, events)
 
 
 @pytest.mark.usefixtures("native", "small_tail")
 def test_a_failed_tail_part_puts_its_segment_back_whole(
     segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    srv = segments(256 << 10)
-    refused: list[int] = []
+    srv = segments(128 << 10)
+    srv.trickle = srv.ranges = True
+    monkeypatch.setattr(dl, "MAX_ATTEMPTS", 1)
 
-    def refuse_the_first_part(handler: SegmentHandler, index: int, nth: int) -> bool:
-        if handler.headers.get("Range") in (None, "bytes=0-0"):
-            return False
+    def refuse_the_parts_of_0(handler: SegmentHandler, index: int, nth: int) -> bool:
+        return index == 0 and handler.headers.get("Range") is not None and handler.answer(503)
+
+    srv.hook = refuse_the_parts_of_0
+    events = run(srv, 2, tmp_path, workers=8)
+
+    first_part = next(n for n, (i, r) in enumerate(srv.hits) if i == 0 and r)
+    assert any(i == 0 and r is None for i, r in srv.hits[first_part:])
+    assert_complete(tmp_path, 2, srv.size, events)
+
+
+@pytest.mark.usefixtures("native")
+def test_small_segments_run_more_requests_per_worker_only_with_the_default_worker_count(
+    segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv = segments(16 << 10)
+    now, most = [0], [0]
+
+    def count(handler: SegmentHandler, index: int, nth: int) -> bool:
         with srv.lock:
-            if refused:
-                return False
-            refused.append(index)
-        return handler.answer(503)
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.02)
+        with srv.lock:
+            now[0] -= 1
+        return False
 
-    srv.hook = refuse_the_first_part
-    events = run(srv, 10, tmp_path, workers=4, adaptive=True)
-
-    assert refused
-    after = srv.hits[
-        srv.hits.index(next(h for h in srv.hits if h[0] == refused[0] and h[1] not in (None, "bytes=0-0"))) :
-    ]
-    assert (refused[0], None) in after
-    assert_complete(tmp_path, 10, srv.size, events)
+    srv.hook = count
+    monkeypatch.setattr(dl, "default_max_workers", lambda: 2)
+    for workers, (low, high) in ((2, (1, 2)), (None, (3, 8))):
+        most[0] = 0
+        out = tmp_path / str(workers)
+        events = list(dl.requests(srv.urls(60), out, "{i}.bin", session=Session(), max_workers=workers))
+        assert low <= most[0] <= high, (workers, most[0])
+        assert_complete(out, 60, srv.size, events)
 
 
 class Records:
