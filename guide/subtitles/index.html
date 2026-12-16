@@ -3182,15 +3182,31 @@ subtitle renderer on Linux uses it. The substitutes are Liberation Sans or Arimo
 Liberation Serif or Tinos for Times New Roman, Liberation Mono or Cousine for Courier New,
 Gelasio for Georgia, Carlito for Calibri and Caladea for Cambria. The case of the font name does
 not matter. The log names each substitute once.</p>
+<p>Some Arabic, Chinese, Vietnamese, Thai and Korean subtitles ask for a script font that few systems
+have: <code>Adobe Arabic</code>, <code>Arial Unicode MS</code>, <code>Noto Sans Thai</code> or <code>Noto Sans KR</code>. When one of these
+fonts is missing, unshackle makes small copies of the installed fonts that have the characters of
+the subtitle, such as Noto Sans Arabic, Noto Sans CJK, Segoe UI or Microsoft YaHei. Each copy holds
+only the characters that the subtitle uses and has the name that the subtitle asks for, because
+the subtitle renderer ignores a font with another name. unshackle writes the copies to the
+<code>directories.temp</code> folder, attaches them and deletes them after the mux. The installed fonts do
+not change. The log names the source fonts in one line. libass, the subtitle renderer of mpv, VLC and FFmpeg,
+shows the text with these copies.</p>
+<p>A copy takes the place of the real font on playback, also on a system that has the real font. If
+you have the real font, put it in a folder of <code>directories.fonts</code> with the family name, for example
+<code>fonts/Adobe Arabic/AdobeArabic-Regular.otf</code>. unshackle then attaches that font and makes no copy.
+When no installed font has some of the characters, unshackle logs a warning with the number of
+characters and shows the install advice.</p>
 <p>For each other missing font, unshackle logs a warning and attaches nothing. On playback, a system
 without the font shows the text in a fallback font. Where <code>apt</code> is on the <code>PATH</code>,
 unshackle shows the <code>apt install</code> command for the packages that give the missing fonts. On
 other systems it logs one line with the missing fonts that a free package gives.</p>
 <div class="admonition tip">
-<p class="admonition-title">Install the Microsoft core fonts</p>
+<p class="admonition-title">Install the missing fonts</p>
 <ul>
 <li>Debian or Ubuntu: <code>sudo apt install ttf-mscorefonts-installer</code> installs Arial, Times New
   Roman, Courier New, Georgia, Trebuchet MS, Verdana and the other core fonts.</li>
+<li>Debian or Ubuntu: <code>sudo apt install fonts-noto-core fonts-noto-cjk</code> installs the free fonts
+  that unshackle copies for Arabic, Thai, Chinese and Korean subtitles.</li>
 <li>WSL: Windows has the fonts in <code>C:\Windows\Fonts</code>. Link that folder into your font folder:
   <code>ln -s /mnt/c/Windows/Fonts ~/.local/share/fonts/windows</code>.</li>
 </ul>
@@ -3294,9 +3310,9 @@ knowing when working with subtitle tracks in code:</p>
   <code>config.subtitle["sdh_method"]</code>.</li>
 <li><strong><code>parse(data, codec)</code></strong>: the central parser, returning a <code>pycaption.CaptionSet</code>. It
   handles the boxed DASH formats, SAMI, and the WebVTT repair helpers.</li>
-<li><strong><code>used_fonts(text)</code></strong>: returns the <code>(name, bold, italic)</code> faces that the <code>Dialogue</code>
-  lines of an ASS/SSA subtitle can ask for. <code>dl</code> attaches the font files of these faces at
-  mux time.</li>
+<li><strong><code>used_fonts(text)</code></strong>: returns a dict that maps each <code>(name, bold, italic)</code> face that the
+  <code>Dialogue</code> lines of an ASS/SSA subtitle can ask for to the characters of the lines that use
+  it. <code>dl</code> attaches the font files of these faces at mux time.</li>
 </ul>
 <p>The conversion backends (<code>SubtitleEditBackend</code>, <code>SubbyBackend</code>, <code>Pysubs2Backend</code>,
 <code>PycaptionBackend</code>) each have a small protocol (<code>is_available()</code>, <code>can_convert()</code>,
