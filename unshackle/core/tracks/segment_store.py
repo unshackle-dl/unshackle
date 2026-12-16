@@ -26,7 +26,7 @@ import logging
 import os
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
@@ -238,23 +238,47 @@ class SegmentStore:
                 self.sidecar.unlink(missing_ok=True)
         return reused
 
-    def checkpoint(self, cursor: int, length: int) -> bool:
+    def checkpoint(self, cursor: int, length: int, synced: bool = False) -> bool:
         """Record that the first length bytes of the rolling-merge output hold the init and the segments below cursor.
 
-        The output goes to disk first, because the record vouches for its bytes. False when the store keeps
-        nothing; the caller then removes the output.
+        The output goes to disk first, unless synced says its writer did that, because the record vouches for its
+        bytes. False when the store keeps nothing; the caller then removes the output.
         """
         if not self.resumes:
             return False
         self._record["merge"] = [cursor, length]
         try:
-            with open(_output(self.save_dir), "rb+") as output:
-                os.fsync(output.fileno())
+            if not synced:
+                with open(_output(self.save_dir), "rb+") as output:
+                    os.fsync(output.fileno())
             self._write()
         except OSError as e:
             log.debug("Could not record the merge checkpoint of %s: %s", self.save_dir, e)
             return False
         return True
+
+    def merge_refused(self) -> None:
+        """Start the merge over with no segment keys: boltcutter refused to merge or decrypt a segment.
+
+        The checkpoint and the .clear files go; the segment files stay for the next download. The caller removes the
+        output.
+        """
+        self.mode = replace(self.mode, segment_keys=())
+        self.cursor = self.length = 0
+        self.clear = {}
+        for _, path in self._segment_files():
+            if path.suffix == CLEAR:
+                path.unlink(missing_ok=True)
+        if self.resumes:
+            self._record.pop("merge", None)
+            self._record["keys"] = None
+            try:
+                self._write()
+            except OSError as e:
+                log.debug("Could not write the resume sidecar of %s: %s", self.save_dir, e)
+                self.resumes = False
+                with contextlib.suppress(OSError):
+                    self.sidecar.unlink(missing_ok=True)
 
     def merging(self) -> None:
         """End the download phase: remove the .!dev files that superseded downloads left and each segment a

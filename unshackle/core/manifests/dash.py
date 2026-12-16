@@ -29,14 +29,16 @@ from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.downloaders.ranges import answered_range
-from unshackle.core.drm import DRM_T, ClearKeyCENC, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, ClearKeyCENC, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, common_pssh_kids
 from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import has_encrypted_entry, has_encrypted_sample_entry, walk
 from unshackle.core.manifests.segment_pipeline import (
+    Engine,
     append_segment,
     check_merged,
     complete_track,
+    engine_merges,
     fetch_segments,
     license_drm,
     merge_downloaded,
@@ -688,7 +690,6 @@ class DASH:
                 collapse_span = None
         collapse_single_url = collapse_span is not None
 
-        use_segment_decrypt = not collapse_single_url and bool(init_data) and can_use(drm, config.decryption, init_data)
         # subtitle segments are tiny, the post-download merge costs nothing there
         use_rolling_merge = not collapse_single_url and config.merge_segments and not isinstance(track, Subtitle)
 
@@ -698,15 +699,23 @@ class DASH:
         known = timed and len(period_starts) > 1
         rebase_vtt = known and is_text_subtitle and track.codec == Subtitle.Codec.WebVTT
 
-        decrypter: SegmentPool | None = None
-        if use_segment_decrypt and init_data:
-            decrypter = make_decrypter(drm, init_data, save_dir.parent, ctx.max_workers)
-
         rebase: PeriodRebase | None = None
         timescale = mdhd_timescale(init_data) if known and init_data and not is_text_subtitle else None
         if timescale:
             rebase = PeriodRebase(period_starts, timescale)
         append = rebase.append if rebase else partial(append_segment, is_text_subtitle=is_text_subtitle)
+
+        merges = use_rolling_merge and not rebase and not isinstance(drm, CustomDRM) and engine_merges(track)
+        use_segment_decrypt = (
+            not collapse_single_url and bool(init_data) and can_use(drm, config.decryption, init_data, merges)
+        )
+        engine = Engine(init_data) if merges else None
+        decrypter: SegmentPool | None = None
+        if engine and use_segment_decrypt and str(config.decryption).lower() == "boltcutter":
+            engine.drm = drm
+        elif use_segment_decrypt and init_data:
+            decrypter = make_decrypter(drm, init_data, save_dir.parent, ctx.max_workers)
+            engine = None
 
         store = SegmentStore(track, save_dir)
         if not collapse_single_url:
@@ -714,7 +723,7 @@ class DASH:
                 track.url,
                 segments,
                 mode=DownloadMode(
-                    segment_keys=decrypter.track_keys if decrypter else (),
+                    segment_keys=decrypter.track_keys if decrypter else engine.keys if engine else (),
                     rolling_merge=use_rolling_merge,
                     stateful_merge=rebase is not None,
                     merge_rewrites=rebase_vtt,
@@ -760,6 +769,7 @@ class DASH:
             init=init_data,
             append=append,
             decrypter=decrypter,
+            engine=engine,
         )
 
         if collapse_span:
@@ -792,7 +802,7 @@ class DASH:
             save_path.unlink()
             raise DASH.unsupported_systems(protections)
 
-        complete_track(track, ctx, drm, decrypt=not decrypter)
+        complete_track(track, ctx, drm, decrypt=not decrypter and not (merger and merger.decrypted))
 
     @staticmethod
     def unsupported_systems(protections: list[Element]) -> NotImplementedError:

@@ -52,6 +52,10 @@ class Events:
         if callback in self.__ephemeral[event_type]:
             self.__ephemeral[event_type].remove(callback)
 
+    def subscribers(self, event_type: Events.Types) -> list[Callable]:
+        """The callbacks that `emit()` calls now for the event."""
+        return self.__subscriptions[event_type] + self.__ephemeral[event_type]
+
     def emit(self, event_type: Events.Types, *args: Any, **kwargs: Any) -> None:
         """
         Send an Event to all subscribed Callbacks.

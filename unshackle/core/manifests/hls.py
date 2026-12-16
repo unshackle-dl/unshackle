@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import time
+from bisect import bisect_right
 from collections.abc import Callable
 from contextlib import suppress
 from functools import partial
@@ -51,11 +52,13 @@ from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
 from unshackle.core.manifests.hls_keys import KeySpan, ReadInit, identity_sample_aes, key_spans, keyformat
 from unshackle.core.manifests.segment_pipeline import (
+    Engine,
     append_segment,
     check_decrypted,
     check_merged,
     check_segments,
     complete_track,
+    engine_merges,
     fetch_segments,
 )
 from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
@@ -719,9 +722,16 @@ class HLS:
         plan.check_keys(ctx)
 
         single_init = plan.single_init(wanted_segments)
+        merges = (
+            engine_merges(track)
+            and not isinstance(track, Subtitle)
+            and not packed
+            and not any(segment.discontinuity for segment in wanted_segments[1:])
+        )
+        cenc_engine = merges and single_init and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)))
         use_segment_decrypt = (
             isinstance(session_drm, (Widevine, PlayReady, CustomDRM, SampleAES))
-            and can_use(session_drm, config.decryption)
+            and can_use(session_drm, config.decryption, engine=cenc_engine)
             and single_init
         )
         use_rolling_merge = (
@@ -729,6 +739,15 @@ class HLS:
             and single_init
             and not isinstance(track, Subtitle)
             and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)) or use_segment_decrypt)
+        )
+        aes_engine = (
+            merges
+            and config.decrypt_segments
+            and str(config.decryption).lower() == "boltcutter"
+            and 0 in plan.keys
+            and all(key is not None and key.method == "AES-128" for key in plan.keys.values())
+            and all(segment.init_section == wanted_segments[0].init_section for segment in wanted_segments)
+            and (wanted_segments[0].init_section is None or len(plan.keys) == 1)
         )
 
         total_segments = len(master.segments) - len(unwanted_segments)
@@ -762,11 +781,15 @@ class HLS:
         segment_save_dir = save_dir / "segments"
 
         map_data: tuple[m3u8.model.InitializationSection, bytes] | None = None
-        init_section = wanted_segments[0].init_section if use_segment_decrypt or use_rolling_merge else None
+        init_section = (
+            wanted_segments[0].init_section if use_segment_decrypt or use_rolling_merge or aes_engine else None
+        )
         if init_section:
             init_content = HLS.fetch_init_section(session, init_section)
             map_data = (init_section, init_content)
-            use_segment_decrypt = use_segment_decrypt and can_use(session_drm, config.decryption, init_content)
+            use_segment_decrypt = use_segment_decrypt and can_use(
+                session_drm, config.decryption, init_content, cenc_engine
+            )
 
         media_sequence_start = getattr(master, "media_sequence", None) or 0
 
@@ -776,6 +799,16 @@ class HLS:
                 return drm.iv
             seq = getattr(wanted_segments[index], "media_sequence", None)
             return int(media_sequence_start + index if seq is None else seq).to_bytes(16, "big")
+
+        engine = Engine(map_data[1] if map_data else None) if cenc_engine else None
+        if engine and use_segment_decrypt:
+            if str(config.decryption).lower() == "boltcutter":
+                engine.drm = session_drm
+                use_segment_decrypt = False
+            else:
+                engine = None
+        elif aes_engine:
+            engine = HLS.aes_engine(plan, ctx, map_data, len(wanted_segments), segment_iv)
 
         segment_decrypter: SegmentPool | None = None
         if use_segment_decrypt:
@@ -794,8 +827,8 @@ class HLS:
             # media_sequence feeds AES IVs; total_segments pins the OnSegmentFilter verdict (shifts every index)
             extra=[str(getattr(master, "media_sequence", None) or 0), str(total_segments)],
             mode=DownloadMode(
-                segment_keys=segment_decrypter.track_keys if segment_decrypter else (),
-                rolling_merge=use_rolling_merge,
+                segment_keys=segment_decrypter.track_keys if segment_decrypter else engine.keys if engine else (),
+                rolling_merge=use_rolling_merge or bool(engine),
                 drm=session_drm,
                 aes128=any(key and key.method == "AES-128" for key in (master.keys or [])),
             ),
@@ -825,10 +858,11 @@ class HLS:
             segment_save_dir,
             f"{{i:0{len(str(len(urls)))}}}{{ext}}",
             store,
-            rolling=use_rolling_merge,
+            rolling=use_rolling_merge or bool(engine),
             init=map_data[1] if map_data else None,
             append=append_packed_audio if packed else None,
             decrypter=segment_decrypter,
+            engine=engine,
         )
 
         store.merging()
@@ -849,7 +883,13 @@ class HLS:
                     "downloader": "requests",
                 },
             )
-            complete_track(track, ctx, session_drm, decrypt=not segment_decrypter)
+            if engine and engine.aes:
+                for drm in {id(drm): drm for drm, _ in engine.aes}.values():
+                    events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=None)
+                track.drm = None
+                complete_track(track, ctx, None)
+            else:
+                complete_track(track, ctx, session_drm, decrypt=not segment_decrypter and not merger.decrypted)
             return
 
         progress(total=total_segments, completed=0, downloaded="Merging")
@@ -1145,6 +1185,32 @@ class HLS:
         if session_drm:
             track.drm = None
         complete_track(track, ctx, None)
+
+    @staticmethod
+    def aes_engine(
+        plan: Any,
+        ctx: DownloadContext,
+        map_data: tuple[m3u8.model.InitializationSection, bytes] | None,
+        count: int,
+        segment_iv: Callable[[ClearKey, m3u8.Key | None, int], bytes],
+    ) -> Engine | None:
+        """The engine that decrypts each AES-128 segment with the content key of its span, which this fetches now.
+
+        None when a content key is no 16-byte AES-128 ClearKey: the segments then go to the decrypt after the download.
+        """
+        starts = sorted(plan.keys)
+        drms = {start: plan.switch(ctx, plan.keys[start], None, map_data) for start in starts}
+        if any(type(drm) is not ClearKey or len(drm.key) != 16 for drm in drms.values()):
+            return None
+        aes: list[tuple[ClearKey, bytes]] = []
+        for i in range(count):
+            start = starts[bisect_right(starts, i) - 1]
+            drm = cast(ClearKey, drms[start])
+            iv = segment_iv(drm, plan.keys[start], i)
+            if len(iv) != 16:
+                return None
+            aes.append((drm, iv))
+        return Engine(map_data[1] if map_data else None, aes=aes)
 
     @staticmethod
     def discontinuity_starts(wanted_segments: list[Any]) -> list[float]:

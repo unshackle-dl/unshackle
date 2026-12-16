@@ -677,7 +677,9 @@ Override any of these to react to pipeline stages (all no-ops by default):
 `on_track_repacked`, `on_track_multiplex`. `on_track_downloaded` runs once per track, after
 unshackle decrypted the track and after `on_track_decrypted`. A `--remote` client runs none
 of these hooks and no `track.downloader` of the service, so put what the client needs in
-`track.data`, or leave it to core. Also override `search()` to yield
+`track.data`, or leave it to core. A service that overrides `on_segment_downloaded` keeps the merge of
+unshackle with [`merge_segments`](../reference/configuration/download.md#merge_segments), so that each
+segment file exists when the hook runs. Also override `search()` to yield
 `SearchResult` objects for `unshackle search`.
 
 !!! warning "Set `ANONYMOUS_SEARCH` only for a search that needs no account"

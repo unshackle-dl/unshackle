@@ -252,6 +252,15 @@ def test_a_checkpoint_counts_only_for_its_merge(tmp_path, keep, mode, output, cu
     assert sorted(p.name for p in store.save_dir.iterdir()) == [f"{i}.mp4" for i in range(cursor, 3)]
 
 
+def test_a_refused_merge_keeps_the_segment_files_in_a_folder_not_named_after_the_output(tmp_path):
+    store = SegmentStore(make_track(Video.Descriptor.URL), tmp_path / "segments")
+    store.open(MPD, SEGMENTS, mode=DownloadMode(rolling_merge=True, segment_keys=("k",)))
+    (store.save_dir / "0.mp4").write_bytes(b"segment")
+    (store.save_dir / "1.clear").write_bytes(b"clear")
+    store.merge_refused()
+    assert sorted(p.name for p in store.save_dir.iterdir()) == ["0.mp4"]
+
+
 def test_a_store_that_keeps_nothing_records_no_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "continue_downloads", False)
     store = make_store(tmp_path)
@@ -294,7 +303,7 @@ def test_ism_resumes_from_the_kept_segments(server, tmp_path, one_attempt):
 
 
 def test_hls_resumes_when_the_init_turns_segment_decryption_off(server, tmp_path, monkeypatch, one_attempt):
-    monkeypatch.setattr(hls_module, "can_use", lambda drm, decryption, init=None: init is None)
+    monkeypatch.setattr(hls_module, "can_use", lambda drm, decryption, init=None, engine=False: init is None)
     no_decrypt(monkeypatch)
 
     def make():

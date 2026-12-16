@@ -12,6 +12,7 @@ The last test runs Track.download for each descriptor and counts the TRACK_DOWNL
 from __future__ import annotations
 
 import dataclasses
+import sys
 import threading
 from concurrent.futures import Future
 from functools import partial
@@ -208,6 +209,7 @@ def test_hls_discontinuity_keeps_post_merge(server, tmp_path, monkeypatch):
 )
 def test_incomplete_rolling_merge_raises_and_leaves_no_output(server, tmp_path, monkeypatch, parser, make):
     monkeypatch.setattr(config, "merge_segments", True)
+    monkeypatch.setattr(sys.modules[parser.__module__], "engine_merges", lambda track: False)
     # a drain that never reaches the end must not ship a short file as a finished track
     monkeypatch.setattr(segment_pipeline.RollingMerge, "add", lambda self, *a, **kw: None)
     ctx = make_ctx(tmp_path, "short.mp4")
@@ -303,6 +305,7 @@ def test_ism_encrypted_rolling_matches_post_merge(server, tmp_path, monkeypatch)
 def test_hls_segment_decrypt_rolling_writes_decrypted_init(server, tmp_path, monkeypatch):
     monkeypatch.setattr(hls_module, "can_use", lambda *a, **kw: True)
     monkeypatch.setattr(hls_module, "make_decrypter", FakeSegmentDecrypter)
+    monkeypatch.setattr(config, "decryption", "mp4decrypt")
     decrypted = no_decrypt(monkeypatch)
 
     def make():
@@ -320,7 +323,8 @@ def test_hls_segment_decrypt_rolling_writes_decrypted_init(server, tmp_path, mon
     plain = download("plain.mp4", False)
     rolling = download("rolling.mp4", True)
     assert "Merging" in plain.statuses and "Merging" not in rolling.statuses
-    assert "Decrypting" in rolling.statuses
+    # the segments are clear when the download ends: the check runs with no Decrypting stage
+    assert "Decrypting" not in rolling.statuses and "Decrypted" in rolling.statuses
     assert rolling.save_path.read_bytes() == plain.save_path.read_bytes() == DECRYPTED_INIT + b"".join(PARTS)
     assert not rolling.save_dir.exists() or not list(rolling.save_dir.glob("*"))
     # the segments are already clear, so the decrypt step only checks them
@@ -345,6 +349,7 @@ def test_dash_segment_decrypt_writes_decrypted_init_and_only_checks(server, tmp_
     monkeypatch.setattr(dash_module, "can_use", lambda *a, **kw: True)
     monkeypatch.setattr(dash_module, "make_decrypter", FakeSegmentDecrypter)
     monkeypatch.setattr(config, "merge_segments", merge_segments)
+    monkeypatch.setattr(config, "decryption", "mp4decrypt")
     decrypted = no_decrypt(monkeypatch)
     track = dash_track(server)
     track.drm = [widevine()]

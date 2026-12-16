@@ -254,7 +254,10 @@ mp4decrypt, and **anything else** (including `"shaka"`) selects shaka-packager. 
 a dict, unshackle compares the service tag case-insensitively and uses the `default` entry as the
 fallback.
 
-unshackle decrypts HLS AES-128 ClearKey in-process and ignores this setting.
+unshackle decrypts HLS AES-128 ClearKey in-process and ignores this setting. The exception is
+an HLS AES-128 track with [`merge_segments`](download.md#merge_segments) and
+[`decrypt_segments`](#decrypt_segments) on: with `boltcutter`, boltcutter decrypts its
+segments during the download.
 
 boltcutter decrypts a fragmented MP4 (DASH, HLS fMP4 and ISM) with the `cenc`, `cens`, `cbc1`
 or `cbcs` scheme. Before it writes any output, it refuses a track that it cannot decrypt with
@@ -299,9 +302,12 @@ Decrypts each fragmented MP4 segment as it arrives, instead of decrypting the wh
 after the download ends. The decryption runs during the download, so the wait after the last
 segment goes away. The output file is the same either way.
 
-This works with `mp4decrypt` only. Set [`decryption`](#decryption) to `mp4decrypt` for the
-service (or as the default); with any other value the option has no effect, because
-shaka-packager cannot decrypt a segment without its init segment. It applies to DASH tracks and to HLS
+This works with `mp4decrypt` and `boltcutter`. Set [`decryption`](#decryption) to one of them
+for the service (or as the default); with `shaka` the option has no effect, because
+shaka-packager cannot decrypt a segment without its init segment. `boltcutter` decrypts the
+segments only when [`merge_segments`](download.md#merge_segments) is on too: the segments then
+go into the output decrypted, with no segment file and no "Decrypting" step. A segment that it
+refuses sends the whole track back to the download and the whole-file decryption. It applies to DASH tracks and to HLS
 tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.
@@ -316,6 +322,10 @@ fix on the merged file once.
 
 With [`continue_downloads`](download.md#continue_downloads) on, a failed track keeps its
 decrypted segments, and the next download reuses them when it has the same content key.
+
+A wrong content key from a key vault fails the track as with the whole-file decryption: the check
+after the download finds that the track does not decode, flags the KID:KEY as bad, and stops
+with an error that asks for a new run.
 
 ```yaml
 decrypt_segments: true

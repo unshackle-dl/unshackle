@@ -38,7 +38,7 @@ import threading
 import time
 import urllib.request
 import weakref
-from collections.abc import Generator, Iterable, MutableMapping
+from collections.abc import Generator, Iterable, Iterator, MutableMapping
 from http import cookiejar
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
@@ -133,6 +133,11 @@ def emulation_name(preset: str | None) -> str | None:
 
 
 STATIC_AUTH = (HTTPBasicAuth, HTTPProxyAuth)
+
+
+class MergeRefused(Exception):
+    """boltcutter cannot merge or decrypt a segment of the batch with certainty; the track goes back to the merge of
+    unshackle."""
 
 
 class Uncopyable(click.ClickException):
@@ -422,6 +427,7 @@ def build_job(
     segmented: bool,
     adaptive: bool = False,
     default_workers: bool = False,
+    merge: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The JSON job for the items: each has url and save_path, and may have headers or proxies.
 
@@ -495,6 +501,7 @@ def build_job(
         headers=header_list(base),
         tuning=tune,
         segments=segments,
+        **({"merge": merge} if merge else {}),
     )
 
 
@@ -850,6 +857,25 @@ class Process:
         return f"exited with {self.proc.returncode}: {detail[-1] if detail else 'no output'}"
 
 
+def merged_after_cancel(worker: Process, lines: Iterable[bytes]) -> Iterator[dict[str, Any]]:
+    """The merged events of a cancelled merge job: the end of stdin stops the job, and its writer then reports the
+    bytes the output holds, so the next download keeps them."""
+    with contextlib.suppress(OSError):
+        assert worker.proc.stdin is not None
+        worker.proc.stdin.close()
+    timer = threading.Timer(5, worker.proc.kill)
+    timer.start()
+    try:
+        for line in lines:
+            event = json.loads(line)
+            if event.get("ev") == "merged":
+                yield dict(merged=(event["cursor"], event["length"]))
+            elif event.get("ev") == "done":
+                break
+    finally:
+        timer.cancel()
+
+
 idle: weakref.WeakKeyDictionary[Any, list[Process]] = weakref.WeakKeyDictionary()
 idle_lock = threading.Lock()
 job_ids = itertools.count(1)
@@ -969,17 +995,28 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
     exited = ""
     files: set[int] = set()
     raised: dict[int, Exception] = {}
+    rest: Iterable[bytes] | None = None
     try:
         for line in stdout:
             if DOWNLOAD_CANCELLED.is_set():
+                rest = itertools.chain([line], stdout)
                 break
             event = json.loads(line)
             ev = event.get("ev")
             if ev == "file":
                 files.add(event["index"])
+                if "merge" in job:
+                    yield dict(written=event["written"], advance=1)
+                    continue
                 yield dict(file_downloaded=paths[event["index"]], written=event["written"])
                 if job["segmented"]:
                     yield dict(advance=1)
+            elif ev == "merged":
+                yield dict(merged=(event["cursor"], event["length"]))
+            elif ev == "aes":
+                yield dict(aes=(event["index"], event["note"], event["bytes"], event["file"]))
+            elif ev == "refused" and error is None:
+                error = MergeRefused(f"{event['reason']}: {event['message']}")
             elif ev == "total":
                 yield dict(total=event["n"])
             elif ev == "advance":
@@ -1001,6 +1038,7 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
                     if (failed := failure_response(exc)) is not None and failed.headers.get("Retry-After"):
                         answer["retry_after"] = str(failed.headers["Retry-After"])
                 if DOWNLOAD_CANCELLED.is_set():
+                    rest = stdout
                     break
                 worker.tell(answer)
             elif ev == "retry":
@@ -1029,6 +1067,8 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
             elif ev == "done":
                 ok = event["ok"]
                 break
+        if rest is not None and "merge" in job:
+            yield from merged_after_cancel(worker, rest)
     finally:
         with budget_lock:
             if sharing.pop(job_id, None) is not None:
@@ -1056,20 +1096,23 @@ def requests(
     segmented: bool,
     adaptive: bool = False,
     default_workers: bool = False,
+    merge: dict[str, Any] | None = None,
 ) -> Generator[dict[str, Any], None, None]:
     """A batch through the helper, with the events of requests(); each item has url and save_path.
 
     default_workers tells boltcutter that max_workers is the default, not a cap the user gave. A segmented batch ends
-    with its average speed.
+    with its average speed. A MergeRefused does not stop the other batches: the track downloads again on its own.
     """
     if DOWNLOAD_CANCELLED.is_set():
         raise DownloadCancelled()
     started = time.monotonic()
     total = 0
     try:
-        for event in run(build_job(items, spec, max_workers, segmented, adaptive, default_workers), spec):
+        for event in run(build_job(items, spec, max_workers, segmented, adaptive, default_workers, merge), spec):
             total += event.get("written") or 0
             yield event
+    except MergeRefused:
+        raise
     except Exception:
         # a failed batch stops its siblings, a single file only fails itself
         if segmented:

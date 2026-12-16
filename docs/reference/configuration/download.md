@@ -288,9 +288,19 @@ arrived, instead of joining all the segment files after the last one lands. The 
 during the download, so the "Merging" step after the last segment goes away. The output file
 is the same either way.
 
-Segments arrive out of order because the workers run in parallel. unshackle keeps a cursor on
-the next segment it needs and appends every segment that is ready in order, then deletes the
-segment file. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
+Segments arrive out of order because the workers run in parallel. On a track that the
+downloader of unshackle downloads, boltcutter writes the output itself: one writer appends the
+segments in order. A finished segment waits in memory until the writer reaches it, up to 64 MiB of
+segments in each boltcutter process. A segment that does not fit waits in its segment file, and
+the writer reads that file back. With [`decrypt_segments`](drm.md#decrypt_segments) also on and
+[`decryption`](drm.md#decryption) set to `boltcutter`, boltcutter decrypts each segment before
+the writer appends it, and the "Decrypting" step goes away too. When a segment holds up the
+writer while later segments wait, boltcutter also requests it on a second connection.
+
+unshackle merges the track itself, with a cursor on the next segment it needs, when a plugin or
+service reads each segment file as it arrives, when the downloader is not the one of unshackle,
+or when boltcutter refuses to decrypt a segment in the middle of the track. That last track
+downloads again. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
 appended after its decryption completes, never before.
 
 This option is off by default. In a measurement of a 3 GiB track in
@@ -304,11 +314,18 @@ This applies to video and audio tracks from DASH, ISM, and HLS. An HLS track qua
 only when every segment shares one init segment and one `EXT-X-KEY`, with no
 `EXT-X-DISCONTINUITY`, and the DRM is Widevine, PlayReady, or none. A track of a DRM plugin that
 decrypts each segment needs no init segment and no `EXT-X-KEY`, only no `EXT-X-DISCONTINUITY`.
-AES-128 tracks, tracks with content key rotation or discontinuities, and subtitle tracks keep the
-merge after the download.
+An HLS AES-128 track qualifies when [`decrypt_segments`](drm.md#decrypt_segments) is on,
+[`decryption`](drm.md#decryption) is `boltcutter`, and every segment uses AES-128 with one init
+segment or none. boltcutter then decrypts it during the download. A track with more than one
+content key qualifies only with no init segment. Other AES-128 tracks, tracks with
+discontinuities, and subtitle tracks keep the merge after the download. An ISM track merges
+during the download, and its decryption stays after the download.
 
 With [`continue_downloads`](#continue_downloads) on, a failed track keeps its output file and
-the number of segments in it, and the next download continues from there.
+the number of segments in it, and the next download continues from there. boltcutter records that
+point about every 5 seconds, after the bytes are on the disk, so a killed process loses at most a
+few seconds of merged data. Each finished segment that the output does not hold yet stays in its
+segment file. An AES-128 track does not resume.
 
 ```yaml
 merge_segments: true

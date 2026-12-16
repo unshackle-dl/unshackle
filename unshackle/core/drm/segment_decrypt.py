@@ -33,10 +33,11 @@ SEGMENT_DRM_T = Widevine | PlayReady | ClearKeyCENC
 MAX_WORKERS = 16
 
 
-def can_use(drm: Any, decryption: str, init: bytes | None = None) -> bool:
+def can_use(drm: Any, decryption: str, init: bytes | None = None, engine: bool = False) -> bool:
     """Whether unshackle can decrypt a track's segments one by one as they download.
 
-    A track whose ``init`` mp4decrypt cannot key goes to the whole-file decrypt, which has the shaka fallback.
+    The tool is mp4decrypt, or boltcutter when ``engine`` says boltcutter merges the track as it downloads.
+    A track whose ``init`` the tool cannot key goes to the whole-file decrypt, which has the shaka fallback.
     So does a track whose DRM names a KID with no content key, as only that decrypt can license a KID the file uses.
     A plugin DRM that decrypts per segment always can: it needs neither mp4decrypt nor an init segment.
     SAMPLE-AES can under ``decrypt_segments``, with no tool.
@@ -47,9 +48,11 @@ def can_use(drm: Any, decryption: str, init: bytes | None = None) -> bool:
         return config.decrypt_segments
     return (
         isinstance(drm, (Widevine, PlayReady, ClearKeyCENC))
-        and str(decryption).lower() == "mp4decrypt"
         and config.decrypt_segments
-        and bool(binaries.Mp4decrypt)
+        and (
+            (str(decryption).lower() == "mp4decrypt" and bool(binaries.Mp4decrypt))
+            or (str(decryption).lower() == "boltcutter" and engine)
+        )
         and not (init and set(kidless_track_kids(init).values()) - set(drm.content_keys))
         and set(getattr(drm, "kids", None) or []) <= set(drm.content_keys)
     )

@@ -87,6 +87,15 @@ def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
     )
 
 
+def boltcutter_keys(pairs: list[str]) -> dict[str, dict[str, str]]:
+    """The keys and track_keys of a boltcutter request from the mp4decrypt KID:KEY values, whose KID can be a track ID."""
+    keys: dict[str, dict[str, str]] = {"keys": {}, "track_keys": {}}
+    for value in pairs:
+        name, key = value.split(":")
+        keys["keys" if len(name) == 32 else "track_keys"][name] = key
+    return keys
+
+
 def boltcutter(path: Path, key_args_for: Callable[[dict[int, UUID]], list[str]]) -> str | None:
     """Decrypt ``path`` in place with boltcutter and the keys mp4decrypt would get; the reason when it cannot.
 
@@ -98,10 +107,7 @@ def boltcutter(path: Path, key_args_for: Callable[[dict[int, UUID]], list[str]])
     binary = helper.locate()
     if binary is None:
         return "no boltcutter binary"
-    keys: dict[str, dict[str, str]] = {"keys": {}, "track_keys": {}}
-    for value in key_args_for(kidless_track_kids(read_top_level_box(path, b"moov") or b""))[1::2]:
-        name, key = value.split(":")
-        keys["keys" if len(name) == 32 else "track_keys"][name] = key
+    keys = boltcutter_keys(key_args_for(kidless_track_kids(read_top_level_box(path, b"moov") or b""))[1::2])
     output_path = path.with_stem(f"{path.stem}_decrypted")
     request = json.dumps({"input": str(path), "output": str(output_path), **keys})
     cmd = [str(binary), "decrypt"]

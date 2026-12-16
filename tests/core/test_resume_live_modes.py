@@ -95,6 +95,7 @@ def segment_indices(names: list[str]) -> list[int]:
 
 
 def segment_decryption(monkeypatch, on: bool) -> None:
+    monkeypatch.setattr(config, "decryption", "mp4decrypt")
     for module in (dash_module, hls_module):
         monkeypatch.setattr(module, "can_use", lambda *a, **kw: on)
 

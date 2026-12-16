@@ -57,6 +57,12 @@ class ClearKey:
             log.warning("ClearKey: manifest signaled AES-128 encryption but %s; passing segment through.", reason)
             self._warned_clear = True
 
+    def warn_unpad(self, name: str) -> None:
+        """Warn once per track that a decrypted segment has no valid PKCS7 padding, which a wrong key gives."""
+        if not self._warned_unpad:
+            log.warning("ClearKey: PKCS7 unpad failed for %s, the key may be wrong.", name)
+            self._warned_unpad = True
+
     def decrypt(self, path: Path) -> None:
         """Decrypt a Track with AES-128 ClearKey (HLS) DRM.
 
@@ -99,9 +105,7 @@ class ClearKey:
         try:
             decrypted = unpad(decrypted, AES.block_size)
         except ValueError:
-            if not self._warned_unpad:
-                log.warning("ClearKey: PKCS7 unpad failed for %s, the key may be wrong.", path.name)
-                self._warned_unpad = True
+            self.warn_unpad(path.name)
 
         decrypted_path = path.with_suffix(f".decrypted{path.suffix}")
         try:

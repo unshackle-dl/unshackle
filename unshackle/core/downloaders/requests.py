@@ -66,6 +66,9 @@ FAN_MAX_H1 = 4
 # The connections above the workers of each batch, from the fan-out and the adaptive count, come from one budget for
 # the run: the ceiling minus the workers. The ceiling is max_adaptive_workers, else the given workers, else this.
 WORKER_CEILING = 64
+# A batch that merges as it downloads holds each finished segment in memory until the merge reaches it, up to this many
+# bytes in each boltcutter process; a segment that does not fit waits in its segment file.
+MERGE_MEMORY = 64 * 1024 * 1024
 
 RANGE_PARALLEL_MIN_SIZE = 64 * 1024 * 1024
 RANGE_PARALLEL_MIN_PART_SIZE = 4 * 1024 * 1024
@@ -313,6 +316,7 @@ def requests(
     session: Any | None = None,
     adaptive: bool = False,
     skip: Collection[int] = frozenset(),
+    merge: dict[str, Any] | None = None,
 ) -> Generator[dict[str, Any], None, None]:
     """
     Download files through boltcutter.
@@ -357,6 +361,8 @@ def requests(
             throughput and CDN errors, from max_workers up to the ceiling of ceiling_of().
         skip: The indices of the files an earlier step already holds in another form. This function makes
             no request for them and counts them as done in one {advance: n}, never as file_downloaded.
+        merge: The merge job of boltcutter (see segment_pipeline.Engine.job): it merges the files into one output as
+            they download and yields {merged: (cursor, length)} in place of file_downloaded.
 
     Raises helper.Uncopyable when the HTTP session has a setting that boltcutter cannot send.
     """
@@ -441,8 +447,8 @@ def requests(
         )
 
     try:
-        yield from helper.requests(urls, spec, max_workers, given > 1, adaptive, default_workers)
-    except DownloadCancelled:
+        yield from helper.requests(urls, spec, max_workers, given > 1 or bool(merge), adaptive, default_workers, merge)
+    except (DownloadCancelled, helper.MergeRefused):
         raise
     except Exception as failure:
         if given > 1:

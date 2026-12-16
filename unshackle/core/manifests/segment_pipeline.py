@@ -8,18 +8,24 @@ hand-off and the cleanup.
 from __future__ import annotations
 
 import html
+import logging
+import os
 import shutil
 import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import ExitStack, closing, contextmanager, suppress
+from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID
 
+from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack
 from unshackle.core.drm import (
     DRM_T,
+    ClearKey,
     ClearKeyCENC,
     ClearKeyCTR,
     CustomDRM,
@@ -30,7 +36,7 @@ from unshackle.core.drm import (
     own_cipher,
 )
 from unshackle.core.drm.segment_decrypt import SegmentPool
-from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry
+from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry, kidless_track_kids
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
@@ -39,6 +45,8 @@ from unshackle.core.tracks import DownloadContext, Track
 from unshackle.core.tracks.segment_store import SegmentStore, decrypted
 from unshackle.core.tracks.track import assert_fragments_decrypted
 from unshackle.core.utilities import log_event, try_ensure_utf8
+
+log = logging.getLogger("download")
 
 
 def text_subtitle_bytes(data: bytes) -> bytes:
@@ -104,9 +112,96 @@ class RollingMerge:
             except OSError:
                 pass
 
+    decrypted = False
+    """The output holds clear bytes: always False, a segment decrypter gives clear segment files."""
+
     @property
     def merged(self) -> int:
         return self.cursor
+
+
+@dataclass
+class Engine:
+    """How boltcutter merges the segments of a track into ctx.save_path, and decrypts them, while they download.
+
+    Each segment goes in as the Python merge would append it: inflated when it is one whole gzip member, with its PIFF
+    senc box rewritten (``piff`` is the per-sample IV size), and decrypted with the content keys of ``drm`` or with
+    its own AES-128 content key and IV of ``aes``.
+    """
+
+    init: bytes | None = None
+    """The init segment: the head of a new output, and the moov that CENC decryption reads."""
+    drm: DRM_T | None = None
+    aes: list[tuple[ClearKey, bytes]] = field(default_factory=list)
+    piff: int | None = None
+
+    @cached_property
+    def keys(self) -> list[str]:
+        """The KID:KEY of each content key of the CENC decryption, as boltcutter decrypt gets them."""
+        if not isinstance(self.drm, (Widevine, PlayReady, ClearKeyCENC)):
+            return []
+        return list(self.drm.mp4decrypt_key_args(kidless_track_kids(self.init or b""))[1::2])
+
+    @property
+    def decrypts(self) -> bool:
+        return bool(self.keys or self.aes)
+
+    def job(self, store: SegmentStore, path: Path) -> dict[str, Any]:
+        """The merge field of the boltcutter job: the segments from the store cursor on go to the output at path."""
+        from unshackle.core.api.compression import MAX_INFLATE_BYTES
+        from unshackle.core.downloaders.requests import MERGE_MEMORY
+        from unshackle.core.drm.decrypters import boltcutter_keys
+
+        return dict(
+            output=str(path),
+            length=store.length if store.cursor else 0,
+            init=self.init.hex() if self.init else None,
+            **boltcutter_keys(self.keys),
+            aes=[(drm.key.hex(), iv.hex()) for drm, iv in self.aes[store.cursor :]],
+            piff=self.piff,
+            inflate_max=MAX_INFLATE_BYTES,
+            keep=store.resumes,
+            memory=MERGE_MEMORY,
+        )
+
+    def warn(self, index: int, note: str, size: int, name: str) -> None:
+        """The ClearKey warning of an aes event: what ClearKey.decrypt logs for that segment."""
+        drm = self.aes[index][0]
+        if note == "unpad":
+            drm.warn_unpad(name)
+        elif note == "ts":
+            drm.warn_clear("the segment is clear MPEG-TS")
+        else:
+            drm.warn_clear(f"the segment length ({size} bytes) is not a multiple of 16")
+
+
+@dataclass
+class EngineMerge:
+    """The merge of boltcutter as its merged events report it: the segments below cursor are the first length bytes."""
+
+    cursor: int
+    length: int
+    decrypted: bool
+
+    @property
+    def merged(self) -> int:
+        return self.cursor
+
+
+def engine_merges(track: AnyTrack) -> bool:
+    """Whether boltcutter may merge the track as it downloads: merge_segments is on, the track has the default
+    downloader, and no SEGMENT_DOWNLOADED subscriber needs the segment files."""
+    from unshackle.core.downloaders.requests import requests
+    from unshackle.core.title_source import TitleSource
+
+    return (
+        config.merge_segments
+        and track.downloader is requests
+        and all(
+            getattr(callback, "__func__", None) is TitleSource.on_segment_downloaded
+            for callback in events.subscribers(events.Types.SEGMENT_DOWNLOADED)
+        )
+    )
 
 
 @contextmanager
@@ -202,7 +297,8 @@ def fetch_segments(
     init: bytes | None = None,
     append: Callable[[BinaryIO, Path], None] | None = None,
     decrypter: SegmentPool | None = None,
-) -> tuple[RollingMerge | None, bytes | None]:
+    engine: Engine | None = None,
+) -> tuple[RollingMerge | EngineMerge | None, bytes | None]:
     """Download the segment requests and return the rolling merge, if any, and the init that heads the output.
 
     With rolling, the init (or the decrypter's decrypted init) and each segment go into ctx.save_path
@@ -210,7 +306,25 @@ def fetch_segments(
     store already holds. Each segment gets its SEGMENT_DOWNLOADED event before the decrypter gets it. Any
     failure closes the decrypter, and a rolling output stays for the next run only when the store records
     its checkpoint. The returned init is the decrypter's decrypted init, else init.
+
+    With rolling and an engine, boltcutter merges instead (``engine_merges``); when it refuses a segment, the
+    download starts over on the merge of unshackle, with no decrypter.
     """
+    if rolling and engine is not None:
+        from unshackle.core.downloaders.helper import MergeRefused
+
+        try:
+            return engine_merge(track, ctx, session, label, urls, output_dir, filename, store, engine), engine.init
+        except MergeRefused as e:
+            if engine.aes:
+                # only a CENC merge has a fallback: the rolling merge below would join AES-128 ciphertext
+                with licensing(ctx):
+                    raise OSError(
+                        f"boltcutter could not decrypt the AES-128 segments of {ctx.save_path.name}: {e}"
+                    ) from e
+            log.debug(f"boltcutter refused to merge {ctx.save_path.name}, merging it again in unshackle ({e})")
+            store.merge_refused()
+            ctx.progress(completed=0)
     merger: RollingMerge | None = None
     skip = store.skip
     skipping: dict[str, Any] = {"skip": skip} if skip else {}
@@ -278,7 +392,71 @@ def fetch_segments(
     return merger, head_init
 
 
-def check_merged(merger: RollingMerge, total: int, track: AnyTrack, ctx: DownloadContext, label: str) -> None:
+def engine_merge(
+    track: AnyTrack,
+    ctx: DownloadContext,
+    session: AnySession,
+    label: str,
+    urls: list[dict[str, Any]],
+    output_dir: Path,
+    filename: str,
+    store: SegmentStore,
+    engine: Engine,
+) -> EngineMerge:
+    """Download the segment requests from the store cursor on while boltcutter merges them into ctx.save_path.
+
+    Each merged event before the last segment becomes the checkpoint of the store; boltcutter synced its bytes. A
+    failure keeps the output for the next run only when the store records its checkpoint; a MergeRefused keeps nothing.
+    """
+    from unshackle.core.downloaders.helper import MergeRefused
+
+    merged = EngineMerge(store.cursor, store.length, engine.decrypts)
+    if store.cursor:
+        os.truncate(ctx.save_path, store.length)
+    stream = track.downloader(
+        urls=urls,
+        output_dir=output_dir,
+        filename=filename,
+        headers=session.headers,
+        cookies=session.cookies,
+        proxy=ctx.proxy,
+        max_workers=ctx.max_workers,
+        session=session,
+        adaptive=ctx.adaptive_workers,
+        skip=range(store.cursor),
+        merge=engine.job(store, ctx.save_path),
+    )
+    try:
+        with closing(stream):
+            for update in stream:
+                if "merged" in update:
+                    cursor, merged.length = update["merged"]
+                    merged.cursor = store.cursor + cursor
+                    if merged.cursor < len(urls):
+                        store.checkpoint(merged.cursor, merged.length, synced=True)
+                elif "aes" in update:
+                    index, *note = update["aes"]
+                    engine.warn(store.cursor + index, *note)
+                else:
+                    update.pop("written", None)
+                    downloaded = update.get("downloaded")
+                    if downloaded and downloaded.endswith("/s"):
+                        update["downloaded"] = f"{label} {downloaded}"
+                    ctx.progress(**update)
+    except MergeRefused:
+        ctx.save_path.unlink(missing_ok=True)
+        raise
+    except BaseException as e:
+        if not store.checkpoint(merged.cursor, merged.length, synced=True):
+            low_free_space(e)
+            ctx.save_path.unlink(missing_ok=True)
+        raise
+    return merged
+
+
+def check_merged(
+    merger: RollingMerge | EngineMerge, total: int, track: AnyTrack, ctx: DownloadContext, label: str
+) -> None:
     """Remove the output and raise FileNotFoundError when the rolling merge appended fewer than total segments."""
     if merger.merged == total:
         return
@@ -411,7 +589,8 @@ def complete_track(
     track.path = ctx.save_path
 
     if drm:
-        ctx.progress(downloaded="Decrypting", completed=0, total=None)
+        if decrypt:
+            ctx.progress(downloaded="Decrypting", completed=0, total=None)
         decrypt_output(track, ctx, drm, decrypt, kid)
         ctx.progress(downloaded="Decrypted", completed=100, total=100)
 
@@ -420,6 +599,8 @@ def complete_track(
 
 
 __all__ = (
+    "Engine",
+    "EngineMerge",
     "RollingMerge",
     "append_segment",
     "check_decrypted",
@@ -428,6 +609,8 @@ __all__ = (
     "text_subtitle_bytes",
     "complete_track",
     "decrypt_output",
+    "engine_merge",
+    "engine_merges",
     "fetch_segments",
     "license_drm",
     "licensing",

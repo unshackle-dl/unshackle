@@ -17,7 +17,7 @@ from requests import Session
 
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, AnyTrack
-from unshackle.core.drm import DRM_T, PlayReady, Widevine
+from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
 from unshackle.core.manifests.dash import DASH, missing_language
 from unshackle.core.manifests.ism_init import (
     build_init_segment,
@@ -27,11 +27,15 @@ from unshackle.core.manifests.ism_init import (
     read_track_id,
 )
 from unshackle.core.manifests.segment_pipeline import (
+    Engine,
     append_segment,
     check_merged,
     complete_track,
+    engine_merges,
     fetch_segments,
+    inflate_gzip,
     license_drm,
+    licensing,
     merge_downloaded,
     text_subtitle_bytes,
 )
@@ -438,10 +442,22 @@ class ISM:
         progress(total=len(segments))
 
         use_rolling_merge = config.merge_segments and not isinstance(track, Subtitle)
+        urls = [{"url": url} for url in segments]
+        filename = f"{{i:0{len(str(len(segments)))}}}.mp4"
+        engine = (
+            Engine() if use_rolling_merge and not isinstance(session_drm, CustomDRM) and engine_merges(track) else None
+        )
 
         assert isinstance(track.url, str)
         store = SegmentStore(track, save_dir)
         store.open(track.url, [(url, None) for url in segments], mode=DownloadMode(rolling_merge=use_rolling_merge))
+        if engine and store.cursor:
+            engine.piff = first_iv_size(save_path) if session_drm else None
+        elif engine:
+            # boltcutter writes the head before the first segment, and ISM builds the head from segment 0
+            first = ISM.fetch_first(track, ctx, session, urls[0], save_dir / filename.format(i=0))
+            engine.init = ISM.init_segment(track, session_drm, first)
+            engine.piff = (read_per_sample_iv_size(first) or 8) if session_drm else None
 
         log_event(
             "manifest_ism_download_start",
@@ -490,12 +506,13 @@ class ISM:
             ctx,
             session,
             "ISM",
-            [{"url": url} for url in segments],
+            urls,
             save_dir,
-            f"{{i:0{len(str(len(segments)))}}}.mp4",
+            filename,
             store,
             rolling=use_rolling_merge,
             append=append_ism,
+            engine=engine,
         )
 
         if merger:
@@ -505,6 +522,35 @@ class ISM:
             merge_downloaded(track, ctx, "ISM", store, None, append_ism)
 
         complete_track(track, ctx, session_drm)
+
+    @staticmethod
+    def fetch_first(track: AnyTrack, ctx: DownloadContext, session: Any, url: dict[str, Any], path: Path) -> bytes:
+        """The bytes of the first segment, which the init segment comes from: of its kept file, else downloaded to path.
+
+        A failure stops the other track downloads as a failed segment of the batch would.
+        """
+        try:
+            with licensing(ctx):
+                for _ in (
+                    ()
+                    if path.exists()
+                    else track.downloader(
+                        urls=[url],
+                        output_dir=path.parent,
+                        filename=path.name,
+                        headers=session.headers,
+                        cookies=session.cookies,
+                        proxy=ctx.proxy,
+                        max_workers=1,
+                        session=session,
+                    )
+                ):
+                    pass
+                inflate_gzip(path)
+                return path.read_bytes()
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
 
 
 __all__ = ("ISM",)
