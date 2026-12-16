@@ -71,6 +71,7 @@ class SessionEntry:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     creator_ip: str | None = None
     owner_key: str | None = None  # X-Secret-Key that owns this session
+    client_id: str | None = None  # the member behind a shared API key, from X-Client-Id
     cache_tag: str | None = None
     server_account: str | None = None  # profile name when the server lent its own account
     licensing: LicensingMode = NO_DEVICE
@@ -186,9 +187,14 @@ class SessionEntry:
         }
 
 
-def holds(held: SessionEntry | PendingCreate, owner_key: str, creator_ip: str | None) -> bool:
-    """Whether a remote session or its create belongs to this API key and, when it knows one, this address."""
+def holds(held: SessionEntry | PendingCreate, owner_key: str, creator_ip: str | None, client_id: str | None) -> bool:
+    """Whether a remote session or its create belongs to this API key and, when it knows them, this address and member.
+
+    A ``client_id`` of None is a caller whose key is not shared (any more), so no member check applies to it.
+    """
     if held.creator_ip and held.creator_ip != creator_ip:
+        return False
+    if held.client_id and client_id is not None and held.client_id != client_id:
         return False
     return held.owner_key is None or hmac.compare_digest(held.owner_key.encode(), owner_key.encode())
 
@@ -201,6 +207,7 @@ class PendingCreate:
     service_tag: str
     owner_key: str = field(repr=False)
     creator_ip: str | None
+    client_id: str | None = None
     ended: bool = False
 
     def require_live(self) -> None:
@@ -271,7 +278,7 @@ class SessionStore:
         async with self._lock:
             earlier = self._pending.get(session_id)
             for held in (earlier, self._sessions.get(session_id)):
-                if held is not None and not holds(held, pending.owner_key, pending.creator_ip):
+                if held is not None and not holds(held, pending.owner_key, pending.creator_ip, pending.client_id):
                     raise APIError(APIErrorCode.FORBIDDEN, "Session access denied")
             if earlier is not None:
                 earlier.require_live()
@@ -289,10 +296,10 @@ class SessionStore:
         """The tags whose service a create handler builds now."""
         return {pending.service_tag for pending in self._pending.values()}
 
-    def end_pending(self, session_id: str, owner_key: str, creator_ip: str | None) -> bool:
+    def end_pending(self, session_id: str, owner_key: str, creator_ip: str | None, client_id: str | None) -> bool:
         """End the create that this client has in progress under the id. False when it has none."""
         pending = self._pending.get(session_id)
-        if pending is None or not holds(pending, owner_key, creator_ip):
+        if pending is None or not holds(pending, owner_key, creator_ip, client_id):
             return False
         pending.ended = True
         log.info(f"Ended the creation of session {sanitize_log(session_id)}")
@@ -306,6 +313,7 @@ class SessionStore:
         *,
         owner_key: str | None = None,
         creator_ip: str | None = None,
+        client_id: str | None = None,
         server_account: str | None = None,
         cache_tag: str | None = None,
         policy: KeyPolicy | None = None,
@@ -333,12 +341,20 @@ class SessionStore:
             max_sessions = self.max_sessions
             if max_sessions is not None and len(self._sessions) >= max_sessions:
                 sessions = self._sessions
-                held = Counter(s.owner_key for s in sessions.values())
+                by_key = Counter(s.owner_key for s in sessions.values())
+                by_member = Counter((s.owner_key, s.client_id) for s in sessions.values())
                 oldest_id = min(
-                    sessions,
-                    key=lambda k: (sessions[k].in_use, -held[sessions[k].owner_key], sessions[k].last_accessed),
+                    sessions.values(),
+                    key=lambda s: (
+                        s.in_use,
+                        -by_key[s.owner_key],
+                        -by_member[s.owner_key, s.client_id],
+                        s.last_accessed,
+                    ),
+                ).session_id
+                log.warning(
+                    f"Max sessions reached ({max_sessions}), evicting oldest of the busiest client: {oldest_id}"
                 )
-                log.warning(f"Max sessions reached ({max_sessions}), evicting oldest of the busiest key: {oldest_id}")
                 ended_tags.append(self._retire(sessions[oldest_id], "evicted"))
 
             session_id = session_id or str(uuid.uuid4())
@@ -348,6 +364,7 @@ class SessionStore:
                 service_instance=service_instance,
                 owner_key=owner_key,
                 creator_ip=creator_ip,
+                client_id=client_id,
                 server_account=server_account,
                 cache_tag=cache_tag,
                 policy=policy,

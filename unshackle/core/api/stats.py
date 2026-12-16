@@ -167,7 +167,7 @@ stats = ServerStats()
 
 @web.middleware
 async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
-    from unshackle.core.api.handlers import caller_key, request_secret_key
+    from unshackle.core.api.handlers import request_secret_key, session_holder
     from unshackle.core.api.sanitize import sanitize_log
 
     stats.requests_total += 1
@@ -194,7 +194,7 @@ async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResp
 
         store = get_session_store()
         held = store.peek(session_id)
-        if held is not None and holds(held, caller_key(request), request.remote):
+        if held is not None and holds(held, *session_holder(request)):
             store.record_action(
                 session_id,
                 {

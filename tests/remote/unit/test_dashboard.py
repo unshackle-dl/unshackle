@@ -683,6 +683,24 @@ async def test_only_a_request_that_holds_the_remote_session_lands_in_its_action_
         await store.delete(entry.session_id)
 
 
+async def test_another_member_of_a_shared_key_stays_out_of_the_action_log(
+    aiohttp_client, dashboard_cfg, monkeypatch
+) -> None:
+    from unshackle.core.api.session_store import get_session_store
+
+    monkeypatch.setitem(config.serve, "users", {"tier-key": {"shared": True}})
+    store = get_session_store()
+    entry = await store.create("EXAMPLE", object(), owner_key="tier-key", client_id="member-a")
+    client = await aiohttp_client(served_app({"tier-key": {"shared": True}}))
+    path = f"/api/session/{entry.session_id}"
+    try:
+        for member in ("member-b", "member-a"):
+            await client.get(path, params={"by": member}, headers={"X-Secret-Key": "tier-key", "X-Client-Id": member})
+        assert [action["query"] for action in entry.actions] == [{"by": "member-a"}]
+    finally:
+        await store.delete(entry.session_id)
+
+
 async def test_a_key_that_is_not_utf8_gets_403_from_a_remote_session_in_no_key_mode(
     aiohttp_client, dashboard_cfg
 ) -> None:

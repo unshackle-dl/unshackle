@@ -304,6 +304,8 @@ See [Downloads](endpoints.md) for how the download endpoint uses these fields.
 
 The remote session endpoints (`/api/session/*`) add an extra check on top of the API key. When the server creates a remote session, it records the client's IP address. Any later request for that remote session must come from the **same** IP, or the server rejects it with `403 Forbidden`. Thus the server binds a remote session both to the API key that created it and to the address it came from.
 
+On an API key with `shared: true`, the server also binds the remote session to the `X-Client-Id` value of its create request: a request with another value gets `403 Forbidden`. A remote session that the server created before the key had `shared: true` has no such binding. When a reload removes `shared: true`, the key is a direct key again and its remote sessions stay open to it.
+
 ## Transport security (HTTPS)
 
 The API server speaks plain HTTP. Because the client sends your API key on every request, do not use it over an unencrypted connection on an untrusted network. To serve over HTTPS, operate a reverse proxy in front of unshackle. The `serve` command can launch Caddy for you:

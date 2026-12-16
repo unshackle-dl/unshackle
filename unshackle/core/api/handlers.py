@@ -3098,8 +3098,7 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
         )
 
     try:
-        address = request.remote if request else None
-        pending = PendingCreate(session_id, normalized_service, caller_key(request), address)
+        pending = PendingCreate(session_id, normalized_service, *session_holder(request))
         async with get_session_store().creating(pending):
             pinned: list[LocalProxy] = []
             try:
@@ -3116,6 +3115,16 @@ async def session_create_handler(data: dict[str, Any], request: web.Request | No
             context={"operation": "session_create", "service": service_tag, "title_id": title_id},
             debug_mode=debug_mode,
         )
+
+
+def client_report(client: Any, client_id: str | None) -> dict[str, Any]:
+    """The client blob of a remote session for the dashboard: capped at 4096 bytes, with the server's member id.
+
+    Every dashboard viewer sees it, so an arbitrary client cannot push more, and only the server names the member.
+    """
+    report = dict(client) if isinstance(client, dict) and len(json.dumps(client, default=str)) <= 4096 else {}
+    report.pop("discord_id", None)
+    return report | ({"discord_id": client_id} if client_id else {})
 
 
 async def create_session(
@@ -3178,7 +3187,6 @@ async def create_session(
             return launch_served(purpose, data, normalized_service, title_id, profile, request)
 
     cache_data, as_text = client_cache(data)
-    client = data.get("client")
     store = get_session_store()
     try:
         pending.require_live()
@@ -3193,14 +3201,14 @@ async def create_session(
             service_instance,
             owner_key=pending.owner_key,
             creator_ip=pending.creator_ip,
+            client_id=pending.client_id,
             server_account=(profile or "default") if server_account else None,
             cache_tag=session_cache_tag,
             policy=policy,
             licensing=licensing,
             client_auth=not server_account
             and (cookies is not None or credential is not None or bool(cache_data and session_cache_tag)),
-            # Echoed to every dashboard viewer, so cap what an arbitrary client can push into it.
-            client=client if isinstance(client, dict) and len(json.dumps(client, default=str)) <= 4096 else {},
+            client=client_report(data.get("client"), pending.client_id),
             input_bridge=bridge,
             log_buffer=log_buffer,
             pending=pending,
@@ -3562,7 +3570,8 @@ async def get_validated_session(session_id: str, request: web.Request | None, ne
 
     Ownership is bound to the authenticating X-Secret-Key rather than the source IP:
     behind a reverse proxy every caller shares the proxy's address, so the IP check
-    (kept as defence in depth) cannot distinguish users on its own. With ``needs_channel``, the handler
+    (kept as defence in depth) cannot distinguish users on its own. On a shared API key the member that
+    ``X-Client-Id`` names owns it too. With ``needs_channel``, the handler
     refuses a remote session whose client never attached the remote session channel.
     """
     from unshackle.core.api.session_store import get_session_store
@@ -3571,7 +3580,7 @@ async def get_validated_session(session_id: str, request: web.Request | None, ne
     session = await store.get(session_id)
     if not session:
         raise session_not_found(session_id)
-    if request is not None and not holds(session, caller_key(request), request.remote):
+    if request is not None and not holds(session, *session_holder(request)):
         raise APIError(APIErrorCode.FORBIDDEN, "Session access denied")
     if needs_channel and session.presence.state is ClientState.AWAITED:
         raise APIError(APIErrorCode.CLIENT_OUTDATED, CLIENT_OUTDATED_MESSAGE)
@@ -4022,7 +4031,7 @@ async def session_delete_handler(session_id: str, request: web.Request | None = 
     from unshackle.core.api.session_store import get_session_store
 
     store = get_session_store()
-    ended = store.end_pending(session_id, caller_key(request), request.remote if request else None)
+    ended = store.end_pending(session_id, *session_holder(request))
     if ended and store.peek(session_id) is None:
         return web.json_response(SessionClosed(status="ok"))
     session = await get_validated_session(session_id, request, needs_channel=False)
@@ -4052,14 +4061,20 @@ async def session_channel_handler(session_id: str, request: web.Request) -> web.
     return ws
 
 
-def shared_key_client(request: web.Request) -> str | None:
+def session_holder(request: web.Request | None) -> tuple[str, str | None, str | None]:
+    """Who asks for a remote session, as ``holds`` compares it: the API key, the address and the shared-key member."""
+    return caller_key(request), request.remote if request else None, shared_key_client(request)
+
+
+def shared_key_client(request: web.Request | None) -> str | None:
     """The person behind a ``shared: true`` API key, from the ``X-Client-Id`` its gateway sets; None for other keys.
 
     Only a shared key reads the header, so a client that talks to the server directly cannot use it to pass a limit.
+    A shared key with no header gives "", which no member's remote session accepts.
     """
-    if not request_policy(request).shared:
+    if request is None or not request_policy(request).shared:
         return None
-    return request.headers.get("X-Client-Id", "")[:64] or None
+    return request.headers.get("X-Client-Id", "")[:64]
 
 
 async def tunnel_handler(request: web.Request) -> web.StreamResponse:
