@@ -386,8 +386,8 @@ def cdm_summary(cdm: Any) -> dict[str, Any]:
 def apply_service_dl_overrides(ctx: click.Context, service_dl_config: dict[str, Any], log: logging.Logger) -> None:
     """Apply ``services.<TAG>.dl`` config onto ``ctx.params``. Explicit CLI/env values win.
     The config replaces defaults and global ``dl:`` default_map values.
-    ``remote`` and ``server`` are skipped: they pick the code that runs, so ``Services.resolve_command`` sets
-    them before the service loads, and an API job takes them from its request."""
+    It skips ``ROUTING_PARAMS``: ``Services.resolve_command`` sets them before the service loads, and an API job
+    takes them from its request."""
     params_by_name = {param.name: param for param in ctx.command.params if param.name}
     for name, value in normalize_dl_config(service_dl_config).items():
         if name in ROUTING_PARAMS:

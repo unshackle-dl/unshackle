@@ -18,7 +18,9 @@ Per-service configuration, keyed by the service tag in any case (for example `EX
   [`dl`](download.md#dl) block. A service's own options go in the global `dl` block, see
   [service option defaults](download.md#service-option-defaults). Set `remote: true` to send the `dl` and `search` runs of that
   service to a [remote server](#remote_services) without `--remote`. Add `server` to select one of
-  several servers. On the command line, `--local` and `--server` override these keys. A REST API job ignores both keys.
+  several servers, and `local_proxy: true` to also
+  [send the server's requests through your machine](../../guide/proxies-and-vpn.md#send-the-servers-requests-through-your-machine).
+  On the command line, `--local` and `--server` override these keys. A REST API job ignores these keys.
   A REST API job takes the other keys that it accepts as download parameters as its defaults,
   above the `serve` defaults and below the values that the request sends.
   See [making a service remote by default](../../guide/remote-sessions.md#making-a-service-remote-by-default).

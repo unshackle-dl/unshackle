@@ -62,9 +62,10 @@ def test_service_dl_beats_serve(env):
 
 def test_routing_and_unknown_keys_are_ignored(env):
     baseline = env()
-    params = env(dl={"remote": True, "server": "x", "speed_limit": "1M"})
+    params = env(dl={"remote": True, "server": "x", "local_proxy": True, "speed_limit": "1M"})
     assert params.get("remote") == baseline.get("remote")
     assert params.get("server") == baseline.get("server")
+    assert params.get("local_proxy") == baseline.get("local_proxy")
     assert "speed_limit" not in params
 
 

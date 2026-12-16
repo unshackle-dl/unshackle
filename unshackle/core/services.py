@@ -366,7 +366,7 @@ def check_load_errors(tag: str | None = None) -> None:
         log.debug("%s", shadow)
 
 
-ROUTING_PARAMS = ("remote", "server")
+ROUTING_PARAMS = ("remote", "server", "local_proxy")
 
 
 def help_run() -> bool:
@@ -522,10 +522,11 @@ class Services(click.Group):
 
     @staticmethod
     def routing(ctx: click.Context, tag: str) -> dict[str, Any]:
-        """The ``remote`` and ``server`` values for one service: CLI/env, then ``services.<TAG>.dl``, then defaults.
+        """The ``ROUTING_PARAMS`` values for one service: CLI/env, then ``services.<TAG>.dl``, then defaults.
 
         Built from the parameter sources, never read back from ``ctx.params``: help and shell completion resolve
         every service on one context, so a value stored for one service must not route the next one.
+        A config value keeps its default source, which tells ``require_alone_local_proxy`` it was not typed.
         An import never routes.
         """
         if Services.is_import(ctx):
