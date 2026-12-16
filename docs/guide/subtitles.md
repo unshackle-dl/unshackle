@@ -503,18 +503,26 @@ an anchor, and an unquoted number is not read as a colour.
 
 The font must be on your system or in [`directories.fonts`](../reference/configuration/directories.md),
 in a folder with the family name, for example `fonts/Noto Sans/NotoSans-Regular.ttf`. unshackle
-attaches it to the MKV, as described below.
+attaches each font file of that folder to the MKV, as described below.
 
 ## Fonts for styled subtitles
 
 Styled SSA/ASS subtitles reference specific fonts by name. When unshackle muxes such a
 subtitle it scans it for the fonts it uses and attaches the matching font files to the
 Matroska output so the styling renders correctly on playback. On Linux and macOS it finds
-installed TTF, OTF, TTC and OTC files. A collection (TTC or OTC) can hold several families, and
-unshackle attaches the file once for all of them. When a family has several files, unshackle
-attaches the Regular face. If a referenced font is
-not available locally, unshackle logs the missing font names and suggests installing the
-relevant font packages.
+installed TTF, OTF, TTC and OTC files.
+
+- A family name, such as `Arial`, attaches up to four files of the family: the Regular, Bold,
+  Italic and Bold Italic faces, so bold and italic text shows in the real face.
+- A full name or a PostScript name, such as `Arial Bold` or `Arial-BoldMT`, attaches the file
+  of that face only.
+- unshackle attaches each file once. A collection (TTC or OTC) can hold several families, and
+  unshackle attaches the file once for all of them.
+- A font in a folder of `directories.fonts` comes first. A full name such as
+  `Noto Sans Bold` also finds the folder `Noto Sans`.
+
+If a referenced font is not available locally, unshackle logs the missing font names and
+suggests installing the relevant font packages.
 
 ## Subtitle configuration
 
