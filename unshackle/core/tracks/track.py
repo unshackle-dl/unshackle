@@ -400,6 +400,9 @@ class DownloadContext:
     """Called by the HLS step with a track and its wanted media segments, before they download."""
     fairplay_bridge: bool = False
     """The service has a FairPlay bridge hook, so the HLS step may license a FairPlay-only track as PlayReady or Widevine."""
+    on_merge: Callable[["Track", Path, bool | None], None] | None = None
+    """Called by the engine merge with None when save_path starts to grow in segment order, then True when it holds the
+    whole track or False when the merge failed, before the file goes."""
 
     def ensure_session(self) -> AnySession:
         """Return the HTTP session, or a new ``Session`` if none was set."""
@@ -742,12 +745,13 @@ class Track:
         adaptive_workers: bool = False,
         on_segments: Callable[["Track", list[Any]], None] | None = None,
         fairplay_bridge: bool = False,
+        on_merge: Callable[["Track", Path, bool | None], None] | None = None,
     ) -> None:
         """Download and optionally Decrypt this Track, then emit TRACK_DOWNLOADED.
 
         For a URL-descriptor Video or Audio track with no `drm` set, unshackle probes the DRM from the
         track's init data and stores it on the track, so a service need not declare `drm` itself.
-        `fairplay_bridge` goes on the DownloadContext.
+        `fairplay_bridge` and `on_merge` go on the DownloadContext.
         """
         from unshackle.core.manifests import DASH, HLS, ISM, url
         from unshackle.core.manifests.segment_pipeline import licensing
@@ -823,6 +827,7 @@ class Track:
                 cdm=cdm,
                 on_segments=on_segments,
                 fairplay_bridge=fairplay_bridge,
+                on_merge=on_merge,
             )
             if self.descriptor in manifest_parsers:
                 manifest_parsers[self.descriptor].download_track(track=self, ctx=ctx)

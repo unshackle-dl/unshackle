@@ -33,8 +33,15 @@ from unshackle.core.utils.subprocess import tool_reason
 
 if TYPE_CHECKING:
     from unshackle.core.api.job_channel import ProgressSink
+    from unshackle.core.stream_mux import StreamMux
 
 MuxOutput = tuple[Path, Audio.Codec | None]
+
+
+def merge_settings(split_audio: bool | None, merge_video: bool | None) -> tuple[bool, bool]:
+    """Whether a title muxes all its audio into one file and its same-variant videos into one file."""
+    merge_audio = (not split_audio) if split_audio is not None else config.muxing.get("merge_audio", True)
+    return merge_audio, merge_video if merge_video is not None else config.muxing.get("merge_video", False)
 
 
 def group_videos_by_variant(videos: list[Video], *, merge: bool) -> list[list[Video]]:
@@ -114,10 +121,12 @@ def mux_title(
     generate_dv: bool,
     progress_sink: ProgressSink | None,
     write_sidecars: Callable[[str, Path], list[Path]] | None,
+    stream_mux: StreamMux | None = None,
 ) -> tuple[list[MuxOutput], dict[Path | None, list[Path]]]:
     """Mux the tracks of a title, then delete them; the muxed files and the sidecar files of each.
 
-    Each output is a muxed file with the audio codec it holds when the audio is split by codec.
+    Each output is a muxed file with the audio codec it holds when the audio is split by codec. The first output can
+    take the file of ``stream_mux``, made while the tracks downloaded.
     A failed mux stops the run with RunStopped, whose reason names the muxer, its exit, its error and the free space
     of a nearly full temp volume, read before the temp files go.
     """
@@ -134,9 +143,7 @@ def mux_title(
         console=console,
     )
 
-    merge_audio = (not split_audio) if split_audio is not None else config.muxing.get("merge_audio", True)
-
-    merge_video = merge_video if merge_video is not None else config.muxing.get("merge_video", False)
+    merge_audio, merge_video = merge_settings(split_audio, merge_video)
 
     multiplex_tasks: list[tuple[TaskID, Tracks, Audio.Codec | None]] = []
     mux_futures: list[futures.Future[tuple[Path, int, list[str]]]] = []
@@ -179,6 +186,7 @@ def mux_title(
             title_language=title.language,
             skip_subtitles=skip_subtitles,
             output_path=unique_mux_output(task_tracks, mux_index),
+            stream_mux=stream_mux if mux_index == 1 else None,
         )
         return muxed_path, return_code, errors
 
@@ -375,6 +383,8 @@ def mux_title(
             for attachment in title.tracks.attachments:
                 attachment.delete()
     finally:
+        if stream_mux:
+            stream_mux.cancel("the mux did not take it")
         # Hybrid() writes a temp HEVC per resolution, so delete each one here.
         for temp_path in hybrid_temp_paths:
             try:

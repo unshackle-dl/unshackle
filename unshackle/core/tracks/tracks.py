@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from itertools import product
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langcodes import Language
 from rich.markup import escape
@@ -49,6 +49,9 @@ from unshackle.core.utilities import (
 )
 from unshackle.core.utils.collections import as_list, flatten
 from unshackle.core.utils.subprocess import run_step
+
+if TYPE_CHECKING:
+    from unshackle.core.stream_mux import StreamMux
 
 MP4BOX_PROGRESS = re.compile(r"\((\d{1,3})/100\)")
 MP4BOX_OPEN_FAILED = re.compile(r"error while opening|Error opening file|Invalid IsoMedia File", re.I)
@@ -1016,6 +1019,7 @@ class Tracks:
         title_language: Language | None = None,
         skip_subtitles: bool = False,
         output_path: Path | None = None,
+        stream_mux: StreamMux | None = None,
     ) -> tuple[Path, int, list[str]]:
         """
         Multiplex all the Tracks into a Matroska Container file.
@@ -1038,6 +1042,8 @@ class Tracks:
             output_path: Explicit destination for the muxed container. When None (default)
                 unshackle derives the path from the first track, so callers muxing several track groups that
                 share a video list must pass distinct paths to avoid clobbering each other.
+            stream_mux: The mux made while the tracks downloaded, which gets the mkvmerge command; mkvmerge runs
+                only when it refuses it.
         """
         if self.videos and not self.audio and audio_expected:
             video_track = None
@@ -1338,17 +1344,22 @@ class Tracks:
             errors = []
             warnings = []
             mux_start_time = time.monotonic()
-            p = subprocess.Popen(full_command, text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE)
-            assert p.stdout is not None
-            for line in iter(p.stdout.readline, ""):
-                if line.startswith("#GUI#error") or line.startswith("#GUI#warning"):
-                    errors.append(line)
-                    if line.startswith("#GUI#warning"):
-                        warnings.append(line.strip())
-                if progress and "progress" in line:
-                    progress(total=100, completed=int(line.strip()[14:-1]))
+            if stream_mux and stream_mux.finish(full_command, output_path, progress):
+                returncode = 0
+            else:
+                p = subprocess.Popen(
+                    full_command, text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE
+                )
+                assert p.stdout is not None
+                for line in iter(p.stdout.readline, ""):
+                    if line.startswith("#GUI#error") or line.startswith("#GUI#warning"):
+                        errors.append(line)
+                        if line.startswith("#GUI#warning"):
+                            warnings.append(line.strip())
+                    if progress and "progress" in line:
+                        progress(total=100, completed=int(line.strip()[14:-1]))
 
-            returncode = p.wait()
+                returncode = p.wait()
             mux_duration_ms = round((time.monotonic() - mux_start_time) * 1000, 1)
             output_size = output_path.stat().st_size if output_path and output_path.exists() else 0
 

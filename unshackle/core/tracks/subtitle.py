@@ -271,6 +271,7 @@ class Subtitle(Track):
         adaptive_workers: bool = False,
         on_segments: Callable[[Track, list[Any]], None] | None = None,
         fairplay_bridge: bool = False,
+        on_merge: Callable[[Track, Path, bool | None], None] | None = None,
     ) -> None:
         super().download(
             session,
@@ -283,6 +284,7 @@ class Subtitle(Track):
             adaptive_workers=adaptive_workers,
             on_segments=on_segments,
             fairplay_bridge=fairplay_bridge,
+            on_merge=on_merge,
         )
         if not self.path:
             return

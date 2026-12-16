@@ -14,6 +14,7 @@ import pytest
 
 from tests.core.test_all_drm import playready, widevine
 from unshackle.core import plugins, temp
+from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import ClearKey, ClearKeyCENC, ClearKeyCTR, CustomDRM, verify
 from unshackle.core.events import events
@@ -208,6 +209,17 @@ def test_a_failed_rolling_merge_reads_the_free_space_before_it_removes_the_outpu
 
     assert present == [True] and not ctx.save_path.exists()
     assert temp.low_free_space(raised.value).startswith(", 38.0 MB free on ")
+
+
+def test_a_merge_of_unshackle_tells_on_merge_that_boltcutter_does_not_merge(tmp_path, seen, monkeypatch):
+    for name, value in (("merge_segments", True), ("decrypt_segments", True), ("decryption", "boltcutter")):
+        monkeypatch.setattr(config, name, value)
+    monkeypatch.setattr(config, "decryption_map", {})
+    heard: list[Any] = []
+    ctx = make_ctx(tmp_path, on_merge=lambda track, path, done: heard.append(done))
+    fetch(ctx, FakeDownloader(), rolling=True, init=INIT)
+
+    assert heard == [False]
 
 
 def test_a_short_rolling_merge_raises_and_removes_the_output(tmp_path):

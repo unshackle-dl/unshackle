@@ -481,6 +481,7 @@ Matroska (MKV) muxing options.
 | `track_names` | str | `english` | The language of the name unshackle gives a track that the service left unnamed: `english` (`Chinese (Traditional)`), `native`, the name in the language itself (`中文（繁體）`), or `none`, which leaves the track unnamed. Read [Track names and language tags](../../guide/output-and-naming.md#track-names-and-language-tags). |
 | `original_label` | str | unset | Text that unshackle adds after the name of an audio or subtitle track in the title's original language, such as `[Original]`. Read [Track names and language tags](../../guide/output-and-naming.md#track-names-and-language-tags). |
 | `concurrency` | int | `4` | How many mkvmerge processes run at the same time when a title muxes more than one output file (one per video variant or audio codec). Each process uses one CPU core, so this shortens the mux step on an SSD. Set it to `1` on a hard disk, where parallel writes are slower. |
+| `during_download` | bool | `false` | Mux the title while its video and audio tracks download. Read [Mux during the download](#mux-during-the-download). |
 
 ```yaml
 muxing:
@@ -491,6 +492,54 @@ muxing:
     subtitle: en
   default_subtitle_type: normal
 ```
+
+### Mux during the download { #mux-during-the-download }
+
+With `during_download: true`, FFmpeg reads each video and audio file while boltcutter writes it,
+and writes the MKV file at the same time. After the download, mkvpropedit sets the title, the track
+names, languages and flags, the chapters, the attachments and the track statistics. These come from
+the same data as the mkvmerge mux.
+
+A title uses it only when all of these are true:
+
+- [`merge_segments`](#merge_segments) and [`decrypt_segments`](drm.md#decrypt_segments) are on,
+  as they are by default. An encrypted track also needs [`decryption`](drm.md#decryption) to give
+  `boltcutter` for its service. With `mp4decrypt` or `shaka`, the mux of an encrypted title uses
+  mkvmerge.
+- [`downloads`](#dl) is at least the number of video and audio tracks of the title, plus one when
+  the title has subtitles, so that they download at the same time. `--skip-subtitle-errors`
+  downloads the subtitles last, so a title with subtitles then uses mkvmerge.
+- Each video and audio track comes from DASH or HLS and is H.264, H.265, AAC, AC-3 or E-AC-3.
+- The title makes one output file, and its subtitles are SRT or ASS (`sub_format: srt` or `ass`).
+
+A `--sample` run, `-r HYBRID`, a Dolby Vision track that needs the fixup, 3D video, closed captions
+in the video and a missing FFmpeg, FFprobe or mkvpropedit use mkvmerge. Also, the mux uses mkvmerge
+after the download when a track or subtitle file changed after FFmpeg read it, a track file holds a
+second track (for example closed captions), a track failed its checks, FFmpeg or mkvpropedit failed,
+FFmpeg left out the Dolby Vision configuration, the title or the track list did not fit at the start
+of the file, or FFmpeg had read less than three quarters of the tracks when the download ended. The
+debug log gives the reason.
+
+The MKV file has the same packets, tracks and track properties as the mkvmerge file, with these
+differences:
+
+- The writing application is `Lavf`, and the statistics tags name `no_variable_data` as their
+  writing application, with an empty date.
+- The file has no `ENCODER` tag.
+- H.265 keyframes do not repeat the parameter sets that mkvmerge adds, and the H.265 codec data is
+  the one of the source, where mkvmerge makes it again from the parameter sets.
+- The default duration of a video track can be some microseconds different.
+- An ASS track keeps the line ends of its file, where mkvmerge writes CRLF in its header. An SRT
+  cue with more than one line has LF between its lines, where mkvmerge writes CRLF.
+- An audio track has no default duration, where mkvmerge sets one for some codecs.
+- Some timestamps and the duration can be 1 ms different.
+- The start of the file has some kB of empty space, which lets mkvpropedit write the track list
+  there.
+
+The option uses more CPU time: about 2.3 s more for each GB of tracks. In a measurement of a 944 MB
+title on an SSD at about 270 MB/s, the title was ready 0.31 s sooner (3.91 s against 4.22 s). At
+1.1 GB/s, FFmpeg could not keep up and the mux used mkvmerge: the title was ready at the same time,
+and FFmpeg wrote about 220 MB that unshackle then deleted.
 
 ## `language_tags`
 

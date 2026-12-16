@@ -82,6 +82,7 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.run_plan import PlanError, RunOutcome, RunStopped, bitrate_range, check_options
 from unshackle.core.service import grow_session_pool
 from unshackle.core.services import ROUTING_PARAMS, Services
+from unshackle.core.stream_mux import StreamMux, streamable
 from unshackle.core.temp import low_free_space, temp_root, with_task_temp
 from unshackle.core.title_metadata import Enrichment, TitleMetadata, apply_enrich
 from unshackle.core.title_source import KeyArrival, TitleSource, carried_keyformats
@@ -237,6 +238,65 @@ def prepare_strip(tracks: Tracks, subtitles: Iterable[Subtitle], strip_sdh: bool
     if strip_sdh == "replace":
         return replace_sdh_tracks(tracks, subtitles)
     return add_stripped_copies(tracks, subtitles) if strip_sdh else []
+
+
+def prepare_subtitles(
+    tracks: Tracks,
+    *,
+    sub_format: Subtitle.Codec | str | None,
+    sample: tuple[int, int] | None,
+    to_strip: list[Subtitle],
+    ass_style: pysubs2.SSAStyle | None,
+    originals: dict[str, Path] | None,
+    log: logging.Logger,
+) -> list[Path]:
+    """Make the downloaded subtitles ready to mux and return their files.
+
+    A copy of each one goes to ``originals`` first when a sidecar keeps the original format. Then the subtitles get
+    their look, the conversion to sub_format, the sample cut and the SDH strip.
+    """
+    if originals is not None:
+        config.directories.temp.mkdir(parents=True, exist_ok=True)
+        for subtitle in tracks.subtitles:
+            if subtitle.path and subtitle.path.exists() and subtitle.id not in originals:
+                original_path = config.directories.temp / f"sidecar_original_{subtitle.id}{subtitle.path.suffix}"
+                shutil.copy2(subtitle.path, original_path)
+                originals[subtitle.id] = original_path
+
+    set_subtitle_look(tracks.subtitles, ass_style, tracks.videos)
+    sub_conversions: dict[tuple[str, str], int] = {}
+    for subtitle in tracks.subtitles:
+        if subtitle.codec == Subtitle.Codec.SCC:
+            scc_dst = convert_scc(subtitle, sub_format).name
+            sub_conversions[("SCC", scc_dst)] = sub_conversions.get(("SCC", scc_dst), 0) + 1
+        if sub_format == "original":
+            continue
+        if isinstance(sub_format, Subtitle.Codec):
+            if subtitle.codec != sub_format:
+                src = getattr(subtitle.codec, "name", str(subtitle.codec))
+                dst = getattr(sub_format, "name", str(sub_format))
+                subtitle.convert(sub_format, forced=True)
+                sub_conversions[(src, dst)] = sub_conversions.get((src, dst), 0) + 1
+        elif subtitle.codec == Subtitle.Codec.TimedTextMarkupLang:
+            # MKV does not support TTML, VTT is the next best option
+            src = getattr(subtitle.codec, "name", str(subtitle.codec))
+            subtitle.convert(Subtitle.Codec.WebVTT)
+            sub_conversions[(src, Subtitle.Codec.WebVTT.name)] = (
+                sub_conversions.get((src, Subtitle.Codec.WebVTT.name), 0) + 1
+            )
+    if sample:
+        for subtitle in tracks.subtitles:
+            if subtitle.path and subtitle.path.exists():
+                subtitle.trim(*sample)
+    strip_or_drop(tracks, to_strip, log)
+    for (src, dst), count in sub_conversions.items():
+        log_event(
+            "subtitle_convert",
+            level="INFO",
+            message=f"Converted {src}->{dst} x{count}",
+            context={"from": src, "to": dst, "count": count},
+        )
+    return [subtitle.path for subtitle in tracks.subtitles if subtitle.path]
 
 
 def subtitle_look(
@@ -2472,6 +2532,45 @@ class dl:
 
             disk_check = None if skip_dl or sample else DiskCheck(title.tracks, self.log.warning)
 
+            subtitle_output_mode = config.subtitle.get("output_mode", "mux")
+            sidecar_format = config.subtitle.get("sidecar_format", "srt")
+            skip_subtitle_mux = subtitle_output_mode == "sidecar" and (title.tracks.videos or title.tracks.audio)
+            sidecar_output = subtitle_output_mode in ("sidecar", "both") and not no_mux
+            sidecar_original_paths: dict[str, Path] = {}
+            sidecar_files: dict[Path | None, list[Path]] = {}
+            prepare = partial(
+                prepare_subtitles,
+                title.tracks,
+                sub_format=sub_format,
+                sample=sample,
+                to_strip=to_strip,
+                ass_style=ass_style,
+                originals=sidecar_original_paths if sidecar_output and sidecar_format == "original" else None,
+                log=self.log,
+            )
+            stream_mux = None
+            if (
+                isinstance(title, (Movie, Episode))
+                and not skip_dl
+                and not no_mux
+                and streamable(
+                    title.tracks,
+                    downloads=downloads,
+                    split_audio=split_audio,
+                    merge_video=merge_video,
+                    hybrid=Video.Range.HYBRID in range_,
+                    subtitles_last=skip_subtitle_errors,
+                )
+            ):
+                try:
+                    stream_mux = StreamMux(
+                        [*title.tracks.videos, *title.tracks.audio],
+                        [] if skip_subtitle_mux else title.tracks.subtitles,
+                        prepare,
+                    )
+                except OSError as e:
+                    self.log.debug(f"Muxing with mkvmerge after the download: {e}")
+
             dl_start_time = time.monotonic()
 
             try:
@@ -2485,6 +2584,7 @@ class dl:
                         prepare_drm_for: Callable[[AnyTrack], partial],
                         progress_callables: list[partial],
                         disk_check: DiskCheck | None,
+                        stream_mux: StreamMux | None,
                         licence_only: bool = False,
                     ) -> None:
                         if licence_only and isinstance(track, Subtitle) and not track.drm:
@@ -2503,7 +2603,10 @@ class dl:
                             progress=partial(without_skip_states, progress) if licence_only else progress,
                             on_segments=disk_check.add_segments if disk_check and not licence_only else None,
                             fairplay_bridge=service.fairplay_bridge() is not None,
+                            on_merge=stream_mux.on_merge if stream_mux and not licence_only else None,
                         )
+                        if stream_mux and not licence_only:
+                            stream_mux.downloaded(track)
                         if self.export and not licence_only:
                             self.export.record(title, track, held)
 
@@ -2524,6 +2627,7 @@ class dl:
                         prepare_drm_for=prepare_drm_for,
                         progress_callables=tracks_progress_callables,
                         disk_check=disk_check,
+                        stream_mux=stream_mux,
                     )
                     if (license_first or service.LICENSE_FIRST) and not skip_dl:
                         license_before_download(
@@ -2560,6 +2664,8 @@ class dl:
                         )
 
             except KeyboardInterrupt:
+                if stream_mux:
+                    stream_mux.cancel("the download was cancelled")
                 console.print(Padding(":x: Download Cancelled...", (0, 5, 1, 5)))
                 log_event(
                     "download_tracks",
@@ -2573,6 +2679,8 @@ class dl:
                     self.export.log_summary()
                 return self.outcome()
             except Exception as e:  # noqa
+                if stream_mux:
+                    stream_mux.cancel("the download failed")
                 # Reported and swallowed (no re-raise): cli_result exits 1 on it, and the API
                 # worker reads it from the outcome rather than completing with no output.
                 self.download_error = e
@@ -2619,56 +2727,9 @@ class dl:
                 dl_time = time_elapsed_since(dl_start_time)
                 console.print(Padding(f"Track downloads finished in [progress.elapsed]{dl_time}[/]", (0, 5)))
 
-                subtitle_output_mode = config.subtitle.get("output_mode", "mux")
-                sidecar_format = config.subtitle.get("sidecar_format", "srt")
-                skip_subtitle_mux = subtitle_output_mode == "sidecar" and (title.tracks.videos or title.tracks.audio)
-                sidecar_output = subtitle_output_mode in ("sidecar", "both") and not no_mux
-                sidecar_original_paths: dict[str, Path] = {}
-                sidecar_files: dict[Path | None, list[Path]] = {}
-                if sidecar_output and sidecar_format == "original":
-                    config.directories.temp.mkdir(parents=True, exist_ok=True)
-                    for subtitle in title.tracks.subtitles:
-                        if subtitle.path and subtitle.path.exists():
-                            original_path = (
-                                config.directories.temp / f"sidecar_original_{subtitle.id}{subtitle.path.suffix}"
-                            )
-                            shutil.copy2(subtitle.path, original_path)
-                            sidecar_original_paths[subtitle.id] = original_path
-
-                set_subtitle_look(title.tracks.subtitles, ass_style, title.tracks.videos)
-                with console.status("Converting Subtitles..."):
-                    sub_conversions: dict[tuple[str, str], int] = {}
-                    for subtitle in title.tracks.subtitles:
-                        if subtitle.codec == Subtitle.Codec.SCC:
-                            scc_dst = convert_scc(subtitle, sub_format).name
-                            sub_conversions[("SCC", scc_dst)] = sub_conversions.get(("SCC", scc_dst), 0) + 1
-                        if sub_format == "original":
-                            continue
-                        if sub_format:
-                            if subtitle.codec != sub_format:
-                                src = getattr(subtitle.codec, "name", str(subtitle.codec))
-                                dst = getattr(sub_format, "name", str(sub_format))
-                                subtitle.convert(sub_format, forced=True)
-                                sub_conversions[(src, dst)] = sub_conversions.get((src, dst), 0) + 1
-                        elif subtitle.codec == Subtitle.Codec.TimedTextMarkupLang:
-                            # MKV does not support TTML, VTT is the next best option
-                            src = getattr(subtitle.codec, "name", str(subtitle.codec))
-                            subtitle.convert(Subtitle.Codec.WebVTT)
-                            sub_conversions[(src, Subtitle.Codec.WebVTT.name)] = (
-                                sub_conversions.get((src, Subtitle.Codec.WebVTT.name), 0) + 1
-                            )
-                    if sample:
-                        for subtitle in title.tracks.subtitles:
-                            if subtitle.path and subtitle.path.exists():
-                                subtitle.trim(*sample)
-                    strip_or_drop(title.tracks, to_strip, self.log)
-                    for (src, dst), count in sub_conversions.items():
-                        log_event(
-                            "subtitle_convert",
-                            level="INFO",
-                            message=f"Converted {src}->{dst} x{count}",
-                            context={"from": src, "to": dst, "count": count},
-                        )
+                if not (stream_mux and stream_mux.prepared):
+                    with console.status("Converting Subtitles..."):
+                        prepare()
 
                 with console.status("Checking Subtitles for Fonts..."):
                     font_names: list[str] = []
@@ -2843,6 +2904,7 @@ class dl:
                             )
                             if sidecar_subtitles
                             else None,
+                            stream_mux=stream_mux,
                         )
                     except RunStopped as stopped:
                         self.log.error(stopped.reason)

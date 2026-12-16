@@ -308,7 +308,8 @@ def fetch_segments(
     its checkpoint. The returned init is the decrypter's decrypted init, else init.
 
     With rolling and an engine, boltcutter merges instead (``engine_merges``); when it refuses a segment, the
-    download starts over on the merge of unshackle, with no decrypter.
+    download starts over on the merge of unshackle, with no decrypter. ctx.on_merge hears False when boltcutter
+    does not merge.
     """
     if rolling and engine is not None:
         from unshackle.core.downloaders.helper import MergeRefused
@@ -325,6 +326,8 @@ def fetch_segments(
             log.debug(f"boltcutter refused to merge {ctx.save_path.name}, merging it again in unshackle ({e})")
             store.merge_refused()
             ctx.progress(completed=0)
+    if ctx.on_merge:
+        ctx.on_merge(track, ctx.save_path, False)
     merger: RollingMerge | None = None
     skip = store.skip
     skipping: dict[str, Any] = {"skip": skip} if skip else {}
@@ -407,12 +410,19 @@ def engine_merge(
 
     Each merged event before the last segment becomes the checkpoint of the store; boltcutter synced its bytes. A
     failure keeps the output for the next run only when the store records its checkpoint; a MergeRefused keeps nothing.
+    ctx.on_merge hears when the output starts to grow from a new file or the checkpoint, and how the merge ended. It
+    hears a failure at the start for a track with no init segment, and for an encrypted track that boltcutter does not
+    decrypt, whose decryption after the merge replaces the output.
     """
     from unshackle.core.downloaders.helper import MergeRefused
 
     merged = EngineMerge(store.cursor, store.length, engine.decrypts)
     if store.cursor:
         os.truncate(ctx.save_path, store.length)
+    else:
+        ctx.save_path.unlink(missing_ok=True)
+    if ctx.on_merge:
+        ctx.on_merge(track, ctx.save_path, None if engine.init and (engine.decrypts or not track.drm) else False)
     stream = track.downloader(
         urls=urls,
         output_dir=output_dir,
@@ -444,13 +454,19 @@ def engine_merge(
                         update["downloaded"] = f"{label} {downloaded}"
                     ctx.progress(**update)
     except MergeRefused:
+        if ctx.on_merge:
+            ctx.on_merge(track, ctx.save_path, False)
         ctx.save_path.unlink(missing_ok=True)
         raise
     except BaseException as e:
+        if ctx.on_merge:
+            ctx.on_merge(track, ctx.save_path, False)
         if not store.checkpoint(merged.cursor, merged.length, synced=True):
             low_free_space(e)
             ctx.save_path.unlink(missing_ok=True)
         raise
+    if ctx.on_merge:
+        ctx.on_merge(track, ctx.save_path, merged.cursor == len(urls))
     return merged
 
 
