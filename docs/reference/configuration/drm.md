@@ -312,7 +312,10 @@ shaka-packager cannot decrypt a segment without its init segment. `boltcutter` d
 segments only when [`merge_segments`](download.md#merge_segments) is on too: the segments then
 go into the output decrypted, with no segment file and no "Decrypting" step. A segment that it
 refuses sends the whole track back to the download and the whole-file decryption. It applies to DASH tracks and to HLS
-tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`. Every other
+tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`.
+It applies to ISM tracks with `boltcutter` only. An ISM track keeps the whole-file decryption
+when its first fragment gives a base data offset in its `tfhd` or has a `trun` with no data
+offset, because boltcutter cannot place such samples in one segment. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.
 

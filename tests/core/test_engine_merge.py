@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import logging
+import struct
 import subprocess
 import threading
 import time
@@ -19,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import UUID
 
+import click
 import pytest
 import requests
 from Cryptodome.Cipher import AES
@@ -30,8 +32,10 @@ from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import Widevine, key_resolution, verify
+from unshackle.core.drm.verify import children, walk
 from unshackle.core.events import events
-from unshackle.core.manifests import DASH, HLS, segment_pipeline
+from unshackle.core.manifests import DASH, HLS, ISM, segment_pipeline
+from unshackle.core.manifests.ism_init import PIFF_SENC_UUID
 from unshackle.core.tracks.track import DownloadContext
 
 KID = UUID("00000000098ac6820000000000000000")
@@ -166,6 +170,76 @@ def hls_cenc_track(srv, media: tuple[bytes, list[bytes]]):
     return track
 
 
+def splice(moof: bytes, start: int, end: int, data: bytes) -> bytes:
+    """The moof with its bytes start to end replaced by data, and the box sizes and the trun data offset moved to match."""
+    m = bytearray(moof)
+    for kind, body, box_end in walk(moof):
+        fields = [body - 8] if body - 8 < start < box_end and end <= box_end else []
+        for field in fields + ([body + 8] if kind == b"trun" else []):
+            struct.pack_into(">I", m, field, struct.unpack_from(">I", m, field)[0] + len(data) - (end - start))
+    m[start:end] = data
+    return bytes(m)
+
+
+def smooth_fragment(segment: bytes, shape: str = "") -> bytes:
+    """A Shaka Packager segment as a Smooth Streaming fragment: a moof with a PIFF senc box and no saiz or saio, and its
+    mdat.
+
+    With the shape base_offset its tfhd names an absolute base data offset of 0, the first byte of the fragment; with
+    no_data_offset its trun gives no data offset.
+    """
+    boxes = {kind: segment[body - 8 : end] for kind, body, end in children(segment)}
+    moof = boxes[b"moof"]
+    for kind in (b"saiz", b"saio"):
+        start, end = next((body - 8, end) for found, body, end in walk(moof) if found == kind)
+        moof = splice(moof, start, end, b"")
+    senc = next(body - 8 for kind, body, _ in walk(moof) if kind == b"senc")
+    moof = splice(moof, senc + 4, senc + 8, b"uuid" + PIFF_SENC_UUID)
+    if shape == "base_offset":
+        tfhd = next(body for kind, body, _ in walk(moof) if kind == b"tfhd")
+        moof = splice(moof, tfhd + 3, tfhd + 8, bytes([moof[tfhd + 3] | 1]) + moof[tfhd + 4 : tfhd + 8] + bytes(8))
+    elif shape == "no_data_offset":
+        trun = next(body for kind, body, _ in walk(moof) if kind == b"trun")
+        moof = splice(moof, trun + 3, trun + 12, bytes([moof[trun + 3] & ~1 & 0xFF]) + moof[trun + 4 : trun + 8])
+    return moof + boxes[b"mdat"]
+
+
+def codec_private_data(init: bytes) -> str:
+    """The SPS and PPS of the avcC box of init, as the CodecPrivateData of a Smooth Streaming manifest."""
+    avcc = init[init.index(b"avcC") + 4 :]
+    sps_end = 8 + struct.unpack_from(">H", avcc, 6)[0]
+    sps, pps = avcc[8:sps_end], avcc[sps_end + 3 : sps_end + 3 + struct.unpack_from(">H", avcc, sps_end + 1)[0]]
+    return f"00000001{sps.hex()}00000001{pps.hex()}"
+
+
+def ism_track(srv, media: tuple[bytes, list[bytes]], key: str = KEY, shape: str = ""):
+    """The CENC media as a Smooth Streaming track with PIFF senc boxes, with its Widevine DRM."""
+    init, segments = media
+    for i, segment in enumerate(segments):
+        srv.routes[f"/ism/{i * 20000000}.m4s"] = smooth_fragment(segment, shape)
+    manifest = f"""<?xml version="1.0"?>
+<SmoothStreamingMedia MajorVersion="2" MinorVersion="0" Duration="{len(segments) * 20000000}" TimeScale="10000000">
+  <StreamIndex Type="video" Name="video" Url="{{start time}}.m4s" MaxWidth="320" MaxHeight="180">
+    <QualityLevel Index="0" Bitrate="1000000" FourCC="H264" MaxWidth="320" MaxHeight="180"
+                  CodecPrivateData="{codec_private_data(init)}"/>
+    <c t="0" d="20000000" r="{len(segments)}"/>
+  </StreamIndex>
+</SmoothStreamingMedia>"""
+    track = ISM.from_text(manifest, f"{base(srv)}ism/Manifest").to_tracks(language="en").videos[0]
+    drm = Widevine(pssh=PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[KID]))
+    drm.content_keys[KID] = key
+    track.drm = [drm]
+    return track
+
+
+def segment_paths(parser) -> list[str]:
+    """The paths of the segments of the track of the parser, in order."""
+    return [f"/seg{i}.m4s" if parser is DASH else f"/ism/{i * 20000000}.m4s" for i in range(SEGMENTS)]
+
+
+KINDS = pytest.mark.parametrize("parser, make", [(DASH, dash_track), (ISM, ism_track)], ids=["dash", "ism"])
+
+
 def download(parser, make: Callable, tmp_path: Path, name: str, merge: bool = True) -> DownloadContext:
     config.merge_segments = merge
     ctx = make_ctx(tmp_path, name)
@@ -187,6 +261,50 @@ def test_hls_cenc_segments_decrypt_in_the_engine_into_the_bytes_of_the_whole_fil
     engine = download(HLS, lambda: hls_cenc_track(server, media), tmp_path, "engine.mp4")
     assert engine.save_path.read_bytes() == whole.save_path.read_bytes() != media[0] + b"".join(media[1])
     assert "Merging" not in engine.statuses and "Decrypting" not in engine.statuses
+
+
+def test_ism_cenc_segments_decrypt_in_the_engine_into_the_bytes_of_the_whole_file_decrypt(server, media, tmp_path):
+    whole = download(ISM, lambda: ism_track(server, media), tmp_path, "whole.mp4", merge=False)
+    engine = download(ISM, lambda: ism_track(server, media), tmp_path, "engine.mp4")
+    assert engine.save_path.read_bytes() == whole.save_path.read_bytes()
+    assert "Merging" in whole.statuses and "Decrypting" in whole.statuses
+    assert "Merging" not in engine.statuses and "Decrypting" not in engine.statuses
+    assert not engine.save_dir.exists() and not list(tmp_path.glob("*.first"))
+
+
+def test_a_stale_first_segment_beside_the_segment_folder_is_never_used(server, media, tmp_path):
+    whole = download(ISM, lambda: ism_track(server, media), tmp_path, "whole.mp4", merge=False)
+    for name in ("engine.mp4_segments.first", "engine.mp4_segments.first.!dev"):
+        (tmp_path / name).write_bytes(smooth_fragment(media[1][-1]))
+    engine = download(ISM, lambda: ism_track(server, media), tmp_path, "engine.mp4")
+    assert engine.save_path.read_bytes() == whole.save_path.read_bytes()
+
+
+@pytest.mark.parametrize("shape", ["base_offset", "no_data_offset"])
+def test_an_ism_fragment_whose_offsets_are_not_moof_relative_keeps_the_whole_file_decrypt(
+    server, media, tmp_path, monkeypatch, shape
+):
+    from unshackle.core.downloaders.helper import MergeRefused
+
+    decrypts: list[bool] = []
+    refused: list[MergeRefused] = []
+    engine_merge = segment_pipeline.engine_merge
+
+    def spy(*args, **kwargs):
+        try:
+            return engine_merge(*args, **kwargs)
+        except MergeRefused as e:
+            refused.append(e)
+            raise
+
+    monkeypatch.setattr(segment_pipeline, "engine_merge", spy)
+    monkeypatch.setattr(segment_pipeline, "decrypt_track", lambda *a, decrypt=True, **kw: decrypts.append(decrypt))
+    monkeypatch.setattr(segment_pipeline, "assert_fragments_decrypted", lambda path: None)
+    ctx = download(ISM, lambda: ism_track(server, media, shape=shape), tmp_path, "offset.mp4")
+    assert not refused
+    assert decrypts == [True]
+    assert "Merging" not in ctx.statuses
+    assert [server.hits[path] for path in segment_paths(ISM)] == [1] * SEGMENTS
 
 
 def test_a_refused_merge_downloads_the_track_again_on_the_merge_of_unshackle(server, media, tmp_path, monkeypatch):
@@ -213,9 +331,12 @@ def test_a_segment_downloaded_subscriber_keeps_the_merge_of_unshackle(server, me
     assert sorted(seen) == sorted(media[1])
 
 
+@KINDS
 @pytest.mark.parametrize("decryption", ["boltcutter", "mp4decrypt"])
-def test_a_wrong_vault_key_flags_the_pair_and_fails_the_track(server, media, tmp_path, monkeypatch, decryption):
-    clear = download(DASH, lambda: dash_track(server, media), tmp_path, "clear.mp4").save_path.read_bytes()
+def test_a_wrong_vault_key_flags_the_pair_and_fails_the_track(
+    server, media, tmp_path, monkeypatch, decryption, make, parser
+):
+    clear = download(parser, lambda: make(server, media), tmp_path, "clear.mp4").save_path.read_bytes()
     monkeypatch.setattr(config, "decryption", decryption)
     vault = MemoryVault({KID: WRONG_KEY})
     vaults = vaults_of(vault)
@@ -223,51 +344,63 @@ def test_a_wrong_vault_key_flags_the_pair_and_fails_the_track(server, media, tmp
     monkeypatch.setattr(verify, "DECRYPT_HOOK", resolver(vaults).decrypt_verified)
     monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda path, **kw: path.read_bytes() == clear)
     ctx = make_ctx(tmp_path, "wrong.mp4")
-    with pytest.raises(ValueError, match="run again"):
-        DASH.download_track(dash_track(server, media, WRONG_KEY), ctx)
+    # ISM decrypts in segments with boltcutter only; the whole-file decrypt asks the other vaults for a key
+    whole_file = parser is ISM and decryption == "mp4decrypt"
+    with pytest.raises((ValueError, click.ClickException), match="no content keys" if whole_file else "run again"):
+        parser.download_track(make(server, media, WRONG_KEY), ctx)
     assert vaults.proved_wrong(KID, WRONG_KEY)
-    assert "Decrypting" not in ctx.statuses
+    assert ("Decrypting" in ctx.statuses) is whole_file
 
 
+@pytest.mark.parametrize("refused", [False, True], ids=["merged", "refused"])
+@KINDS
 def test_a_resume_after_a_failure_in_the_middle_fetches_only_what_the_output_lacks(
-    server, media, tmp_path, monkeypatch
+    server, media, tmp_path, monkeypatch, parser, make, refused
 ):
+    """With refused, boltcutter refuses the resumed merge, and unshackle merges the whole track again."""
     monkeypatch.setattr(config, "continue_downloads", True)
     monkeypatch.setattr(importlib.import_module("unshackle.core.downloaders.requests"), "MAX_ATTEMPTS", 1)
-    whole = download(DASH, lambda: dash_track(server, media), tmp_path, "whole.mp4")
-    init, segments = media
-    last = f"/seg{SEGMENTS - 1}.m4s"
+    whole = download(parser, lambda: make(server, media), tmp_path, "whole.mp4")
+    paths = segment_paths(parser)
+    last = paths[-1]
     ctx = make_ctx(tmp_path, "resumed.mp4")
-    before = len(init) + sum(map(len, segments[:-1]))
+    before = whole.save_path.stat().st_size - len(server.routes[last])
 
     def merged_before_the_last() -> None:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and not (ctx.save_path.exists() and ctx.save_path.stat().st_size >= before):
             time.sleep(0.01)
 
-    track = dash_track(server, media)
-    server.routes.pop(last)
+    track = make(server, media)
+    body = server.routes.pop(last)
     server.gates[last] = merged_before_the_last
     with pytest.raises(requests.HTTPError):
-        DASH.download_track(track, ctx)
+        parser.download_track(track, ctx)
     DOWNLOAD_CANCELLED.clear()
-    track, server.gates = dash_track(server, media), {}
+    server.routes[last], server.gates = body, {}
+    track = make(server, media)
     server.hits.clear()
+    if refused:
+        job = segment_pipeline.Engine.job
+        monkeypatch.setattr(segment_pipeline.Engine, "job", lambda self, *a: {**job(self, *a), "init": "00" * 16})
 
-    DASH.download_track(track, ctx)
+    parser.download_track(track, ctx)
     assert ctx.save_path.read_bytes() == whole.save_path.read_bytes()
-    assert [path for path in server.hits if path.startswith("/seg")] == [last]
-    assert "Decrypting" not in ctx.statuses
+    assert ("Decrypting" in ctx.statuses) is refused
     assert not ctx.save_dir.exists()
+    if not refused:
+        # ISM builds the init that decrypts the rest from segment 0 again
+        assert [path for path in paths if server.hits[path]] == ([last] if parser is DASH else [paths[0], last])
 
 
-def test_a_cancel_keeps_what_the_output_holds_for_the_next_download(server, media, tmp_path, monkeypatch):
+@KINDS
+def test_a_cancel_keeps_what_the_output_holds_for_the_next_download(server, media, tmp_path, monkeypatch, make, parser):
     monkeypatch.setattr(config, "continue_downloads", True)
-    whole = download(DASH, lambda: dash_track(server, media), tmp_path, "whole.mp4")
-    init, segments = media
-    last = f"/seg{SEGMENTS - 1}.m4s"
+    whole = download(parser, lambda: make(server, media), tmp_path, "whole.mp4")
+    paths = segment_paths(parser)
+    last = paths[-1]
     ctx = make_ctx(tmp_path, "cancelled.mp4")
-    before = len(init) + sum(map(len, segments[:-1]))
+    before = whole.save_path.stat().st_size - len(server.routes[last])
 
     def cancel_after_the_rest() -> None:
         deadline = time.monotonic() + 10
@@ -275,19 +408,20 @@ def test_a_cancel_keeps_what_the_output_holds_for_the_next_download(server, medi
             time.sleep(0.01)
         DOWNLOAD_CANCELLED.set()
 
-    track = dash_track(server, media)
-    server.routes.pop(last)
+    track = make(server, media)
+    body = server.routes.pop(last)
     server.gates[last] = cancel_after_the_rest
     with contextlib.suppress(Exception):
-        DASH.download_track(track, ctx)
+        parser.download_track(track, ctx)
     assert DOWNLOAD_CANCELLED.is_set()
     DOWNLOAD_CANCELLED.clear()
-    track, server.gates = dash_track(server, media), {}
+    server.routes[last], server.gates = body, {}
+    track = make(server, media)
     server.hits.clear()
 
-    DASH.download_track(track, ctx)
+    parser.download_track(track, ctx)
     assert ctx.save_path.read_bytes() == whole.save_path.read_bytes()
-    assert [path for path in server.hits if path.startswith("/seg")] == [last]
+    assert [path for path in paths if server.hits[path]] == ([last] if parser is DASH else [paths[0], last])
 
 
 AES_KEY = bytes(range(16))

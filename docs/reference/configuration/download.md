@@ -315,8 +315,12 @@ An HLS AES-128 track qualifies when [`decrypt_segments`](drm.md#decrypt_segments
 [`decryption`](drm.md#decryption) is `boltcutter`, and every segment uses AES-128 with one init
 segment or none. boltcutter then decrypts it during the download. A track with more than one
 content key qualifies only with no init segment. Other AES-128 tracks, tracks with
-discontinuities, and subtitle tracks keep the merge after the download. An ISM track merges
-during the download, and its decryption stays after the download.
+discontinuities, and subtitle tracks keep the merge after the download.
+
+An ISM track merges during the download. With [`decrypt_segments`](drm.md#decrypt_segments)
+on and [`decryption`](drm.md#decryption) set to `boltcutter`, boltcutter also decrypts it
+there. A resumed ISM track downloads its first segment again, because the init segment that
+decrypts the other segments comes from it.
 
 With [`continue_downloads`](#continue_downloads) on, a failed track keeps its output file and
 the number of segments in it, and the next download continues from there. boltcutter records that

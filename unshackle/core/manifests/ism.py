@@ -18,6 +18,8 @@ from requests import Session
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
+from unshackle.core.drm.segment_decrypt import can_use
+from unshackle.core.drm.verify import offsets_not_moof_relative
 from unshackle.core.manifests.dash import DASH, missing_language
 from unshackle.core.manifests.ism_init import (
     build_init_segment,
@@ -447,17 +449,45 @@ class ISM:
         engine = (
             Engine() if use_rolling_merge and not isinstance(session_drm, CustomDRM) and engine_merges(track) else None
         )
+        first: bytes | None = None
+        staged = save_dir.with_name(save_dir.name + ".first")
+        if (
+            engine
+            and str(config.decryption).lower() == "boltcutter"
+            and can_use(session_drm, "boltcutter", engine=True)
+        ):
+            # the init that decrypts comes from segment 0, also for a resumed output, whose head is clear
+            for stale in (staged, staged.with_name(staged.name + ".!dev")):
+                stale.unlink(missing_ok=True)
+            first = ISM.fetch_first(track, ctx, session, urls[0], staged)
+            engine.init = ISM.init_segment(track, session_drm, first)
+            # boltcutter places the samples of a segment on its own only from the start of its moof
+            if engine.init and not offsets_not_moof_relative(staged):
+                engine.drm = session_drm
 
         assert isinstance(track.url, str)
         store = SegmentStore(track, save_dir)
-        store.open(track.url, [(url, None) for url in segments], mode=DownloadMode(rolling_merge=use_rolling_merge))
-        if engine and store.cursor:
-            engine.piff = first_iv_size(save_path) if session_drm else None
-        elif engine:
+        store.open(
+            track.url,
+            [(url, None) for url in segments],
+            mode=DownloadMode(segment_keys=engine.keys if engine else (), rolling_merge=use_rolling_merge),
+        )
+        head_file = save_dir / filename.format(i=0)
+        if first is not None:
+            if store.cursor or head_file.exists():
+                staged.unlink()
+            else:
+                staged.replace(head_file)
+        elif engine and not store.cursor:
             # boltcutter writes the head before the first segment, and ISM builds the head from segment 0
-            first = ISM.fetch_first(track, ctx, session, urls[0], save_dir / filename.format(i=0))
+            first = ISM.fetch_first(track, ctx, session, urls[0], head_file)
             engine.init = ISM.init_segment(track, session_drm, first)
-            engine.piff = (read_per_sample_iv_size(first) or 8) if session_drm else None
+        if first is not None:
+            iv_size = read_per_sample_iv_size(first) or 8
+        else:
+            iv_size = first_iv_size(save_path) if store.cursor and session_drm else 8
+        if engine and session_drm:
+            engine.piff = iv_size
 
         log_event(
             "manifest_ism_download_start",
@@ -479,14 +509,12 @@ class ISM:
             and isinstance(track, Subtitle)
             and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
         )
-        iv_size = first_iv_size(save_path) if store.cursor and session_drm else 8
-        head = not store.cursor
 
         def append_ism(dst: BinaryIO, segment_file: Path) -> None:
             """Write one fragment; the first fragment of the output also synthesises the init box the fragments lack."""
-            nonlocal iv_size, head
-            if head:
-                head = False
+            nonlocal iv_size
+            # an empty output starts with fragment 0, also after a refused merge put the cursor back to 0
+            if not dst.tell():
                 segment_data = segment_file.read_bytes()
                 if init_segment := ISM.init_segment(track, session_drm, segment_data):
                     dst.write(init_segment)
@@ -521,7 +549,7 @@ class ISM:
         else:
             merge_downloaded(track, ctx, "ISM", store, None, append_ism)
 
-        complete_track(track, ctx, session_drm)
+        complete_track(track, ctx, session_drm, decrypt=not (merger and merger.decrypted))
 
     @staticmethod
     def fetch_first(track: AnyTrack, ctx: DownloadContext, session: Any, url: dict[str, Any], path: Path) -> bytes:
