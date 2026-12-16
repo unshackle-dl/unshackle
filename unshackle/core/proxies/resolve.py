@@ -223,9 +223,14 @@ def require_alone_local_proxy(ctx: click.Context) -> None:
     """Check ``--local-proxy``: it needs a remote run, and takes no proxy option but a typed ``--proxy``.
 
     A typed ``--proxy`` becomes the tunnel's exit on this machine. A proxy option that comes from the ``dl``
-    config defaults, not the command line, is cleared instead.
+    config defaults, not the command line, is cleared instead. So is a ``local_proxy`` from the config on a run
+    that is not remote, such as an import.
     """
+    from_config = (ParameterSource.DEFAULT, ParameterSource.DEFAULT_MAP)
     if not ctx.params.get("remote"):
+        if ctx.get_parameter_source("local_proxy") in from_config:
+            ctx.params["local_proxy"] = False
+            return
         raise click.UsageError(
             "--local-proxy needs --remote: it sends a remote server's requests through this machine."
         )
@@ -233,7 +238,7 @@ def require_alone_local_proxy(ctx: click.Context) -> None:
     for key in ("proxy", "no_proxy", "proxy_download", "no_proxy_download"):
         if not ctx.params.get(key):
             continue
-        if ctx.get_parameter_source(key) in (ParameterSource.DEFAULT, ParameterSource.DEFAULT_MAP):
+        if ctx.get_parameter_source(key) in from_config:
             ctx.params[key] = False if key.startswith("no_") else None
         elif key != "proxy":
             given.append("--" + key.replace("_", "-"))

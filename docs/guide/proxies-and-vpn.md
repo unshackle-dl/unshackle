@@ -272,7 +272,8 @@ A VPN app that covers your whole machine then also covers the server's requests,
 service sees your VPN's IP address. `--local-proxy` needs `--remote` (or a service with
 `remote: true`). unshackle stops if you also give `--no-proxy`, `--proxy-download` or
 `--no-proxy-download`. A proxy option from the `dl` config defaults does not count:
-`--local-proxy` turns it off for the run.
+`--local-proxy` turns it off for the run. A `local_proxy: true` in the config has no effect on
+a run that is not remote, such as `unshackle import` or `--local`.
 
 Add `--proxy` to send the server's requests through a proxy that your machine connects to. The
 proxy can be on your machine, such as the local port of a VPN app or `hola-proxy`, or any value
