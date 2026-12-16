@@ -7,6 +7,7 @@ AES-128 segments from a localhost server and compare the output with the plainte
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -17,16 +18,20 @@ import pytest
 import requests
 
 from tests.core.test_clearkey import encrypt as aes_cbc
+from tests.core.test_early_key_check import KEY2, KID2, package
+from tests.core.test_engine_merge import KEY, KID
 from tests.core.test_hls_licence_only_key_rotation import key_tag
 from tests.core.test_resume_hls_integration import server as server  # noqa: F401
+from unshackle.core import binaries
 from unshackle.core.cdm.detect import cdm_type_stub
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
+from unshackle.core.downloaders import helper
 from unshackle.core.drm import Widevine
 from unshackle.core.manifests import hls as hls_module
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.hls_keys import key_spans
-from unshackle.core.tracks import Audio
+from unshackle.core.tracks import Audio, Video
 from unshackle.core.tracks.track import DownloadContext, Track
 
 PLAIN = [bytes([0x41 + i]) * 752 for i in range(6)]
@@ -45,11 +50,11 @@ KID_A, KID_B, KID_C = UUID(int=0xA1), UUID(int=0xB2), UUID(int=0xC3)
 WV_A, WV_B, WV_C = key_tag(KID_A), key_tag(KID_B), key_tag(KID_C)
 
 
-def playlist(tags: dict[int, list[str]]) -> str:
+def playlist(tags: dict[int, list[str]], ext: str = "ts") -> str:
     """A media playlist of 6 second segments, with `tags` before the segment of each index."""
     lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:6", f"#EXT-X-MEDIA-SEQUENCE:{SEQUENCE}"]
     for i in range(len(PLAIN)):
-        lines += [*tags.get(i, []), "#EXTINF:6.0,", f"s{i}.ts"]
+        lines += [*tags.get(i, []), "#EXTINF:6.0,", f"s{i}.{ext}"]
     return "\n".join([*lines, "#EXT-X-ENDLIST", ""])
 
 
@@ -602,3 +607,112 @@ def test_the_merge_reuses_each_init_segment_read_for_its_key_id(
 
     assert licensed == [KID_A, KID_B]
     assert [path for path in server.requests if path.endswith(".mp4")] == ["/first.mp4", "/later.mp4"]
+
+
+FRAMES_PER_SEGMENT = 48
+FIRST_MAP, LATER_MAP = (MAP.replace("init", name) for name in ("first", "later"))
+DECRYPTER_BINARIES = {"shaka": lambda: binaries.ShakaPackager, "mp4decrypt": lambda: binaries.Mp4decrypt}
+
+
+def decoded(path: Path) -> list[str]:
+    """The MD5 of each decoded video frame of `path`, one per frame of the file."""
+    run = subprocess.run(  # nosec B603
+        [str(binaries.FFMPEG), "-v", "error", "-i", str(path), "-map", "0:v", "-fps_mode", "passthrough"]
+        + ["-f", "framemd5", "-"],
+        capture_output=True,
+        check=True,
+    )
+    return [line.rsplit(",", 1)[-1].strip() for line in run.stdout.decode().splitlines() if not line.startswith("#")]
+
+
+@pytest.fixture(scope="module")
+def cenc_media(tmp_path_factory: pytest.TempPathFactory) -> tuple[list[str], dict[str, bytes]]:
+    """The decoded frames of a 12 s clip, and its routes: three segments under KID behind first.mp4, then three
+    under KID2 behind later.mp4, on one timeline."""
+    if not (binaries.FFMPEG and binaries.ShakaPackager):
+        pytest.skip("requires ffmpeg and shaka-packager")
+    tmp = tmp_path_factory.mktemp("hls-cenc")
+    (first_init, first), (later_init, later) = package(tmp, KID, KEY), package(tmp, KID2, KEY2)
+    routes = {"/first.mp4": first_init, "/later.mp4": later_init}
+    routes |= {f"/s{i}.m4s": segment for i, segment in enumerate(first[:3] + later[3:])}
+    return decoded(tmp / "src.mp4"), routes
+
+
+@pytest.mark.parametrize(
+    "tags, drop",
+    [
+        pytest.param({0: [FIRST_MAP, key_tag(KID)], 3: [LATER_MAP, key_tag(KID2)]}, (), id="no-discontinuity"),
+        pytest.param(
+            {0: [FIRST_MAP, key_tag(KID)], 3: [LATER_MAP, key_tag(KID2)]},
+            (3,),
+            id="filter-drops-the-first-segment-of-the-second-key",
+        ),
+        pytest.param(
+            {0: [FIRST_MAP, key_tag(KID)], 3: [LATER_MAP, key_tag(KID2)]},
+            (2, 3),
+            id="filter-drops-both-sides-of-the-change",
+        ),
+        pytest.param(
+            {0: [FIRST_MAP, key_tag(KID)], 3: ["#EXT-X-DISCONTINUITY", LATER_MAP, key_tag(KID2)]},
+            (),
+            id="discontinuity",
+        ),
+    ],
+)
+@pytest.mark.parametrize("merge", [True, False], ids=["merge-segments", "post-merge"])
+@pytest.mark.parametrize("decryption", ["shaka", "mp4decrypt", "boltcutter"])
+def test_a_key_and_init_change_decrypts_each_span_behind_its_own_init(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cenc_media: tuple[list[str], dict[str, bytes]],
+    decryption: str,
+    merge: bool,
+    tags: dict[int, list[str]],
+    drop: tuple[int, ...],
+) -> None:
+    """Each span of a key decrypts once with its own init in front, with or without an EXT-X-DISCONTINUITY."""
+    if not (DECRYPTER_BINARIES[decryption]() if decryption in DECRYPTER_BINARIES else helper.locate()):
+        pytest.skip(f"requires {decryption}")
+    source, routes = cenc_media
+    for name, value in (("decryption", decryption), ("merge_segments", merge), ("decrypt_segments", merge)):
+        monkeypatch.setattr(config, name, value)
+    monkeypatch.setattr(config, "decryption_map", {})
+    monkeypatch.setattr(config, "continue_downloads", False)
+    server.routes |= {**routes, "/media.m3u8": playlist(tags, "m4s").encode()}
+    spans: list[str] = []
+    decrypt = hls_module.decrypt_track
+    monkeypatch.setattr(
+        hls_module,
+        "decrypt_track",
+        lambda drm, path, *args, **kwargs: spans.append(path.name) or decrypt(drm, path, *args, **kwargs),
+    )
+    track = Video(
+        url=f"http://127.0.0.1:{server.server_address[1]}/media.m3u8",
+        language="en",
+        descriptor=Track.Descriptor.HLS,
+        codec=Video.Codec.AVC,
+    )
+    track.OnSegmentFilter = lambda segment: segment.uri in {f"s{i}.m4s" for i in drop}
+
+    def licence(drm: Widevine, track_kid: UUID | None = None) -> None:
+        drm.content_keys.update({kid: key for kid, key in ((KID, KEY), (KID2, KEY2)) if kid in {track_kid, *drm.kids}})
+
+    ctx = DownloadContext(
+        save_path=tmp_path / "video.mp4",
+        save_dir=tmp_path / "video_segments",
+        progress=lambda **_: None,
+        session=requests.Session(),
+        license_widevine=licence,
+        cdm=cdm_type_stub("widevine"),
+        max_workers=2,
+    )
+
+    HLS.download_track(track, ctx)
+
+    wanted = [i for i in range(len(PLAIN)) if i not in drop]
+    first = sum(i < 3 for i in wanted)
+    assert spans == [f"0-{first - 1}.m4s", f"{first}-{len(wanted) - 1}.m4s"]
+    assert decoded(ctx.save_path) == [
+        frame for i in wanted for frame in source[i * FRAMES_PER_SEGMENT : (i + 1) * FRAMES_PER_SEGMENT]
+    ]

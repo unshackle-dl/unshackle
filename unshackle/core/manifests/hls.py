@@ -1117,16 +1117,13 @@ class HLS:
                         discon_i += 1
                         map_data = None
 
-                    if key_changed and master.segments[real_i - 1] in unwanted_segments:
+                    if key_changed:
                         decrypt(include_this_segment=False)
 
                     if segment.init_section and (not map_data or segment.init_section != map_data[0]):
                         map_data = (segment.init_section, init_bytes(segment.init_section))
 
                 if new_span:
-                    if key_changed:
-                        decrypt(include_this_segment=False)
-
                     if key is None:
                         encryption_data = (None, session_drm) if isinstance(session_drm, CustomDRM) else None
                     elif not encryption_data or encryption_data[0] != key:
