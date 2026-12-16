@@ -63,6 +63,9 @@ For each error response, the server logs one `WARNING` line on the `api` logger:
 Error ref 7f3a2c: SERVICE_ERROR 422 POST /api/session/<id>/license service=EXAMPLE user=alice: Licence request failed: ...
 ```
 
+On an API key with `shared: true`, `user` also gives the `X-Client-Id` value and the UTC time the request
+arrived: `user=tier1 member=<id> at=2026-12-16T17:00:00Z`.
+
 Search the server log for `Error ref <ref>`. The handler's traceback, when there is one,
 is directly above that line. The [server dashboard](dashboard.md) log view also shows it.
 
