@@ -1,6 +1,7 @@
 """A real remote session entry for the tests that call the session and licence handlers directly."""
 
 from collections.abc import Callable
+from threading import Thread
 from types import SimpleNamespace
 from typing import Any, NoReturn
 
@@ -15,6 +16,8 @@ from unshackle.core.api.session_store import SessionEntry
 from unshackle.core.remote_lifetime import RemoteSessionLifetime
 from unshackle.core.remote_protocol import LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteClient
+
+DEADLINE = 20.0
 
 
 def session_entry(**fields: Any) -> SessionEntry:
@@ -79,3 +82,24 @@ def hold_session(service: Any, session_id: str | None = "sess") -> None:
     if session_id:
         service.lifetime._held.add(session_id)
         service.lifetime.adopt(session_id)
+
+
+def in_thread(call: Callable[[], Any]) -> Callable[[], Any]:
+    """Run *call* on a thread; the returned function waits for its result, or for the exception it raised."""
+    result: list[Any] = []
+
+    def run() -> None:
+        try:
+            result.append(call())
+        except BaseException as e:
+            result.append(e)
+
+    thread = Thread(target=run, daemon=True)
+    thread.start()
+
+    def wait() -> Any:
+        thread.join(DEADLINE)
+        assert not thread.is_alive()
+        return result[0]
+
+    return wait

@@ -53,7 +53,8 @@ DELETE /api/session/{id}               → the end, with the changed cache files
 - **API key and owner.** Each request carries the API key in `X-Secret-Key` (see
   [Authentication](authentication.md)). A request without a valid API key gets `401` from the
   authentication middleware, in its own error shape. A remote session belongs to the API key and the IP address
-  that created it. A request from another API key or another IP address gets `403 FORBIDDEN`. A
+  that created it, and on an API key with `shared: true` also to its `X-Client-Id` value. A request
+  from another API key, IP address or `X-Client-Id` value gets `403 FORBIDDEN`. A
   remote session that does not exist, or that ended, gets `404 SESSION_NOT_FOUND`.
 - **Errors.** A failure is the [standard error body](errors.md#the-standard-error-shape) with an
   `error_code` from `APIErrorCode`. The server never answers with a `5xx` status.
@@ -376,7 +377,7 @@ and `keys/bad`) of a remote session whose client never opened the channel gets
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `101` | - | WebSocket open. |
-| `403` | `FORBIDDEN` | The remote session belongs to another API key or IP address. |
+| `403` | `FORBIDDEN` | The remote session belongs to another API key, IP address or `X-Client-Id` value. |
 | `404` | `SESSION_NOT_FOUND` | No such remote session. |
 
 ### `GET /api/session/{session_id}/titles`

@@ -8,6 +8,7 @@ import logging
 import time
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import cache
 from typing import Any
 
@@ -167,10 +168,11 @@ stats = ServerStats()
 
 @web.middleware
 async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
-    from unshackle.core.api.handlers import caller_key, request_secret_key
+    from unshackle.core.api.handlers import request_secret_key, session_holder, shared_key_client
     from unshackle.core.api.sanitize import sanitize_log
 
     stats.requests_total += 1
+    arrived = datetime.now(UTC)
     started = time.perf_counter()
     response = await handler(request)
     status = response.get("late_status", response.status)
@@ -194,7 +196,7 @@ async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResp
 
         store = get_session_store()
         held = store.peek(session_id)
-        if held is not None and holds(held, caller_key(request), request.remote):
+        if held is not None and holds(held, *session_holder(request)):
             store.record_action(
                 session_id,
                 {
@@ -212,9 +214,11 @@ async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResp
     if error:
         service = await _request_service(request, session_id)
         stats.errors[service][error["code"]] += 1
+        member = shared_key_client(request)
+        sender = f"{mask_key(key)} member={member} at={arrived:%Y-%m-%dT%H:%M:%SZ}" if member else mask_key(key)
         logging.getLogger("api").warning(
             f"Error ref {error['ref']}: {error['code']} {status} {request.method} {sanitize_log(request.path)} "
-            f"service={service} user={sanitize_log(mask_key(key))}: {sanitize_log(error['message'])}"
+            f"service={service} user={sanitize_log(sender)}: {sanitize_log(error['message'])}"
         )
     return response
 

@@ -33,6 +33,20 @@ from unshackle.core.utils.webvtt import merge_segmented_webvtt, rebase_webvtt, t
 if TYPE_CHECKING:
     import pysubs2
 
+ASS_STYLE_COLUMNS = (
+    "name",
+    "fontname",
+    "fontsize",
+    "primarycolour",
+    "secondarycolour",
+    "outlinecolour",
+    "backcolour",
+    "bold",
+    "italic",
+)
+ASS_SECTIONS = ("[script info]", "[v4 styles]", "[v4+ styles]", "[events]", "[fonts]")
+ASS_EVENT_COLUMNS = ("layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text")
+
 # silence srt library INFO logging
 logging.getLogger("srt").setLevel(logging.ERROR)
 
@@ -791,47 +805,62 @@ class Subtitle(Track):
         return run_conversion(self, codec, pin=pin, forced=forced)
 
     @staticmethod
-    def extract_fonts(text: str) -> set[str]:
+    def used_fonts(text: str) -> set[tuple[str, bool, bool]]:
         """
-        Font names referenced by an ASS/SSA subtitle.
+        The fonts that the Dialogue lines of an ASS/SSA subtitle can ask for, each as (name, bold, italic).
 
-        Covers both sources that need attaching for correct rendering:
-        - the ``Fontname`` column of every ``Style:`` line in ``[V4+ Styles]``/``[V4 Styles]``
-          (column located from the section's ``Format:`` line, not assumed by index), and
-        - inline ``\\fn`` font overrides inside ``Dialogue`` override blocks.
-
-        This method removes a leading ``@`` (vertical-writing prefix), de-duplicates the
-        names case-insensitively, and prefers a mixed-case spelling over an all-lowercase one.
+        A line asks for the font of its style, of each \\r style and of each \\fn name in its override blocks. A \\b or
+        \\i tag opens both values for the fonts of that line. Sections and style names follow libass: a style name
+        that is not an exact match (libass then draws the Default style) keeps every style, with the built-in Arial
+        Default when the file has none, and a bold weight keeps both bold values.
         """
-        names: set[str] = set()
-        name_index = 1  # ASS default Style order: Name, Fontname, ...
-        in_styles = False
+        styles: dict[str, tuple[str, set[tuple[bool, bool]]]] = {"Default": ("Arial", {(False, False)})}
+        lines: list[tuple[str, str]] = []
+        section = ""
+        columns: Sequence[str] = ()
         for line in text.splitlines():
             stripped = line.strip()
-            if stripped.startswith("["):
-                in_styles = stripped.lower() in ("[v4+ styles]", "[v4 styles]")
+            lower = stripped.lower()
+            if header := next((h for h in ASS_SECTIONS if lower.startswith(h)), None):
+                section = header
+                columns = ASS_STYLE_COLUMNS if "styles" in header else ASS_EVENT_COLUMNS
                 continue
-            if not in_styles:
-                continue
-            if stripped.lower().startswith("format:"):
-                columns = [c.strip().lower() for c in stripped.split(":", 1)[1].split(",")]
-                if "fontname" in columns:
-                    name_index = columns.index("fontname")
-            elif stripped.lower().startswith("style:"):
-                fields = stripped.split(":", 1)[1].split(",")
-                if len(fields) > name_index:
-                    names.add(fields[name_index].strip())
+            key, _, value = stripped.partition(":")
+            key = key.strip().lower()
+            if key == "format":
+                columns = [column.strip().lower() for column in value.split(",")]
+            elif key == "style" and "styles" in section:
+                style = dict(zip(columns, (field.strip() for field in value.split(",")), strict=False))
+                bold = style.get("bold", "0")
+                bolds = {bold not in ("", "0")} if bold in ("", "0", "1", "-1") else {False, True}
+                italic = style.get("italic", "0") not in ("", "0")
+                faces = {(b, italic) for b in bolds}
+                styles[style.get("name") or "Default"] = (style.get("fontname", "Arial").lstrip("@"), faces)
+            elif key == "dialogue" and section == "[events]":
+                event = dict(zip(columns, value.split(",", len(columns) - 1), strict=False))
+                lines.append((event.get("style", ""), event.get("text", "")))
 
-        names.update(match.strip() for match in re.findall(r"\\fn([^\\}]+)", text))
-
-        canonical: dict[str, str] = {}
-        for name in (raw.lstrip("@").strip() for raw in names):
-            if not name:
-                continue
-            key = name.lower()
-            if key not in canonical or (name != name.lower() and canonical[key] == canonical[key].lower()):
-                canonical[key] = name
-        return set(canonical.values())
+        fonts: set[tuple[str, bool, bool]] = set()
+        for style_name, body in lines:
+            tags = "".join(re.findall(r"\{[^}]*\}", body))
+            named = (n.strip().lstrip("*") for n in (style_name, *re.findall(r"\\\s*r([^\\}]*)", tags)) if n.strip())
+            names = {"Default" if n.lower() == "default" else n for n in named}
+            used = [styles[n] for n in names] if names <= styles.keys() else list(styles.values())
+            values = set().union(*(faces for _, faces in used))
+            overrides = (n.strip() for n in re.findall(r"\\\s*fn([^\\}]*)", tags))
+            overrides = (n[:-1].strip() if n.endswith(")") and "(" not in n else n for n in overrides)
+            wanted = [*used, *((n.lstrip("@"), values) for n in overrides if n != "0")]
+            any_bold = (False, True) if re.search(r"\\\s*b\d", tags) else None
+            any_italic = (False, True) if re.search(r"\\\s*i\d", tags) else None
+            fonts.update(
+                (name.strip(), nb, ni)
+                for name, faces in wanted
+                if name.strip()
+                for b, i in faces
+                for nb in any_bold or (b,)
+                for ni in any_italic or (i,)
+            )
+        return fonts
 
     @staticmethod
     def parse(data: bytes, codec: Subtitle.Codec) -> pycaption.CaptionSet:

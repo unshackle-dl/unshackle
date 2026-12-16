@@ -2249,7 +2249,7 @@ async def session_create(request: web.Request) -> web.Response:
                   The ID that the client gives the remote session, so that it can delete the session before
                   this request answers. The canonical text of a version 4 UUID; the server answers any other value with
                   INVALID_INPUT. A create of the same API key and IP with the same ID replaces the remote session of
-                  that ID. The server answers the ID of another API key or IP with FORBIDDEN. A body without it gets
+                  that ID. The server answers the ID of another API key, IP or shared-key member with FORBIDDEN. A body without it gets
                   CLIENT_OUTDATED (426). A remote session with this ID ends when its client sends no request and opens
                   no channel within 150 seconds.
               credentials:
@@ -2389,7 +2389,8 @@ async def session_create(request: web.Request) -> web.Response:
                 description: |
                   Freeform client identity, shown to dashboard viewers as sent. The CLI sends
                   `version`, `code_hash`, `platform` and a redacted `argv`. Ignored above 4096
-                  bytes of JSON.
+                  bytes of JSON. The server removes `discord_id`: it sets that from `X-Client-Id` on
+                  an API key with `shared: true`.
     responses:
       '200':
         description: Remote session created; authentication continues in the background
@@ -2439,7 +2440,7 @@ async def session_create(request: web.Request) -> web.Response:
       '403':
         description: |
           SERVER_CDM_CAPPED when `quality` asks for more than the server CDM limit and the client
-          reported no local CDM; FORBIDDEN when another API key or IP has the `session_id`
+          reported no local CDM; FORBIDDEN when another API key, IP or shared-key member has the `session_id`
       '404':
         description: SESSION_NOT_FOUND when a DELETE or a newer create ended the `session_id` first
       '401':
@@ -2917,7 +2918,7 @@ async def session_channel(request: web.Request) -> web.StreamResponse:
       '101':
         description: WebSocket open
       '403':
-        description: The remote session belongs to another API key
+        description: The remote session belongs to another API key, IP or shared-key member
       '404':
         description: Remote session not found
     """
@@ -3060,6 +3061,9 @@ async def dashboard_sessions(request: web.Request) -> web.Response:
                       argv:
                         type: string
                         description: 'Redacted command line the user ran'
+                      discord_id:
+                        type: string
+                        description: 'The X-Client-Id of the create, on an API key with shared: true; the server sets it'
                   actions:
                     type: array
                     description: 'Request log for the remote session, newest last, capped at 500'

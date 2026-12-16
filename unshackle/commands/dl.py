@@ -96,15 +96,19 @@ from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_d
 from unshackle.core.utilities import (
     FONT_SUFFIXES,
     claim_path,
+    find_case_insensitive,
     find_font_with_fallbacks,
     get_debug_logger,
     get_system_fonts,
+    index_fonts,
     inherited_exclusions,
     init_debug_logger,
     log_event,
     matching_languages,
     partition_exclusions,
+    pick_faces,
     resolve_sort_langs,
+    strip_style_words,
     suggest_font_packages,
     time_elapsed_since,
 )
@@ -653,59 +657,44 @@ class dl:
     title_source: TitleSource | None = None
     followed_client: str | None = None
 
-    def find_custom_font(self, font_name: str) -> Path | None:
+    def find_custom_font(self, font_name: str) -> list[Path]:
         """
-        Find font in custom fonts directory.
+        Find the font files of a font name in the custom fonts directory.
 
         Args:
             font_name: Font family name to find
 
         Returns:
-            Path to font file, or None if not found. A name that is a path, not one folder name, finds nothing.
+            The font files of the folder with that name, sorted; empty when there is none. A name that is a path,
+            not one folder name, finds nothing.
         """
         if Path(font_name).name != font_name or font_name in ("", ".."):
-            return None
+            return []
         family_dir = Path(config.directories.fonts, font_name)
-        if family_dir.exists():
-            return next((path for path in family_dir.iterdir() if path.suffix.lower() in FONT_SUFFIXES), None)
-        return None
+        if family_dir.is_dir():
+            return sorted(p for p in family_dir.iterdir() if p.suffix.lower() in FONT_SUFFIXES and p.is_file())
+        return []
 
-    def prepare_temp_font(self, font_name: str, matched_font: Path, system_fonts: dict[str, Path]) -> Path:
+    def attach_subtitle_fonts(self, fonts: Iterable[tuple[str, bool, bool]], title: Title_T) -> tuple[int, list[str]]:
         """
-        Copy system font to temp and log if using fallback.
+        Attach the font files of the faces that subtitles ask for, each file once, from where it is.
+
+        A custom font folder named after the family also serves a full name such as "Example Sans Bold". It goes
+        through the same choice of faces when a name inside its files matches, else each of its files attaches.
 
         Args:
-            font_name: Requested font name
-            matched_font: Path to matched system font
-            system_fonts: Dictionary of available system fonts
-
-        Returns:
-            Path to temp font file
-        """
-        names = [name for name, path in system_fonts.items() if path == matched_font]
-        if names and font_name.lower() not in (name.lower() for name in names):
-            self.log.info(f"Using '{names[0]}' as fallback for '{font_name}'")
-
-        safe_name = font_name.replace(" ", "_").replace("/", "_")
-        temp_path = config.directories.temp / f"font_{safe_name}{matched_font.suffix}"
-
-        if not temp_path.exists():
-            shutil.copy2(matched_font, temp_path)
-
-        return temp_path
-
-    def attach_subtitle_fonts(self, font_names: list[str], title: Title_T) -> tuple[int, list[str]]:
-        """
-        Attach fonts for subtitle rendering.
-
-        Args:
-            font_names: List of font names requested by subtitles
+            fonts: The (name, bold, italic) faces of Subtitle.used_fonts; names compare without case
             title: Title object to attach fonts to
 
         Returns:
-            Tuple of (fonts_attached_count, missing_fonts_list)
+            Tuple of (font_files_attached_count, missing_fonts_list)
         """
-        if not font_names:
+        wanted: dict[str, tuple[set[str], set[int]]] = {}
+        for name, bold, italic in fonts:
+            names, styles = wanted.setdefault(name.lower(), (set(), set()))
+            names.add(name)
+            styles.add(bold | italic << 1)
+        if not wanted:
             return 0, []
         system_fonts = get_system_fonts()
 
@@ -713,22 +702,31 @@ class dl:
         missing_fonts = []
         attached: set[Path] = set()
 
-        for font_name in set(font_names):
-            if custom_font := self.find_custom_font(font_name):
-                title.tracks.add(Attachment(path=custom_font, name=f"{font_name} ({custom_font.stem})"))
-                font_count += 1
-                continue
-
-            if system_font := find_font_with_fallbacks(font_name, system_fonts):
-                if system_font in attached:
-                    continue
-                attached.add(system_font)
-                temp_path = self.prepare_temp_font(font_name, system_font, system_fonts)
-                title.tracks.add(Attachment(path=temp_path, name=f"{font_name} ({system_font.stem})"))
-                font_count += 1
+        for names, styles in (wanted[key] for key in sorted(wanted)):
+            font_name = min(names, key=lambda name: (name == name.lower(), name))
+            files = self.find_custom_font(font_name) or self.find_custom_font(strip_style_words(font_name))
+            if files:
+                if key := find_case_insensitive(font_name, custom := index_fonts(files)):
+                    files = pick_faces(custom[key], styles)
+            elif key := find_font_with_fallbacks(font_name, system_fonts):
+                if key.lower() != font_name.lower():
+                    self.log.info(f"Using '{key}' as fallback for '{font_name}'")
+                files = pick_faces(system_fonts[key], styles)
             else:
                 self.log.warning(f"Subtitle uses font '{font_name}' but it could not be found")
                 missing_fonts.append(font_name)
+                continue
+
+            for source in files:
+                if source in attached:
+                    continue
+                attached.add(source)
+                try:
+                    title.tracks.add(Attachment(path=source, name=f"{font_name} ({source.stem})"))
+                except (OSError, ValueError) as e:
+                    self.log.warning(f"Font file {source} could not be attached: {e}")
+                    continue
+                font_count += 1
 
         return font_count, missing_fonts
 
@@ -739,11 +737,16 @@ class dl:
         Args:
             missing_fonts: List of font names that could not be found
         """
-        if suggestions := suggest_font_packages(missing_fonts):
-            self.log.info("Install font packages to improve subtitle rendering:")
-            for package_cmd, fonts in suggestions.items():
-                self.log.info(f"  $ sudo apt install {package_cmd}")
-                self.log.info(f"    → Provides: {', '.join(fonts)}")
+        if not shutil.which("apt"):
+            if given := [font for font in missing_fonts if suggest_font_packages([font])]:
+                self.log.info(f"Free font packages give the missing fonts: {', '.join(given)}")
+            return
+        if not (suggestions := suggest_font_packages(missing_fonts)):
+            return
+        self.log.info("Install font packages to improve subtitle rendering:")
+        for package_cmd, fonts in suggestions.items():
+            self.log.info(f"  $ sudo apt install {package_cmd}")
+            self.log.info(f"    → Provides: {', '.join(fonts)}")
 
     def generate_sidecar_subtitle_path(
         self,
@@ -2732,15 +2735,15 @@ class dl:
                         prepare()
 
                 with console.status("Checking Subtitles for Fonts..."):
-                    font_names: list[str] = []
+                    fonts: set[tuple[str, bool, bool]] = set()
                     for subtitle in [] if no_attachments else title.tracks.subtitles:
                         if subtitle.codec in (Subtitle.Codec.SubStationAlpha, Subtitle.Codec.SubStationAlphav4):
-                            font_names.extend(Subtitle.extract_fonts(subtitle.path.read_text("utf8")))
+                            fonts |= Subtitle.used_fonts(subtitle.path.read_text("utf8"))
 
-                    font_count, missing_fonts = self.attach_subtitle_fonts(font_names, title)
+                    font_count, missing_fonts = self.attach_subtitle_fonts(fonts, title)
 
                     if font_count:
-                        self.log.info(f"Attached {font_count} fonts for the Subtitles")
+                        self.log.info(f"Attached {font_count} font files for the Subtitles")
 
                     if missing_fonts and sys.platform != "win32":
                         self.suggest_missing_fonts(missing_fonts)

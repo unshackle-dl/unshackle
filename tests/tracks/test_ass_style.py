@@ -201,5 +201,5 @@ def test_a_font_name_that_is_a_path_finds_no_custom_font(tmp_path, monkeypatch, 
         (tmp_path / folder).mkdir(parents=True)
         (tmp_path / folder / "x.ttf").write_bytes(b"")
     (tmp_path / "x.ttf").write_bytes(b"")
-    assert dl.find_custom_font(None, "My Font") == tmp_path / "fonts/My Font/x.ttf"  # type: ignore[arg-type]
-    assert dl.find_custom_font(None, name) is None  # type: ignore[arg-type]
+    assert dl.find_custom_font(None, "My Font") == [tmp_path / "fonts/My Font/x.ttf"]  # type: ignore[arg-type]
+    assert dl.find_custom_font(None, name) == []  # type: ignore[arg-type]

@@ -209,37 +209,122 @@ def test_scc_with_a_bad_timecode_is_a_syntax_error():
         Subtitle.parse(b"Scenarist_SCC V1.0\n\n00:00:xx;00\t9420 942f\n", Codec.SCC)
 
 
-FONT_ASS = """[Script Info]
+FONT_ASS = r"""[Script Info]
 ScriptType: v4.00+
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, Bold, Italic, Alignment, MarginV, Encoding
-Style: Default,Trebuchet MS,24,&H00FFFFFF,0,0,2,18,1
-Style: sign,@Arial Unicode MS,20,&H00FFFFFF,0,0,8,10,1
+Style: Default,Example Sans,24,&H00FFFFFF,0,0,2,18,1
+Style: Sign,@Example Serif,20,&H00FFFFFF,-1,0,8,10,1
+Style: Note,Example Mono,20,&H00FFFFFF,0,1,8,10,1
+Style: Unused,Example Unused,20,&H00FFFFFF,0,0,8,10,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\fnTimes New Roman}A sign
-Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\fntimes new roman}lower case
-Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\\fnGeorgia\\b1}bold note
+Comment: 0,0:00:00.00,0:00:01.00,Unused,,0,0,0,,{\fnExample Comment}not drawn
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\bord2\blur1\be1\iclip(0,0,1,1)}plain, with a comma
+Dialogue: 0,0:00:03.00,0:00:04.00,*Sign,,0,0,0,,{\fs20\fnExample Hand\frz5}a sign
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\rNote}x{\r}y{\fn example hand }z \fnExample Text
 """
 
-
-def test_extract_fonts_styles_and_inline_overrides():
-    fonts = Subtitle.extract_fonts(FONT_ASS)
-    # Style fontnames (column located via Format line, @-prefix stripped) + inline \fn overrides
-    assert fonts == {"Trebuchet MS", "Arial Unicode MS", "Times New Roman", "Georgia"}
-    # case-insensitive de-dup keeps the mixed-case spelling, not "times new roman"
-    assert "times new roman" not in fonts
+F, T = False, True
 
 
-def test_extract_fonts_handles_non_default_column_order():
+def test_used_fonts_are_the_fonts_that_dialogue_lines_ask_for():
+    assert Subtitle.used_fonts(FONT_ASS) == {
+        ("Example Sans", F, F),
+        ("Example Serif", T, F),
+        ("Example Hand", T, F),
+        ("Example Mono", F, T),
+        ("example hand", F, F),
+        ("example hand", F, T),
+    }
+
+
+@pytest.mark.parametrize("tag", [r"\b1", r"\b700", r"\b0"])
+def test_a_bold_tag_opens_both_bold_values_of_its_line_only(tag):
+    ass = FONT_ASS + f"Dialogue: 0,0:00:07.00,0:00:08.00,Note,,0,0,0,,{{{tag}}}x\n"
+
+    fonts = Subtitle.used_fonts(ass)
+
+    assert {(b, i) for n, b, i in fonts if n == "Example Mono"} == {(F, T), (T, T)}
+    assert {(b, i) for n, b, i in fonts if n == "Example Sans"} == {(F, F)}
+
+
+def test_an_italic_tag_opens_both_italic_values_of_its_line_and_its_fn_fonts():
+    ass = FONT_ASS + "Dialogue: 0,0:00:07.00,0:00:08.00,Sign,,0,0,0,,{\\i1\\fnExample Other}x\n"
+
+    fonts = Subtitle.used_fonts(ass)
+
+    assert {(b, i) for n, b, i in fonts if n == "Example Serif"} == {(T, F), (T, T)}
+    assert {(b, i) for n, b, i in fonts if n == "Example Other"} == {(T, F), (T, T)}
+
+
+@pytest.mark.parametrize(
+    "style", ["Missing", "sign", "NOTE", "Default,,0,0,0,,{\\rMissing}x\nDialogue: 0,0:00:07.00,0:00:08.00,Default"]
+)
+def test_a_style_that_is_not_an_exact_name_keeps_every_declared_style(style):
+    fonts = Subtitle.used_fonts(FONT_ASS + f"Dialogue: 0,0:00:07.00,0:00:08.00,{style},,0,0,0,,x\n")
+
+    assert ("Example Unused", F, F) in fonts
+    assert ("Example Serif", T, F) in fonts
+    assert ("Arial", F, F) not in fonts
+
+
+def test_an_unknown_style_without_a_default_style_keeps_the_builtin_arial():
+    ass = FONT_ASS.replace("Style: Default,", "Style: Main,") + "Dialogue: 0,0:00:07.00,0:00:08.00,Missing,,0,0,0,,x\n"
+
+    assert {("Arial", F, F), ("Example Sans", F, F), ("Example Unused", F, F)} <= Subtitle.used_fonts(ass)
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        (r"{\t(\fnExample Hand)}", {("Example Hand", F, F)}),
+        (r"{\ fnExample Hand}", {("Example Hand", F, F)}),
+        (r"{\fnExample Hand (Narrow)}", {("Example Hand (Narrow)", F, F)}),
+        (r"{\fn0}", set()),
+        (r"{\ b1}", {("Example Sans", T, F)}),
+    ],
+)
+def test_override_tags_are_read_as_libass_reads_them(block, expected):
+    ass = FONT_ASS.split("Comment:")[0] + f"Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{block}x\n"
+
+    assert Subtitle.used_fonts(ass) - {("Example Sans", F, F)} == expected
+
+
+def test_an_unknown_section_header_keeps_the_section_before_it():
+    ass = FONT_ASS + "[Aegisub Extradata]\nData: 1,x,y\nDialogue: 0,0:00:07.00,0:00:08.00,Note,,0,0,0,,x\n"
+    ass = ass.replace("[Events]", "[Events] ;comment")
+
+    assert ("Example Mono", F, T) in Subtitle.used_fonts(ass)
+
+
+def test_ssa_v4_columns_come_from_the_format_line_of_each_section():
+    ssa = (
+        "[V4 Styles]\n"
+        "Format: Name, Fontsize, Fontname, Italic, Bold\n"
+        "Style: Main,28,Example Sans,-1,0\n"
+        "Style: Heavy,28,Example Heavy,0,600\n"
+        "\n"
+        "[Events]\n"
+        "Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: Marked=0,0:00:01.00,0:00:02.00,Main,,0,0,0,,one\n"
+        "Dialogue: Marked=0,0:00:03.00,0:00:04.00,Heavy,,0,0,0,,two\n"
+    )
+
+    assert Subtitle.used_fonts(ssa) == {("Example Sans", F, T), ("Example Heavy", F, F), ("Example Heavy", T, F)}
+
+
+def test_a_file_without_format_lines_uses_the_default_columns():
     ass = (
         "[V4+ Styles]\n"
-        "Format: Name, Fontsize, Fontname, Bold\n"  # Fontname not in the usual position
-        "Style: Main,28,Verdana,0\n"
+        "Style: Default,Example Sans,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0\n"
+        "[Events]\n"
+        "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,x\n"
     )
-    assert Subtitle.extract_fonts(ass) == {"Verdana"}
+
+    assert Subtitle.used_fonts(ass) == {("Example Sans", T, F)}
 
 
 CJK_RTL_VTT = """WEBVTT

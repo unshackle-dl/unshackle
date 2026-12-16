@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -12,12 +13,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aiohttp import web
 
+from unshackle.core.api import handlers
 from unshackle.core.api.events import EventBus, bus
 from unshackle.core.api.handlers import api_key_authentication, dashboard_authentication
 from unshackle.core.api.routes import cors_middleware, no_5xx_middleware, setup_routes
 from unshackle.core.api.session_store import SessionStore
 from unshackle.core.api.stats import RATE_LIMIT_WINDOW, RingLogHandler, key_id, stats, stats_middleware
 from unshackle.core.config import config
+from unshackle.core.remote_protocol import APIErrorCode, coded
 
 pytestmark = pytest.mark.unit
 
@@ -681,6 +684,50 @@ async def test_only_a_request_that_holds_the_remote_session_lands_in_its_action_
         assert entry.actions[-1]["bytes_in"] == 17
     finally:
         await store.delete(entry.session_id)
+
+
+async def test_another_member_of_a_shared_key_stays_out_of_the_action_log(
+    aiohttp_client, dashboard_cfg, monkeypatch
+) -> None:
+    from unshackle.core.api.session_store import get_session_store
+
+    monkeypatch.setitem(config.serve, "users", {"tier-key": {"shared": True}})
+    store = get_session_store()
+    entry = await store.create("EXAMPLE", object(), owner_key="tier-key", client_id="member-a")
+    client = await aiohttp_client(served_app({"tier-key": {"shared": True}}))
+    path = f"/api/session/{entry.session_id}"
+    try:
+        for member in ("member-b", "member-a"):
+            await client.get(path, params={"by": member}, headers={"X-Secret-Key": "tier-key", "X-Client-Id": member})
+        assert [action["query"] for action in entry.actions] == [{"by": "member-a"}]
+    finally:
+        await store.delete(entry.session_id)
+
+
+async def test_a_create_refused_for_a_dead_proxy_logs_the_member_and_the_request_time(
+    aiohttp_client, dashboard_cfg, monkeypatch, caplog
+) -> None:
+    def dead_proxy(*args) -> None:
+        raise coded(ConnectionError("Proxy check failed"), APIErrorCode.INVALID_PROXY)
+
+    users = {"tier-key": {"username": "tier1", "shared": True}, "own-key": {"username": "own"}}
+    monkeypatch.setitem(config.serve, "users", users)
+    monkeypatch.setattr(handlers, "validate_service", lambda tag: tag)
+    monkeypatch.setattr(handlers, "launch_served", dead_proxy)
+    client = await aiohttp_client(served_app(users))
+    for key, member in (("tier-key", "member-a"), ("tier-key", None), ("own-key", "forged")):
+        resp = await client.post(
+            "/api/session/create",
+            json={"service": "EXAMPLE", "title_id": "1", "session_id": str(uuid.uuid4())},
+            headers={"X-Secret-Key": key, **({"X-Client-Id": member} if member else {})},
+        )
+        body = await resp.json()
+        assert (resp.status, body["error_code"]) == (400, "INVALID_PROXY") and "member-a" not in str(body)
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Error ref ")]
+    shared, unnamed, own = (line.split(" user=")[1].split(": ")[0] for line in lines)
+    assert re.fullmatch(r"tier1 member=member-a at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", shared)
+    assert (unnamed, own) == ("tier1", "own")
 
 
 async def test_a_key_that_is_not_utf8_gets_403_from_a_remote_session_in_no_key_mode(

@@ -303,6 +303,10 @@ this wait. The client stops with an error when the new remote session licenses d
 old one, for example after a change to the `server_cdm` grant of the API key. An interactive login
 asks for its input again.
 
+A call that starts while another thread replaces the remote session waits for the new one. When the
+client cannot open a new remote session, each later call stops with `No remote session is open`
+and sends no request. The client does not log in again for each call.
+
 ## When the client ends a remote session
 
 The client ends the remote session, closes its tunnel, and saves the returned cache:
