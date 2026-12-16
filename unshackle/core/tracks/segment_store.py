@@ -103,6 +103,11 @@ def _sidecar(save_dir: Path) -> Path:
     return save_dir.with_name(save_dir.name + SIDECAR)
 
 
+def resumes(save_dir: Path) -> bool:
+    """True when a segment directory holds a file or has a sidecar: a run downloads into it again."""
+    return _sidecar(save_dir).exists() or (save_dir.is_dir() and any(save_dir.iterdir()))
+
+
 def _output(save_dir: Path) -> Path:
     """The merged file of a segmented track; Track.download names the segment directory after it."""
     return save_dir.with_name(save_dir.name.removesuffix("_segments"))

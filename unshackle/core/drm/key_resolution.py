@@ -6,6 +6,7 @@ import logging
 import os
 from collections import defaultdict
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
@@ -69,6 +70,8 @@ if TYPE_CHECKING:
 
 
 RUN_AGAIN = "The content key from the vault did not decrypt the track; run again"
+WINDOW_CHECKS = ThreadPoolExecutor(6, thread_name_prefix="window-check")
+"""Runs the FFmpeg decodes of the windows of every key check of the run, so tracks that end together share it."""
 
 
 def no_cdm_source(tracks: list[AnyTrack]) -> str | None:
@@ -168,6 +171,9 @@ class ContentKeyResolver:
         the first segments of a track could not judge them."""
         self.kid_locks: dict[UUID, Lock] = {}
         self.kid_locks_guard = Lock()
+        self.first_windows: dict[tuple[int, UUID, str], tuple[AnyTrack, tuple[float, float]]] = {}
+        """The first window of a (track, KID, content key) that the test on the first segments decoded, keyed by the
+        identity of the track object, which the value keeps alive: two tracks can share an id."""
 
     @property
     def server_vault(self) -> ServerVault | None:
@@ -219,7 +225,8 @@ class ContentKeyResolver:
         its ciphertext. A failure flags the pair, licenses again and raises DownloadAgain, so the track downloads again
         with the new key; a licensed plugin track loses its output and stops.
         ``early`` tests the vault keys on the first segments (``prove_first``): it judges only the untested KIDs the file
-        maps, one window each, and a pass copies no key to another vault.
+        maps, one window each, and a pass copies no content key to another vault. The check after the download of that track then
+        decodes only the other windows of a pair it passed, when its first window is the same one.
         A DRM that is not ``vaulted`` has a stand-in KID: its content key reaches no ledger entry and no vault, whatever the decode says.
 
         After a decrypt that passes, the ledger gets the proven KIDs of ``track``: each licence key, and each
@@ -283,6 +290,19 @@ class ContentKeyResolver:
         def window_decodes(start: float, end: float) -> bool:
             return ffmpeg_decodes(path, start=start, seconds=end - start if end > start else 0.5, video=video)
 
+        def at_origin(window: tuple[float, float]) -> tuple[float, float]:
+            """The window in the decode time of the media, which a file that starts later does not share."""
+            origin = kid_map.origin if kid_map else 0.0
+            return round(window[0] + origin, 3), round(window[1] + origin, 3)
+
+        def to_decode(kid: UUID) -> list[tuple[float, float]]:
+            """The windows of ``kid`` to decode: the first in the test on the first segments, after it the others."""
+            if early:
+                return windows[kid][:1]
+            tested = self.first_windows.get((id(track), kid, keys[kid]))
+            skip = tested is not None and tested[1] == at_origin(windows[kid][0]) and len(windows[kid]) > 1
+            return windows[kid][1:] if skip else windows[kid]
+
         def judged_kids(kids: dict[UUID, Any] | None = None) -> dict[UUID, Any]:
             """The vault KIDs, or ``kids``, this file can judge. A map whose KIDs all have keys skips the KIDs it lacks."""
             kids = vault_kids() if kids is None else kids
@@ -325,11 +345,19 @@ class ContentKeyResolver:
             every mapped KID passed: a wrong mapped key fails that check too and would flag them
             for noise that is not theirs. The retry judges them again with the replaced key.
             """
-            failed = {
-                kid
+            checks = [
+                (kid, WINDOW_CHECKS.submit(window_decodes, *window))
                 for kid in kids
-                if kid in windows and not all(window_decodes(*w) for w in (windows[kid][:1] if early else windows[kid]))
-            }
+                if kid in windows
+                for window in to_decode(kid)
+            ]
+            try:
+                failed = {kid for kid, check in checks if not check.result()}
+            except BaseException:
+                for _, check in checks:
+                    check.cancel()
+                wait([check for _, check in checks])
+                raise
             absent = {kid for kid in kids if kid not in windows}
             if absent and not failed and not ffmpeg_decodes(path, video=video):
                 failed |= absent
@@ -361,6 +389,10 @@ class ContentKeyResolver:
                         passed = kids if checked else {}
                         self.tried |= {(kid, keys[kid]) for kid in passed}
                         if early:
+                            if track is not None and kid_map is not None and kid_map.exact:
+                                self.first_windows |= {
+                                    (id(track), kid, keys[kid]): (track, at_origin(windows[kid][0])) for kid in passed
+                                }
                             return
                         decoded = refuse_bad_licence_keys()
                         if vaulted:

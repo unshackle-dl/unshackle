@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import struct
 from collections.abc import Callable, Iterator, Sequence
@@ -32,6 +33,8 @@ class KidMap(NamedTuple):
 
     windows: dict[UUID, list[tuple[float, float]]]  # KID -> (start, end) seconds of its first, middle and last fragment
     video: bool  # the encrypted track is video
+    origin: float = 0.0  # seconds: the decode time of the first fragment, which the windows count from
+    exact: bool = True  # False when a last fragment had no duration and its end is a guess
 
 
 class DownloadAgain(Exception):
@@ -442,13 +445,14 @@ def kid_windows(
         if fragment:
             tracks.setdefault(fragment[0], []).append(fragment)
     spans: dict[UUID, list[tuple[float, float]]] = {}
-    video = False
+    video, exact, origin = False, True, math.inf
     for track, track_fragments in tracks.items():
         timescale = moov.timescales.get(track)
         if not timescale:
             return None
         track_fragments.sort(key=lambda fragment: fragment[1])
         first = track_fragments[0][1]
+        origin = min(origin, first / timescale)
         for i, (_, time, duration, kids) in enumerate(track_fragments):
             if not kids:
                 continue
@@ -457,12 +461,13 @@ def kid_windows(
                 end = (track_fragments[i + 1][1] - first) / timescale
             else:
                 end = start + (duration / timescale if duration else 3.0)
+                exact = exact and bool(duration)
             video = video or moov.handlers.get(track) == b"vide"
             for kid in kids:
                 spans.setdefault(kid, []).append((start, end))
     if not spans:
         return KidMap({}, False) if moov.entries and moov.protected.isdisjoint(tracks or moov.entries) else None
-    return KidMap({kid: pick_windows(fragment_spans) for kid, fragment_spans in spans.items()}, video)
+    return KidMap({kid: pick_windows(fragment_spans) for kid, fragment_spans in spans.items()}, video, origin, exact)
 
 
 class CipherKids:

@@ -13,7 +13,7 @@ import os
 import shutil
 import zlib
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -23,6 +23,7 @@ from uuid import UUID
 
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack, DownloadCancelled
+from unshackle.core.downloaders.requests import default_max_workers
 from unshackle.core.drm import (
     DRM_T,
     ClearKey,
@@ -43,7 +44,7 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
 from unshackle.core.temp import low_free_space
 from unshackle.core.tracks import DownloadContext, Track
-from unshackle.core.tracks.segment_store import SegmentStore, decrypted, segment_index
+from unshackle.core.tracks.segment_store import SegmentStore, decrypted, resumes, segment_index
 from unshackle.core.tracks.track import assert_fragments_decrypted
 from unshackle.core.utilities import log_event, try_ensure_utf8
 
@@ -518,20 +519,24 @@ def prove_first(
 ) -> None:
     """Test a vault content key of `drm` on the first segments of the track before the batch downloads the rest.
 
-    The test needs a CENC init. Only a content key with no verdict in this run downloads the first segments into
-    `folder` under their final names (a segment already there makes no request), where `adopt_first` hands them
-    to the store, so the batch fetches none of them again. A clear lead adds segments up to 30 s, so that 4 s of
-    encrypted media follow it. The track sends no other request until the test ends. A probe file of the init and
-    these segments, joined by `append`, is what the test decrypts and decodes.
+    The test needs a CENC init. Only a content key with no verdict in this run stages segments into `folder` under
+    their final names, where `adopt_first` hands them to the store, so the batch fetches none of them again. A new
+    track stages the first round of the batch (one segment per worker), and the test starts as soon as its first
+    segments hold 4 s of media; a resumed track stages only those. A clear lead adds segments up to 30 s, so that 4 s
+    of encrypted media follow it. The track starts no new round of requests until a content key passes. A probe file
+    of the init and the first segments, joined by `append`, is what the test decrypts and decodes.
     """
     if not isinstance(drm, (Widevine, PlayReady, ClearKeyCENC)) or not init:
         return
     probe = folder.with_name(folder.name + ".mp4")
     join = append or (lambda dst, path: append_segment(dst, path, is_text_subtitle=False))
     cipher = CipherKids(init)
+    landed: dict[int, Path] = {}
+    staged = first_count(durations, len(urls))
+    first_round: Future[None] | None = None
 
-    def fetch(count: int) -> None:
-        for _ in track.downloader(
+    def fetch(count: int, adaptive: bool, skip: range = range(0)) -> None:
+        for event in track.downloader(
             urls=urls[:count],
             output_dir=folder,
             filename=filename,
@@ -540,19 +545,34 @@ def prove_first(
             proxy=ctx.proxy,
             max_workers=ctx.max_workers,
             session=session,
-            adaptive=ctx.adaptive_workers,
+            adaptive=adaptive,
+            skip=skip,
         ):
-            pass
-        for path in folder.iterdir():
-            index = segment_index(path)
-            if index is not None and index not in cipher.segments:
-                inflate_gzip(path)
-                cipher.read(index, path)
+            if (path := event.get("file_downloaded")) and (index := segment_index(Path(path))) is not None:
+                landed[index] = Path(path)
+
+    def have(count: int) -> None:
+        """Download the first `count` segments, after the first round when it holds some of them, and read their KIDs."""
+        if count > staged and first_round is not None:
+            first_round.result()
+        if any(i not in landed for i in range(count)):
+            fetch(count, ctx.adaptive_workers)
+        for i in range(count):
+            if i not in cipher.segments and i in landed:
+                inflate_gzip(landed[i])
+                cipher.read(i, landed[i])
 
     def stage() -> Path:
-        count, most = first_count(durations, len(urls)), first_count(durations, len(urls), 30, 30, 30)
+        nonlocal first_round
+        count, most = staged, first_count(durations, len(urls), 30, 30, 30)
+        if not resumes(folder.with_name(folder.name.removesuffix(".first"))):
+            size = min(ctx.max_workers or default_max_workers(), len(urls))
+            if size > count:
+                pool = ThreadPoolExecutor(1, thread_name_prefix="first-round")
+                first_round = pool.submit(fetch, size, False, range(count))
+                pool.shutdown(wait=False)
         while True:
-            fetch(count)
+            have(count)
             first = next((i for i in range(count) if cipher.protects(i)), None)
             need = first + first_count(durations[first:], len(urls) - first) if first is not None else count * 2
             if need <= count or count >= most:
@@ -560,13 +580,21 @@ def prove_first(
             count = min(need, most)
         with open(probe, "wb") as out:
             out.write(init)
-            for path in sorted(folder.iterdir()):
-                join(out, path)
+            for i in range(count):
+                if i in landed:
+                    join(out, landed[i])
         return probe
 
     try:
-        with licensing(ctx):
-            verify.prove_first(drm, stage, ctx.license_widevine, kid, track=track, kids=cipher.moov.kids)
+        try:
+            with licensing(ctx):
+                verify.prove_first(drm, stage, ctx.license_widevine, kid, track=track, kids=cipher.moov.kids)
+        except BaseException:
+            if first_round is not None:
+                wait([first_round])
+            raise
+        if first_round is not None:
+            first_round.result()
         if DOWNLOAD_CANCELLED.is_set():
             raise DownloadCancelled()
     except BaseException:

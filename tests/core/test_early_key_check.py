@@ -39,10 +39,11 @@ from tests.core.test_engine_merge import (
 from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
-from unshackle.core.drm import Widevine, verify
+from unshackle.core.drm import Widevine, key_resolution, verify
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.drm.verify import CipherKids, walk
 from unshackle.core.manifests import DASH, HLS, ISM
+from unshackle.core.manifests import dash as dash_module
 from unshackle.vaults.SQLite import SQLite
 
 __all__ = ["engine"]
@@ -86,7 +87,7 @@ def package(tmp: Path, kid: UUID, key: str, scheme: str = "cenc", lead: int = 0)
             + ["-pix_fmt", "yuv420p", "-x264-params", "keyint=48:min-keyint=48:scenecut=0", str(src)],
             check=True,
         )
-    out = tmp / f"{kid.hex}-{scheme}-{lead}"
+    out = tmp / f"{kid.hex}-{key}-{scheme}-{lead}"
     out.mkdir()
     stream = f"in={src},stream=video,init_segment={out / 'init.mp4'},segment_template={out / 'seg_$Number$.m4s'}"
     subprocess.run(
@@ -119,10 +120,11 @@ def rotate(segment: bytes, kid: UUID) -> bytes:
 
 @pytest.fixture(scope="module")
 def clips(tmp_path_factory) -> dict[str, Media]:
-    """CENC with KID, CENC with KID2, the KID clip whose last three segments a seig group gives KID2, CBCS, and CENC
-    with a clear lead of 6 s."""
+    """CENC with KID, CENC with KID2, the KID clip whose last three segments a seig group gives KID2, CBCS, CENC
+    with a clear lead of 6 s, and the KID clip whose fourth segment (only in the middle window) KEY2 encrypts."""
     tmp = tmp_path_factory.mktemp("early")
     first, second = package(tmp, KID, KEY), package(tmp, KID2, KEY2)
+    other = package(tmp, KID, KEY2)
     rotated = (first[0], first[1][:3] + [rotate(s, KID2) for s in second[1][3:]])
     return {
         "cenc": first,
@@ -130,6 +132,7 @@ def clips(tmp_path_factory) -> dict[str, Media]:
         "rotated": rotated,
         "cbcs": package(tmp, KID, KEY, "cbcs"),
         "lead": package(tmp, KID, KEY, lead=6),
+        "middle": (first[0], first[1][:3] + other[1][3:4] + first[1][4:]),
     }
 
 
@@ -229,12 +232,15 @@ class Run:
 
         self.keys.prove_first(drm, staged, *args, **kwargs)
 
-    def download(self, kind: str, srv: Any, media: Media, tmp_path: Path, at: str, *kids: UUID) -> Path:
+    def download(
+        self, kind: str, srv: Any, media: Media, tmp_path: Path, at: str, *kids: UUID, workers: int = 4
+    ) -> Path:
         """Download the track as Track.download does, again for each DownloadAgain; the output path."""
         parser, build = BUILD[kind]
         track = build(srv, media, at)
         track.drm = [widevine(*(kids or (KID,)))]
         ctx = make_ctx(tmp_path, f"{at}.mp4")
+        ctx.max_workers = workers
         ctx.license_widevine = self.keys.licence_for(track, None, key_table())
         while True:
             try:
@@ -525,3 +531,95 @@ def test_a_resumed_map_judges_only_the_segments_of_this_run(clips, tmp_path):
     assert min(start for start, _ in resumed.windows[KID2]) >= 6
     kids.segments.pop(4)
     assert kids.kid_map(path, range(SEGMENTS)) == verify.kid_windows(path, init)
+
+
+def staged_counts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record the number of files in the staging folder each time a DASH track adopts it."""
+    staged: list[int] = []
+    adopt = dash_module.adopt_first
+    monkeypatch.setattr(
+        dash_module, "adopt_first", lambda folder, *a: (staged.append(len(list(folder.iterdir()))), adopt(folder, *a))
+    )
+    return staged
+
+
+def test_a_good_vault_key_stages_the_first_round_and_fetches_each_segment_once(server, clips, tmp_path, monkeypatch):
+    set_mode(monkeypatch, "engine")
+    staged = staged_counts(monkeypatch)
+    run = Run(monkeypatch, Vault(tmp_path / "v.db", {KID: KEY}))
+    path = run.download("dash", server, clips["cenc"], tmp_path, "round", workers=5)
+    assert staged == [5] and set(segment_hits(server, "round")) == {1} and path.exists()
+    assert rows(tmp_path / "v.db")["flags"] == []
+
+
+def test_a_resumed_track_stages_only_the_first_segments(server, clips, tmp_path, monkeypatch):
+    set_mode(monkeypatch, "engine")
+    staged = staged_counts(monkeypatch)
+    (tmp_path / "kept.mp4_segments").mkdir()
+    (tmp_path / "kept.mp4_segments" / "5.mp4").write_bytes(b"kept")
+    run = Run(monkeypatch, Vault(tmp_path / "v.db", {KID: KEY}))
+    run.download("dash", server, clips["cenc"], tmp_path, "kept", workers=5)
+    assert staged == [4]
+
+
+def decodes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float | None]]:
+    """Record the file and the start of each FFmpeg decode of the key check, which still runs."""
+    seen: list[tuple[str, float | None]] = []
+    real = key_resolution.ffmpeg_decodes
+
+    def record(path: Path, start: float | None = None, **kw: Any) -> bool:
+        seen.append((path.name, start))
+        return real(path, start=start, **kw)
+
+    monkeypatch.setattr(key_resolution, "ffmpeg_decodes", record)
+    return seen
+
+
+def test_the_check_after_a_passed_test_decodes_only_the_middle_and_the_last_window(
+    server, clips, tmp_path, monkeypatch
+):
+    set_mode(monkeypatch, "engine")
+    seen = decodes(monkeypatch)
+    run = Run(monkeypatch, Vault(tmp_path / "v.db", {KID: KEY}))
+    path = run.download("dash", server, clips["cenc"], tmp_path, "skip")
+    assert sorted(seen) == [("skip.mp4", 6.0), ("skip.mp4", 8.0), ("skip.mp4_segments.first.mp4", 0.0)]
+    assert path.exists() and rows(tmp_path / "v.db")["flags"] == []
+
+
+def test_a_pair_that_another_track_tested_keeps_every_window(server, clips, tmp_path, monkeypatch):
+    set_mode(monkeypatch, "engine")
+    seen = decodes(monkeypatch)
+    run = Run(monkeypatch, Vault(tmp_path / "v.db", {KID: KEY}))
+    run.download("dash", server, clips["cenc"], tmp_path, "one")
+    seen.clear()
+    run.download("dash", server, clips["cenc"], tmp_path, "two")
+    assert sorted(seen) == [("two.mp4", 0.0), ("two.mp4", 6.0), ("two.mp4", 8.0)]
+
+
+def test_a_failed_test_raises_its_own_error_while_the_first_round_still_downloads(server, clips, tmp_path, monkeypatch):
+    set_mode(monkeypatch, "engine")
+    DOWNLOAD_CANCELLED.clear()
+    run = Run(monkeypatch, Vault(tmp_path / "v.db", {KID: WRONG_KEY}))
+    tested = threading.Event()
+
+    def early(*args: Any, **kwargs: Any) -> None:
+        try:
+            run.prove_first(*args, **kwargs)
+        finally:
+            tested.set()
+
+    monkeypatch.setattr(verify, "EARLY_HOOK", early)
+    server.gates["/busy/seg5.m4s"] = lambda: tested.wait(DEADLINE)
+    with pytest.raises(Widevine.Exceptions.CEKNotFound):
+        run.download("dash", server, clips["cenc"], tmp_path, "busy", workers=6)
+    assert server.hits["/busy/seg5.m4s"] == 1
+
+
+def test_a_wrong_key_that_only_the_middle_window_shows_is_flagged(server, clips, tmp_path, monkeypatch):
+    set_mode(monkeypatch, "engine")
+    seen = decodes(monkeypatch)
+    run = Run(monkeypatch, Vault(tmp_path / "v.db", {KID: KEY}))
+    with pytest.raises(Widevine.Exceptions.CEKNotFound):
+        run.download("dash", server, clips["middle"], tmp_path, "middle")
+    assert ("middle.mp4", 6.0) in seen and ("middle.mp4", 0.0) not in seen
+    assert rows(tmp_path / "v.db")["flags"] == [("TEST", KID.hex, KEY, "local")]

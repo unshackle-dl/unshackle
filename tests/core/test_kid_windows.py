@@ -105,7 +105,7 @@ def test_each_kid_maps_to_its_own_fragments(tmp_path: Path) -> None:
         + moof(1, 11000, *local(C))  # a seig group overrides the sample entry's KID
         + moof(1, 13000, *local(A, protected=False))  # a clear seig group names no KID
     )
-    assert kid_windows(path) == KidMap({A: [(0.0, 2.0)], B: [(2.0, 6.0), (4.0, 6.0)], C: [(6.0, 8.0)]}, True)
+    assert kid_windows(path) == KidMap({A: [(0.0, 2.0)], B: [(2.0, 6.0), (4.0, 6.0)], C: [(6.0, 8.0)]}, True, 5.0)
 
 
 def test_windows_run_through_a_kid_but_stop_at_another_or_after_the_longest() -> None:
@@ -138,7 +138,7 @@ def test_nested_box_bomb_and_oversized_sbgp(tmp_path: Path) -> None:
 def test_first_middle_and_last_fragment(tmp_path: Path) -> None:
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A)) + b"".join(moof(1, t * 1000) for t in range(5)))
-    assert kid_windows(path) == KidMap({A: [(0.0, 4.0), (2.0, 6.0), (3.0, 7.0)]}, True)
+    assert kid_windows(path) == KidMap({A: [(0.0, 4.0), (2.0, 6.0), (3.0, 7.0)]}, True, exact=False)
 
 
 def test_last_fragment_ends_after_its_sample_durations(tmp_path: Path) -> None:
@@ -150,20 +150,20 @@ def test_last_fragment_ends_after_its_sample_durations(tmp_path: Path) -> None:
 def test_audio_track_is_not_video(tmp_path: Path) -> None:
     path = tmp_path / "enc.m4a"
     path.write_bytes(movie(enca(A), handler=b"soun") + moof(1, 0))
-    assert kid_windows(path) == KidMap({A: [(0.0, 3.0)]}, False)
+    assert kid_windows(path) == KidMap({A: [(0.0, 3.0)]}, False, exact=False)
 
 
 def test_moov_seig_table_survives_another_grouping(tmp_path: Path) -> None:
     roll = full(b"sgpd", b"roll" + struct.pack(">II", 2, 1) + b"\x00\x01", version=1)
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A), stbl=sgpd(seig(True, C)) + roll) + moof(1, 0, sbgp((48, 1))))
-    assert kid_windows(path) == KidMap({C: [(0.0, 3.0)]}, True)
+    assert kid_windows(path) == KidMap({C: [(0.0, 3.0)]}, True, exact=False)
 
 
 def test_sgpd_version_2(tmp_path: Path) -> None:
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A)) + moof(1, 0, sgpd(seig(True, C), version=2), sbgp((48, 0x10001))))
-    assert kid_windows(path) == KidMap({C: [(0.0, 3.0)]}, True)
+    assert kid_windows(path) == KidMap({C: [(0.0, 3.0)]}, True, exact=False)
 
 
 def test_sgpd_version_0_with_constant_iv(tmp_path: Path) -> None:
@@ -171,19 +171,19 @@ def test_sgpd_version_0_with_constant_iv(tmp_path: Path) -> None:
     groups = sgpd(constant_iv, seig(True, C), version=0)
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A)) + moof(1, 0, groups, sbgp((24, 0x10001), (24, 0x10002))))
-    assert kid_windows(path) == KidMap({B: [(0.0, 3.0)], C: [(0.0, 3.0)]}, True)
+    assert kid_windows(path) == KidMap({B: [(0.0, 3.0)], C: [(0.0, 3.0)]}, True, exact=False)
 
 
 def test_samples_past_the_sbgp_runs_take_the_sample_entry_kid(tmp_path: Path) -> None:
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A)) + moof(1, 0, sgpd(seig(True, C)), sbgp((10, 0x10001))))
-    assert kid_windows(path) == KidMap({A: [(0.0, 3.0)], C: [(0.0, 3.0)]}, True)
+    assert kid_windows(path) == KidMap({A: [(0.0, 3.0)], C: [(0.0, 3.0)]}, True, exact=False)
 
 
 def test_piff_tenc_and_tfxd(tmp_path: Path) -> None:
     path = tmp_path / "enc.ismv"
     path.write_bytes(movie(encv(A, piff=True)) + moof(1, 0, tfxd=True) + moof(1, 2000, tfxd=True))
-    assert kid_windows(path) == KidMap({A: [(0.0, 4.0), (2.0, 5.0)]}, True)
+    assert kid_windows(path) == KidMap({A: [(0.0, 4.0), (2.0, 5.0)]}, True, exact=False)
 
 
 def test_oversized_box(tmp_path: Path) -> None:

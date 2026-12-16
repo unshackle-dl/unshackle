@@ -989,3 +989,34 @@ def test_an_unreachable_vault_costs_one_attempt_per_run(monkeypatch: pytest.Monk
     assert vaults.get_key(SIBLING) == (None, None)
     assert vaults.add_keys({KID: GOOD}) == 0
     assert calls == ["https://api.example/svc/" + KID.hex]
+
+
+@pytest.mark.parametrize(
+    "origin, exact, decoded", [(0.0, True, [6.0]), (6.0, True, [0.0, 6.0]), (0.0, False, [0.0, 6.0])]
+)
+def test_the_check_skips_the_first_window_only_when_the_test_decoded_it_at_the_same_media_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: float, exact: bool, decoded: list[float]
+) -> None:
+    local = SQLite("local", tmp_path / "local.db")
+    local.add_key("SVC", KID, GOOD)
+    vaults = Vaults("SVC")
+    vaults.vaults = [local]
+    vaults.get_key(KID)
+    keys = make_resolver(monkeypatch, vaults)
+    starts: list[float | None] = []
+    monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda path, start=None, **kw: starts.append(start) or True)
+    monkeypatch.setattr(
+        key_resolution.verify, "kid_windows", lambda path: verify.KidMap({KID: [(0.0, 4.0)]}, True, exact=exact)
+    )
+    track = SimpleNamespace(id="video")
+    probe, output = tmp_path / "probe.mp4", tmp_path / "video.mp4"
+    probe.write_bytes(b"cipher")
+    output.write_bytes(b"plain:" + GOOD.encode())
+    keys.decrypt_verified(FakeDRM({KID: GOOD}), probe, lambda d, track_kid: None, KID, track=track, early=True)
+    starts.clear()
+
+    cipher_map = verify.KidMap({KID: [(0.0, 4.0), (6.0, 10.0)]}, True, origin)
+    keys.decrypt_verified(
+        FakeDRM({KID: GOOD}), output, lambda d, track_kid: None, KID, decrypt=False, track=track, cipher_map=cipher_map
+    )
+    assert sorted(starts) == decoded
