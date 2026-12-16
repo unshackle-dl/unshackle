@@ -420,6 +420,12 @@ least one and no track is left.
   starts. Plain WebVTT periods and HLS subtitles across `EXT-X-DISCONTINUITY` blocks
   get the same treatment: fVTT through its tfdt, and WebVTT through its cue times, which move to
   the block's playlist start when that puts more cues inside the block.
+- **DASH** periods can each have their own content key. unshackle groups the adjacent periods
+  that have the same init encryption and DRM into one key span. Before the first media segment,
+  it licenses the KID of each key span once. After the download, it decrypts each key span with
+  its own init segment and content keys, and joins the key spans in one file. A track with one
+  key span takes the usual path. A period that unshackle cannot license stops the download
+  before the first media segment, with a message that names the period.
 - **HLS** re-fetches the media playlist at download time, recovers `SUPPLEMENTAL-CODECS`
   from raw text (python-m3u8 drops it) to detect Dolby Vision composite streams, and uses
   the media-sequence-number IV for AES-128 keys that have no explicit IV.

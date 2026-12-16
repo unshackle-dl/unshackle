@@ -21,6 +21,7 @@ from unshackle.core.cdm.detect import cdm_system, plugin_device
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.drm import CustomDRM, custom_drm, held_key, is_null_key, plugin_licensed, whole_file_cipher
 from unshackle.core.drm.discovery import drm_from_init_segment, ensure_track_drm, fetch_init_segment, track_pssh
+from unshackle.core.manifests import DASH
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.title_source import carried_keyformats, carry_plugin_licence, service_licence
 from unshackle.core.utils.redact import redact_all
@@ -329,7 +330,13 @@ def client_track_kid(kid_hex: Any, track: Any) -> uuid.UUID | None:
         kid = uuid.UUID(hex=kid_hex)
     except ValueError:
         return None
-    return kid if any(kid in (getattr(d, "kids", None) or []) for d in getattr(track, "drm", None) or []) else None
+    return kid if kid in track_kids(track) else None
+
+
+def track_kids(track: Any) -> set[uuid.UUID]:
+    """The KIDs the track's DRM names, and on a DASH track those of each of its periods, as a period can change the content key."""
+    kids = {kid for drm in (getattr(track, "drm", None) or []) for kid in (getattr(drm, "kids", None) or [])}
+    return kids | DASH.period_kids(track)
 
 
 def pssh_kids(pssh_b64: str, drm_type: str) -> set:
@@ -358,8 +365,8 @@ def require_track_pssh(track: Any, pssh_b64: str, drm_type: str) -> None:
         client_kids = pssh_kids(pssh_b64, drm_type)
     except Exception:
         raise APIError(APIErrorCode.INVALID_INPUT, "The pssh parameter is not a valid PSSH box") from None
-    track_kids = {kid for drm in (getattr(track, "drm", None) or []) for kid in (getattr(drm, "kids", None) or [])}
-    if not client_kids or not track_kids or not client_kids <= track_kids:
+    allowed = track_kids(track)
+    if not client_kids or not allowed or not client_kids <= allowed:
         raise APIError(
             APIErrorCode.FORBIDDEN,
             "The pssh parameter does not belong to this track.",

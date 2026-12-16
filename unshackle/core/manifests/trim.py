@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import mmap
 from collections.abc import Collection
-from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple, cast
 
@@ -221,12 +220,13 @@ def sample_iv_size(data: bytes, start: int, end: int) -> int:
     return -1
 
 
-def trim_overlaps(path: Path, joins: Collection[int]) -> int:
+def trim_overlaps(path: Path, joins: Collection[int], after: int | None = None) -> int:
     """Drop the samples of a fragment that start after the period join that follows it; returns how many it dropped.
 
     A restarted period begins at the manifest end of the one before it, but that period's audio can run past
     its end, and a player plays every sample in turn, so each join would push the audio later. ``joins`` holds
-    the decode time of each period start; a sample before one stays while its middle falls before it. A file
+    the decode time of each period start; a sample before one stays while its middle falls before it. ``after`` is the
+    decode time of the fragment that follows the file, for a file that holds one part of a track. A file
     it cannot read to the end stays as it is, and a sidx becomes a free box, as the fragment sizes change.
     """
     if not joins or not path.stat().st_size:
@@ -234,7 +234,7 @@ def trim_overlaps(path: Path, joins: Collection[int]) -> int:
     temp = path.with_suffix(path.suffix + ".trim")
     try:
         with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
-            dropped = write_trimmed(cast(bytes, mapped), temp, joins)
+            dropped = write_trimmed(cast(bytes, mapped), temp, joins, after)
         if dropped:
             temp.replace(path)
         return dropped
@@ -242,7 +242,7 @@ def trim_overlaps(path: Path, joins: Collection[int]) -> int:
         temp.unlink(missing_ok=True)
 
 
-def write_trimmed(data: bytes, temp: Path, joins: Collection[int]) -> int:
+def write_trimmed(data: bytes, temp: Path, joins: Collection[int], after: int | None = None) -> int:
     """Write ``data`` with the samples past each join dropped to ``temp``; returns 0 and writes nothing when none."""
     top = child_boxes(data, 0, len(data))
     moov = next(((s, e) for k, s, e in top if k == b"moov"), None)
@@ -261,8 +261,8 @@ def write_trimmed(data: bytes, temp: Path, joins: Collection[int]) -> int:
 
     keep: dict[int, int] = {}
     untrimmable = 0
-    for (i, fragment), (_, following) in pairwise(fragments):
-        join = following.decode_time
+    following = [fragment.decode_time for _, fragment in fragments[1:]] + ([] if after is None else [after])
+    for (i, fragment), join in zip(fragments, following, strict=False):
         if join not in joins or fragment.decode_time + sum(fragment.durations) <= join:
             continue
         if not fragment.trimmable:

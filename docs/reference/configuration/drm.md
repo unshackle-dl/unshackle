@@ -313,6 +313,8 @@ segments only when [`merge_segments`](download.md#merge_segments) is on too: the
 go into the output decrypted, with no segment file and no "Decrypting" step. A segment that it
 refuses sends the whole track back to the download and the whole-file decryption. It applies to DASH tracks and to HLS
 tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`.
+A multi-period DASH track whose content key changes at a period keeps the whole-file decryption for each
+run of periods with one content key.
 It applies to ISM tracks with `boltcutter` only. An ISM track keeps the whole-file decryption
 when its first fragment gives a base data offset in its `tfhd` or has a `trun` with no data
 offset, because boltcutter cannot place such samples in one segment. Every other
