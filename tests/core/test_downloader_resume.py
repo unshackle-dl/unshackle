@@ -160,7 +160,7 @@ def test_byte_range_slice_segments_never_probed_or_boosted(tmp_path: Path, monke
     nseg = 8
     body = b"".join(bytes([i]) * seg for i in range(nseg))  # 16 MiB, distinct byte per slice
 
-    barrier_count = [0]
+    ranges: list[str] = []
     barrier_lock = threading.Lock()
     barrier = threading.Event()
 
@@ -171,8 +171,8 @@ def test_byte_range_slice_segments_never_probed_or_boosted(tmp_path: Path, monke
         def do_GET(self) -> None:  # noqa: N802 (stdlib name)
             rng = self.headers.get("Range") or ""
             with barrier_lock:
-                barrier_count[0] += 1
-                if barrier_count[0] >= 6:
+                ranges.append(rng)
+                if len(ranges) >= 6:
                     barrier.set()
             barrier.wait(5)  # cluster the first six completions; auto-release as a safety net
             start, _, end_s = rng.removeprefix("bytes=").partition("-")
@@ -208,7 +208,7 @@ def test_byte_range_slice_segments_never_probed_or_boosted(tmp_path: Path, monke
         httpd.shutdown()
         httpd.server_close()
 
-    assert barrier_count[0] == nseg, "byte-range slice segments must never be range-probed or split"
+    assert set(ranges) == {item["headers"]["Range"] for item in urls}
     for i in range(nseg):
         data = (tmp_path / f"seg_{i:02}.mp4").read_bytes()
         assert data == body[i * seg : (i + 1) * seg], f"segment {i} corrupted: got {len(data)} bytes"
