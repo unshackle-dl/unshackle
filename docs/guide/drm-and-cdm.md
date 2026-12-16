@@ -528,8 +528,8 @@ The IV is the `IV` of the tag, else the media sequence number of the segment.
 
 unshackle decrypts the segments of a track in parallel, on worker processes: one for each CPU core, at most 16, and
 at most the [`--workers`](cli-reference.md) of the track. With
-[`decrypt_segments`](../reference/configuration/drm.md#decrypt_segments) on, each segment decrypts as it arrives.
-Otherwise, the segments of each content key decrypt when the download ends. A track whose `EXT-X-KEY` changes, or
+[`decrypt_segments`](../reference/configuration/drm.md#decrypt_segments) on (the default), each segment decrypts
+as it arrives. Otherwise, the segments of each content key decrypt when the download ends. A track whose `EXT-X-KEY` changes, or
 that has an `EXT-X-DISCONTINUITY`, always decrypts when the download ends.
 
 A wrong content key decrypts to noise without an error, so unshackle checks the output. The output must keep at

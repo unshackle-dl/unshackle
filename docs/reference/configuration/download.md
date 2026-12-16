@@ -281,7 +281,7 @@ continue_downloads: true
 
 ## `merge_segments`
 
-- **Type:** `bool` &nbsp;·&nbsp; **Default:** `false`
+- **Type:** `bool` &nbsp;·&nbsp; **Default:** `true`
 
 Appends each segment to the output file as soon as it and every segment before it have
 arrived, instead of joining all the segment files after the last one lands. The join runs
@@ -303,12 +303,9 @@ or when boltcutter refuses to decrypt a segment in the middle of the track. That
 downloads again. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
 appended after its decryption completes, never before.
 
-This option is off by default. In a measurement of a 3 GiB track in
-1500 segments with 16 workers, on an SSD and a loopback server, the merge during the download took
-0.9 s more than the merge after it on Linux and 1.1 s less on Windows. With each connection limited
-to 8 MiB/s, it took 2.2 s less on Linux and 8.0 s less on Windows. On a hard disk, the append to one
-file while the workers write many segment files can make the head seek. If a download gets slower
-with the option on, turn it off.
+This option is on by default. On an SSD and a local server, a clear DASH track of 934 MB took 0.48 s
+in place of 0.65 s on Linux, and 0.68 s in place of 0.98 s on Windows. There is no measurement on a
+hard disk. If a download gets slower with the option on, set it to `false`.
 
 This applies to video and audio tracks from DASH, ISM, and HLS. An HLS track qualifies
 only when every segment shares one init segment and one `EXT-X-KEY`, with no
@@ -327,8 +324,8 @@ point about every 5 seconds, after the bytes are on the disk, so a killed proces
 few seconds of merged data. Each finished segment that the output does not hold yet stays in its
 segment file. An AES-128 track does not resume.
 
-```yaml
-merge_segments: true
+```yaml title="Merge after the download"
+merge_segments: false
 ```
 
 ## `subtitle`

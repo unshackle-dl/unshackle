@@ -296,11 +296,15 @@ retry needs shaka-packager installed.
 
 ## `decrypt_segments`
 
-- **Type:** `bool` &nbsp;·&nbsp; **Default:** `false`
+- **Type:** `bool` &nbsp;·&nbsp; **Default:** `true`
 
 Decrypts each fragmented MP4 segment as it arrives, instead of decrypting the whole track
 after the download ends. The decryption runs during the download, so the wait after the last
-segment goes away. The output file is the same either way.
+segment goes away. The video and audio data is the same either way. Set it to `false` to decrypt the
+whole track after the download.
+
+With `mp4decrypt`, each segment starts one process. A 4K track with large segments gets faster, but a
+track with many small segments can get slower. On Windows, 901 segments of 64 KB took 2 s longer.
 
 This works with `mp4decrypt` and `boltcutter`. Set [`decryption`](#decryption) to one of them
 for the service (or as the default); with `shaka` the option has no effect, because
@@ -323,10 +327,11 @@ fix on the merged file once.
 With [`continue_downloads`](download.md#continue_downloads) on, a failed track keeps its
 decrypted segments, and the next download reuses them when it has the same content key.
 
-A wrong content key from a key vault fails the track as with the whole-file decryption: the check
-after the download finds that the track does not decode, flags the KID:KEY as bad, and stops
-with an error that asks for a new run.
+A wrong content key from a key vault fails the track: the check after the download finds that the
+track does not decode, flags the KID:KEY as bad, and stops with an error that asks for a new run.
+Whole-file decryption keeps the ciphertext, so it can get another content key in the same run. See
+[Key vaults](../../guide/vaults.md).
 
-```yaml
-decrypt_segments: true
+```yaml title="Decrypt after the download"
+decrypt_segments: false
 ```

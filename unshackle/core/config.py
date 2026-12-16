@@ -192,8 +192,8 @@ class Config:
         else:
             self.decryption_map = {}
             self.decryption = decryption_cfg or "boltcutter"
-        self.decrypt_segments: bool = bool(kwargs.get("decrypt_segments", False))
-        self.merge_segments: bool = bool(kwargs.get("merge_segments", False))
+        self.decrypt_segments: bool = bool(kwargs.get("decrypt_segments", True))
+        self.merge_segments: bool = bool(kwargs.get("merge_segments", True))
 
         self.theme: str = kwargs.get("theme") or "default"
         self.wide_output: bool = kwargs.get("wide_output", False)

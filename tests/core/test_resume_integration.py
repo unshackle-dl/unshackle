@@ -68,6 +68,7 @@ def server():
 @pytest.fixture(autouse=True)
 def resume_enabled(monkeypatch):
     monkeypatch.setattr(config, "continue_downloads", True)
+    monkeypatch.setattr(config, "merge_segments", False)
     # fail fast on the deliberately-missing segment instead of the full retry ladder
     # (import via importlib: the downloaders package exports a same-named function)
     monkeypatch.setattr(importlib.import_module("unshackle.core.downloaders.requests"), "MAX_ATTEMPTS", 1)

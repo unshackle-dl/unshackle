@@ -518,6 +518,7 @@ def test_hls_segment_plugin_decrypts_as_segments_land(
 def test_hls_segment_plugin_resumes_with_its_clear_segments(server, tmp_path, monkeypatch, example_plugins):
     """A failed segment plugin download keeps its decrypted segments, and the next run decrypts only the others."""
     monkeypatch.setattr(config, "continue_downloads", True)
+    monkeypatch.setattr(config, "merge_segments", False)
     runs: list[bytes] = []
     fail = threading.Event()
     fail.set()
@@ -562,6 +563,7 @@ def aes128_track(srv):
 
 
 def test_hls_aes128_keeps_post_merge(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "decrypt_segments", False)
     plain, rolling = download_both_ways(HLS, lambda: aes128_track(server), tmp_path, monkeypatch, False)
     assert rolling == plain == INIT + b"".join(PARTS)
 
