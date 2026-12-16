@@ -2388,7 +2388,7 @@ is the <a href="../../../dev/rest-api/">Server</a> section of the user guide. Th
 <td><code>max_sessions</code></td>
 <td>int or null</td>
 <td><code>100</code></td>
-<td>Maximum concurrent remote sessions. At the cap, a new remote session ends one: the server picks first among the remote sessions that no request works on, then among those of the API key that holds the most, and takes the least recently used. Set it to <code>null</code> or <code>0</code> for no limit, which is also what <code>/api/dashboard/status</code> then reports, so a dashboard can tell "no cap" from a cap that happens to sit at the default.</td>
+<td>Maximum concurrent remote sessions. At the cap, a new remote session ends one: the server picks first among the remote sessions that no request works on, then among those of the API key that holds the most (on an API key with <code>shared: true</code>, of the person that holds the most), and takes the least recently used. Set it to <code>null</code> or <code>0</code> for no limit, which is also what <code>/api/dashboard/status</code> then reports, so a dashboard can tell "no cap" from a cap that happens to sit at the default.</td>
 </tr>
 <tr>
 <td><code>history_limit</code></td>
@@ -2567,8 +2567,10 @@ account, it shares the account's login with the other API keys but keeps its own
 cache.</p>
 <p><code>admin</code> is a boolean that lets the API key run the maintenance endpoints (clear-cache, clear-temp, refresh-services). It is <code>false</code> unless the entry sets it. Keys that have no <code>users</code> entry, such as <code>api_secret</code>, keep that access.</p>
 <p><code>shared</code> is a boolean for an API key that a gateway in front of the server gives to many people.
-The gateway puts its own ID for each person in the <code>X-Client-Id</code> header, and the server then
-counts the <code>--local-proxy</code> tunnels of that API key for each person. Without <code>shared: true</code> the
+The gateway puts its own ID for each person in the <code>X-Client-Id</code> header. The server then
+counts the <code>--local-proxy</code> tunnels of that API key for each person, binds each remote session to
+the person that created it, and shows that ID as <code>client.discord_id</code> of the remote session on the
+dashboard. Without <code>shared: true</code> the
 server ignores the header, because a client that connects to the server directly can set any
 value. Set it only when the gateway always replaces the header that the client sends.</p>
 <p>A <code>tier</code> names an entry under <code>serve.tiers</code>, which holds the settings that several API keys
@@ -2671,7 +2673,7 @@ name that a client controls can still answer another address when the server con
 </span><span id="__span-5-28"><a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a><span class="w">      </span><span class="nt">services</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">EXAMPLE1</span><span class="p p-Indicator">]</span>
 </span><span id="__span-5-29"><a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a><span class="w">      </span><span class="nt">server_vault</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">EXAMPLE1</span><span class="p p-Indicator">]</span><span class="w">    </span><span class="c1"># the client's device licenses; the server vault still serves keys</span>
 </span><span id="__span-5-30"><a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a><span class="w">    </span><span class="nt">d7e8f9a0</span><span class="p">:</span>
-</span><span id="__span-5-31"><a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a><span class="w">      </span><span class="nt">shared</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                </span><span class="c1"># a gateway gives this key to many people; tunnels count per X-Client-Id</span>
+</span><span id="__span-5-31"><a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a><span class="w">      </span><span class="nt">shared</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">                </span><span class="c1"># a gateway gives this key to many people; tunnels and sessions are per X-Client-Id</span>
 </span></code></pre></div>
 <div class="admonition note">
 <p class="admonition-title"><code>dl</code> keys inside <code>serve</code></p>

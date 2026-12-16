@@ -3119,16 +3119,24 @@ than on a 1920x1080 video.</p>
 </div>
 <p>The font must be on your system or in <a href="../../reference/configuration/directories/"><code>directories.fonts</code></a>,
 in a folder with the family name, for example <code>fonts/Noto Sans/NotoSans-Regular.ttf</code>. unshackle
-attaches it to the MKV, as described below.</p>
+attaches each font file of that folder to the MKV, as described below.</p>
 <h2 id="fonts-for-styled-subtitles">Fonts for styled subtitles<a class="headerlink" href="#fonts-for-styled-subtitles" title="Permanent link">&para;</a></h2>
 <p>Styled SSA/ASS subtitles reference specific fonts by name. When unshackle muxes such a
 subtitle it scans it for the fonts it uses and attaches the matching font files to the
 Matroska output so the styling renders correctly on playback. On Linux and macOS it finds
-installed TTF, OTF, TTC and OTC files. A collection (TTC or OTC) can hold several families, and
-unshackle attaches the file once for all of them. When a family has several files, unshackle
-attaches the Regular face. If a referenced font is
-not available locally, unshackle logs the missing font names and suggests installing the
-relevant font packages.</p>
+installed TTF, OTF, TTC and OTC files.</p>
+<ul>
+<li>A family name, such as <code>Arial</code>, attaches up to four files of the family: the Regular, Bold,
+  Italic and Bold Italic faces, so bold and italic text shows in the real face.</li>
+<li>A full name or a PostScript name, such as <code>Arial Bold</code> or <code>Arial-BoldMT</code>, attaches the file
+  of that face only.</li>
+<li>unshackle attaches each file once. A collection (TTC or OTC) can hold several families, and
+  unshackle attaches the file once for all of them.</li>
+<li>A font in a folder of <code>directories.fonts</code> comes first. A full name such as
+  <code>Noto Sans Bold</code> also finds the folder <code>Noto Sans</code>.</li>
+</ul>
+<p>If a referenced font is not available locally, unshackle logs the missing font names and
+suggests installing the relevant font packages.</p>
 <h2 id="subtitle-configuration">Subtitle configuration<a class="headerlink" href="#subtitle-configuration" title="Permanent link">&para;</a></h2>
 <p>You can set defaults for all of the behaviour above in the <code>subtitle</code> block of your
 <a href="../../getting-started/configuration-file/">configuration file</a>:</p>

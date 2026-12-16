@@ -2716,7 +2716,8 @@ in the wire form of <code>unshackle/core/wire.py</code>. To set up <code>dl --re
 <li><strong>API key and owner.</strong> Each request carries the API key in <code>X-Secret-Key</code> (see
   <a href="../authentication/">Authentication</a>). A request without a valid API key gets <code>401</code> from the
   authentication middleware, in its own error shape. A remote session belongs to the API key and the IP address
-  that created it. A request from another API key or another IP address gets <code>403 FORBIDDEN</code>. A
+  that created it, and on an API key with <code>shared: true</code> also to its <code>X-Client-Id</code> value. A request
+  from another API key, IP address or <code>X-Client-Id</code> value gets <code>403 FORBIDDEN</code>. A
   remote session that does not exist, or that ended, gets <code>404 SESSION_NOT_FOUND</code>.</li>
 <li><strong>Errors.</strong> A failure is the <a href="../errors/#the-standard-error-shape">standard error body</a> with an
   <code>error_code</code> from <code>APIErrorCode</code>. The server never answers with a <code>5xx</code> status.</li>
@@ -3342,7 +3343,7 @@ and <code>keys/bad</code>) of a remote session whose client never opened the cha
 <tr>
 <td><code>403</code></td>
 <td><code>FORBIDDEN</code></td>
-<td>The remote session belongs to another API key or IP address.</td>
+<td>The remote session belongs to another API key, IP address or <code>X-Client-Id</code> value.</td>
 </tr>
 <tr>
 <td><code>404</code></td>
