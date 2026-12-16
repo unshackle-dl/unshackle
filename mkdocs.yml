@@ -129,6 +129,7 @@ nav:
       - Key Vaults: guide/vaults.md
       - Output & Naming: guide/output-and-naming.md
       - Subtitles: guide/subtitles.md
+      - Themes: guide/themes.md
       - Troubleshooting: guide/troubleshooting.md
       - Server:
           - dev/rest-api/index.md
