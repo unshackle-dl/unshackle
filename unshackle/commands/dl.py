@@ -93,14 +93,17 @@ from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_d
 from unshackle.core.utilities import (
     FONT_SUFFIXES,
     claim_path,
+    find_case_insensitive,
     find_font_with_fallbacks,
     get_debug_logger,
     get_system_fonts,
+    index_fonts,
     inherited_exclusions,
     init_debug_logger,
     log_event,
     matching_languages,
     partition_exclusions,
+    pick_faces,
     resolve_sort_langs,
     strip_style_words,
     suggest_font_packages,
@@ -610,20 +613,26 @@ class dl:
             return sorted(p for p in family_dir.iterdir() if p.suffix.lower() in FONT_SUFFIXES and p.is_file())
         return []
 
-    def attach_subtitle_fonts(self, font_names: list[str], title: Title_T) -> tuple[int, list[str]]:
+    def attach_subtitle_fonts(self, fonts: Iterable[tuple[str, bool, bool]], title: Title_T) -> tuple[int, list[str]]:
         """
-        Attach fonts for subtitle rendering: each file of a matched font, each file once, from where it is.
+        Attach the font files of the faces that subtitles ask for, each file once, from where it is.
 
-        A custom font folder named after the family also serves a full name such as "Example Sans Bold".
+        A custom font folder named after the family also serves a full name such as "Example Sans Bold". It goes
+        through the same choice of faces when a name inside its files matches, else each of its files attaches.
 
         Args:
-            font_names: List of font names requested by subtitles
+            fonts: The (name, bold, italic) faces of Subtitle.used_fonts; names compare without case
             title: Title object to attach fonts to
 
         Returns:
             Tuple of (font_files_attached_count, missing_fonts_list)
         """
-        if not font_names:
+        wanted: dict[str, tuple[set[str], set[int]]] = {}
+        for name, bold, italic in fonts:
+            names, styles = wanted.setdefault(name.lower(), (set(), set()))
+            names.add(name)
+            styles.add(bold | italic << 1)
+        if not wanted:
             return 0, []
         system_fonts = get_system_fonts()
 
@@ -631,16 +640,20 @@ class dl:
         missing_fonts = []
         attached: set[Path] = set()
 
-        for font_name in set(font_names):
+        for names, styles in (wanted[key] for key in sorted(wanted)):
+            font_name = min(names, key=lambda name: (name == name.lower(), name))
             files = self.find_custom_font(font_name) or self.find_custom_font(strip_style_words(font_name))
-            if not files:
-                if not (key := find_font_with_fallbacks(font_name, system_fonts)):
-                    self.log.warning(f"Subtitle uses font '{font_name}' but it could not be found")
-                    missing_fonts.append(font_name)
-                    continue
+            if files:
+                if key := find_case_insensitive(font_name, custom := index_fonts(files)):
+                    files = pick_faces(custom[key], styles)
+            elif key := find_font_with_fallbacks(font_name, system_fonts):
                 if key.lower() != font_name.lower():
                     self.log.info(f"Using '{key}' as fallback for '{font_name}'")
-                files = system_fonts[key]
+                files = pick_faces(system_fonts[key], styles)
+            else:
+                self.log.warning(f"Subtitle uses font '{font_name}' but it could not be found")
+                missing_fonts.append(font_name)
+                continue
 
             for source in files:
                 if source in attached:
@@ -662,11 +675,16 @@ class dl:
         Args:
             missing_fonts: List of font names that could not be found
         """
-        if suggestions := suggest_font_packages(missing_fonts):
-            self.log.info("Install font packages to improve subtitle rendering:")
-            for package_cmd, fonts in suggestions.items():
-                self.log.info(f"  $ sudo apt install {package_cmd}")
-                self.log.info(f"    → Provides: {', '.join(fonts)}")
+        if not shutil.which("apt"):
+            if given := [font for font in missing_fonts if suggest_font_packages([font])]:
+                self.log.info(f"Free font packages give the missing fonts: {', '.join(given)}")
+            return
+        if not (suggestions := suggest_font_packages(missing_fonts)):
+            return
+        self.log.info("Install font packages to improve subtitle rendering:")
+        for package_cmd, fonts in suggestions.items():
+            self.log.info(f"  $ sudo apt install {package_cmd}")
+            self.log.info(f"    → Provides: {', '.join(fonts)}")
 
     def generate_sidecar_subtitle_path(
         self,
@@ -2651,12 +2669,12 @@ class dl:
                         )
 
                 with console.status("Checking Subtitles for Fonts..."):
-                    font_names: list[str] = []
+                    fonts: set[tuple[str, bool, bool]] = set()
                     for subtitle in [] if no_attachments else title.tracks.subtitles:
                         if subtitle.codec in (Subtitle.Codec.SubStationAlpha, Subtitle.Codec.SubStationAlphav4):
-                            font_names.extend(Subtitle.extract_fonts(subtitle.path.read_text("utf8")))
+                            fonts |= Subtitle.used_fonts(subtitle.path.read_text("utf8"))
 
-                    font_count, missing_fonts = self.attach_subtitle_fonts(font_names, title)
+                    font_count, missing_fonts = self.attach_subtitle_fonts(fonts, title)
 
                     if font_count:
                         self.log.info(f"Attached {font_count} font files for the Subtitles")

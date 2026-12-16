@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.core.test_unix_fonts import STYLES, attach, attached, build_font, contents, save_font
+from tests.core.test_unix_fonts import STYLES, attach, attached, build_font, contents, faces, save_font
 from unshackle.core import utilities
 
 HKLM, HKCU = "HKLM", "HKCU"
@@ -67,8 +67,9 @@ def test_per_user_fonts_are_found(registry, unread, tmp_path):
     registry[HKCU] = [("My Font Bold (TrueType)", str(user)), ("Arial (TrueType)", str(user))]
 
     fonts = utilities.get_windows_fonts()
-    assert fonts == {"Arial": [machine], "My Font Bold": [user]}
-    assert utilities.find_font_with_fallbacks("My Font", fonts) == "My Font Bold"
+    assert fonts == {"Arial": {0: machine}, "My Font Bold": {0: user}}
+    assert utilities.find_font_with_fallbacks("my font bold", fonts) == "My Font Bold"
+    assert utilities.find_font_with_fallbacks("My Font", fonts) is None
 
 
 def test_a_font_is_found_by_the_family_name_in_its_file(registry, tmp_path, monkeypatch):
@@ -77,7 +78,7 @@ def test_a_font_is_found_by_the_family_name_in_its_file(registry, tmp_path, monk
     monkeypatch.setattr(utilities, "extract_font_faces", lambda path: [(["My Font"], [], 1, 700)])
 
     fonts = utilities.get_windows_fonts()
-    assert fonts == {"My Font": [user], "MyFont-Bold": [user]}
+    assert fonts == {"My Font": {1: user}, "MyFont-Bold": {0: user}}
     assert utilities.find_font_with_fallbacks("My Font", fonts) == "My Font"
 
 
@@ -105,7 +106,7 @@ def test_a_registered_family_attaches_each_of_its_four_faces(system, tmp_path, c
     system[HKCU] = [("Example Sans Book (TrueType)", str(user)), ("ExampleSerifPL-Bold (TrueType)", str(serif))]
 
     with caplog.at_level(logging.INFO, logger="test-dl"):
-        count, missing, added = attach("Example Sans", "ExampleSerifPL-Bold")
+        count, missing, added = attach(*faces("Example Sans", *STYLES), "ExampleSerifPL-Bold")
 
     assert (count, missing) == (5, [])
     assert attached(added) == contents([*machine.values(), serif])
