@@ -925,6 +925,7 @@ class HLS:
         encryption_data: tuple[m3u8.Key | None, DRM_T] | None = None
         # the first segment a key decrypts: clear segments before it stay as they are for the merge
         keyed_from = 0
+        first_key = min((at for at, key in plan.keys.items() if key), default=0)
         if session_drm:
             encryption_data = (plan.first, session_drm)
 
@@ -968,7 +969,8 @@ class HLS:
 
             This function merges every segment of this DRM together in sequence, adds
             the init data (if any) at the start, and then deletes the segment files. It
-            then decrypts the merged file. The merged and decrypted file names state the
+            then decrypts the merged file; a segment cipher skips the clear lead before
+            `first_key`. The merged and decrypted file names state the
             range of segments the file holds.
 
             Parameters:
@@ -1003,6 +1005,7 @@ class HLS:
                 for file in sorted(segment_save_dir.iterdir())
                 if file.stem.isdigit() and first_segment_i <= int(file.stem) <= last_segment_i
             ]
+            keyed = [file for file in files if int(file.stem) >= first_key]
             if not files:
                 raise ValueError(f"None of the segment files for {segment_range} exist...")
             elif len(files) != range_len:
@@ -1035,16 +1038,17 @@ class HLS:
             elif segment_decrypter:
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
             elif isinstance(drm, SampleAES):
-                sample_pool = sample_pool or SampleAESDecrypter(ctx.max_workers)
-                store.rewriting()
-                ivs = [segment_iv(drm, encryption_data[0], int(file.stem)) for file in files]
-                sample_pool.decrypt_span(drm, files, ivs)
+                if keyed:
+                    sample_pool = sample_pool or SampleAESDecrypter(ctx.max_workers)
+                    store.rewriting()
+                    ivs = [segment_iv(drm, encryption_data[0], int(file.stem)) for file in keyed]
+                    sample_pool.decrypt_span(drm, keyed, ivs)
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
             else:
                 # AES segments must be decrypted individually before merging: each segment
                 # likely carries its own 16-byte padding
                 store.rewriting()
-                for file in files:
+                for file in keyed:
                     if isinstance(drm, ClearKey):
                         drm.iv = segment_iv(drm, encryption_data[0], int(file.stem))
                     drm.decrypt(file)
@@ -1127,7 +1131,7 @@ class HLS:
                     if key is None:
                         encryption_data = (None, session_drm) if isinstance(session_drm, CustomDRM) else None
                     elif not encryption_data or encryption_data[0] != key:
-                        if not encryption_data:
+                        if not encryption_data and i > first_key:
                             keyed_from = i
                         previous = encryption_data[1] if encryption_data else None
                         encryption_data = (key, plan.switch(ctx, key, previous, map_data))

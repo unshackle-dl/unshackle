@@ -408,6 +408,42 @@ def test_a_clear_segment_under_method_none_between_keyed_segments_stays_clear(
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize(
+    "lead, tag",
+    [("", ""), ("#EXT-X-KEY:METHOD=NONE", ""), ("", "#EXT-X-DISCONTINUITY")],
+    ids=["untagged", "under-none", "discontinuity"],
+)
+@pytest.mark.parametrize("segmented", [False, True], ids=["after", "decrypt-segments"])
+def test_a_clear_lead_before_the_first_tag_stays_clear(
+    server: ThreadingHTTPServer,
+    clear: dict[str, bytes],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lead: str,
+    tag: str,
+    segmented: bool,
+) -> None:
+    monkeypatch.setattr(config, "decrypt_segments", segmented)
+    parts = segments(clear["adts"], 3)
+    tag += f'\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0x{TAG_IV.hex()}'
+    lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:2", lead, "#EXTINF:1.0,", "0.aac", tag]
+    lines += ["#EXTINF:1.0,", "1.aac", "#EXTINF:1.0,", "2.aac", "#EXT-X-ENDLIST"]
+    server.routes.update(  # type: ignore[attr-defined]
+        {
+            "/0.aac": parts[0],
+            "/1.aac": encrypt_packed(parts[1], KEY, TAG_IV),
+            "/2.aac": encrypt_packed(parts[2], KEY, TAG_IV),
+            "/a.m3u8": "\n".join(lines).encode(),
+        }
+    )
+    track = Audio(id_="aud", url=f"{base(server)}a.m3u8", language="en", descriptor=Track.Descriptor.HLS)
+
+    HLS.download_track(track, make_ctx(tmp_path, "a.aac"))
+
+    assert track.path and track.path.read_bytes() == clear["adts"]
+
+
+@needs_ffmpeg
 def test_an_identity_mpeg_ts_playlist_decrypts(
     server: ThreadingHTTPServer, clear: dict[str, bytes], tmp_path: Path
 ) -> None:

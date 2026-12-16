@@ -21,6 +21,7 @@ from tests.core.test_clearkey import encrypt as aes_cbc
 from tests.core.test_early_key_check import KEY2, KID2, package
 from tests.core.test_engine_merge import KEY, KID
 from tests.core.test_hls_licence_only_key_rotation import key_tag
+from tests.core.test_kid_windows import box
 from tests.core.test_resume_hls_integration import server as server  # noqa: F401
 from unshackle.core import binaries
 from unshackle.core.cdm.detect import cdm_type_stub
@@ -202,6 +203,8 @@ def download(
 
 ONE_KEY: list[str | None] = ["k1"] * 6
 TWO_KEYS: list[str | None] = ["k1"] * 3 + ["k2"] * 3
+LEAD: list[str | None] = [None] * 3 + ["k1"] * 3
+KEY_NONE_KEY: list[str | None] = ["k1", "k1", None, None, "k1", "k1"]
 
 
 @pytest.mark.parametrize("cdm", ["widevine", "playready", None])
@@ -254,6 +257,11 @@ TWO_KEYS: list[str | None] = ["k1"] * 3 + ["k2"] * 3
             ["k1"],
             id="tag-before-discontinuity-sequence",
         ),
+        pytest.param({3: [K1]}, LEAD, None, (), range(6), ["k1"], id="clear-lead"),
+        pytest.param({0: [NONE], 3: [K1]}, LEAD, None, (), range(6), ["k1"], id="clear-lead-under-none"),
+        pytest.param({3: [K1]}, LEAD, None, (1,), [0, 2, 3, 4, 5], ["k1"], id="filter-in-the-clear-lead"),
+        pytest.param({3: [K1]}, LEAD, (12, 24), (), [2, 3], ["k1"], id="sample-across-the-first-key"),
+        pytest.param({0: [K1], 2: [NONE], 4: [K1]}, KEY_NONE_KEY, None, (), range(6), ["k1"], id="key-none-key"),
     ],
 )
 def test_aes_128_output_is_the_plaintext(
@@ -638,6 +646,48 @@ def cenc_media(tmp_path_factory: pytest.TempPathFactory) -> tuple[list[str], dic
     return decoded(tmp / "src.mp4"), routes
 
 
+def video_download(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tags: dict[int, list[str]],
+    decryption: str,
+    merge: bool,
+    drop: tuple[int, ...] = (),
+) -> Path:
+    """Run HLS.download_track on a Video track of `tags` over m4s segments, without the segments of `drop`, and return the output path."""
+    if not (DECRYPTER_BINARIES[decryption]() if decryption in DECRYPTER_BINARIES else helper.locate()):
+        pytest.skip(f"requires {decryption}")
+    for name, value in (("decryption", decryption), ("merge_segments", merge), ("decrypt_segments", merge)):
+        monkeypatch.setattr(config, name, value)
+    monkeypatch.setattr(config, "decryption_map", {})
+    monkeypatch.setattr(config, "continue_downloads", False)
+    monkeypatch.setattr(config, "sample", None)
+    server.routes |= {**{f"/{name}": key for name, key in KEYS.items()}, "/media.m3u8": playlist(tags, "m4s").encode()}
+    track = Video(
+        url=f"http://127.0.0.1:{server.server_address[1]}/media.m3u8",
+        language="en",
+        descriptor=Track.Descriptor.HLS,
+        codec=Video.Codec.AVC,
+    )
+    track.OnSegmentFilter = lambda segment: segment.uri in {f"s{i}.m4s" for i in drop}
+
+    def licence(drm: Widevine, track_kid: UUID | None = None) -> None:
+        drm.content_keys.update({kid: key for kid, key in ((KID, KEY), (KID2, KEY2)) if kid in {track_kid, *drm.kids}})
+
+    ctx = DownloadContext(
+        save_path=tmp_path / "video.mp4",
+        save_dir=tmp_path / "video_segments",
+        progress=lambda **_: None,
+        session=requests.Session(),
+        license_widevine=licence,
+        cdm=cdm_type_stub("widevine"),
+        max_workers=2,
+    )
+    HLS.download_track(track, ctx)
+    return ctx.save_path
+
+
 @pytest.mark.parametrize(
     "tags, drop",
     [
@@ -672,14 +722,8 @@ def test_a_key_and_init_change_decrypts_each_span_behind_its_own_init(
     drop: tuple[int, ...],
 ) -> None:
     """Each span of a key decrypts once with its own init in front, with or without an EXT-X-DISCONTINUITY."""
-    if not (DECRYPTER_BINARIES[decryption]() if decryption in DECRYPTER_BINARIES else helper.locate()):
-        pytest.skip(f"requires {decryption}")
     source, routes = cenc_media
-    for name, value in (("decryption", decryption), ("merge_segments", merge), ("decrypt_segments", merge)):
-        monkeypatch.setattr(config, name, value)
-    monkeypatch.setattr(config, "decryption_map", {})
-    monkeypatch.setattr(config, "continue_downloads", False)
-    server.routes |= {**routes, "/media.m3u8": playlist(tags, "m4s").encode()}
+    server.routes |= routes
     spans: list[str] = []
     decrypt = hls_module.decrypt_track
     monkeypatch.setattr(
@@ -687,32 +731,135 @@ def test_a_key_and_init_change_decrypts_each_span_behind_its_own_init(
         "decrypt_track",
         lambda drm, path, *args, **kwargs: spans.append(path.name) or decrypt(drm, path, *args, **kwargs),
     )
-    track = Video(
-        url=f"http://127.0.0.1:{server.server_address[1]}/media.m3u8",
-        language="en",
-        descriptor=Track.Descriptor.HLS,
-        codec=Video.Codec.AVC,
-    )
-    track.OnSegmentFilter = lambda segment: segment.uri in {f"s{i}.m4s" for i in drop}
-
-    def licence(drm: Widevine, track_kid: UUID | None = None) -> None:
-        drm.content_keys.update({kid: key for kid, key in ((KID, KEY), (KID2, KEY2)) if kid in {track_kid, *drm.kids}})
-
-    ctx = DownloadContext(
-        save_path=tmp_path / "video.mp4",
-        save_dir=tmp_path / "video_segments",
-        progress=lambda **_: None,
-        session=requests.Session(),
-        license_widevine=licence,
-        cdm=cdm_type_stub("widevine"),
-        max_workers=2,
-    )
-
-    HLS.download_track(track, ctx)
+    output = video_download(server, tmp_path, monkeypatch, tags, decryption, merge, drop)
 
     wanted = [i for i in range(len(PLAIN)) if i not in drop]
     first = sum(i < 3 for i in wanted)
     assert spans == [f"0-{first - 1}.m4s", f"{first}-{len(wanted) - 1}.m4s"]
-    assert decoded(ctx.save_path) == [
+    assert decoded(output) == [
         frame for i in wanted for frame in source[i * FRAMES_PER_SEGMENT : (i + 1) * FRAMES_PER_SEGMENT]
     ]
+
+
+def padded(segment: bytes) -> bytes:
+    """`segment` with a free box that makes its length a multiple of 16, so the clear checks of ClearKey pass it on."""
+    return segment + box(b"free", bytes(-(len(segment) + 8) % 16))
+
+
+@pytest.fixture(scope="module")
+def lead_media(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[list[str], dict[str, bytes], dict[str, bytes], dict[str, bytes]]:
+    """The decoded frames of the 12 s clip; its clear init and segments, padded to 16 bytes; its init and segments
+    under KID with the first three segments clear; and its init and segments with every segment under KID."""
+    if not (binaries.FFMPEG and binaries.ShakaPackager):
+        pytest.skip("requires ffmpeg and shaka-packager")
+    tmp = tmp_path_factory.mktemp("hls-lead")
+    lead_init, lead = package(tmp, KID, KEY, lead=6)
+    out = tmp / "clear"
+    out.mkdir()
+    stream = (
+        f"in={tmp / 'src.mp4'},stream=video,init_segment={out / 'init.mp4'},segment_template={out / 's$Number$.m4s'}"
+    )
+    subprocess.run(  # nosec B603
+        [str(binaries.ShakaPackager), stream, "--segment_duration", "2", "--fragment_duration", "2"],
+        check=True,
+        capture_output=True,
+    )
+    clear = {"/first.mp4": (out / "init.mp4").read_bytes()}
+    clear |= {f"/s{i}.m4s": padded((out / f"s{i + 1}.m4s").read_bytes()) for i in range(len(PLAIN))}
+    cenc = {"/first.mp4": lead_init, **{f"/s{i}.m4s": segment for i, segment in enumerate(lead)}}
+    whole_init, whole = package(tmp, KID, KEY)
+    encrypted = {"/first.mp4": whole_init, **{f"/s{i}.m4s": segment for i, segment in enumerate(whole)}}
+    return decoded(tmp / "src.mp4"), clear, cenc, encrypted
+
+
+@pytest.mark.parametrize(
+    "tags, keys, remuxed",
+    [
+        pytest.param({0: [FIRST_MAP], 3: [K1]}, LEAD, False, id="clear-lead"),
+        pytest.param({0: [FIRST_MAP, NONE], 3: [K1]}, LEAD, False, id="clear-lead-under-none"),
+        pytest.param(
+            {0: [FIRST_MAP], 3: ["#EXT-X-DISCONTINUITY", K1]}, LEAD, True, id="discontinuity-after-the-clear-lead"
+        ),
+        pytest.param({0: [FIRST_MAP, K1], 2: [NONE], 4: [K1]}, KEY_NONE_KEY, False, id="key-none-key"),
+    ],
+)
+@pytest.mark.parametrize("merge", [True, False], ids=["merge-segments", "post-merge"])
+@pytest.mark.parametrize("decryption", ["shaka", "boltcutter"])
+def test_aes_128_fmp4_keeps_its_clear_segments_behind_the_init(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lead_media: tuple[list[str], dict[str, bytes], dict[str, bytes], dict[str, bytes]],
+    decryption: str,
+    merge: bool,
+    tags: dict[int, list[str]],
+    keys: list[str | None],
+    remuxed: bool,
+) -> None:
+    """A clear fMP4 segment of a length the clear checks of ClearKey pass on stays clear, after the init segment.
+
+    FFmpeg joins the files of two discontinuity blocks into a new file, so only the frames of that output are compared.
+    """
+    source, clear, *_ = lead_media
+    server.routes |= clear | {
+        f"/s{i}.m4s": aes_cbc(clear[f"/s{i}.m4s"], KEYS[key], (SEQUENCE + i).to_bytes(16, "big"))
+        for i, key in enumerate(keys)
+        if key
+    }
+
+    output = video_download(server, tmp_path, monkeypatch, tags, decryption, merge)
+
+    assert decoded(output) == source
+    assert remuxed or output.read_bytes().startswith(clear["/first.mp4"])
+
+
+@pytest.mark.parametrize("lead", [[], [NONE]], ids=["untagged", "under-none"])
+@pytest.mark.parametrize("merge", [True, False], ids=["merge-segments", "post-merge"])
+@pytest.mark.parametrize("decryption", ["shaka", "mp4decrypt", "boltcutter"])
+def test_a_cenc_clear_lead_under_the_same_init_decrypts_to_the_source(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lead_media: tuple[list[str], dict[str, bytes], dict[str, bytes], dict[str, bytes]],
+    decryption: str,
+    merge: bool,
+    lead: list[str],
+) -> None:
+    source, _, cenc, _ = lead_media
+    server.routes |= cenc
+
+    output = video_download(
+        server, tmp_path, monkeypatch, {0: [FIRST_MAP, *lead], 3: [key_tag(KID)]}, decryption, merge
+    )
+
+    assert decoded(output) == source
+
+
+@pytest.mark.parametrize(
+    "tags, clear_at",
+    [
+        pytest.param({0: [FIRST_MAP, key_tag(KID)], 2: [NONE], 4: [key_tag(KID)]}, (2, 3), id="key-none-key"),
+        pytest.param({0: [FIRST_MAP, key_tag(KID)], 4: [NONE]}, (4, 5), id="none-tail"),
+    ],
+)
+@pytest.mark.parametrize("merge", [True, False], ids=["merge-segments", "post-merge"])
+@pytest.mark.parametrize("decryption", ["shaka", "mp4decrypt", "boltcutter"])
+def test_a_clear_span_after_a_cenc_key_stays_out_of_the_cenc_decrypter(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lead_media: tuple[list[str], dict[str, bytes], dict[str, bytes], dict[str, bytes]],
+    decryption: str,
+    merge: bool,
+    tags: dict[int, list[str]],
+    clear_at: tuple[int, ...],
+) -> None:
+    """A METHOD=NONE span under an init with only an encrypted sample entry has no senc box for a CENC decrypter."""
+    source, clear, _, encrypted = lead_media
+    server.routes |= encrypted | {f"/s{i}.m4s": clear[f"/s{i}.m4s"] for i in clear_at}
+
+    output = video_download(server, tmp_path, monkeypatch, tags, decryption, merge)
+
+    assert decoded(output) == source
