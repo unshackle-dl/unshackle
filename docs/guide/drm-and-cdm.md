@@ -756,6 +756,11 @@ configured vaults, so future downloads can skip the licence server.
 [`--vaults-only`, `--cdm-only` and `--cdm`](cli-reference.md#drm-keys-decryption) change
 this for one `dl` run.
 
+An HLS playlist can change its `EXT-X-KEY` part-way. unshackle gets the content key of each Widevine or
+PlayReady `EXT-X-KEY` tag of the wanted segments before it requests the first media segment. So a licence that
+fails stops the track before the download starts. An `EXT-X-KEY` tag that comes back after another tag gets no
+second licence.
+
 The content-key tree under each DRM line shows where each content key came from:
 
 | Line ends with | The content key came from |

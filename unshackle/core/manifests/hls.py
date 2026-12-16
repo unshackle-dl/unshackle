@@ -50,7 +50,15 @@ from unshackle.core.drm.segment_decrypt import SampleAESDecrypter, SegmentPool, 
 from unshackle.core.drm.verify import decrypt_track
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
-from unshackle.core.manifests.hls_keys import KeySpan, ReadInit, identity_sample_aes, key_spans, keyformat
+from unshackle.core.manifests.hls_keys import (
+    InitAt,
+    KeySpan,
+    ReadInit,
+    identity_sample_aes,
+    init_at,
+    key_spans,
+    keyformat,
+)
 from unshackle.core.manifests.segment_pipeline import (
     Engine,
     append_segment,
@@ -707,14 +715,18 @@ class HLS:
 
         from unshackle.core.manifests.hls_key_plan import HlsKeyPlan  # a module-level import would be circular
 
-        plan = HlsKeyPlan.build(
-            master, wanted_segments, track, cdm, bool(ctx.fairplay_bridge), HLS.init_reader(master, session), session
-        )
+        inits: dict[InitAt, bytes | None] = {}
+        read_init = HLS.init_reader(master, session, inits)
+
+        def init_bytes(section: m3u8.model.InitializationSection) -> bytes:
+            """The bytes of an init segment: those the plan read, else a new request."""
+            return inits.get(init_at(section)) or HLS.fetch_init_section(session, section)
+
+        plan = HlsKeyPlan.build(master, wanted_segments, track, cdm, bool(ctx.fairplay_bridge), read_init, session)
         plan.license(ctx)
         session_drm = plan.drm
 
         if DOWNLOAD_LICENCE_ONLY.is_set():
-            # a playlist can change its key part-way, and only the download loop licenses the later keys
             plan.license_later(ctx)
             progress(downloaded="[yellow]SKIPPED")
             return
@@ -785,7 +797,7 @@ class HLS:
             wanted_segments[0].init_section if use_segment_decrypt or use_rolling_merge or aes_engine else None
         )
         if init_section:
-            init_content = HLS.fetch_init_section(session, init_section)
+            init_content = init_bytes(init_section)
             map_data = (init_section, init_content)
             use_segment_decrypt = use_segment_decrypt and can_use(
                 session_drm, config.decryption, init_content, cenc_engine
@@ -1086,7 +1098,7 @@ class HLS:
                         decrypt(include_this_segment=False)
 
                     if segment.init_section and (not map_data or segment.init_section != map_data[0]):
-                        map_data = (segment.init_section, HLS.fetch_init_section(session, segment.init_section))
+                        map_data = (segment.init_section, init_bytes(segment.init_section))
 
                 if new_span:
                     if key_changed:
@@ -1463,15 +1475,18 @@ class HLS:
         return None
 
     @staticmethod
-    def init_reader(master: M3U8, session: Session | RnetSession) -> ReadInit:
+    def init_reader(
+        master: M3U8, session: Session | RnetSession, read: dict[InitAt, bytes | None] | None = None
+    ) -> ReadInit:
         """A reader of the init segments (EXT-X-MAP) of `master` that requests each one once.
 
-        It gives None when the request fails: the caller falls back without the init segment.
+        It gives None when the request fails: the caller falls back without the init segment. `read` holds the bytes
+        it read by `init_at`, for a caller that reuses them.
         """
-        read: dict[tuple[str | None, str | None, str | None], bytes | None] = {}
+        read = {} if read is None else read
 
         def read_init(init_section: m3u8.model.InitializationSection) -> bytes | None:
-            at = (init_section.base_uri, init_section.uri, init_section.byterange)
+            at = init_at(init_section)
             if at not in read:
                 read[at] = HLS.probe_init_section(master, session, init_section)
             return read[at]

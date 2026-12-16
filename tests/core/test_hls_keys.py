@@ -41,8 +41,8 @@ SKD = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://keys.example/a",KEYFORMAT="com.ap
 SKD_B = SKD.replace("/a", "/b")
 ID_A = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="id-a"'
 ID_B = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="id-b",KEYFORMAT="Identity"'
-KID_A, KID_B = UUID(int=0xA1), UUID(int=0xB2)
-WV_A, WV_B = key_tag(KID_A), key_tag(KID_B)
+KID_A, KID_B, KID_C = UUID(int=0xA1), UUID(int=0xB2), UUID(int=0xC3)
+WV_A, WV_B, WV_C = key_tag(KID_A), key_tag(KID_B), key_tag(KID_C)
 
 
 def playlist(tags: dict[int, list[str]]) -> str:
@@ -473,7 +473,7 @@ def test_a_tag_unshackle_cannot_license_is_refused_before_a_segment(
             cdm=cdm_type_stub(cdm) if cdm else None,
         )
 
-    assert not [path for path in server.requests if path.endswith(".ts")]
+    assert not segment_requests(server)
 
 
 def test_a_tag_of_another_keyformat_keeps_the_licensed_tag_in_force(
@@ -513,3 +513,92 @@ def test_a_lost_tag_is_bridged_with_the_first_init_segment(
     )
 
     assert licensed == [KID_A, KID_B]
+
+
+def segment_requests(server: Any) -> list[str]:
+    return [path for path in server.requests if path.endswith(".ts")]
+
+
+@pytest.fixture
+def post_merge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The decrypt after the download, as for a track whose EXT-X-KEY changes; the plaintext segments need none."""
+    monkeypatch.setattr(config, "merge_segments", False)
+    monkeypatch.setattr(config, "decrypt_segments", False)
+    monkeypatch.setattr(config, "continue_downloads", False)
+    monkeypatch.setattr(hls_module, "decrypt_track", lambda *args, **kwargs: None)
+
+
+THREE_WV = {0: [WV_A], 2: [WV_B], 4: [WV_C]}
+
+
+@pytest.mark.parametrize(
+    "tags, sample, kids, wanted",
+    [
+        pytest.param(THREE_WV, None, [KID_A, KID_B, KID_C], range(6), id="three-keys"),
+        pytest.param({0: [WV_A], 2: [WV_B], 4: [WV_A]}, None, [KID_A, KID_B], range(6), id="a-key-that-comes-back"),
+        pytest.param({0: [WV_A], 2: [NONE], 4: [WV_B]}, None, [KID_A, KID_B], range(6), id="method-none-between"),
+        pytest.param(THREE_WV, (0, 6), [KID_A], [0], id="sample-in-the-first-key"),
+    ],
+)
+@pytest.mark.usefixtures("post_merge")
+def test_each_key_is_licensed_once_before_a_segment_request(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tags: dict[int, list[str]],
+    sample: tuple[int, int] | None,
+    kids: list[UUID],
+    wanted: Any,
+) -> None:
+    licensed: list[tuple[UUID | None, list[str]]] = []
+
+    output = download(
+        server,
+        tmp_path,
+        monkeypatch,
+        tags,
+        cdm=cdm_type_stub("widevine"),
+        sample=sample,
+        licence=lambda drm, track_kid=None: licensed.append((track_kid, segment_requests(server))),
+    )
+
+    assert licensed == [(kid, []) for kid in kids]
+    assert output == b"".join(PLAIN[i] for i in wanted)
+
+
+@pytest.mark.usefixtures("post_merge")
+def test_a_refused_later_licence_stops_the_track_before_a_segment_request(
+    server: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def licence(drm: Widevine, track_kid: UUID | None = None) -> None:
+        if track_kid == KID_C:
+            raise PermissionError("EXAMPLE licence refused")
+
+    with pytest.raises(PermissionError, match="EXAMPLE licence refused"):
+        download(server, tmp_path, monkeypatch, THREE_WV, cdm=cdm_type_stub("widevine"), licence=licence)
+
+    assert segment_requests(server) == []
+    assert DOWNLOAD_CANCELLED.is_set()
+
+
+@pytest.mark.usefixtures("post_merge")
+def test_the_merge_reuses_each_init_segment_read_for_its_key_id(
+    server: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Audio, "get_key_id", lambda self, data: {b"first": KID_A, b"later": KID_B}[data])
+    monkeypatch.setattr(HLS, "merge_segments", lambda segments, save_path, progress: save_path.touch())
+    server.routes |= {"/first.mp4": b"first", "/later.mp4": b"later"}
+    first, later = (MAP.replace("init", name) for name in ("first", "later"))
+    licensed: list[UUID | None] = []
+
+    download(
+        server,
+        tmp_path,
+        monkeypatch,
+        {0: [first, WV_A], 3: ["#EXT-X-DISCONTINUITY", later, WV_B]},
+        cdm=cdm_type_stub("widevine"),
+        licence=lambda drm, track_kid=None: licensed.append(track_kid),
+    )
+
+    assert licensed == [KID_A, KID_B]
+    assert [path for path in server.requests if path.endswith(".mp4")] == ["/first.mp4", "/later.mp4"]

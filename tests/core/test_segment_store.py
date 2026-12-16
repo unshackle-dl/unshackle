@@ -372,8 +372,9 @@ def test_hls_never_reuses_segments_after_the_merge_rewrote_them(server, tmp_path
 
 
 def test_hls_never_reuses_segments_after_a_key_change_merged_them(server, tmp_path, monkeypatch, one_attempt):
-    """The licence of a later key fails after the merge joined the first key range: the next run starts clean."""
+    """The decrypt of the first key range fails after the merge joined it: the next run starts clean."""
     no_decrypt(monkeypatch)
+    decrypt = hls_module.decrypt_track
     server.routes = Routes(server.routes)
 
     def make():
@@ -387,19 +388,18 @@ def test_hls_never_reuses_segments_after_a_key_change_merged_them(server, tmp_pa
         monkeypatch.setattr(type(track), "get_key_id", lambda self, *a, **kw: KID)
         return track
 
-    licences: list[object] = []
+    def first_range_fails(*args, **kwargs):
+        raise PermissionError("EXAMPLE decrypt failed")
 
-    def licence(drm, **kw):
-        licences.append(drm)
-        if len(licences) == 2:
-            raise PermissionError("EXAMPLE licence refused")
-
+    monkeypatch.setattr(hls_module, "decrypt_track", first_range_fails)
     ctx = make_ctx(tmp_path, "hls.mp4")
-    ctx.license_widevine = licence
+    ctx.license_widevine = lambda *a, **kw: None
     with pytest.raises(PermissionError):
         HLS.download_track(make(), ctx)
+    assert all(server.routes.hits[f"/part{i}.m4s"] == 1 for i in range(len(PARTS)))
     assert not SegmentStore(make(), ctx.save_dir).sidecar.exists()
 
+    monkeypatch.setattr(hls_module, "decrypt_track", decrypt)
     server.routes.hits.clear()
     DOWNLOAD_CANCELLED.clear()
     HLS.download_track(make(), ctx)

@@ -12,6 +12,13 @@ from m3u8 import M3U8
 ReadInit = Callable[[m3u8.model.InitializationSection], bytes | None]
 """Reads the bytes of an init segment (EXT-X-MAP), or None when the request for it fails."""
 
+InitAt = tuple[str | None, str | None, str | None]
+
+
+def init_at(init_section: m3u8.model.InitializationSection) -> InitAt:
+    """The base URI, URI and byte range of an init segment, by which a reader holds its bytes."""
+    return init_section.base_uri, init_section.uri, init_section.byterange
+
 
 class KeySpan(NamedTuple):
     """A run of wanted segments under the same EXT-X-KEY tags and the same init segment.

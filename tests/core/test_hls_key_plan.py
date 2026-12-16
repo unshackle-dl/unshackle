@@ -71,6 +71,33 @@ def test_each_key_tag_takes_the_key_id_of_the_init_segment_of_its_first_span(tmp
     assert licensed == [KID, OTHER_KID] and reads == ["a.mp4", "b.mp4"]
 
 
+def test_the_check_before_the_download_licenses_each_key_tag_the_merge_switches_to(tmp_path: Path) -> None:
+    plan, reads = plan_of(playlist(FIRST, LATER))
+    licensed: list[UUID | None] = []
+    ctx = licences(tmp_path, licensed)
+    plan.license(ctx)
+
+    plan.check_keys(ctx)
+    plan.switch(ctx, plan.keys[1], plan.drm, merged(plan, 1))
+
+    assert licensed == [KID, OTHER_KID] and reads == ["a.mp4", "b.mp4"]
+
+
+def test_a_later_key_id_under_the_same_tag_is_licensed_only_by_a_licence_only_run(tmp_path: Path) -> None:
+    """The merge keeps the DRM of a tag that stays in force, so a download licenses the first Key ID only, as before."""
+    download, _ = plan_of(playlist(FIRST, FIRST.replace("a.mp4", "b.mp4")))
+    licence_only, _ = plan_of(playlist(FIRST, FIRST.replace("a.mp4", "b.mp4")))
+    downloaded: list[UUID | None] = []
+    licensed: list[UUID | None] = []
+
+    download.license(licences(tmp_path, downloaded))
+    download.check_keys(licences(tmp_path, downloaded))
+    licence_only.license(licences(tmp_path, licensed))
+    licence_only.license_later(licences(tmp_path, licensed))
+
+    assert downloaded == [KID] and licensed == [KID, OTHER_KID]
+
+
 def test_the_first_licence_skips_the_key_tag_of_a_dropped_segment(tmp_path: Path) -> None:
     plan, reads = plan_of(playlist(FIRST, LATER), skip=1)
     licensed: list[UUID | None] = []

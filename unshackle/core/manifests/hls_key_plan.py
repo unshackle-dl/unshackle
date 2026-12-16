@@ -353,7 +353,6 @@ class HlsKeyPlan:
         On a span with no init segment (MPEG-TS, packed audio), a SAMPLE-AES tag that a DRM plugin claims, or whose
         keys-only DRM the server licensed, has the `uri_kid` of the tag.
         Under the one such tag of the playlist, an init segment whose tenc box names no Key ID takes the Key ID of the
-        Under the one such tag of the playlist, an init segment whose tenc box names no Key ID takes the Key ID of the
         pssh boxes. Under two or more tags, and when the server licensed the tag, a placeholder Key ID takes the
         `uri_kid` of the tag, a clear init segment takes none, and `stand_in_kid` names the two stops.
         `read_init` reads the init segments in place of the reader of the plan.
@@ -424,15 +423,7 @@ class HlsKeyPlan:
 
         It fetches no AES-128 or identity key: a licence-only run needs none.
         """
-        self.license_claimed(ctx)
-        for span in self.spans:
-            key = self.keys.get(span.start)
-            if key is None or uri_key(key) or claimed_plugin(key):
-                continue
-            kid = self.kid(key, span.init_section)
-            drm, new = self.key_drm(key, kid)
-            if new:
-                license_drm(self.track, drm, ctx, kid)
+        self.license_spans(ctx, every=True)
 
     def switch(
         self,
@@ -477,13 +468,13 @@ class HlsKeyPlan:
     def check_keys(self, ctx: DownloadContext) -> None:
         """Stop the track before its download when a decrypter would lack a content key, or get two for one Key ID.
 
-        A bridge stub needs the key of each of its Key IDs. A claimed tag gets its licences here (`license_claimed`):
-        the DRM the merge keeps over a span must hold the init Key ID of that span, and two claimed tags that give
-        one init Key ID two content keys cannot both decrypt it. Two tags over an init segment with a placeholder
+        A bridge stub needs the key of each of its Key IDs. Each other DRM the merge switches to gets its licence here
+        (`license_spans`): the DRM the merge keeps over a claimed span must hold the init Key ID of that span, and two
+        claimed tags that give one init Key ID two content keys cannot both decrypt it. Two tags over an init segment with a placeholder
         Key ID each take the stand-in Key ID of their tag, so they share none.
         """
         used: Sequence[tuple[Widevine | PlayReady | CustomDRM, UUID]] = (
-            [(bridged, kid) for kid in bridged.kids] if (bridged := self.bridged) else self.license_claimed(ctx)
+            [(bridged, kid) for kid in bridged.kids] if (bridged := self.bridged) else self.license_spans(ctx)
         )
         held: dict[UUID, str] = {}
         for drm, kid in used:
@@ -492,32 +483,36 @@ class HlsKeyPlan:
             if held.setdefault(kid, key.lower()) != key.lower():
                 raise wrong_key(drm_type_name(drm), kid, self.track.id)
 
-    def license_claimed(self, ctx: DownloadContext) -> list[tuple[CustomDRM, UUID]]:
-        """License each DRM of a claimed tag that the merge switches to; return it with the init Key ID of each span it keeps.
+    def license_spans(self, ctx: DownloadContext, every: bool = False) -> list[tuple[CustomDRM, UUID]]:
+        """License each DRM the merge switches to, in span order; return each claimed DRM with the init Key ID of each span it keeps.
 
-        The merge switches the DRM only where the EXT-X-KEY tag changes. Under the tag in force, an encrypted init
-        segment that names no real Key ID keeps the stop of `claimed_drm`.
+        The merge switches the DRM only where the EXT-X-KEY tag changes. With `every` a later init Key ID under the tag
+        in force gets its licence too, except under a claimed tag. An AES-128 or identity tag fetches no key here. Under
+        a claimed tag in force, an encrypted init segment that names no real Key ID keeps the stop of `claimed_drm`.
         """
         used: list[tuple[CustomDRM, UUID]] = []
         current: m3u8.model.Key | None = None
-        drm: CustomDRM | None = None
+        drm: DRM_T | None = None
         for span in self.spans:
             if span.start not in self.keys:
                 continue
             key = self.keys[span.start]
-            if key is None or not (plugin := claimed_plugin(key)):
-                current = None
+            switches = key != current
+            current = key
+            if key is None or uri_key(key):
                 continue
-            if drm is None or key != current:
-                switched, kid = self.licensed(ctx, key, span.init_section)
-                assert isinstance(switched, CustomDRM)
-                drm, current = switched, key
-            else:
+            plugin = claimed_plugin(key)
+            if switches or (every and not plugin):
+                drm, kid = self.licensed(ctx, key, span.init_section)
+            elif plugin:
                 with licensing(ctx):
                     kid = self.kid(key, span.init_section)
                     if not real_kid(kid) and not clear_init(self.read_init, span.init_section):
                         raise no_key_id(self.track, plugin)
-            if real_kid(kid):
+            else:
+                continue
+            if plugin and real_kid(kid):
+                assert isinstance(drm, CustomDRM)
                 used.append((drm, kid))
         return used
 
