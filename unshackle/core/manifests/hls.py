@@ -110,6 +110,72 @@ def append_packed_audio(dst: BinaryIO, segment_file: Path) -> None:
         shutil.copyfileobj(src, dst, 1024 * 1024)
 
 
+def ts_spans(path: Path) -> tuple[Fraction, dict[str, tuple[Fraction, Fraction]]] | None:
+    """The start time of an MPEG-TS file, and the first presentation time and the end of its video and audio, in
+    seconds; None for another format or a file that FFprobe cannot read.
+
+    The duration in the header ends up to 0.15 s early, as the last PES can hold several AAC frames, so the end comes
+    from the packets of the last 1.5 s.
+    """
+
+    def probe(*args: str) -> Any:
+        run = subprocess.run(  # nosec B603
+            [str(binaries.FFProbe), "-v", "error", *args, "-of", "json", str(path)],
+            capture_output=True,
+            check=True,
+            timeout=60,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return json.loads(run.stdout)
+
+    try:
+        head = probe("-show_entries", "format=format_name,start_time:stream=codec_type,start_time,duration")
+        if head["format"]["format_name"] != "mpegts":
+            return None
+        spans: dict[str, tuple[Fraction, Fraction]] = {}
+        for stream in head["streams"]:
+            kind = stream.get("codec_type")
+            if kind in ("video", "audio"):
+                start = Fraction(stream["start_time"])
+                end = start + Fraction(stream["duration"])
+                known = spans.get(kind, (start, end))
+                spans[kind] = min(start, known[0]), max(end, known[1])
+        tail = f"{float(max(end for _, end in spans.values())) - 1.5:.6f}%"
+        packets = probe("-read_intervals", tail, "-show_entries", "packet=codec_type,pts_time,duration_time")["packets"]
+        for packet in packets:
+            kind = packet.get("codec_type")
+            if kind in spans and "pts_time" in packet:
+                end = Fraction(packet["pts_time"]) + Fraction(packet.get("duration_time", 0))
+                spans[kind] = spans[kind][0], max(end, spans[kind][1])
+        return Fraction(head["format"]["start_time"]), spans
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, KeyError, ValueError, TypeError):
+        return None
+
+
+def ts_lengths(blocks: list[Path]) -> list[Fraction | None]:
+    """The concat duration of each MPEG-TS block but the last, in seconds, or None for each when a block is unreadable.
+
+    The concat demuxer starts each next file at the latest end of the file, so the audio that starts before the video
+    at each cut would count twice. The duration is the latest end, of the video and the audio that both blocks hold,
+    in this block less its start in the next, each from the start time of its block.
+    """
+    if not binaries.FFProbe:
+        return [None] * len(blocks)
+    probes = []
+    for block in blocks:
+        found = ts_spans(block)
+        if not found:
+            return [None] * len(blocks)
+        probes.append(found)
+    lengths: list[Fraction | None] = []
+    for (first, this), (then, after) in pairwise(probes):
+        common = [this[kind][1] - first - (after[kind][0] - then) for kind in this if kind in after]
+        lengths.append(max(common) if common else None)
+    return [*lengths, None]
+
+
 class HLS:
     SUPP_CODECS_RE = re.compile(r'SUPPLEMENTAL-CODECS="([^"]+)"', re.IGNORECASE)
 
@@ -1401,15 +1467,20 @@ class HLS:
                         )
                 listed = in_band or segments
                 spans = [media_span(segment) for segment in listed]
-                timed = any(span and span[0] for span in spans)
+                lengths: list[Fraction | None] = [None] * len(listed)
+                if any(span and span[0] for span in spans):
+                    lengths = [
+                        Fraction(span[1] - span[0] - span[3], span[2]) + (Fraction(after[3], after[2]) if after else 0)
+                        if span
+                        else None
+                        for span, after in zip(spans, [*spans[1:], None], strict=True)
+                    ]
+                elif not any(spans):
+                    lengths = ts_lengths(listed)
                 lines, at = [], Fraction(0)
-                for segment, span, after in zip(listed, spans, [*spans[1:], None], strict=True):
+                for segment, length in zip(listed, lengths, strict=True):
                     lines.append(f"file '{segment.absolute()}'")
-                    if timed and span:
-                        start, end, timescale, offset = span
-                        length = Fraction(end - start - offset, timescale) + (
-                            Fraction(after[3], after[2]) if after else 0
-                        )
+                    if length is not None:
                         lines.append(f"duration {round((at + length) * 1_000_000) - round(at * 1_000_000)}us")
                         at += length
                 demuxer_file.write_text(

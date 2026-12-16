@@ -358,11 +358,13 @@ def cut(tmp_path: Path, clip: Path, groups: Sequence[Sequence[int]]) -> list[Pat
 
 @pytest.fixture
 def runs(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """The arguments of each subprocess run from here on, which still runs, and after them the concat script it reads."""
+    """The arguments of each FFmpeg run from here on, which still runs, and after them the concat script it reads."""
     calls: list[list[str]] = []
     real = subprocess.run
 
     def run(args: list[Any], **kwargs: Any) -> subprocess.CompletedProcess:
+        if str(args[0]) != str(binaries.FFMPEG):
+            return real(args, **kwargs)
         calls.append(list(map(str, args)))
         if "concat" in calls[-1]:
             calls[-1] += Path(args[args.index("-i") + 1]).read_text(encoding="utf-8").splitlines()
@@ -509,6 +511,117 @@ def keeps_timeline(tmp_path: Path, sources: list[Path], stream: str) -> None:
     assert frames is None or decoded(save_path, SCALE) == frames
 
 
+@pytest.fixture(scope="module")
+def ts_clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[Path]]:
+    """The 2 s MPEG-TS segments of clips with B-frames, each on its own clock: video with audio, an ad with and
+    without audio, and video only."""
+    if not (binaries.FFMPEG and binaries.FFProbe):
+        pytest.skip("requires ffmpeg and ffprobe")
+    tmp = tmp_path_factory.mktemp("ts-join")
+    clips = {}
+    for name, seconds, tone in (("av", 6, 440), ("ad", 4, 880), ("ad-video", 4, None), ("video", 6, None)):
+        folder = tmp / name
+        folder.mkdir()
+        audio = ["-f", "lavfi", "-i", f"sine=frequency={tone}:sample_rate=48000:duration={seconds}"] if tone else []
+        ffmpeg(
+            "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate=24:duration={seconds}", *audio, "-c:v", "libx264",
+            "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-x264-params",
+            "keyint=48:min-keyint=48:scenecut=0:bframes=3:b-adapt=0", *(["-c:a", "aac"] if tone else []),
+            "-f", "segment", "-segment_time", "2", "-segment_format", "mpegts", folder / "%d.ts",
+        )  # fmt: skip
+        clips[name] = [folder / f"{i}.ts" for i in range(seconds // 2)]
+    return clips
+
+
+def ts_blocks(tmp_path: Path, clips: dict[str, list[Path]], groups: Sequence[tuple[str, Sequence[int]]]) -> list[Path]:
+    """A block in a segment store for each group of segments of a clip."""
+    store = tmp_path / "Video_segments"
+    store.mkdir()
+    for i, (name, indexes) in enumerate(groups):
+        (store / f"{i}.ts").write_bytes(b"".join(clips[name][n].read_bytes() for n in indexes))
+    return sorted(store.iterdir())
+
+
+STEPS = {"v": 1 / 24, "a": 1024 / 48000}
+
+
+def jumps(path: Path, stream: str) -> list[float]:
+    """Each step between the presentation times of the first `stream` of `path`, in frames, that is not about one frame."""
+    run = subprocess.run(  # nosec B603
+        [str(binaries.FFProbe), "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time"]
+        + ["-of", "csv=p=0", str(path)],
+        capture_output=True,
+        check=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    times = sorted(float(time) for time in run.stdout.split())
+    steps = [(after - before) / STEPS[stream] for before, after in zip(times, times[1:], strict=False)]
+    return [round(step, 2) for step in steps if not 0.9 <= step <= 1.5]
+
+
+TS_JOINS = {
+    "continuous": [("av", (0,)), ("av", (1,)), ("av", (2,))],
+    "video only": [("video", (0,)), ("video", (1,)), ("video", (2,))],
+}
+
+
+@pytest.mark.parametrize("groups", TS_JOINS.values(), ids=list(TS_JOINS))
+def test_mpeg_ts_blocks_on_one_timeline_join_with_no_gap(
+    tmp_path: Path, ts_clips: dict[str, list[Path]], groups: list[tuple[str, tuple[int, ...]]]
+) -> None:
+    """The concat demuxer moves each next file by the end of its last stream less the start of its first, so the
+    audio that starts before the video at each cut counts twice."""
+    save_path = tmp_path / "Video.mp4"
+
+    HLS.merge_segments(ts_blocks(tmp_path, ts_clips, groups), save_path)
+
+    assert jumps(save_path, "v") == []
+    assert groups[0][0] == "video" or jumps(save_path, "a") == []
+
+
+TS_CLOCKS = {
+    "restart": ([("av", (0, 1)), ("av", (0, 1)), ("av", (0, 1))], 2),
+    "ad": ([("av", (0,)), ("ad", (0, 1)), ("av", (1, 2))], 2),
+    "ad with no audio": ([("av", (0,)), ("ad-video", (0, 1)), ("av", (1, 2))], 1),
+    "clock back": ([("av", (2,)), ("av", (0,)), ("av", (1,))], 1),
+}
+
+
+@pytest.mark.parametrize(("groups", "most"), TS_CLOCKS.values(), ids=list(TS_CLOCKS))
+def test_mpeg_ts_blocks_on_other_clocks_join_with_no_overlap(
+    tmp_path: Path, ts_clips: dict[str, list[Path]], groups: list[tuple[str, tuple[int, ...]]], most: int
+) -> None:
+    """A gap stays only where the content of one stream ends first, so the other stream runs on with no jump."""
+    save_path = tmp_path / "Video.mp4"
+    sources = ts_blocks(tmp_path, ts_clips, groups)
+    frames = [frame for source in sources for frame in decoded(source)]
+
+    HLS.merge_segments(sources, save_path)
+
+    found = [jump for stream in "va" for jump in jumps(save_path, stream)]
+    assert all(jump > 1 for jump in found) and len(found) <= most
+    assert decoded(save_path) == frames
+
+
+@pytest.mark.parametrize("ffprobe", [None, Path("false")], ids=["absent", "fails"])
+def test_mpeg_ts_blocks_that_ffprobe_cannot_read_join_as_before(
+    tmp_path: Path,
+    ts_clips: dict[str, list[Path]],
+    runs: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    ffprobe: Path | None,
+) -> None:
+    monkeypatch.setattr(binaries, "FFProbe", ffprobe)
+    sources = ts_blocks(tmp_path, ts_clips, TS_JOINS["continuous"])
+
+    HLS.merge_segments(sources, tmp_path / "Video.mp4")
+
+    [concat] = runs
+    assert [line for line in concat if line.startswith("duration")] == []
+
+
 STRICT = ["-strict", "unofficial"]
 
 
@@ -533,7 +646,7 @@ def test_blocks_ffmpeg_can_join_run_todays_command_only(
 
     HLS.merge_segments(sources, save_path)
 
-    assert runs == [
+    assert [[line for line in run if not line.startswith("duration ")] for run in runs] == [
         [str(binaries.FFMPEG), "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i",
          str(listing), "-map", "0", "-c", "copy", *flag, str(save_path), *(f"file '{source}'" for source in sources)],
     ]  # fmt: skip

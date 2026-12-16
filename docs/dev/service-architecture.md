@@ -434,7 +434,10 @@ least one and no track is left.
   join without re-encoding cannot repair an audio block with another codec configuration,
   so unshackle logs a warning for that track. When a block does not start at time 0, unshackle
   gives FFmpeg the length of each block from its fragment headers, so the blocks keep the timeline of the
-  track with no gap between them.
+  track with no gap between them. For MPEG-TS blocks, unshackle reads the start and the end of the
+  video and the audio of each block with FFprobe. The audio starts before the video at a cut, so
+  without that length each join adds about 0.07 s to both. A gap stays only where the video or the audio of a block
+  is shorter than the other. Without FFprobe, unshackle joins the blocks as FFmpeg places them.
 - **DASH** periods can each have their own content key. unshackle groups the adjacent periods
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with
