@@ -1359,10 +1359,13 @@ class RemoteService(TitleSource):
         self.log.info(message)
 
     def session_call(self, call: Callable[[str | None], T]) -> T:
-        """Run ``call`` with the session id, and once more on a new session when the server lost the old one."""
-        session_id = self._session_id
+        """Run ``call`` with the session id, and once more on a new session when the server lost the old one.
+
+        A nested call never waits for a reopen: it can come from the reopen, which holds ``_reopen_lock``.
+        """
         if _mute.recovering:
-            return call(session_id)
+            return call(self._session_id or self.lifetime.require_session())
+        session_id = self.live_session_id()
         try:
             with recovering():
                 return call(session_id)
@@ -1375,7 +1378,16 @@ class RemoteService(TitleSource):
                 log.error(lost.message)
             raise lost
         require_run()
-        return call(self._session_id)
+        return call(self.live_session_id())
+
+    def live_session_id(self) -> str:
+        """The id of the open remote session; with none, wait for a reopen in progress and raise when it leaves none."""
+        if (session_id := self._session_id) is not None:
+            return session_id
+        with self._reopen_lock:
+            session_id = self.lifetime.require_session()
+        require_run()
+        return session_id
 
     def track_call(self, call: Callable[[str | None], T]) -> T:
         """:meth:`session_call` for a track: in a cancelled run the track did not fail, so it ends without an error line."""

@@ -8,7 +8,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +17,7 @@ import requests
 import responses
 from requests.adapters import HTTPAdapter
 
+from tests.remote.sessions import DEADLINE, in_thread
 from tests.remote.unit.test_remote_loopback import server  # noqa: F401
 from tests.remote.unit.test_remote_loopback import (
     KEY,
@@ -41,7 +42,6 @@ from unshackle.core.tunnel import TunnelClient
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).parents[3]
-DEADLINE = 20.0
 posix_signals = pytest.mark.skipif(sys.platform == "win32", reason="a test cannot send SIGINT to one process")
 
 CLIENT = """
@@ -112,27 +112,6 @@ def create(url: str, session_id: Any, key: str = KEY, **body: Any) -> requests.R
 def delete(url: str, session_id: str, key: str = KEY) -> requests.Response:
     route = SESSION_ROUTE.format(session_id=session_id)
     return requests.delete(url + route, headers={"X-Secret-Key": key}, timeout=DEADLINE)
-
-
-def in_thread(call: Callable[[], Any]) -> Callable[[], Any]:
-    """Run *call* on a thread; the returned function waits for its result, or for the exception it raised."""
-    result: list[Any] = []
-
-    def run() -> None:
-        try:
-            result.append(call())
-        except BaseException as e:
-            result.append(e)
-
-    thread = Thread(target=run, daemon=True)
-    thread.start()
-
-    def wait() -> Any:
-        thread.join(DEADLINE)
-        assert not thread.is_alive()
-        return result[0]
-
-    return wait
 
 
 def error_code(response: requests.Response) -> str:
