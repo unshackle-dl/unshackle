@@ -2188,7 +2188,9 @@
   <a href="../download/#dl"><code>dl</code></a> block. A service's own options go in the global <code>dl</code> block, see
   <a href="../download/#service-option-defaults">service option defaults</a>. Set <code>remote: true</code> to send the <code>dl</code> and <code>search</code> runs of that
   service to a <a href="#remote_services">remote server</a> without <code>--remote</code>. Add <code>server</code> to select one of
-  several servers. On the command line, <code>--local</code> and <code>--server</code> override these keys. A REST API job ignores both keys.
+  several servers, and <code>local_proxy: true</code> to also
+  <a href="../../../guide/proxies-and-vpn/#send-the-servers-requests-through-your-machine">send the server's requests through your machine</a>.
+  On the command line, <code>--local</code> and <code>--server</code> override these keys. A REST API job ignores these keys.
   A REST API job takes the other keys that it accepts as download parameters as its defaults,
   above the <code>serve</code> defaults and below the values that the request sends.
   See <a href="../../../guide/remote-sessions/#making-a-service-remote-by-default">making a service remote by default</a>.</li>
