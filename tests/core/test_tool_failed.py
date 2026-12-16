@@ -13,6 +13,7 @@ from unshackle.core.config import config
 from unshackle.core.drm import decrypters
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.tracks import Hybrid
+from unshackle.core.tracks import hybrid as hybrid_module
 from unshackle.core.utilities import close_debug_logger, init_debug_logger
 from unshackle.core.utils import subprocess as subprocess_module
 from unshackle.core.utils.subprocess import ToolFailed, run_tool, tool_reason
@@ -114,13 +115,19 @@ def test_run_tool_logs_a_handled_exit_code_at_debug(
     assert levels(debug_entries()) == [level]
 
 
-def dovi_stub(tmp_path: Path, mode_3_error: str) -> Path:
-    """A dovi_tool that fails with mode_3_error under -m and writes the RPU without it."""
-    return stub(
-        tmp_path,
-        "dovi_tool",
-        f'if [ "$1" = "-m" ]; then echo {mode_3_error!r} >&2; exit 1; fi\nprintf rpu > "$4"',
+def dovi_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode_3_error: str) -> SimpleNamespace:
+    """A dovi_tool that fails with mode_3_error under -m and writes the RPU without it, and the DV track it reads."""
+    monkeypatch.setattr(hybrid_module, "FFMPEG", stub(tmp_path, "ffmpeg", "printf hevc"))
+    monkeypatch.setattr(
+        binaries,
+        "DoviTool",
+        stub(
+            tmp_path,
+            "dovi_tool",
+            f'if [ "$1" = "-m" ]; then echo {mode_3_error!r} >&2; exit 1; fi\nprintf rpu > "$4"',
+        ),
     )
+    return SimpleNamespace(path=tmp_path / "dv.mkv")
 
 
 @POSIX_STUBS
@@ -128,9 +135,9 @@ def test_a_max_pq_rpu_retries_untouched_without_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, debug_entries: Callable[[], list[dict]]
 ) -> None:
     monkeypatch.setattr(config.directories, "temp", tmp_path)
-    monkeypatch.setattr(binaries, "DoviTool", dovi_stub(tmp_path, "Error: invalid MAX_PQ_LUMINANCE in RPU"))
+    dv = dovi_stub(tmp_path, monkeypatch, "Error: invalid MAX_PQ_LUMINANCE in RPU")
 
-    Hybrid.__new__(Hybrid).extract_rpu(None, untouched=False)  # type: ignore[arg-type]
+    Hybrid.__new__(Hybrid).extract_rpu(dv, untouched=False)  # type: ignore[arg-type]
 
     assert (tmp_path / "RPU_UNT.bin").read_bytes() == b"rpu"
     assert "ERROR" not in levels(debug_entries(), None)
@@ -141,10 +148,10 @@ def test_a_real_rpu_failure_still_logs_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, debug_entries: Callable[[], list[dict]]
 ) -> None:
     monkeypatch.setattr(config.directories, "temp", tmp_path)
-    monkeypatch.setattr(binaries, "DoviTool", dovi_stub(tmp_path, "Error: Invalid PPS index"))
+    dv = dovi_stub(tmp_path, monkeypatch, "Error: Invalid PPS index")
 
     with pytest.raises(ValueError, match="corrupt"):
-        Hybrid.__new__(Hybrid).extract_rpu(None, untouched=False)  # type: ignore[arg-type]
+        Hybrid.__new__(Hybrid).extract_rpu(dv, untouched=False)  # type: ignore[arg-type]
 
     entries = debug_entries()
     assert levels(entries) == ["ERROR"] and levels(entries, "hybrid_extract_rpu") == ["ERROR"]

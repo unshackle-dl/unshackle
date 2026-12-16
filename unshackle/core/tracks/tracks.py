@@ -666,6 +666,24 @@ class Tracks:
             if video not in non_hybrid_selected and not video.native_hybrid:
                 video.hybrid_base_only = True
 
+    @staticmethod
+    def take_rpu_from_delivered_dv(hybrid_selected: list[Video], non_hybrid_selected: list[Video]) -> list[Video]:
+        """The hybrid selection without the lowest DV track when the run delivers an HEVC 2D DV track for the RPU.
+
+        The smallest delivered one gets ``rpu_source``. The lowest DV track stays when the run also delivers it,
+        and a selection with no lowest DV track (natives only, or a generated DV) does not change.
+        """
+        lowest = [v for v in hybrid_selected if v.range == Video.Range.DV and not v.native_hybrid]
+        delivered = [
+            v for v in non_hybrid_selected if v.range == Video.Range.DV and v.codec == Video.Codec.HEVC and not v.stereo
+        ]
+        if not lowest or not delivered or any(v in non_hybrid_selected for v in lowest):
+            return hybrid_selected
+        smallest = pick_video(delivered, worst=True)
+        assert smallest
+        smallest.rpu_source = True
+        return [v for v in hybrid_selected if v not in lowest]
+
     def select_hybrid(
         self, tracks: list[Video], quality: list[int], worst: bool = False, generate_dv: bool = False
     ) -> Callable[[Video], bool]:

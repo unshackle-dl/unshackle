@@ -178,6 +178,10 @@ MP4, see [3D output](output-and-naming.md#3d-output).
     To keep an HDR10+ deliverable *alongside* the hybrid, request both ranges:
     `-r HYBRID,HDR10P`. `-r HYBRID` on its own muxes only the merged hybrid.
 
+    For its RPU, `-r HYBRID` downloads the lowest DV track. When the run also delivers a 2D HEVC DV track,
+    for example with `-r HYBRID,DV`, unshackle takes the RPU from that track and does not download the
+    lowest one.
+
 #### Dolby Vision without a DV track
 
 When a title has no DV track, `-r HYBRID --generate-dv` makes a Dolby Vision Profile 8.1 track

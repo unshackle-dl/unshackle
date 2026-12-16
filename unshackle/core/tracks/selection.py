@@ -166,7 +166,7 @@ class TrackSelection:
             console.log("Skipped attachments as --no-attachments was used...")
 
         for video in title.tracks.videos:
-            video.hybrid_ingredient = video.hybrid_base_only = video.native_hybrid = False
+            video.hybrid_ingredient = video.hybrid_base_only = video.native_hybrid = video.rpu_source = False
 
         missing_required: list[str] = []
         for kind, required, available in (
@@ -410,6 +410,7 @@ class TrackSelection:
                             self.worst,
                         )
 
+                    hybrid_selected = Tracks.take_rpu_from_delivered_dv(hybrid_selected, non_hybrid_selected)
                     title.tracks.videos = Tracks.merge_video_selections(hybrid_selected, non_hybrid_selected)
                     Tracks.flag_hybrid_ingredients(hybrid_selected, non_hybrid_selected)
                 elif keep_videos:

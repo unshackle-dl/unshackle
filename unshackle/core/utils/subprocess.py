@@ -1,8 +1,10 @@
 import json
 import re
 import subprocess
+import tempfile
 import time
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -257,6 +259,41 @@ def ffprobe(uri: bytes | Path) -> dict:
     return result
 
 
+FEED_PIPE_SIZE = 1 << 20
+
+
+def run_fed(
+    feed: list[str], args: list[str], timeout: float | None
+) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
+    """Run args with the stdout of feed as its stdin; the finished args and feed. An exception kills both.
+
+    The pipe holds FEED_PIPE_SIZE where the platform sets a pipe size (Linux). The stderr of feed goes to a
+    file, so a tool that writes much of it never blocks the other.
+    """
+    with tempfile.TemporaryFile() as feed_stderr:
+        source = subprocess.Popen(
+            feed, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=feed_stderr, pipesize=FEED_PIPE_SIZE
+        )
+        sink = None
+        try:
+            sink = subprocess.Popen(args, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if source.stdout:
+                source.stdout.close()
+            stdout, stderr = sink.communicate(timeout=timeout)
+            source.wait(timeout=timeout)
+        except BaseException:
+            for process in (sink, source):
+                if process:
+                    process.kill()
+                    process.wait()
+            raise
+        feed_stderr.seek(0)
+        return (
+            subprocess.CompletedProcess(args, sink.returncode, stdout, stderr),
+            subprocess.CompletedProcess(feed, source.returncode, b"", feed_stderr.read()),
+        )
+
+
 def run_step(
     args: Sequence[str | Path],
     *,
@@ -265,25 +302,29 @@ def run_step(
     label: str = "subprocess step",
     timeout: float | None = None,
     handled: tuple[int | str, ...] = (),
+    feed: Sequence[str | Path] | None = None,
 ) -> bytes:
     """Operate a CLI step that writes to `output` (when provided). Returns stderr bytes.
 
     Raises RuntimeError with the stderr tail when the process exits non-zero, or when
     you give `output` and it does not exist or is empty after the step. A timeout also
     raises RuntimeError. A failure that `handled` names (an exit code or a stderr text)
-    still raises, but logs at DEBUG.
+    still raises, but logs at DEBUG. With `feed`, the stdout of that command is the
+    step's stdin, and a feed that fails for another reason than a closed pipe adds its
+    name and stderr tail as the last line.
     """
     if output is not None:
         output.unlink(missing_ok=True)
 
     str_args = [str(a) for a in args]
+    fed: subprocess.CompletedProcess | None = None
     start = time.monotonic()
     try:
-        if status:
-            with console.status(status, spinner="dots"):
+        with console.status(status, spinner="dots") if status else nullcontext():
+            if feed is None:
                 p = subprocess.run(str_args, capture_output=True, timeout=timeout)
-        else:
-            p = subprocess.run(str_args, capture_output=True, timeout=timeout)
+            else:
+                p, fed = run_fed([str(a) for a in feed], str_args, timeout)
     except subprocess.TimeoutExpired:
         if output is not None:
             output.unlink(missing_ok=True)
@@ -292,7 +333,7 @@ def run_step(
 
     stderr = p.stderr or b""
     bad_output = output is not None and (not output.exists() or output.stat().st_size == 0)
-    failed = bool(p.returncode or bad_output)
+    failed = bool(p.returncode or bad_output or (fed and fed.returncode))
 
     if dl := get_debug_logger():
         dl.log(
@@ -304,6 +345,7 @@ def run_step(
                 "tool": Path(str_args[0]).name if str_args else None,
                 "arg_count": len(str_args),
                 "returncode": p.returncode,
+                "feed_returncode": fed.returncode if fed else None,
                 "duration_ms": round((time.monotonic() - start) * 1000, 1),
                 "output": str(output) if output else None,
                 "output_size": output.stat().st_size if output and output.exists() else 0,
@@ -314,5 +356,11 @@ def run_step(
     if failed:
         if output is not None:
             output.unlink(missing_ok=True)
-        raise RuntimeError(f"{label} failed: {stderr.decode(errors='replace')[-400:]}")
+        reports = [(label, stderr)] if p.returncode or bad_output else []
+        if fed and fed.returncode and b"Broken pipe" not in fed.stderr:
+            reports.append((Path(fed.args[0]).name, fed.stderr))
+        reports = reports or [(label, stderr)]
+        raise RuntimeError(
+            "\n".join(f"{name} failed: {text.decode(errors='replace')[-400:]}" for name, text in reports)
+        )
     return stderr

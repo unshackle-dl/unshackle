@@ -315,6 +315,7 @@ class Video(Track):
         self.hybrid_base_only = False
         self.hybrid_ingredient = False
         self.native_hybrid = False
+        self.rpu_source = False
         self.in_band_join = False
 
     @staticmethod

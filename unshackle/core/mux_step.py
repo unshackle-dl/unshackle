@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 import shutil
-from collections.abc import Callable, Sequence
+import threading
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from concurrent import futures
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -62,7 +65,7 @@ def group_videos_by_variant(videos: list[Video], *, merge: bool) -> list[list[Vi
 
 
 def hybrid_plan(videos: Sequence[Video], generate_dv: bool) -> tuple[list[Video], Video | None]:
-    """The hybrid bases and the 2D DV track to pair with them.
+    """The hybrid bases and the 2D DV track to pair with them: the ``rpu_source`` one, else the lowest.
 
     With no DV track, a base qualifies only with ``--generate-dv``. A resolution with a
     finished hybrid (``native_hybrid``) gets no base: that track is its hybrid.
@@ -70,28 +73,73 @@ def hybrid_plan(videos: Sequence[Video], generate_dv: bool) -> tuple[list[Video]
     dv_tracks = [v for v in videos if v.range == Video.Range.DV and not v.stereo]
     native_heights = {v.height for v in videos if v.native_hybrid}
     base_pool = [v for v in videos if v.height not in native_heights and (dv_tracks or generate_dv)]
-    matching_dv = min(dv_tracks, key=lambda v: v.height or 0) if dv_tracks else None
+    matching_dv = min(dv_tracks, key=lambda v: (not v.rpu_source, v.height or 0)) if dv_tracks else None
     return select_hybrid_bases(base_pool), matching_dv
 
 
-def hybrid_source_tracks(base: Video, dv: Video | None, base_container: Path | None = None) -> list[Video]:
-    """Copies of the base and DV tracks for the hybrid step, with the base on its container file.
+def hybrid_source_tracks(
+    base: Video, dv: Video | None, base_container: Path | None = None, dv_container: Path | None = None
+) -> list[Video]:
+    """Copies of the base and DV tracks for the hybrid step, each on its container file when the DV fixup kept one.
 
     The hybrid step reads the duration and seeks, and the raw stream from the DV fixup
     permits neither. With no DV track, the hybrid step makes Dolby Vision for the base.
     """
     tracks = [deepcopy(track) for track in (base, dv) if track]
-    tracks[0].path = base_container or base.path
+    for track, container in zip(tracks, (base_container, dv_container), strict=False):
+        track.path = container or track.path
     return tracks
 
 
-def hybrid_step_error(tracks: list[Video], source: str, output_name: str) -> str | None:
+class FileReaders:
+    """The steps that still read each temp video file; a file goes when its last reader succeeds.
+
+    A failed reader keeps the file. The cleanup at the end of the title deletes what stays, also a file
+    that Windows did not let go because another program had it open.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.left: Counter[Path] = Counter()
+        self.kept: set[Path] = set()
+
+    def add(self, paths: Iterable[Path | None]) -> None:
+        with self.lock:
+            self.left.update(path for path in paths if path)
+
+    def release_once(self, paths: Iterable[Path | None]) -> Callable[[bool], None]:
+        """A release of paths that does nothing after its first call."""
+        held = [list(paths)]
+
+        def release(ok: bool) -> None:
+            if held:
+                self.done(held.pop(), ok)
+
+        return release
+
+    def done(self, paths: Iterable[Path | None], ok: bool) -> None:
+        unread = []
+        with self.lock:
+            for path in filter(None, paths):
+                self.left[path] -= 1
+                if not ok:
+                    self.kept.add(path)
+                elif self.left[path] == 0 and path not in self.kept:
+                    unread.append(path)
+        for path in unread:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
+def hybrid_step_error(
+    tracks: list[Video], source: str, output_name: str, sources_read: Callable[[], None] | None = None
+) -> str | None:
     """Run the hybrid step for one resolution; the error that failed it, or None.
 
     A failure here is this resolution's alone: the title goes on with its other resolutions.
     """
     try:
-        Hybrid(tracks, source, output_name=output_name)
+        Hybrid(tracks, source, output_name=output_name, sources_read=sources_read)
     except (ValueError, KeyError, OSError, RuntimeError) as e:
         return (str(e) or type(e).__name__) + low_free_space(e)
     return None
@@ -156,8 +204,9 @@ def mux_title(
     # Track hybrid-processing outputs explicitly so we can always clean them up,
     # even if muxing fails early (e.g. SystemExit) before the normal delete loop.
     hybrid_temp_paths: list[Path] = []
-    hybrid_base_ids: set[str] = set()
+    hybrid_source_ids: set[str] = set()
     container_paths: dict[str, Path] = {}
+    readers = FileReaders()
 
     def clone_tracks_for_audio(base_tracks: Tracks, audio_tracks: list[Audio]) -> Tracks:
         task_tracks = Tracks()
@@ -182,46 +231,57 @@ def mux_title(
         base = src.with_suffix(ext)
         return base.with_name(f"{base.stem}.{index}{base.suffix}")
 
-    def mux_one(mux_index: int, task_id: TaskID, task_tracks: Tracks) -> tuple[Path, int, list[str]]:
-        progress.start_task(task_id)
-        muxed_path, return_code, errors = task_tracks.mux(
-            str(title),
-            progress=partial(progress.update, task_id=task_id),
-            delete=False,
-            audio_expected=audio_expected,
-            title_language=title.language,
-            skip_subtitles=skip_subtitles,
-            output_path=unique_mux_output(task_tracks, mux_index),
-            stream_mux=stream_mux if mux_index == 1 else None,
-        )
-        return muxed_path, return_code, errors
+    def mux_one(
+        mux_index: int, task_id: TaskID, task_tracks: Tracks, reads: list[Path | None]
+    ) -> tuple[Path, int, list[str]]:
+        ok = False
+        try:
+            progress.start_task(task_id)
+            muxed_path, return_code, errors = task_tracks.mux(
+                str(title),
+                progress=partial(progress.update, task_id=task_id),
+                delete=False,
+                audio_expected=audio_expected,
+                title_language=title.language,
+                skip_subtitles=skip_subtitles,
+                output_path=unique_mux_output(task_tracks, mux_index),
+                stream_mux=stream_mux if mux_index == 1 else None,
+            )
+            ok = 0 <= return_code < 2
+            return muxed_path, return_code, errors
+        finally:
+            readers.done(reads, ok)
+
+    def submit(pool: ThreadPoolExecutor, task_id: TaskID, task_tracks: Tracks, audio_codec: Audio.Codec | None) -> None:
+        reads = [v.path for v in task_tracks.videos]
+        multiplex_tasks.append((task_id, task_tracks, audio_codec))
+        mux_futures.append(pool.submit(mux_one, len(multiplex_tasks), task_id, task_tracks, reads))
 
     def enqueue_mux_tasks(task_description: str, base_tracks: Tracks, hybrid: bool = False) -> None:
         pool = hybrid_mux_pool if hybrid else mux_pool
         if merge_audio or not base_tracks.audio:
+            readers.add(v.path for v in base_tracks.videos)
             task_id = progress.add_task(f"{task_description}...", total=None, start=False, downloaded="")
-            multiplex_tasks.append((task_id, base_tracks, None))
-            mux_futures.append(pool.submit(mux_one, len(multiplex_tasks), task_id, base_tracks))
+            submit(pool, task_id, base_tracks, None)
             return
 
         audio_by_codec: dict[Audio.Codec | None, list[Audio]] = {}
         for audio_track in base_tracks.audio:
             audio_by_codec.setdefault(audio_track.codec, []).append(audio_track)
 
+        readers.add([v.path for v in base_tracks.videos] * len(audio_by_codec))
         for audio_codec, codec_audio_tracks in audio_by_codec.items():
             description = task_description
             if audio_codec:
                 description = f"{task_description} {audio_codec.name}"
 
             task_id = progress.add_task(f"{description}...", total=None, start=False, downloaded="")
-            task_tracks = clone_tracks_for_audio(base_tracks, codec_audio_tracks)
-            multiplex_tasks.append((task_id, task_tracks, audio_codec))
-            mux_futures.append(pool.submit(mux_one, len(multiplex_tasks), task_id, task_tracks))
+            submit(pool, task_id, clone_tracks_for_audio(base_tracks, codec_audio_tracks), audio_codec)
 
     def mux_video_group(video_tracks: list[Video | None]) -> None:
         for video_track in video_tracks:
             if video_track and video_track.dv_compatible_bitstream:
-                container = apply_dv_fixup(video_track, keep_source=video_track.id in hybrid_base_ids)
+                container = apply_dv_fixup(video_track, keep_source=video_track.id in hybrid_source_ids)
                 if container:
                     container_paths[video_track.id] = container
                     hybrid_temp_paths.append(container)
@@ -268,11 +328,13 @@ def mux_title(
                         list(g) for g in group_videos_by_variant(standalone_videos, merge=merge_video)
                     ]
                     hybrid_bases, matching_dv = hybrid_plan(
-                        [v for v in original_videos if v.hybrid_ingredient], generate_dv
+                        [v for v in original_videos if v.hybrid_ingredient or v.rpu_source], generate_dv
                     )
                     base_label = hybrid_bases[0].range.name if hybrid_bases else "HDR10"
                     log.info(f"Processing Hybrid {base_label}+DV tracks...")
-                    hybrid_base_ids.update(v.id for v in hybrid_bases)
+                    hybrid_source_ids.update(v.id for v in (*hybrid_bases, matching_dv) if v)
+                    for hdr10_track in hybrid_bases:
+                        readers.add([hdr10_track.path, matching_dv.path if matching_dv else None])
                     hybrids_made = 0
                     for video in (v for v in original_videos if v.native_hybrid):
                         log.info(f"The {video.height}p {video.range_label} track is already the hybrid")
@@ -283,25 +345,27 @@ def mux_title(
 
                     for hdr10_track in hybrid_bases:
                         resolution = hdr10_track.height or 0
-                        container = container_paths.get(hdr10_track.id)
-                        resolution_tracks = hybrid_source_tracks(hdr10_track, matching_dv, container)
+                        resolution_tracks = hybrid_source_tracks(
+                            hdr10_track,
+                            matching_dv,
+                            container_paths.get(hdr10_track.id),
+                            container_paths.get(matching_dv.id) if matching_dv else None,
+                        )
 
                         hybrid_filename = f"HDR10-DV-{resolution}p.hevc"
                         hybrid_output_path = config.directories.temp / hybrid_filename
                         hybrid_temp_paths.append(hybrid_output_path)
 
-                        step_error = hybrid_step_error(resolution_tracks, service_tag, hybrid_filename)
+                        release = readers.release_once(v.path for v in resolution_tracks)
+                        step_error = hybrid_step_error(
+                            resolution_tracks, service_tag, hybrid_filename, partial(release, True)
+                        )
+                        release(not step_error)
                         if step_error:
                             # the other files of the title are already queued for muxing
                             log.error(f"Hybrid {resolution}p failed, skipping it: {step_error}")
                             continue
                         hybrids_made += 1
-
-                        if container:
-                            try:
-                                container.unlink(missing_ok=True)
-                            except PermissionError:
-                                pass  # still in hybrid_temp_paths, so the final cleanup tries again
 
                         task_description = f"Multiplexing Hybrid {hdr10_track.range.name}+DV {resolution}p"
                         task_tracks = Tracks(title.tracks) + title.tracks.chapters + title.tracks.attachments
@@ -334,7 +398,7 @@ def mux_title(
                 multiplex_tasks, mux_results, strict=True
             ):
                 outputs.append((muxed_path, audio_codec))
-                failed = return_code >= 2 or return_code < 0
+                failed = not 0 <= return_code < 2
                 error_lines = [e for e in errors if not e.startswith("#GUI#warning")]
                 if failed and not failure:
                     tool = "MP4Box" if muxed_path.suffix == ".mp4" else "mkvmerge"
@@ -400,7 +464,6 @@ def mux_title(
         for leftover in (
             "HDR10-DV.hevc",
             "HDR10.hevc",
-            "DV.hevc",
             "RPU.bin",
             "RPU_UNT.bin",
             "RPU_L5.bin",

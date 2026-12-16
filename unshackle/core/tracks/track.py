@@ -866,7 +866,7 @@ class Track:
 
     def delete(self) -> None:
         if self.path:
-            self.path.unlink()
+            self.path.unlink(missing_ok=True)
             self.path = None
 
     def move(self, target: Path | str) -> Path:

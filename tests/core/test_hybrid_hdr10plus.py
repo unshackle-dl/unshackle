@@ -600,14 +600,47 @@ def test_a_base_range_with_the_flag_runs_as_a_hybrid_of_that_base_alone() -> Non
     assert hybrid_gate_failure(keep_generated_dv_bases(videos, [R.HDR10]), True) is None
 
 
+@pytest.mark.parametrize("area", [((0, 138, 0, 138), 0.9), None], ids=["letterbox", "no area found"])
+def test_the_sources_go_after_the_area_is_read_and_level_5_uses_it(
+    quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, area: Any
+) -> None:
+    """Without an area, level_5 does not run, so the Level 5 of the DV source stays."""
+    steps: list[Any] = []
+    for name in ("base.mkv", "dv.mkv"):
+        (tmp_path / name).write_bytes(b"")
+    monkeypatch.setattr(Hybrid, "extract_stream", lambda self, *a, **k: steps.append("stream"))
+
+    def detect_active_area(self: Hybrid, path: Path) -> Any:
+        steps.append(("area", path.exists()))
+        return area
+
+    monkeypatch.setattr(Hybrid, "detect_active_area", detect_active_area)
+    monkeypatch.setattr(Hybrid, "extract_rpu", lambda self, dv: (tmp_path / "RPU.bin").write_bytes(b"x"))
+    for name in ("level_6", "injecting"):
+        monkeypatch.setattr(Hybrid, name, lambda self, _n=name: steps.append(_n))
+    monkeypatch.setattr(Hybrid, "level_5", lambda self, crop: steps.append(("level_5", crop)))
+    monkeypatch.setattr(hybrid_mod.console, "print", lambda *a, **k: None)
+
+    def sources_read() -> None:
+        steps.append("released")
+        for name in ("base.mkv", "dv.mkv"):
+            (tmp_path / name).unlink()
+
+    videos = [hybrid_track(tmp_path / "base.mkv", Video.Range.HDR10), hybrid_track(tmp_path / "dv.mkv", Video.Range.DV)]
+    Hybrid(videos, "TEST", sources_read=sources_read)
+
+    level_5 = [("level_5", area[0])] if area else []
+    assert steps == ["stream", ("area", True), "released", "level_6", *level_5, "injecting"]
+
+
 def test_a_failed_resolution_removes_its_crop_edits_and_keeps_the_dv_files(
     quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """level_5 reuses an RPU_L5.bin it finds, so a failure must not leave the crop of another resolution.
 
-    The RPU and DV stream come from the same DV track for every resolution, so those stay.
+    The RPU comes from the same DV track for every resolution, so it stays.
     """
-    for name in ("base.mkv", "dv.mkv", "DV.hevc"):
+    for name in ("base.mkv", "dv.mkv"):
         (tmp_path / name).write_bytes(b"")
     writes = {"extract_rpu": "RPU.bin", "level_6": "RPU_L6.bin", "level_5": "RPU_L5.bin"}
     for name, written in writes.items():
@@ -630,7 +663,7 @@ def test_a_failed_resolution_removes_its_crop_edits_and_keeps_the_dv_files(
         Hybrid(videos, "TEST")
 
     left = sorted(p.name for p in tmp_path.iterdir())
-    assert left == ["DV.hevc", "RPU.bin", "RPU_L6.bin", "base.mkv", "dv.mkv"]
+    assert left == ["RPU.bin", "RPU_L6.bin", "base.mkv", "dv.mkv"]
 
 
 def test_a_failed_extract_raises_instead_of_exiting(quiet: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -699,7 +732,9 @@ def test_a_hybrid_that_fills_the_temp_volume_names_the_free_space_before_its_fil
 
 def test_a_working_hybrid_reports_no_error_and_an_exit_passes_through(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
-    monkeypatch.setattr(mux_step, "Hybrid", lambda tracks, source, output_name: seen.update(name=output_name))
+    monkeypatch.setattr(
+        mux_step, "Hybrid", lambda tracks, source, output_name, sources_read: seen.update(name=output_name)
+    )
     assert hybrid_step_error([], "TEST", "HDR10-DV-2160p.hevc") is None and seen == {"name": "HDR10-DV-2160p.hevc"}
 
     def exiting(*args: Any, **kwargs: Any) -> None:
@@ -831,7 +866,9 @@ def video(
     codec: Video.Codec | None = Video.Codec.HEVC,
     native_hybrid: bool = False,
 ) -> Any:
-    return SimpleNamespace(id=id_, height=height, range=range_, codec=codec, native_hybrid=native_hybrid, stereo=False)
+    return SimpleNamespace(
+        id=id_, height=height, range=range_, codec=codec, native_hybrid=native_hybrid, stereo=False, rpu_source=False
+    )
 
 
 def test_hybrid_fails_with_neither_a_base_nor_dv() -> None:

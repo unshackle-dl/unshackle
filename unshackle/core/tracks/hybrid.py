@@ -5,7 +5,7 @@ import re
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent import futures
 from contextlib import suppress
 from fractions import Fraction
@@ -22,7 +22,7 @@ from unshackle.core.console import console
 from unshackle.core.temp import low_free_space
 from unshackle.core.utilities import log_event, standard_resolution
 from unshackle.core.utils import dovi
-from unshackle.core.utils.subprocess import run_step
+from unshackle.core.utils.subprocess import run_step, tool_reason
 
 if TYPE_CHECKING:
     from unshackle.core.tracks.video import Video
@@ -220,7 +220,13 @@ class NoHDR10PlusMetadata(ValueError):
 
 
 class Hybrid:
-    def __init__(self, videos: list["Video"], source: str, output_name: str | None = None) -> None:
+    def __init__(
+        self,
+        videos: list["Video"],
+        source: str,
+        output_name: str | None = None,
+        sources_read: Callable[[], None] | None = None,
+    ) -> None:
         self.log = logging.getLogger("hybrid")
 
         """
@@ -228,6 +234,7 @@ class Hybrid:
             It will then attempt to inject the Dolby Vision metadata layer to the base stream.
             If no DV track is available, it makes the DV from the HDR10+ metadata, or from the
             decoded video when there is no HDR10+ or no hdr10plus_tool.
+            It calls sources_read once it has read the last byte of the files of videos.
             """
         global directories
         from unshackle.core.tracks.video import HYBRID_BASE_RANGES, Video
@@ -292,9 +299,6 @@ class Hybrid:
                 if video.range in HYBRID_BASE_RANGES:
                     self.extract_stream(save_path, "HDR10")
                     self.hdr_type = "HDR10+" if video.range == Video.Range.HDR10P else video.range.name
-                elif video.range == Video.Range.DV:
-                    if not os.path.isfile(config.directories.temp / "DV.hevc"):
-                        self.extract_stream(save_path, "DV")
 
             area = self.detect_active_area(base_video.path) if base_video.path else None
 
@@ -322,6 +326,8 @@ class Hybrid:
             elif not self.hdr10plus_to_dv:
                 self.measure_dv(area[0] if area else None)
 
+            if sources_read:
+                sources_read()
             self.level_6()
             if dv_video:
                 self.align_rpu(base_video, dv_video)
@@ -410,6 +416,7 @@ class Hybrid:
         )
 
     def extract_rpu(self, video: "Video", untouched: bool = False) -> None:
+        """Extract the RPU of the DV track once per title, through a pipe from FFmpeg, so there is no raw copy."""
         if os.path.isfile(config.directories.temp / "RPU.bin") or os.path.isfile(
             config.directories.temp / "RPU_UNT.bin"
         ):
@@ -417,17 +424,19 @@ class Hybrid:
 
         rpu_name = "RPU_UNT" if untouched else "RPU"
         rpu_path = config.directories.temp / f"{rpu_name}.bin"
-        dv_stream = config.directories.temp / "DV.hevc"
         spinner = f"Extracting{' untouched ' if untouched else ' '}RPU from Dolby Vision stream..."
 
         max_pq = "MAX_PQ_LUMINANCE"
+        assert video.path, "checked in __init__"
+        feed = [FFMPEG or "ffmpeg", "-nostdin", "-v", "error", "-i", video.path, "-c:v", "copy", "-f", "hevc", "-"]
         try:
             dovi.extract_rpu(
-                dv_stream,
+                None,
                 rpu_path,
                 mode=None if untouched else 3,
                 status=spinner,
                 handled=() if untouched else (max_pq,),
+                feed=feed,
             )
         except RuntimeError as e:
             stderr_text = str(e)
@@ -449,7 +458,8 @@ class Hybrid:
             if "Invalid PPS index" in stderr_text:
                 raise ValueError("Dolby Vision VideoTrack seems to be corrupt") from None
             raise ValueError(
-                f"Failed extracting{' untouched ' if untouched else ' '}RPU from Dolby Vision stream"
+                f"Failed extracting{' untouched ' if untouched else ' '}RPU from Dolby Vision stream: "
+                + tool_reason(stderr_text)
             ) from None
 
         log_event(

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from unshackle.core import binaries
@@ -28,21 +29,25 @@ def require_dovi_tool() -> str:
 
 
 def extract_rpu(
-    source: Path,
+    source: Path | None,
     output: Path,
     *,
     mode: int | None = 3,
     status: str | None = "Extracting DV RPU...",
     label: str = "dovi_tool extract-rpu",
     handled: tuple[int | str, ...] = (),
+    feed: Sequence[str | Path] | None = None,
 ) -> bytes:
-    """Extract DV RPU NALs from a raw HEVC bitstream. `mode=None` skips the -m flag (untouched)."""
+    """Extract DV RPU NALs from a raw HEVC bitstream, or from the stdout of `feed` when `source` is None.
+
+    `mode=None` skips the -m flag (untouched).
+    """
     tool = require_dovi_tool()
     args: list = [tool]
     if mode is not None:
         args += ["-m", str(mode)]
-    args += ["extract-rpu", source, "-o", output]
-    return run_step(args, status=status, output=output, label=label, handled=handled)
+    args += ["extract-rpu", source or "-", "-o", output]
+    return run_step(args, status=status, output=output, label=label, handled=handled, feed=feed)
 
 
 def inject_rpu(
