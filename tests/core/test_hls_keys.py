@@ -892,6 +892,20 @@ def samples(segment: bytes) -> int:
 AUDIO = ("low", "high")
 
 
+def timeline(path: Path, stream: str) -> list[tuple[int, int]]:
+    """The presentation and decode time of each packet of the first `stream` of `path`."""
+    run = subprocess.run(  # nosec B603
+        [str(binaries.FFProbe), "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts,dts"]
+        + ["-of", "csv=p=0", str(path)],
+        capture_output=True,
+        check=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return [(int(pts), int(dts)) for pts, dts in (line.split(",") for line in run.stdout.split())]
+
+
 @pytest.fixture(scope="module")
 def clips(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Media], dict[str, list[str]]]:
     """The init and six 2 s segments of each clip, and the decoded frames of each source.
@@ -1031,6 +1045,10 @@ def test_each_init_segment_is_read_with_its_own_header(
     assert decoded(output) == [
         frame for i in wanted for frame in frames[names[i][0]][i * FRAMES_PER_SEGMENT : (i + 1) * FRAMES_PER_SEGMENT]
     ]
+    source = tmp_path / "source.mp4"
+    source.write_bytes(media["A"][0] + b"".join(media["A"][1]))
+    times = [dts for _, dts in timeline(output, "v")]
+    assert times == [dts for _, dts in timeline(source, "v")][: len(times)]
     assert (merged or [1]) == [blocks]
     inits = [path for path in server.requests if path.endswith(".mp4")]
     assert len(inits) == len(set(inits))

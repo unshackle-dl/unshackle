@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 DECRYPT_HOOK: Callable[..., None] | None = None
 EARLY_HOOK: Callable[..., None] | None = None
 
-CONTAINERS = {b"moov", b"trak", b"mdia", b"minf", b"stbl", b"mvex", b"moof", b"traf", b"sinf", b"schi"}
+CONTAINERS = {b"moov", b"trak", b"edts", b"mdia", b"minf", b"stbl", b"mvex", b"moof", b"traf", b"sinf", b"schi"}
 PIFF_TENC = bytes.fromhex("8974dbce7be74c5184f97148f9882554")
 PIFF_TFXD = bytes.fromhex("6d1d9b0542d544e680e2141daff757b2")
 PIFF_SENC = bytes.fromhex("a2394f525a9b4f14a2446c427c648df4")
@@ -693,6 +693,60 @@ def trun_totals(moof: bytes, truns: list[int], default_duration: int) -> tuple[i
         else:
             ticks += count * default_duration
     return samples, ticks
+
+
+def media_span(path: Path) -> tuple[int, int, int, int] | None:
+    """The decode time of the first sample, the end of the last sample, the timescale, and the first presentation time
+    minus the first decode time (composition offset less the edit list start) of a fragmented MP4 of one track.
+
+    Reads only the moov and moof bodies. None for a file of another shape or with more than one track.
+    """
+    moov = Moov()
+    fragments: list[Fragment | None] = []
+    clock: dict[int, int] = {}
+    edit, offset = 0, None
+    try:
+        with path.open("rb") as f:
+            for kind, box in read_top_boxes(f):
+                if kind == b"moov" and box:
+                    moov.read(box)
+                    edit = edit_start(box)
+                elif kind == b"moof" and box:
+                    fragments.extend(read_fragment(box, moov, clock))
+                    offset = first_offset(box) if offset is None else offset
+    except (OSError, struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError):
+        return None
+    found = [fragment for fragment in fragments if fragment]
+    tracks = {fragment[0] for fragment in found}
+    timescale = moov.timescales.get(tracks.pop()) if len(tracks) == 1 else None
+    if not timescale:
+        return None
+    return min(f[1] for f in found), max(f[1] + f[2] for f in found), timescale, (offset or 0) - edit
+
+
+def edit_start(moov: bytes) -> int:
+    """The media time of the first edit of the first elst in the body of a moov that is not an empty edit; 0 for none."""
+    for kind, body, _ in walk(moov):
+        if kind == b"elst":
+            size = 20 if moov[body] == 1 else 12
+            for at in range(body + 8, body + 8 + struct.unpack_from(">I", moov, body + 4)[0] * size, size):
+                start: int = struct.unpack_from(">q" if size == 20 else ">i", moov, at + (8 if size == 20 else 4))[0]
+                if start >= 0:
+                    return start
+            return 0
+    return 0
+
+
+def first_offset(moof: bytes) -> int:
+    """The composition offset of the first sample of the first trun in the body of a moof; 0 when it gives none."""
+    for kind, body, _ in walk(moof):
+        if kind == b"trun":
+            flags = int.from_bytes(moof[body + 1 : body + 4], "big")
+            if not flags & 0x800 or not struct.unpack_from(">I", moof, body + 4)[0]:
+                return 0
+            at = body + 8 + 4 * bin(flags & 0x705).count("1")
+            return int(struct.unpack_from(">i" if moof[body] else ">I", moof, at)[0])
+    return 0
 
 
 def read_fragment(moof: bytes, moov: Moov, clock: dict[int, int]) -> Iterator[Fragment | None]:

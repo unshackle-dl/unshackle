@@ -15,10 +15,10 @@ from typing import Any
 
 import pytest
 
-from tests.core.test_hls_keys import decoded
+from tests.core.test_hls_keys import decoded, timeline
 from unshackle.core import binaries
-from unshackle.core.drm.verify import children, find_child_box, read_top_level_box, walk
-from unshackle.core.manifests.dash import mdhd_timescale, shifted_tfdt, tfdt_fields
+from unshackle.core.drm.verify import children, find_child_box, media_span, read_top_level_box, walk
+from unshackle.core.manifests.dash import retime
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.ism_init import build_dvcc
 
@@ -211,8 +211,24 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         )  # fmt: skip
     for name in ("a", "b"):
         dolby_vision(tmp / f"{name}.mp4", tmp / f"dv-{name}.mp4")
+    for name, source, codec in (
+        (
+            "long-h265",
+            "testsrc2=size=640x360:rate=24",
+            ["-c:v", "libx265", "-preset", "fast", "-x265-params", "keyint=24:open-gop=0:log-level=none"],
+        ),
+        ("long-h264", "testsrc2=size=640x360:rate=24", ["-c:v", "libx264", "-g", "24"]),
+        ("long-aac", "sine=frequency=440:sample_rate=48000", ["-c:a", "aac", "-frag_duration", "1000000"]),
+    ):
+        ffmpeg("-f", "lavfi", "-i", f"{source}:duration=4", *codec, *FRAGMENTED, tmp / f"{name}.mp4")  # fmt: skip
     for name, size in (("avc-a", "640x360"), ("avc-b", "320x180")):
         ffmpeg("-f", "lavfi", "-i", f"testsrc2=size={size}:rate=24:duration=2", "-c:v", "libx264", *FRAGMENTED, tmp / f"{name}.mp4")  # fmt: skip
+    for name, codec, flags in (
+        ("avc-b0", ["-bf", "0"], FRAGMENTED),
+        ("avc-edit", ["-bf", "3"], ["-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov"]),
+        ("ts", ["-f", "mpegts"], []),
+    ):
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2", "-c:v", "libx264", "-g", "24", *codec, *flags, tmp / f"{name}.{'ts' if name == 'ts' else 'mp4'}")  # fmt: skip
     for name, (rate, channels, bitrate) in TONES.items():
         ffmpeg(
             "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={rate}:duration=2", "-ac", channels, "-c:a", "aac",
@@ -221,49 +237,54 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     return {path.stem: path for path in tmp.iterdir()}
 
 
-def blocks(tmp_path: Path, clips: dict[str, Path], names: Sequence[str]) -> list[Path]:
-    """A copy of each clip in a segment store, each on from the time the one before it ends, the first from 10 s."""
+def blocks(tmp_path: Path, clips: dict[str, Path], names: Sequence[str], start: int | None = 10) -> list[Path]:
+    """A copy of each clip in a segment store, on one decode timeline from `start` seconds, each from where the one before
+    it ends. With no `start`, each copy keeps the time of its clip."""
     store = tmp_path / "Video_segments"
     store.mkdir()
-    copies = []
+    copies, at = [], None
     for i, name in enumerate(names):
-        data = bytearray(clips[name].read_bytes())
-        shift = (10 + 2 * i) * (mdhd_timescale(bytes(data)) or 1)
-        for at, width, value in tfdt_fields(bytes(data)):
-            data[at : at + width] = shifted_tfdt(value, shift, width, name)
-        copies.append(store / f"{i}.mp4")
+        data = clips[name].read_bytes()
+        if start is not None:
+            span = media_span(clips[name])
+            assert span
+            first, end, timescale, _ = span
+            at = start * timescale if at is None else at
+            data = retime(data, None, at - first, name)
+            at += end - first
+        copies.append(store / f"{i}{clips[name].suffix}")
         copies[-1].write_bytes(data)
     return copies
 
 
-def timeline(path: Path) -> list[str]:
-    """The decode and presentation time of each packet of `path`."""
-    return subprocess.run(  # nosec B603
-        [str(binaries.FFProbe), "-v", "error", "-show_entries", "packet=pts_time,dts_time", "-of", "csv", str(path)],
-        capture_output=True,
-        check=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    ).stdout.split()
-
-
-def join(sources: list[Path], out: Path) -> Path:
-    """`sources` joined with the command that merge_segments runs when it converts nothing."""
-    listing = out.with_suffix(".txt")
-    listing.write_text("".join(f"file '{source}'\n" for source in sources), encoding="utf-8")
-    ffmpeg("-f", "concat", "-safe", "0", "-i", listing, "-map", "0", "-c", "copy", out)
-    return out
+def cut(tmp_path: Path, clip: Path, groups: Sequence[Sequence[int]]) -> list[Path]:
+    """A block in a segment store for each group of fragments of `clip`, each behind the init segment of the clip."""
+    data = clip.read_bytes()
+    init, fragments = b"", []
+    for kind, body, end in children(data):
+        if kind == b"moof":
+            fragments.append(b"")
+        if fragments:
+            fragments[-1] += data[body - 8 : end]
+        else:
+            init += data[body - 8 : end]
+    store = tmp_path / "Video_segments"
+    store.mkdir()
+    for i, group in enumerate(groups):
+        (store / f"{i}.mp4").write_bytes(init + b"".join(fragments[n] for n in group))
+    return sorted(store.iterdir())
 
 
 @pytest.fixture
 def runs(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """The arguments of each subprocess run from here on, which still runs."""
+    """The arguments of each subprocess run from here on, which still runs, and after them the concat script it reads."""
     calls: list[list[str]] = []
     real = subprocess.run
 
     def run(args: list[Any], **kwargs: Any) -> subprocess.CompletedProcess:
         calls.append(list(map(str, args)))
+        if "concat" in calls[-1]:
+            calls[-1] += Path(args[args.index("-i") + 1]).read_text(encoding="utf-8").splitlines()
         return real(args, **kwargs)
 
     monkeypatch.setattr("unshackle.core.manifests.hls.subprocess.run", run)
@@ -282,33 +303,100 @@ CHANGES = {
 
 @pytest.mark.parametrize("names", CHANGES.values(), ids=list(CHANGES))
 def test_hevc_blocks_with_another_config_keep_every_frame(
-    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, clips: dict[str, Path], names: tuple[str, ...]
+    tmp_path: Path, clips: dict[str, Path], names: tuple[str, ...]
 ) -> None:
     save_path = tmp_path / "Video.mp4"
-    sources = blocks(tmp_path, clips, names)
-    today = timeline(join(sources, tmp_path_factory.mktemp("today") / "Video.mp4"))
 
-    HLS.merge_segments(sources, save_path)
+    HLS.merge_segments(blocks(tmp_path, clips, names), save_path)
 
     assert decoded(save_path, SCALE) == [frame for name in names for frame in decoded(clips[name], SCALE)]
-    assert timeline(save_path) == today
     assert list(tmp_path.iterdir()) == [save_path]
     moov = read_top_level_box(save_path, b"moov")
     assert moov and (find_child_box(moov, b"dvcC") is not None) == names[0].startswith("dv")
 
 
-@pytest.mark.parametrize("names", [("a", "a"), ("a", "a-rate"), ("avc-a", "avc-b")], ids=["equal", "sei", "h264"])
+TIMELINES = {
+    "h264": ("avc-a", "avc-a", "avc-a"),
+    "h265": ("a", "a", "a", "a"),
+    "h265 a b a": ("a", "b", "a"),
+    "aac": ("tone", "tone", "tone"),
+}
+
+
+@pytest.mark.parametrize("start", [0, 10])
+@pytest.mark.parametrize("names", TIMELINES.values(), ids=list(TIMELINES))
+def test_blocks_on_one_timeline_keep_every_timestamp(
+    tmp_path: Path, clips: dict[str, Path], names: tuple[str, ...], start: int
+) -> None:
+    """The concat demuxer moves each next file by the duration of the one before it, which for a fragmented MP4 runs
+    from 0, so a block that starts later left a gap of its start time."""
+    keeps_timeline(tmp_path, blocks(tmp_path, clips, names, start), "a" if names[0] == "tone" else "v")
+
+
+@pytest.mark.parametrize("groups", [((0,), (1,), (2, 3)), ((1,), (2,), (3,))], ids=["from 0", "from 1 s"])
+@pytest.mark.parametrize("name", ["long-h265", "long-h264", "long-aac"])
+def test_blocks_cut_from_one_clip_keep_every_timestamp(
+    tmp_path: Path, clips: dict[str, Path], name: str, groups: tuple[tuple[int, ...], ...]
+) -> None:
+    """A block that starts at a later keyframe can start with another composition offset than the first block."""
+    keeps_timeline(tmp_path, cut(tmp_path, clips[name], groups), "a" if name.endswith("aac") else "v")
+
+
+def test_blocks_with_another_edit_list_keep_every_presentation_time(tmp_path: Path, clips: dict[str, Path]) -> None:
+    """FFmpeg starts each file at its first presentation time, which the edit list moves. The decode times of these
+    blocks overlap at a junction, so the join moves a dts there."""
+    save_path = tmp_path / "Video.mp4"
+    sources = blocks(tmp_path, clips, ("avc-edit", "avc-b0", "avc-edit"))
+    source = [pts for block in sources for pts, _ in timeline(block, "v")]
+
+    HLS.merge_segments(sources, save_path)
+
+    joined = [pts for pts, _ in timeline(save_path, "v")]
+    assert [pts + source[0] - joined[0] for pts in joined] == source
+
+
+@pytest.mark.parametrize(
+    ("name", "span"),
+    [
+        ("avc-b0", (0, 24576, 12288, 0)),
+        ("avc-edit", (0, 24576, 12288, 0)),
+        ("avc-a", (0, 24576, 12288, 1024)),
+        ("ts", None),
+    ],
+)
+def test_media_span(clips: dict[str, Path], name: str, span: tuple[int, int, int, int] | None) -> None:
+    assert media_span(clips[name]) == span
+
+
+def keeps_timeline(tmp_path: Path, sources: list[Path], stream: str) -> None:
+    save_path = tmp_path / "Video.mp4"
+    source = [time for block in sources for time in timeline(block, stream)]
+    frames = [frame for block in sources for frame in decoded(block, SCALE)] if stream == "v" else None
+
+    HLS.merge_segments(sources, save_path)
+
+    joined = timeline(save_path, stream)
+    shift = source[0][1] - joined[0][1]
+    assert [(pts + shift, dts + shift) for pts, dts in joined] == source
+    assert frames is None or decoded(save_path, SCALE) == frames
+
+
+@pytest.mark.parametrize(
+    "names", [("a", "a"), ("a", "a-rate"), ("avc-a", "avc-b"), ("ts", "ts", "ts")], ids=["equal", "sei", "h264", "ts"]
+)
 def test_blocks_ffmpeg_can_join_run_todays_command_only(
-    tmp_path: Path, clips: dict[str, Path], runs: list[list[str]], names: tuple[str, str]
+    tmp_path: Path, clips: dict[str, Path], runs: list[list[str]], names: tuple[str, ...]
 ) -> None:
     save_path = tmp_path / "Video.mp4"
     listing = save_path.parent / f"ffmpeg_concat_demuxer_{save_path.stem}.txt"
 
-    HLS.merge_segments(blocks(tmp_path, clips, names), save_path)
+    sources = blocks(tmp_path, clips, names, start=None)
+
+    HLS.merge_segments(sources, save_path)
 
     assert runs == [
         [str(binaries.FFMPEG), "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i",
-         str(listing), "-map", "0", "-c", "copy", str(save_path)],
+         str(listing), "-map", "0", "-c", "copy", str(save_path), *(f"file '{source}'" for source in sources)],
     ]  # fmt: skip
     assert decoded(save_path, SCALE) == [frame for name in names for frame in decoded(clips[name], SCALE)]
 

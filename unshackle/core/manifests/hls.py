@@ -12,6 +12,7 @@ import time
 from bisect import bisect_right
 from collections.abc import Callable
 from contextlib import suppress
+from fractions import Fraction
 from functools import partial
 from itertools import accumulate, pairwise
 from pathlib import Path
@@ -47,7 +48,14 @@ from unshackle.core.drm.cenc import (
 )
 from unshackle.core.drm.sample_aes import SampleAES, id3_size
 from unshackle.core.drm.segment_decrypt import SampleAESDecrypter, SegmentPool, can_use, make_decrypter
-from unshackle.core.drm.verify import audio_entry_config, decrypt_track, first_entry, header_shape, hevc_config
+from unshackle.core.drm.verify import (
+    audio_entry_config,
+    decrypt_track,
+    first_entry,
+    header_shape,
+    hevc_config,
+    media_span,
+)
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
 from unshackle.core.manifests.hls_keys import (
@@ -1333,6 +1341,9 @@ class HLS:
         fallback, which copies one segment at a time. The concat demuxer keeps the hvcC of the first
         block only, so H.265 blocks with other parameter sets are first remuxed with them in band. The remux keeps
         the timestamps and fragments of each block, so the join gives the timeline that the audio blocks get.
+        The concat demuxer starts each next file at the duration of the one before it, which FFmpeg counts from 0
+        for a fragmented MP4. So when a block starts later, the script gives each block its length from its first
+        to the next block's first presentation time.
 
         Returns the file size of the merged file.
         """
@@ -1387,8 +1398,21 @@ class HLS:
                             encoding="utf-8",
                             errors="replace",
                         )
+                listed = in_band or segments
+                spans = [media_span(segment) for segment in listed]
+                timed = any(span and span[0] for span in spans)
+                lines, at = [], Fraction(0)
+                for segment, span, after in zip(listed, spans, [*spans[1:], None], strict=True):
+                    lines.append(f"file '{segment.absolute()}'")
+                    if timed and span:
+                        start, end, timescale, offset = span
+                        length = Fraction(end - start - offset, timescale) + (
+                            Fraction(after[3], after[2]) if after else 0
+                        )
+                        lines.append(f"duration {round((at + length) * 1_000_000) - round(at * 1_000_000)}us")
+                        at += length
                 demuxer_file.write_text(
-                    "\n".join([f"file '{segment.absolute()}'" for segment in in_band or segments]),
+                    "\n".join(lines),
                     encoding="utf-8",
                     newline="",
                 )
