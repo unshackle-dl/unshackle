@@ -309,7 +309,7 @@ class TitleSource(metaclass=ABCMeta):
         Parameters:
             track: The decrypted Track object.
             drm: The DRM object it decrypted with.
-            segment: The file that holds one decrypted key or discontinuity range of an HLS track; the merge deletes
+            segment: The file that holds one decrypted key range or merge block of an HLS track; the merge deletes
                 it after the call. None for DASH and ISM tracks and for an HLS track that merged during the download.
         """
 

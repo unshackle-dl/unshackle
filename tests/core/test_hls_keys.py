@@ -21,7 +21,7 @@ from tests.core.test_clearkey import encrypt as aes_cbc
 from tests.core.test_early_key_check import KEY2, KID2, package
 from tests.core.test_engine_merge import KEY, KID
 from tests.core.test_hls_licence_only_key_rotation import key_tag
-from tests.core.test_kid_windows import box
+from tests.core.test_kid_windows import box, full
 from tests.core.test_resume_hls_integration import server as server  # noqa: F401
 from unshackle.core import binaries
 from unshackle.core.cdm.detect import cdm_type_stub
@@ -29,10 +29,11 @@ from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
 from unshackle.core.downloaders import helper
 from unshackle.core.drm import Widevine
+from unshackle.core.drm.verify import walk
 from unshackle.core.manifests import hls as hls_module
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.hls_keys import key_spans
-from unshackle.core.tracks import Audio, Video
+from unshackle.core.tracks import Audio, Subtitle, Video
 from unshackle.core.tracks.track import DownloadContext, Track
 
 PLAIN = [bytes([0x41 + i]) * 752 for i in range(6)]
@@ -622,10 +623,11 @@ FIRST_MAP, LATER_MAP = (MAP.replace("init", name) for name in ("first", "later")
 DECRYPTER_BINARIES = {"shaka": lambda: binaries.ShakaPackager, "mp4decrypt": lambda: binaries.Mp4decrypt}
 
 
-def decoded(path: Path) -> list[str]:
-    """The MD5 of each decoded video frame of `path`, one per frame of the file."""
+def decoded(path: Path, *filters: str, stream: str = "v") -> list[str]:
+    """The MD5 of each decoded frame of the first `stream` of `path`, after `filters`, one per frame of the file."""
     run = subprocess.run(  # nosec B603
-        [str(binaries.FFMPEG), "-v", "error", "-i", str(path), "-map", "0:v", "-fps_mode", "passthrough"]
+        [str(binaries.FFMPEG), "-v", "error", "-i", str(path), "-map", f"0:{stream}", "-fps_mode", "passthrough"]
+        + (["-filter", ",".join(filters)] if filters else [])
         + ["-f", "framemd5", "-"],
         capture_output=True,
         check=True,
@@ -654,8 +656,9 @@ def video_download(
     decryption: str,
     merge: bool,
     drop: tuple[int, ...] = (),
+    kind: type[Video] | type[Audio] | type[Subtitle] = Video,
 ) -> Path:
-    """Run HLS.download_track on a Video track of `tags` over m4s segments, without the segments of `drop`, and return the output path."""
+    """Run HLS.download_track on a track of `tags` over m4s segments, without the segments of `drop`, and return the output path."""
     if not (DECRYPTER_BINARIES[decryption]() if decryption in DECRYPTER_BINARIES else helper.locate()):
         pytest.skip(f"requires {decryption}")
     for name, value in (("decryption", decryption), ("merge_segments", merge), ("decrypt_segments", merge)):
@@ -664,20 +667,17 @@ def video_download(
     monkeypatch.setattr(config, "continue_downloads", False)
     monkeypatch.setattr(config, "sample", None)
     server.routes |= {**{f"/{name}": key for name, key in KEYS.items()}, "/media.m3u8": playlist(tags, "m4s").encode()}
-    track = Video(
-        url=f"http://127.0.0.1:{server.server_address[1]}/media.m3u8",
-        language="en",
-        descriptor=Track.Descriptor.HLS,
-        codec=Video.Codec.AVC,
-    )
+    codec = {Video: Video.Codec.AVC, Audio: Audio.Codec.AAC, Subtitle: Subtitle.Codec.fVTT}[kind]
+    url = f"http://127.0.0.1:{server.server_address[1]}/media.m3u8"
+    track = kind(url=url, language="en", descriptor=Track.Descriptor.HLS, codec=codec)
     track.OnSegmentFilter = lambda segment: segment.uri in {f"s{i}.m4s" for i in drop}
 
     def licence(drm: Widevine, track_kid: UUID | None = None) -> None:
         drm.content_keys.update({kid: key for kid, key in ((KID, KEY), (KID2, KEY2)) if kid in {track_kid, *drm.kids}})
 
     ctx = DownloadContext(
-        save_path=tmp_path / "video.mp4",
-        save_dir=tmp_path / "video_segments",
+        save_path=tmp_path / "track.mp4",
+        save_dir=tmp_path / "track_segments",
         progress=lambda **_: None,
         session=requests.Session(),
         license_widevine=licence,
@@ -863,3 +863,248 @@ def test_a_clear_span_after_a_cenc_key_stays_out_of_the_cenc_decrypter(
     output = video_download(server, tmp_path, monkeypatch, tags, decryption, merge)
 
     assert decoded(output) == source
+
+
+Media = tuple[bytes, list[bytes]]
+
+
+def retrack(media: Media, track_id: int) -> Media:
+    """`media` with `track_id` in each tkhd, trex and tfhd box."""
+
+    def put(data: bytes) -> bytes:
+        out = bytearray(data)
+        for kind, body, _ in walk(data):
+            at = {b"tkhd": 20 if data[body] == 1 else 12, b"trex": 4, b"tfhd": 4}.get(kind)
+            if at is not None:
+                out[body + at : body + at + 4] = track_id.to_bytes(4, "big")
+        return bytes(out)
+
+    return put(media[0]), [put(segment) for segment in media[1]]
+
+
+def samples(segment: bytes) -> int:
+    """The number of samples in the trun boxes of a segment."""
+    return sum(
+        int.from_bytes(segment[body + 4 : body + 8], "big") for kind, body, _ in walk(segment) if kind == b"trun"
+    )
+
+
+AUDIO = ("low", "high")
+
+
+@pytest.fixture(scope="module")
+def clips(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Media], dict[str, list[str]]]:
+    """The init and six 2 s segments of each clip, and the decoded frames of each source.
+
+    Video A is 640x360 and B 320x180, clear, under KID (A1, B1) or under KID2 (A2, B2); the frames of B are scaled
+    to 640x360, as FFmpeg scales a stream whose size changes. AAC audio low and high are two tones, high under track
+    ID 2.
+    """
+    if not (binaries.FFMPEG and binaries.ShakaPackager):
+        pytest.skip("requires ffmpeg and shaka-packager")
+    tmp = tmp_path_factory.mktemp("hls-init-change")
+    sources = {
+        "A": ["testsrc2=size=640x360:rate=24:duration=12", "-c:v", "libx264", "-preset", "veryfast"],
+        "B": ["testsrc2=size=320x180:rate=24:duration=12", "-c:v", "libx264", "-preset", "veryfast"],
+        "low": ["aevalsrc=sin(2*PI*(300+40*t)*t)|sin(2*PI*(500+30*t)*t):s=48000:d=12", "-c:a", "aac", "-aac_pns", "0"],
+        "high": ["aevalsrc=sin(2*PI*(700+20*t)*t)|sin(2*PI*(900+10*t)*t):s=48000:d=12", "-c:a", "aac", "-aac_pns", "0"],
+    }
+    video = ["-pix_fmt", "yuv420p", "-x264-params", "keyint=48:min-keyint=48:scenecut=0"]
+    for name, args in sources.items():
+        subprocess.run(  # nosec B603
+            [str(binaries.FFMPEG), "-nostdin", "-v", "error", "-f", "lavfi", "-i", *args]
+            + ([] if name in AUDIO else video)
+            + [str(tmp / f"{name}.mp4")],
+            check=True,
+        )
+
+    def pack(name: str, kid: UUID | None = None, key: str | None = None) -> Media:
+        out = tmp / f"{name}-{kid}"
+        out.mkdir()
+        stream = "audio" if name in AUDIO else "video"
+        spec = (
+            f"in={tmp / name}.mp4,stream={stream},init_segment={out / 'i.mp4'},segment_template={out / 's$Number$.m4s'}"
+        )
+        encrypt = ["--enable_raw_key_encryption", "--protection_scheme", "cenc", "--keys"] if kid else []
+        encrypt += (
+            [f"label=:key_id={kid.hex}:key={key}", "--iv", "0123456789abcdef", "--clear_lead", "0"] if kid else []
+        )
+        subprocess.run(  # nosec B603
+            [str(binaries.ShakaPackager), spec, "--segment_duration", "2", "--fragment_duration", "2", *encrypt],
+            check=True,
+            capture_output=True,
+        )
+        return (out / "i.mp4").read_bytes(), [(out / f"s{i}.m4s").read_bytes() for i in range(1, len(PLAIN) + 1)]
+
+    media = {"A": pack("A"), "B": pack("B"), "low": pack("low"), "high": retrack(pack("high"), 2)}
+    media |= {
+        "A1": pack("A", KID, KEY),
+        "B1": pack("B", KID, KEY),
+        "A2": pack("A", KID2, KEY2),
+        "B2": pack("B", KID2, KEY2),
+    }
+    frames = {
+        "A": decoded(tmp / "A.mp4"),
+        "B": decoded(tmp / "B.mp4", "scale=640:360"),
+        "low": decoded(tmp / "low.mp4", stream="a"),
+        "high": decoded(tmp / "high.mp4", stream="a"),
+    }
+    return media, frames
+
+
+def changing_inits(
+    server: Any, media: dict[str, Media], layout: list[str], tags: dict[int, list[str]], aes: range, urls: bool
+) -> dict[int, list[str]]:
+    """Serve segment `i` of clip `layout[i]`, under k1 for each `i` of `aes`, and return `tags` with an EXT-X-MAP
+    where the clip changes, or on every segment with `urls`, each at a URL of its own."""
+    tags = {i: list(lines) for i, lines in tags.items()}
+    for i, name in enumerate(layout):
+        segment = media[name][1][i]
+        server.routes[f"/s{i}.m4s"] = (
+            aes_cbc(segment, KEYS["k1"], (SEQUENCE + i).to_bytes(16, "big")) if i in aes else segment
+        )
+        if urls or not i or name != layout[i - 1]:
+            path = f"{name}-{i}.mp4" if urls else f"{name}.mp4"
+            server.routes[f"/{path}"] = media[name][0]
+            tags.setdefault(i, []).insert(0, f'#EXT-X-MAP:URI="{path}"')
+    return tags
+
+
+W1, W2 = key_tag(KID), key_tag(KID2)
+NO_AES = range(0)
+
+
+@pytest.mark.parametrize(
+    "layout, tags, aes, drop, urls, blocks",
+    [
+        pytest.param("A A A B B B", {}, NO_AES, (), False, 2, id="clear"),
+        pytest.param("A1 A1 A1 B1 B1 B1", {0: [W1]}, NO_AES, (), False, 2, id="same-key"),
+        pytest.param("A1 A1 A1 B2 B2 B2", {0: [W1], 3: [W2]}, NO_AES, (), False, 2, id="new-key"),
+        pytest.param("A1 A1 A1 B B B", {0: [W1], 3: [NONE]}, NO_AES, (), False, 2, id="key-none"),
+        pytest.param("A A A B B B", {0: [K1]}, range(6), (), False, 2, id="aes"),
+        pytest.param("A A A B B B", {3: [K1]}, range(3, 6), (), False, 2, id="aes-lead"),
+        pytest.param("A A A B1 B1 B1", {3: [W1]}, NO_AES, (), False, 2, id="clear-key"),
+        pytest.param("A A A B1 B1 B1", {0: [NONE], 3: [W1]}, NO_AES, (), False, 2, id="none-key"),
+        pytest.param("A A A A1 A1 A1", {3: [W1]}, NO_AES, (), False, 2, id="cfg-clear-key"),
+        pytest.param("A1 A1 A1 A2 A2 A2", {0: [W1], 3: [W2]}, NO_AES, (), False, 1, id="cfg-new-key"),
+        pytest.param("A1 A1 A1 A A A", {0: [W1], 3: [NONE]}, NO_AES, (), False, 1, id="cfg-key-none"),
+        pytest.param("A1 A1 A1 A A A", {0: [W1]}, NO_AES, (), False, 2, id="cfg-key-clear"),
+        pytest.param("A1 A1 A A A1 A1", {0: [W1]}, NO_AES, (), False, 3, id="cfg-key-clear-key"),
+        pytest.param("A1 A1 B1 B1 A1 A1", {0: [W1]}, NO_AES, (), False, 3, id="back"),
+        pytest.param("A A A A B B", {2: ["#EXT-X-DISCONTINUITY"]}, NO_AES, (), False, 3, id="discontinuity"),
+        pytest.param("A A A B B B", {}, NO_AES, (3,), False, 2, id="drop"),
+        pytest.param("A A A A A A", {}, NO_AES, (), True, 1, id="urls"),
+        pytest.param("A1 A1 A1 A1 A1 A1", {0: [W1]}, NO_AES, (), True, 1, id="urls-key"),
+    ],
+)
+@pytest.mark.parametrize("decryption", ["shaka", "boltcutter"])
+def test_each_init_segment_is_read_with_its_own_header(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clips: tuple[dict[str, Media], dict[str, list[str]]],
+    decryption: str,
+    layout: str,
+    tags: dict[int, list[str]],
+    aes: range,
+    drop: tuple[int, ...],
+    urls: bool,
+    blocks: int,
+) -> None:
+    """An EXT-X-MAP that changes with no EXT-X-DISCONTINUITY starts a block when its header differs from the one
+    before it, and the same init at another URL, or one that differs only in its encryption, starts none."""
+    media, frames = clips
+    names = layout.split()
+    merged: list[int] = []
+    merge = HLS.merge_segments
+    monkeypatch.setattr(
+        HLS,
+        "merge_segments",
+        lambda segments, save_path, progress=None: merged.append(len(segments)) or merge(segments, save_path, progress),
+    )
+
+    output = video_download(
+        server, tmp_path, monkeypatch, changing_inits(server, media, names, tags, aes, urls), decryption, True, drop
+    )
+
+    wanted = [i for i in range(len(PLAIN)) if i not in drop]
+    assert decoded(output) == [
+        frame for i in wanted for frame in frames[names[i][0]][i * FRAMES_PER_SEGMENT : (i + 1) * FRAMES_PER_SEGMENT]
+    ]
+    assert (merged or [1]) == [blocks]
+    inits = [path for path in server.requests if path.endswith(".mp4")]
+    assert len(inits) == len(set(inits))
+
+
+def test_an_audio_init_change_reads_each_segment_with_its_own_header(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clips: tuple[dict[str, Media], dict[str, list[str]]],
+) -> None:
+    """Under the first header the fragments of another track ID are lost. A decoded AAC frame also depends on the
+    frame before it, so each run leaves out its edges."""
+    media, frames = clips
+    names = ["low"] * 3 + ["high"] * 3
+
+    output = video_download(
+        server,
+        tmp_path,
+        monkeypatch,
+        changing_inits(server, media, names, {}, NO_AES, False),
+        "shaka",
+        True,
+        kind=Audio,
+    )
+
+    got = decoded(output, stream="a")
+    first, before = (sum(samples(segment) for segment in media[name][1][:3]) for name in ("low", "high"))
+    later = sum(samples(segment) for segment in media["high"][1][3:])
+    runs = [frames["low"][1 : first - 1], frames["high"][before + 1 : before + later - 1]]
+    at = [next((i for i in range(len(got)) if got[i : i + len(run)] == run), -1) for run in runs]
+    assert -1 < at[0] < at[1]
+
+
+def fvtt_init(timescale: int, config: bytes) -> bytes:
+    """A WebVTT-in-MP4 init segment with `timescale` and a vttC box of `config`."""
+    entry = box(b"wvtt", bytes(6), (1).to_bytes(2, "big"), box(b"vttC", config))
+    stsd = full(b"stsd", (1).to_bytes(4, "big") + entry)
+    mdhd = full(b"mdhd", bytes(8) + timescale.to_bytes(4, "big") + bytes(8))
+    tkhd = full(b"tkhd", bytes(8) + (1).to_bytes(4, "big") + bytes(8))
+    trak = box(b"trak", tkhd, box(b"mdia", mdhd, box(b"minf", box(b"stbl", stsd))))
+    return box(b"moov", trak, box(b"mvex", full(b"trex", (1).to_bytes(4, "big") + bytes(16))))
+
+
+@pytest.mark.parametrize(
+    "tags, times, heads",
+    [
+        pytest.param({3: ['#EXT-X-MAP:URI="later.mp4"']}, [0, 6, 12, 18, 24, 30], 2, id="init"),
+        pytest.param(
+            {2: ["#EXT-X-DISCONTINUITY"], 4: ['#EXT-X-MAP:URI="later.mp4"']},
+            [0, 6, 0, 6, 12, 18],
+            3,
+            id="discontinuity",
+        ),
+    ],
+)
+def test_an_fvtt_block_of_an_init_change_keeps_its_cue_times(
+    server: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tags: dict[int, list[str]],
+    times: list[int],
+    heads: int,
+) -> None:
+    """An init change is no timeline reset: the block it starts keeps the shift of the block before it."""
+    server.routes |= {"/first.mp4": fvtt_init(1, b"WEBVTT"), "/later.mp4": fvtt_init(1, b"WEBVTT\n\nSTYLE")}
+    for i, time in enumerate(times):
+        tfdt = box(b"moof", box(b"traf", full(b"tfdt", time.to_bytes(4, "big"))))
+        server.routes[f"/s{i}.m4s"] = tfdt + box(b"mdat", b"x")
+
+    output = video_download(
+        server, tmp_path, monkeypatch, {0: [FIRST_MAP]} | tags, "shaka", True, kind=Subtitle
+    ).read_bytes()
+    assert [
+        int.from_bytes(output[body + 4 : body + 8], "big") for kind, body, _ in walk(output) if kind == b"tfdt"
+    ] == [0, 6, 12, 18, 24, 30]
+    assert output.count(b"moov") == heads

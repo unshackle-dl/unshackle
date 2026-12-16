@@ -47,7 +47,7 @@ from unshackle.core.drm.cenc import (
 )
 from unshackle.core.drm.sample_aes import SampleAES, id3_size
 from unshackle.core.drm.segment_decrypt import SampleAESDecrypter, SegmentPool, can_use, make_decrypter
-from unshackle.core.drm.verify import decrypt_track
+from unshackle.core.drm.verify import decrypt_track, header_shape
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
 from unshackle.core.manifests.hls_keys import (
@@ -737,12 +737,8 @@ class HLS:
         plan.check_keys(ctx)
 
         single_init = plan.single_init(wanted_segments)
-        merges = (
-            engine_merges(track)
-            and not isinstance(track, Subtitle)
-            and not packed
-            and not any(segment.discontinuity for segment in wanted_segments[1:])
-        )
+        splits = HLS.block_starts(wanted_segments, read_init, plan.keys, plan.first)
+        merges = engine_merges(track) and not isinstance(track, Subtitle) and not packed and not splits
         cenc_engine = merges and single_init and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)))
         use_segment_decrypt = (
             isinstance(session_drm, (Widevine, PlayReady, CustomDRM, SampleAES))
@@ -1111,7 +1107,7 @@ class HLS:
                             store.rewriting()
                             segment_file_path.write_bytes(segment_data)
 
-                    if segment.discontinuity and i != 0:
+                    if i in splits:
                         if encryption_data:
                             decrypt(include_this_segment=False)
                         merge_discontinuity(
@@ -1205,7 +1201,7 @@ class HLS:
             if isinstance(track, (Video, Audio)):
                 HLS.merge_segments(segments=segments_to_merge, save_path=save_path, progress=progress)
             else:
-                append = HLS.discontinuity_append(track, wanted_segments, segments_to_merge)
+                append = HLS.discontinuity_append(track, wanted_segments, segments_to_merge, splits)
                 with open(save_path, "wb") as f:
                     for discontinuity_file in segments_to_merge:
                         append(f, discontinuity_file)
@@ -1249,27 +1245,82 @@ class HLS:
         return Engine(map_data[1] if map_data else None, aes=aes)
 
     @staticmethod
-    def discontinuity_starts(wanted_segments: list[Any]) -> list[float]:
-        """Start in seconds of each discontinuity block, counted as download_track numbers the blocks, then the end."""
+    def block_starts(
+        wanted_segments: list[Any],
+        read_init: ReadInit,
+        keys: dict[int, m3u8.model.Key | None],
+        first: m3u8.model.Key | None,
+    ) -> list[int]:
+        """The index of each wanted segment that starts a merge block: at an EXT-X-DISCONTINUITY, or where the EXT-X-MAP
+        changes to an init segment that needs a header of its own, because one header reads every fragment of a block
+        (`HLS.new_header`).
+
+        `keys` and `first` are those of the EXT-X-KEY plan: the merge decrypts up to each change of the tag in force,
+        which starts as `first`.
+        """
+        starts: list[int] = []
+        tag = keys.get(0, first)
+        for i, (before, segment) in enumerate(pairwise(wanted_segments), 1):
+            rekeyed = i in keys and keys[i] != tag
+            tag = keys.get(i, tag)
+            if segment.discontinuity or HLS.new_header(before.init_section, segment.init_section, read_init, rekeyed):
+                starts.append(i)
+        return starts
+
+    @staticmethod
+    def new_header(
+        before: m3u8.model.InitializationSection | None,
+        after: m3u8.model.InitializationSection | None,
+        read_init: ReadInit,
+        rekeyed: bool,
+    ) -> bool:
+        """Whether the segments of init segment `after` cannot be read with the header of `before`.
+
+        Inits compare by their bytes, so the same init at another URL needs none. Two that differ only in their
+        encryption (`header_shape`) share a header, except where one is clear and the other encrypted: a decrypter
+        would read the clear segments under the encrypted header. An encrypted init before a clear one shares it when
+        the EXT-X-KEY tag changes there (`rekeyed`), because the merge decrypts the encrypted span alone. An init
+        that cannot be read or parsed needs its own.
+        """
+        if before == after:
+            return False
+        first, later = (read_init(section) if section else None for section in (before, after))
+        if first is None or later is None:
+            return True
+        if first == later:
+            return False
+        shape = header_shape(first)
+        if shape is None or shape != header_shape(later):
+            return True
+        clear = is_clear_init(first)
+        return clear != is_clear_init(later) and (clear or not rekeyed)
+
+    @staticmethod
+    def discontinuity_starts(wanted_segments: list[Any], starts: list[int]) -> list[float]:
+        """Start in seconds of each block that download_track merges (`block_starts`), then the end."""
         ends = list(accumulate((segment.duration or 0 for segment in wanted_segments), initial=0.0))
-        return [0.0, *(ends[i] for i, segment in enumerate(wanted_segments) if i and segment.discontinuity), ends[-1]]
+        return [0.0, *(ends[i] for i in starts), ends[-1]]
 
     @staticmethod
     def discontinuity_append(
-        track: AnyTrack, wanted_segments: list[Any], blocks: list[Path]
+        track: AnyTrack, wanted_segments: list[Any], blocks: list[Path], starts: list[int]
     ) -> Callable[[BinaryIO, Path], None]:
-        """The append for merging subtitle discontinuity blocks, each placed at its playlist start when it restarts.
+        """The append for merging subtitle blocks, each discontinuity placed at its playlist start when it restarts.
 
-        WebVTT blocks are rewritten by rebase_webvtt_files before the merge; fVTT blocks merge through a PeriodRebase.
+        A block that starts at an init change continues the timeline of the block before it, so it keeps that shift.
+        rebase_webvtt_files rewrites WebVTT blocks before the merge; fVTT blocks merge through a PeriodRebase.
         """
         plain = partial(append_segment, is_text_subtitle=False)
-        bounds = HLS.discontinuity_starts(wanted_segments)
-        if not isinstance(track, Subtitle) or len(blocks) < 2 or len(bounds) != len(blocks) + 1:
+        bounds = HLS.discontinuity_starts(wanted_segments, starts)
+        if not isinstance(track, Subtitle) or len(bounds) != len(blocks) + 1:
+            return plain
+        edges = [0, *(block for block, i in enumerate(starts, 1) if wanted_segments[i].discontinuity), len(blocks)]
+        if len(edges) < 3:
             return plain
         if track.codec == Subtitle.Codec.WebVTT:
-            rebase_webvtt_files([[block] for block in blocks], [round(t * 1000) for t in bounds])
+            rebase_webvtt_files([blocks[a:b] for a, b in pairwise(edges)], [round(bounds[a] * 1000) for a in edges])
         elif track.codec == Subtitle.Codec.fVTT and (timescale := mdhd_timescale(blocks[0].read_bytes())):
-            periods = {i: (bounds[i], bounds[i + 1] - bounds[i], 0.0) for i in range(len(blocks))}
+            periods = {a: (bounds[a], bounds[b] - bounds[a], 0.0) for a, b in pairwise(edges)}
             return PeriodRebase(periods, timescale).append
         return plain
 
@@ -1533,8 +1584,7 @@ class HLS:
             if map_res.ok:
                 return bytes(map_res.content)
             logging.getLogger("HLS").warning(
-                f"Could not read the Key ID from the init segment {safe_display_url(map_uri)}: "
-                f"HTTP {map_res.status_code}"
+                f"Could not read the init segment {safe_display_url(map_uri)}: HTTP {map_res.status_code}"
             )
         # best-effort request; caller falls back without it
         except Exception as e:
@@ -1585,8 +1635,8 @@ class HLS:
         """The real Key IDs of the init segments of the `segments` entries with an EXT-X-KEY unshackle cannot license.
 
         A real first Key ID adds each other real tenc Key ID once, in playlist order. Empty when `only_unsupported_keys`
-        is false of `manifest`, or when the init segment changes with no EXT-X-DISCONTINUITY: the merge splits there
-        only on a changed EXT-X-KEY.
+        is false of `manifest`, or when the init segment changes with no EXT-X-DISCONTINUITY, a shape the bridge leaves
+        out.
         """
         keyed = [span for span in key_spans(manifest, segments) if span.init_section and HLS.encrypts(span.keys)]
         if not keyed or not HLS.only_unsupported_keys(manifest):

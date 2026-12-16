@@ -189,6 +189,42 @@ def protection_boxes(init: bytes) -> tuple[bytes, ...]:
     return tuple(found)
 
 
+def clear_entry(data: bytes, kind: bytes, entry: int, end: int) -> bytes:
+    """A sample entry as a reader sees it with no encryption: an encv or enca entry takes the format in its frma box
+    and loses its sinf box."""
+    for fields in ENTRY_FIELDS.get(kind, ()):
+        start, kept, original = entry + fields, b"", None
+        for child, body, child_end in children(data, entry + fields, end):
+            if child == b"sinf":
+                original = next(
+                    (data[at : at + 4] for k, at, _ in children(data, body, child_end) if k == b"frma"), kind
+                )
+            else:
+                kept += data[start:child_end]
+            start = child_end
+        if original is not None:
+            return original + data[entry : entry + fields] + kept
+    return kind + data[entry:end]
+
+
+def header_shape(init: bytes) -> tuple[bytes, ...] | None:
+    """What a reader takes from an init segment to read its fragments: the track ID and timescale of each track, its
+    trex defaults and each sample entry as `clear_entry` gives it. None when the init holds no stsd it can read."""
+    shape: list[bytes] = []
+    try:
+        for kind, body, end in walk(init):
+            if kind in (b"tkhd", b"mdhd"):
+                at = body + (20 if init[body] == 1 else 12)
+                shape.append(kind + init[at : at + 4])
+            elif kind == b"trex":
+                shape.append(kind + init[body:end])
+            elif kind == b"stsd":
+                shape += [b"stsd", *(clear_entry(init, *entry) for entry in children(init, body + 8, end))]
+    except (struct.error, IndexError, ValueError, RecursionError):
+        return None
+    return tuple(shape) if b"stsd" in shape else None
+
+
 def has_encrypted_entry(moov: bytes) -> bool:
     """True if a moov box holds a sample entry of an encrypted type (``enc*`` or ``drm*``)."""
     return any(

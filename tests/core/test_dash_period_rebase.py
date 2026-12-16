@@ -130,7 +130,7 @@ def test_presentation_time_offset_reads_the_merged_template() -> None:
 
 def test_hls_discontinuity_starts() -> None:
     segments = [SimpleNamespace(discontinuity=d, duration=t) for d, t in ((True, 4), (False, 4), (True, 3), (False, 1))]
-    assert HLS.discontinuity_starts(segments) == [0.0, 8.0, 12.0]
+    assert HLS.discontinuity_starts(segments, [2]) == [0.0, 8.0, 12.0]
 
 
 def test_remote_fragment_writes_each_period_duration() -> None:

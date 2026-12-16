@@ -48,7 +48,7 @@ def test_discontinuity_files_are_rewritten(tmp_path: Path) -> None:
     files[0].write_bytes(block("00:00:01.000").encode())
     files[1].write_bytes(block("00:00:02.000").replace("\n", "\r\n").encode())
 
-    HLS.discontinuity_append(Subtitle(url="", language="en", codec=Subtitle.Codec.WebVTT), segments, files)
+    HLS.discontinuity_append(Subtitle(url="", language="en", codec=Subtitle.Codec.WebVTT), segments, files, [2])
 
     assert starts(files[0].read_text()) == ["00:00:01.000"]
     assert b"00:00:12.000 --> " in files[1].read_bytes()

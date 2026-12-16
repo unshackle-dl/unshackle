@@ -420,6 +420,13 @@ least one and no track is left.
   starts. Plain WebVTT periods and HLS subtitles across `EXT-X-DISCONTINUITY` blocks
   get the same treatment: fVTT through its tfdt, and WebVTT through its cue times, which move to
   the block's playlist start when that puts more cues inside the block.
+- **HLS** can change its init segment (`EXT-X-MAP`) with no `EXT-X-DISCONTINUITY`. When the new
+  init segment needs a header of its own, unshackle merges the segments after the change as a
+  separate block and joins the blocks with FFmpeg. A different sample description, timescale,
+  track ID or `trex` defaults needs a header of its own, and so does a change between a clear and an
+  encrypted init segment. The same init segment at another URL stays in the block, and so does one
+  that differs only in its encryption boxes. A subtitle block that starts at such a change keeps its
+  cue times.
 - **DASH** periods can each have their own content key. unshackle groups the adjacent periods
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with
