@@ -273,7 +273,9 @@ def test_local_proxy_works_with_a_typed_proxy_and_no_other_proxy_option() -> Non
 @pytest.mark.parametrize(
     ("args", "default_map", "service_dl"),
     [
-        pytest.param(["--import", "x.json"], {"local_proxy": True, "proxy": "us"}, {}, id="import-global-dl"),
+        pytest.param(
+            ["--import", "x.json"], {"remote": True, "local_proxy": True, "proxy": "us"}, {}, id="import-global-dl"
+        ),
         pytest.param(["--local"], {}, {"remote": True, "local_proxy": True, "proxy": "us"}, id="local"),
         pytest.param(["--local"], {"remote": True, "local_proxy": True, "proxy": "us"}, {}, id="local-global-dl"),
     ],

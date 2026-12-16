@@ -95,9 +95,10 @@ def test_invalid_value_names_the_config_key(monkeypatch: pytest.MonkeyPatch, rou
 def test_import_ignores_service_remote(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"remote": True, "local_proxy": True}}})
     monkeypatch.setattr(Services, "make_import_command", staticmethod(lambda tag, ctx: click.Command(tag)))
-    ctx = make_ctx(dl.cli, ["--import", "export.json"])
+    ctx = make_ctx(dl.cli, ["--import", "export.json"], {"remote": True, "server": "other"})
     group(ctx).resolve_command(ctx, ["EXAMPLE", "title"])
     assert ctx.params["remote"] is False
+    assert ctx.params["server"] is None
     assert ctx.params["local_proxy"] is False
 
 

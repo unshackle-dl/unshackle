@@ -527,10 +527,11 @@ class Services(click.Group):
         Built from the parameter sources, never read back from ``ctx.params``: help and shell completion resolve
         every service on one context, so a value stored for one service must not route the next one.
         A config value keeps its default source, which tells ``require_alone_local_proxy`` it was not typed.
-        An import never routes.
+        An import never routes: it turns off ``remote`` and ``server`` and leaves ``local_proxy`` to
+        ``require_alone_local_proxy``.
         """
         if Services.is_import(ctx):
-            return {}
+            return {"remote": False, "server": None}
         service_dl = (ci_get(config.services, tag) or {}).get("dl") or {}
         routing: dict[str, Any] = {}
         for param in ctx.command.params:
