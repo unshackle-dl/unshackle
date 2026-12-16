@@ -231,7 +231,7 @@ F, T = False, True
 
 
 def test_used_fonts_are_the_fonts_that_dialogue_lines_ask_for():
-    assert Subtitle.used_fonts(FONT_ASS) == {
+    assert Subtitle.used_fonts(FONT_ASS).keys() == {
         ("Example Sans", F, F),
         ("Example Serif", T, F),
         ("Example Hand", T, F),
@@ -241,11 +241,22 @@ def test_used_fonts_are_the_fonts_that_dialogue_lines_ask_for():
     }
 
 
+def test_each_font_gets_the_characters_of_its_lines_outside_the_override_blocks():
+    fonts = Subtitle.used_fonts(
+        FONT_ASS + "Dialogue: 0,0:00:07.00,0:00:08.00,Sign,,0,0,0,,{\\fnExample Other}a\\hb\\Nc\n"
+    )
+
+    assert fonts[("Example Sans", F, F)] == set("plain, with a comma") | set("xyz \\fnExample Text")
+    assert fonts[("Example Hand", T, F)] == set("a sign")
+    assert fonts[("Example Other", T, F)] == {"a", "b", "c", "\xa0"}
+    assert fonts[("Example Mono", F, T)] == set("xyz \\fnExample Text")
+
+
 @pytest.mark.parametrize("tag", [r"\b1", r"\b700", r"\b0"])
 def test_a_bold_tag_opens_both_bold_values_of_its_line_only(tag):
     ass = FONT_ASS + f"Dialogue: 0,0:00:07.00,0:00:08.00,Note,,0,0,0,,{{{tag}}}x\n"
 
-    fonts = Subtitle.used_fonts(ass)
+    fonts = Subtitle.used_fonts(ass).keys()
 
     assert {(b, i) for n, b, i in fonts if n == "Example Mono"} == {(F, T), (T, T)}
     assert {(b, i) for n, b, i in fonts if n == "Example Sans"} == {(F, F)}
@@ -254,7 +265,7 @@ def test_a_bold_tag_opens_both_bold_values_of_its_line_only(tag):
 def test_an_italic_tag_opens_both_italic_values_of_its_line_and_its_fn_fonts():
     ass = FONT_ASS + "Dialogue: 0,0:00:07.00,0:00:08.00,Sign,,0,0,0,,{\\i1\\fnExample Other}x\n"
 
-    fonts = Subtitle.used_fonts(ass)
+    fonts = Subtitle.used_fonts(ass).keys()
 
     assert {(b, i) for n, b, i in fonts if n == "Example Serif"} == {(T, F), (T, T)}
     assert {(b, i) for n, b, i in fonts if n == "Example Other"} == {(T, F), (T, T)}
@@ -264,7 +275,7 @@ def test_an_italic_tag_opens_both_italic_values_of_its_line_and_its_fn_fonts():
     "style", ["Missing", "sign", "NOTE", "Default,,0,0,0,,{\\rMissing}x\nDialogue: 0,0:00:07.00,0:00:08.00,Default"]
 )
 def test_a_style_that_is_not_an_exact_name_keeps_every_declared_style(style):
-    fonts = Subtitle.used_fonts(FONT_ASS + f"Dialogue: 0,0:00:07.00,0:00:08.00,{style},,0,0,0,,x\n")
+    fonts = Subtitle.used_fonts(FONT_ASS + f"Dialogue: 0,0:00:07.00,0:00:08.00,{style},,0,0,0,,x\n").keys()
 
     assert ("Example Unused", F, F) in fonts
     assert ("Example Serif", T, F) in fonts
@@ -274,7 +285,7 @@ def test_a_style_that_is_not_an_exact_name_keeps_every_declared_style(style):
 def test_an_unknown_style_without_a_default_style_keeps_the_builtin_arial():
     ass = FONT_ASS.replace("Style: Default,", "Style: Main,") + "Dialogue: 0,0:00:07.00,0:00:08.00,Missing,,0,0,0,,x\n"
 
-    assert {("Arial", F, F), ("Example Sans", F, F), ("Example Unused", F, F)} <= Subtitle.used_fonts(ass)
+    assert {("Arial", F, F), ("Example Sans", F, F), ("Example Unused", F, F)} <= Subtitle.used_fonts(ass).keys()
 
 
 @pytest.mark.parametrize(
@@ -290,14 +301,14 @@ def test_an_unknown_style_without_a_default_style_keeps_the_builtin_arial():
 def test_override_tags_are_read_as_libass_reads_them(block, expected):
     ass = FONT_ASS.split("Comment:")[0] + f"Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{block}x\n"
 
-    assert Subtitle.used_fonts(ass) - {("Example Sans", F, F)} == expected
+    assert Subtitle.used_fonts(ass).keys() - {("Example Sans", F, F)} == expected
 
 
 def test_an_unknown_section_header_keeps_the_section_before_it():
     ass = FONT_ASS + "[Aegisub Extradata]\nData: 1,x,y\nDialogue: 0,0:00:07.00,0:00:08.00,Note,,0,0,0,,x\n"
     ass = ass.replace("[Events]", "[Events] ;comment")
 
-    assert ("Example Mono", F, T) in Subtitle.used_fonts(ass)
+    assert ("Example Mono", F, T) in Subtitle.used_fonts(ass).keys()
 
 
 def test_ssa_v4_columns_come_from_the_format_line_of_each_section():
@@ -313,7 +324,7 @@ def test_ssa_v4_columns_come_from_the_format_line_of_each_section():
         "Dialogue: Marked=0,0:00:03.00,0:00:04.00,Heavy,,0,0,0,,two\n"
     )
 
-    assert Subtitle.used_fonts(ssa) == {("Example Sans", F, T), ("Example Heavy", F, F), ("Example Heavy", T, F)}
+    assert Subtitle.used_fonts(ssa).keys() == {("Example Sans", F, T), ("Example Heavy", F, F), ("Example Heavy", T, F)}
 
 
 def test_a_file_without_format_lines_uses_the_default_columns():
@@ -324,7 +335,7 @@ def test_a_file_without_format_lines_uses_the_default_columns():
         "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,x\n"
     )
 
-    assert Subtitle.used_fonts(ass) == {("Example Sans", T, F)}
+    assert Subtitle.used_fonts(ass).keys() == {("Example Sans", T, F)}
 
 
 CJK_RTL_VTT = """WEBVTT

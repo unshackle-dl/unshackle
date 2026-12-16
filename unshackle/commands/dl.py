@@ -106,6 +106,7 @@ from unshackle.core.utilities import (
     pick_faces,
     resolve_sort_langs,
     strip_style_words,
+    subset_covering_fonts,
     suggest_font_packages,
     time_elapsed_since,
 )
@@ -613,25 +614,30 @@ class dl:
             return sorted(p for p in family_dir.iterdir() if p.suffix.lower() in FONT_SUFFIXES and p.is_file())
         return []
 
-    def attach_subtitle_fonts(self, fonts: Iterable[tuple[str, bool, bool]], title: Title_T) -> tuple[int, list[str]]:
+    def attach_subtitle_fonts(
+        self, fonts: Iterable[tuple[tuple[str, bool, bool], set[str]]], title: Title_T
+    ) -> tuple[int, list[str]]:
         """
         Attach the font files of the faces that subtitles ask for, each file once, from where it is.
 
         A custom font folder named after the family also serves a full name such as "Example Sans Bold". It goes
         through the same choice of faces when a name inside its files matches, else each of its files attaches.
+        A missing script font of SCRIPT_FONTS gets renamed subsets of the installed fonts that cover its text.
 
         Args:
-            fonts: The (name, bold, italic) faces of Subtitle.used_fonts; names compare without case
+            fonts: The (name, bold, italic) faces of Subtitle.used_fonts with their characters; names compare without
+                case
             title: Title object to attach fonts to
 
         Returns:
             Tuple of (font_files_attached_count, missing_fonts_list)
         """
-        wanted: dict[str, tuple[set[str], set[int]]] = {}
-        for name, bold, italic in fonts:
-            names, styles = wanted.setdefault(name.lower(), (set(), set()))
+        wanted: dict[str, tuple[set[str], set[int], set[str]]] = {}
+        for (name, bold, italic), chars in fonts:
+            names, styles, text = wanted.setdefault(name.lower(), (set(), set(), set()))
             names.add(name)
             styles.add(bold | italic << 1)
+            text |= chars
         if not wanted:
             return 0, []
         system_fonts = get_system_fonts()
@@ -640,7 +646,7 @@ class dl:
         missing_fonts = []
         attached: set[Path] = set()
 
-        for names, styles in (wanted[key] for key in sorted(wanted)):
+        for names, styles, text in (wanted[key] for key in sorted(wanted)):
             font_name = min(names, key=lambda name: (name == name.lower(), name))
             files = self.find_custom_font(font_name) or self.find_custom_font(strip_style_words(font_name))
             if files:
@@ -651,9 +657,17 @@ class dl:
                     self.log.info(f"Using '{key}' as fallback for '{font_name}'")
                 files = pick_faces(system_fonts[key], styles)
             else:
-                self.log.warning(f"Subtitle uses font '{font_name}' but it could not be found")
-                missing_fonts.append(font_name)
-                continue
+                made, uncovered = subset_covering_fonts(font_name, styles, text, system_fonts, config.directories.temp)
+                if not made:
+                    self.log.warning(f"Subtitle uses font '{font_name}' but it could not be found")
+                    missing_fonts.append(font_name)
+                    continue
+                families = "', '".join(made)
+                self.log.info(f"Using subsets of '{families}' as fallback for '{font_name}'")
+                files = [path for paths in made.values() for path in paths]
+                if uncovered:
+                    self.log.warning(f"No installed font draws {len(uncovered)} characters of font '{font_name}'")
+                    missing_fonts.append(font_name)
 
             for source in files:
                 if source in attached:
@@ -2669,10 +2683,10 @@ class dl:
                         )
 
                 with console.status("Checking Subtitles for Fonts..."):
-                    fonts: set[tuple[str, bool, bool]] = set()
+                    fonts: list[tuple[tuple[str, bool, bool], set[str]]] = []
                     for subtitle in [] if no_attachments else title.tracks.subtitles:
                         if subtitle.codec in (Subtitle.Codec.SubStationAlpha, Subtitle.Codec.SubStationAlphav4):
-                            fonts |= Subtitle.used_fonts(subtitle.path.read_text("utf8"))
+                            fonts += Subtitle.used_fonts(subtitle.path.read_text("utf8")).items()
 
                     font_count, missing_fonts = self.attach_subtitle_fonts(fonts, title)
 

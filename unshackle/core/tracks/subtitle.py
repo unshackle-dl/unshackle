@@ -805,9 +805,10 @@ class Subtitle(Track):
         return run_conversion(self, codec, pin=pin, forced=forced)
 
     @staticmethod
-    def used_fonts(text: str) -> set[tuple[str, bool, bool]]:
+    def used_fonts(text: str) -> dict[tuple[str, bool, bool], set[str]]:
         """
-        The fonts that the Dialogue lines of an ASS/SSA subtitle can ask for, each as (name, bold, italic).
+        The fonts that the Dialogue lines of an ASS/SSA subtitle can ask for, each as (name, bold, italic), with the
+        characters of the lines that use it, outside the override blocks.
 
         A line asks for the font of its style, of each \\r style and of each \\fn name in its override blocks. A \\b or
         \\i tag opens both values for the fonts of that line. Sections and style names follow libass: a style name
@@ -840,7 +841,7 @@ class Subtitle(Track):
                 event = dict(zip(columns, value.split(",", len(columns) - 1), strict=False))
                 lines.append((event.get("style", ""), event.get("text", "")))
 
-        fonts: set[tuple[str, bool, bool]] = set()
+        fonts: dict[tuple[str, bool, bool], set[str]] = {}
         for style_name, body in lines:
             tags = "".join(re.findall(r"\{[^}]*\}", body))
             named = (n.strip().lstrip("*") for n in (style_name, *re.findall(r"\\\s*r([^\\}]*)", tags)) if n.strip())
@@ -852,14 +853,16 @@ class Subtitle(Track):
             wanted = [*used, *((n.lstrip("@"), values) for n in overrides if n != "0")]
             any_bold = (False, True) if re.search(r"\\\s*b\d", tags) else None
             any_italic = (False, True) if re.search(r"\\\s*i\d", tags) else None
-            fonts.update(
+            chars = set(re.sub(r"\{[^}]*\}|\\[Nn]", "", body).replace("\\h", "\xa0"))
+            for face in (
                 (name.strip(), nb, ni)
                 for name, faces in wanted
                 if name.strip()
                 for b, i in faces
                 for nb in any_bold or (b,)
                 for ni in any_italic or (i,)
-            )
+            ):
+                fonts.setdefault(face, set()).update(chars)
         return fonts
 
     @staticmethod

@@ -52,11 +52,13 @@ This module provides various utility functions including:
 Font System:
     The font subsystem finds the installed fonts that an ASS/SSA subtitle names. Windows, Linux and
     macOS use one index of each face. When a font is missing, it takes only a metric-compatible
-    substitute that the renderer uses in its place (Liberation Sans for Arial).
+    substitute that the renderer uses in its place (Liberation Sans for Arial). A missing script font of
+    SCRIPT_FONTS gets subset copies of installed fonts that cover its text, renamed to it.
 
 Main Font Functions:
     - get_system_fonts(): Index the installed fonts by family, full and PostScript name
     - find_font_with_fallbacks(): Find the index key of a font name, or of its substitute
+    - subset_covering_fonts(): Write renamed subsets of the installed fonts that cover a script font's text
     - suggest_font_packages(): Recommend packages to install for missing fonts
 """
 
@@ -999,6 +1001,147 @@ def find_font_with_fallbacks(font_name: str, system_fonts: dict[str, dict[int, P
     )
 
 
+SCRIPT_FONTS = {
+    "adobe arabic": ["Noto Sans Arabic"],
+    "arial unicode ms": ["Noto Sans", "Noto Sans CJK SC"],
+    "noto sans thai": ["Noto Sans Thai", "Leelawadee UI"],
+    "noto sans kr": ["Noto Sans CJK KR", "Malgun Gothic"],
+}
+"""Script fonts that are rarely installed, with the families that cover their text best. A missing one gets subset
+copies of these families and then of COVERING_FONTS under its own name: libass ignores a covering font under the name
+of that font."""
+
+COVERING_FONTS = (
+    "Noto Sans",
+    "Noto Sans Arabic",
+    "Noto Sans Thai",
+    "Noto Sans CJK SC",
+    "Noto Sans CJK KR",
+    "Segoe UI",
+    "Leelawadee UI",
+    "Microsoft YaHei",
+    "Malgun Gothic",
+    "Tahoma",
+    "Geeza Pro",
+    "Thonburi",
+    "PingFang SC",
+    "Apple SD Gothic Neo",
+    "DejaVu Sans",
+)
+
+MATCHED_NAME_IDS = frozenset({1, 2, 3, 4, 6, 16, 18, 20, 21, 25})
+"""The name IDs that a renderer can match a font by, and the style name that goes with the family name."""
+
+
+def open_face(path: Path, family: str) -> ttLib.TTFont:
+    """The font of a file, or the face of a TTC/OTC collection that has the family or full name, else its first."""
+    if path.suffix.lower() not in (".ttc", ".otc"):
+        return ttLib.TTFont(path)
+    faces = (
+        {name.lower() for name in families + full_names} for families, full_names, _, _ in extract_font_faces(path)
+    )
+    return ttLib.TTFont(path, fontNumber=next((n for n, found in enumerate(faces) if family.lower() in found), 0))
+
+
+def save_renamed_subset(font: ttLib.TTFont, unicodes: set[int], name: str, folder: Path) -> Path:
+    """Save the glyphs of the characters with all layout features and the style bits, under the family ``name`` and
+    a PostScript name of its own, to a new file in the folder. A variable font becomes its regular instance: libass
+    draws an attached variable font at its default instance."""
+    from fontTools import subset
+    from fontTools.varLib import instancer
+
+    options = subset.Options(
+        layout_features=["*"],
+        name_IDs=["*"],
+        name_languages=["*"],
+        legacy_kern=True,
+        notdef_outline=True,
+        prune_codepage_ranges=False,
+    )
+    subsetter = subset.Subsetter(options)
+    subsetter.populate(unicodes=unicodes)
+    subsetter.subset(font)
+    if "fvar" in font:
+        font = instancer.instantiateVariableFont(
+            font,
+            {
+                axis.axisTag: min(max(400, axis.minValue), axis.maxValue) if axis.axisTag == "wght" else None
+                for axis in font["fvar"].axes
+            },
+        )
+
+    cff = "CFF " in font
+    path = folder / f"{uuid4().hex}{'.otf' if cff or 'CFF2' in font else '.ttf'}"
+    style = ("Regular", "Bold", "Italic", "Bold Italic")[font["head"].macStyle & 3]
+    full_name = name if style == "Regular" else f"{name} {style}"
+    ps_name = f"{re.sub(r'[^A-Za-z0-9]', '', name)[:40]}-{path.stem[:16]}"
+    table = font["name"]
+    table.names = [record for record in table.names if record.nameID not in MATCHED_NAME_IDS]
+    for name_id, value in ((1, name), (2, style), (4, full_name), (6, ps_name)):
+        table.setName(value, name_id, 3, 1, 0x409)
+    if cff:
+        top = font["CFF "].cff
+        top.fontNames = [ps_name]
+        top.topDictIndex[0].FamilyName = name
+        top.topDictIndex[0].FullName = full_name
+    folder.mkdir(parents=True, exist_ok=True)
+    font.save(path)
+    return path
+
+
+def subset_covering_fonts(
+    name: str, styles: set[int], chars: Iterable[str], system_fonts: dict[str, dict[int, Path]], folder: Path
+) -> tuple[dict[str, list[Path]], set[str]]:
+    """
+    Write subset copies of the installed fonts that draw the characters, renamed to a missing script font of
+    SCRIPT_FONTS; nothing for another name.
+
+    The families of the script font come first, then COVERING_FONTS. Each family in order gets only the characters
+    that the families before it do not have: libass takes the next file of a family for a glyph that the first one
+    does not have. The compatibility decomposition of each character
+    goes in too, because a shaper splits some characters, such as the Thai vowel U+0E33, before it looks up the glyphs.
+    The function skips a file that it cannot subset.
+
+    Args:
+        name: The requested font name
+        styles: The wanted styles of ``pick_faces``
+        chars: The characters that the subtitles draw in the font
+        system_fonts: The font index of ``index_fonts``
+        folder: Where the copies go
+
+    Returns:
+        The copies of each source family, empty when no installed font has one of the characters, and the visible
+        characters that no installed font has
+    """
+
+    def visible(codes: set[int]) -> set[str]:
+        return {chr(code) for code in codes if unicodedata.category(chr(code))[0] not in "CZ"}
+
+    made: dict[str, list[Path]] = {}
+    if name.lower() not in SCRIPT_FONTS:
+        return made, set()
+    wanted = {ord(char) for char in chars}
+    left = {ord(part) for char in chars for part in char + unicodedata.normalize("NFKD", char)} - {32}
+    for family in dict.fromkeys([*SCRIPT_FONTS[name.lower()], *COVERING_FONTS]):
+        if not visible(left):
+            break
+        if not (key := find_case_insensitive(family, system_fonts)):
+            continue
+        covered: set[int] = set()
+        for path in pick_faces(system_fonts[key], styles):
+            try:
+                font = open_face(path, family)
+                cmap = set(font.getBestCmap() or ())
+                if have := left & cmap:
+                    copy = save_renamed_subset(font, have | {32}, name, folder)
+                    made.setdefault(key, []).append(copy)
+                covered |= cmap
+            except Exception as e:
+                logging.getLogger("fonts").warning(f"Font file {path} could not be subset: {e}")
+        left -= covered
+    return made, visible(wanted & left)
+
+
 # Mapping of font families to system packages that provide them
 FONT_PACKAGES: dict[str, dict[str, Any]] = {
     "liberation": {
@@ -1020,6 +1163,10 @@ FONT_PACKAGES: dict[str, dict[str, Any]] = {
     "noto": {
         "debian": "fonts-noto fonts-noto-core",
         "fonts": ["Noto Sans", "Noto Serif", "Noto Sans Mono", "Noto Sans Arabic", "Noto Sans Thai"],
+    },
+    "noto-cjk": {
+        "debian": "fonts-noto-cjk",
+        "fonts": ["Noto Sans CJK SC", "Noto Sans CJK KR"],
     },
     "ubuntu": {
         "debian": "fonts-ubuntu",
@@ -1070,6 +1217,7 @@ def suggest_font_packages(missing_fonts: list[str]) -> dict[str, list[str]]:
     wanted = {strip_style_words(font).lower() for font in missing_fonts}
     for font in missing_fonts:
         wanted.update(alias.lower() for alias in FONT_ALIASES.get(font.lower(), []))
+        wanted.update(family.lower() for family in SCRIPT_FONTS.get(font.lower(), []))
 
     # Map needed aliases to packages
     for package_info in FONT_PACKAGES.values():

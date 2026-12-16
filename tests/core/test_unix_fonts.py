@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTCollection
+from fontTools.ttLib import TTCollection, TTFont
 
 from unshackle.commands.dl import dl
 from unshackle.core import utilities
@@ -21,12 +22,35 @@ from unshackle.core.tracks.attachment import Attachment
 STYLES = {"Regular": (400, 0), "Bold": (700, 1), "Italic": (400, 2), "Bold Italic": (700, 3)}
 
 
-def build_font(family: str, weight: int = 400, style: str = "Regular", mac_style: int = 0) -> FontBuilder:
-    builder = FontBuilder(1000, isTTF=True)
-    builder.setupGlyphOrder([".notdef"])
-    builder.setupCharacterMap({})
-    builder.setupGlyf({".notdef": TTGlyphPen(None).glyph()})
-    builder.setupHorizontalMetrics({".notdef": (500, 0)})
+def build_font(
+    family: str,
+    weight: int = 400,
+    style: str = "Regular",
+    mac_style: int = 0,
+    text: str = "",
+    cff: bool = False,
+    fea: str = "",
+) -> FontBuilder:
+    """A font with a box glyph for .notdef, the space and each character of the text, and the features of fea."""
+    glyphs = {ord(char): f"uni{ord(char):04X}" for char in sorted(set(text) | {" "})}
+    order = [".notdef", *glyphs.values(), *(f"{name}.init" for name in glyphs.values() if f"{name}.init" in fea)]
+    builder = FontBuilder(1000, isTTF=not cff)
+    builder.setupGlyphOrder(order)
+    builder.setupCharacterMap(glyphs)
+    outlines = {}
+    for name in order:
+        pen = T2CharStringPen(500, None) if cff else TTGlyphPen(None)
+        pen.moveTo((50, 0))
+        pen.lineTo((50, 500))
+        pen.lineTo((450, 500))
+        pen.lineTo((450, 0))
+        pen.closePath()
+        outlines[name] = pen.getCharString() if cff else pen.glyph()
+    if cff:
+        builder.setupCFF(f"{family}-{style}".replace(" ", ""), {"FullName": family}, outlines, {})
+    else:
+        builder.setupGlyf(outlines)
+    builder.setupHorizontalMetrics({name: (500, 0) for name in order})
     builder.setupHorizontalHeader()
     builder.setupNameTable(
         {
@@ -39,13 +63,17 @@ def build_font(family: str, weight: int = 400, style: str = "Regular", mac_style
     builder.setupOS2(usWeightClass=weight)
     builder.setupPost()
     builder.updateHead(macStyle=mac_style)
+    if fea:
+        builder.addOpenTypeFeatures(fea)
     return builder
 
 
-def save_font(path: Path, family: str, style: str = "Regular", weight: int | None = None) -> Path:
+def save_font(
+    path: Path, family: str, style: str = "Regular", weight: int | None = None, text: str = "", fea: str = ""
+) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     default_weight, mac_style = STYLES[style]
-    build_font(family, default_weight if weight is None else weight, style, mac_style).save(path)
+    build_font(family, default_weight if weight is None else weight, style, mac_style, text, fea=fea).save(path)
     return path
 
 
@@ -68,14 +96,18 @@ def fonts(tmp_path, monkeypatch):
     utilities.get_system_fonts.cache_clear()
 
 
-def attach(*fonts: str | tuple[str, bool, bool]) -> tuple[int, list[str], list[Attachment]]:
-    """Attach the fonts through dl; a bare name asks for the regular face."""
+def attach(*fonts: str | tuple[str, bool, bool], text: str = "") -> tuple[int, list[str], list[Attachment]]:
+    """Attach the fonts through dl; a bare name asks for the regular face, and each face draws the text."""
+    return attach_faces([((font, False, False) if isinstance(font, str) else font, set(text)) for font in fonts])
+
+
+def attach_faces(faces: list[tuple[tuple[str, bool, bool], set[str]]]) -> tuple[int, list[str], list[Attachment]]:
+    """Attach the (name, bold, italic) faces with their characters through dl."""
     added: list[Attachment] = []
     title = types.SimpleNamespace(tracks=types.SimpleNamespace(add=added.append))
     runner = dl.__new__(dl)
     runner.log = logging.getLogger("test-dl")
-    wanted = {(font, False, False) if isinstance(font, str) else font for font in fonts}
-    count, missing = runner.attach_subtitle_fonts(wanted, title)  # type: ignore[arg-type]
+    count, missing = runner.attach_subtitle_fonts(faces, title)  # type: ignore[arg-type]
     return count, missing, added
 
 
@@ -316,7 +348,19 @@ def test_a_missing_font_folder_is_skipped_without_a_warning(fonts, tmp_path, mon
 
 
 def test_no_package_for_a_font_that_no_package_gives():
-    assert utilities.suggest_font_packages(["Tahoma", "Arial Unicode MS"]) == {}
+    assert utilities.suggest_font_packages(["Tahoma", "Example Missing"]) == {}
+
+
+@pytest.mark.parametrize(
+    ("missing", "package", "provides"),
+    [
+        (["Adobe Arabic"], "fonts-noto fonts-noto-core", ["Noto Sans Arabic"]),
+        (["Noto Sans KR"], "fonts-noto-cjk", ["Noto Sans CJK KR"]),
+        (["arial unicode ms"], "fonts-noto-cjk", ["Noto Sans CJK SC"]),
+    ],
+)
+def test_a_missing_script_font_suggests_the_packages_of_its_covering_fonts(missing, package, provides):
+    assert utilities.suggest_font_packages(missing)[package] == provides
 
 
 def suggest(missing: list[str], apt: str | None, monkeypatch, caplog) -> list[str]:
@@ -343,3 +387,185 @@ def test_without_apt_one_line_names_the_fonts_that_a_package_gives(monkeypatch, 
 
 def test_no_advice_when_no_package_gives_a_missing_font(monkeypatch, caplog):
     assert suggest(["Nothing Like It"], None, monkeypatch, caplog) == []
+
+
+LATIN = "Hi, 12."
+ARABIC = "العربي"
+HAN = "中文"
+
+
+def names(path: Path) -> dict[int, set[str]]:
+    found: dict[int, set[str]] = {}
+    for record in TTFont(path)["name"].names:
+        found.setdefault(record.nameID, set()).add(record.toUnicode())
+    return found
+
+
+def cmap(path: Path) -> set[str]:
+    return set(map(chr, TTFont(path).getBestCmap()))
+
+
+INIT = "languagesystem DFLT dflt; languagesystem arab dflt; feature init { sub uni0639 by uni0639.init; } init;"
+
+
+@pytest.fixture
+def covering(fonts, tmp_path, monkeypatch):
+    """Two covering families of made-up names, with a little of each other's text, and a temp folder."""
+    monkeypatch.setattr(utilities, "COVERING_FONTS", ("Example Latin", "Example Arabic", "Example CJK SC"))
+    monkeypatch.setattr("unshackle.core.config.config.directories.temp", tmp_path / "temp")
+    return {
+        "latin": save_font(fonts / "latin.ttf", "Example Latin", text=LATIN + ARABIC[0]),
+        "arabic": save_font(fonts / "arabic.ttf", "Example Arabic", text=ARABIC + "1", fea=INIT),
+        "arabic bold": save_font(fonts / "arabic-bold.ttf", "Example Arabic", "Bold", text=ARABIC + "1"),
+    }
+
+
+def test_a_missing_script_font_attaches_renamed_subsets_of_the_fonts_that_cover_its_text(covering, tmp_path, caplog):
+    sources = contents(list(covering.values()))
+
+    with caplog.at_level(logging.INFO, logger="test-dl"):
+        count, missing, added = attach("Adobe Arabic", text=LATIN + ARABIC)
+
+    assert (count, missing) == (2, [])
+    latin, arabic = (attachment.path for attachment in added)
+    assert cmap(latin) == set(LATIN + ARABIC[0])
+    assert cmap(arabic) == set(ARABIC[1:] + " ")
+    for path in (latin, arabic):
+        assert path.parent == tmp_path / "temp"
+        assert names(path)[1] == {"Adobe Arabic"} and names(path)[2] == {"Regular"}
+        assert not any("Example" in name for found in names(path).values() for name in found)
+    assert names(latin)[6] != names(arabic)[6]
+    assert contents(list(covering.values())) == sources
+    assert [r.message for r in caplog.records] == [
+        "Using subsets of 'Example Latin', 'Example Arabic' as fallback for 'Adobe Arabic'"
+    ]
+
+
+def test_a_subset_keeps_the_layout_features_and_attaches_as_a_truetype_font(covering):
+    count, missing, added = attach("Adobe Arabic", text=ARABIC)
+
+    font = TTFont(added[-1].path)
+    gsub = font["GSUB"].table
+    (mapping,) = (table.mapping for lookup in gsub.LookupList.Lookup for table in lookup.SubTable)
+    assert [record.FeatureTag for record in gsub.FeatureList.FeatureRecord] == ["init"]
+    assert mapping[font.getBestCmap()[0x639]] not in font.getBestCmap().values()
+    assert added[-1].mime_type == "application/x-truetype-font"
+
+
+def test_a_bold_face_takes_the_bold_file_of_a_covering_family(covering):
+    count, missing, added = attach(("Adobe Arabic", True, False), text=ARABIC[1:])
+
+    assert (count, missing) == (1, [])
+    font = TTFont(added[0].path)
+    assert font["head"].macStyle & 3 == 1
+    assert names(added[0].path)[4] == {"Adobe Arabic Bold"} and names(added[0].path)[2] == {"Bold"}
+
+
+def test_the_text_of_every_face_of_a_name_is_covered_once(covering):
+    count, missing, added = attach_faces(
+        [(("Adobe Arabic", False, False), set(LATIN)), (("adobe arabic", False, False), set(ARABIC[1:]))]
+    )
+
+    assert (count, missing) == (2, [])
+    assert cmap(added[0].path) | cmap(added[1].path) == set(LATIN + ARABIC[1:])
+
+
+def test_a_cff_collection_gives_a_renamed_opentype_subset_of_its_matching_face(covering, fonts):
+    collection = TTCollection()
+    collection.fonts = [
+        build_font("Example CJK JP", text="日", cff=True).font,
+        build_font("Example CJK SC", text=HAN, cff=True).font,
+    ]
+    collection.save(fonts / "cjk.ttc")
+
+    count, missing, added = attach("Arial Unicode MS", text=HAN)
+
+    assert (count, missing) == (1, [])
+    assert added[0].path.suffix == ".otf" and added[0].mime_type == "application/vnd.ms-opentype"
+    assert cmap(added[0].path) == set(HAN + " ")
+    top = TTFont(added[0].path)["CFF "].cff
+    assert "Example" not in top.fontNames[0] and top.topDictIndex[0].FamilyName == "Arial Unicode MS"
+
+
+@pytest.mark.parametrize(("name", "text"), [("Adobe Arabic", "אב"), ("Example Missing", ARABIC)])
+def test_a_name_outside_the_table_or_with_no_covering_font_stays_missing(covering, tmp_path, name, text):
+    assert attach(name, text=text) == (0, [name], [])
+    assert not (tmp_path / "temp").exists() or not any((tmp_path / "temp").iterdir())
+
+
+def test_a_font_that_cannot_be_subset_is_skipped_with_a_warning(covering, monkeypatch, caplog):
+    def broken(*args):
+        raise ValueError("bad table")
+
+    monkeypatch.setattr(utilities, "save_renamed_subset", broken)
+
+    with caplog.at_level(logging.WARNING):
+        assert attach("Adobe Arabic", text=ARABIC) == (0, ["Adobe Arabic"], [])
+    assert f"Font file {covering['latin']} could not be subset: bad table" in caplog.text
+
+
+def test_a_subset_is_deleted_with_its_attachment(covering):
+    count, missing, added = attach("Adobe Arabic", text=ARABIC)
+
+    for attachment in added:
+        path = attachment.path
+        attachment.delete()
+        assert not path.exists()
+    assert all(path.exists() for path in covering.values())
+
+
+def test_a_subset_keeps_the_characters_that_a_shaper_splits_a_character_into(tmp_path, monkeypatch):
+    monkeypatch.setattr(utilities, "COVERING_FONTS", ("Example Thai",))
+    path = save_font(tmp_path / "thai.ttf", "Example Thai", text="\u0e08\u0e33\u0e4d\u0e32")
+
+    made, uncovered = utilities.subset_covering_fonts(
+        "Noto Sans Thai", {0}, "\u0e08\u0e33", utilities.index_fonts([path]), tmp_path
+    )
+
+    assert not uncovered
+    assert cmap(made["Example Thai"][0]) == set(" \u0e08\u0e32\u0e33\u0e4d")
+
+
+def test_a_subset_of_a_variable_font_is_its_regular_instance(tmp_path, monkeypatch):
+    monkeypatch.setattr(utilities, "COVERING_FONTS", ("Example Variable",))
+    builder = build_font("Example Variable", text=ARABIC)
+    builder.setupFvar(
+        [("wght", 100, 100, 900, "Weight")],
+        [{"location": {"wght": 100}, "stylename": "Thin"}, {"location": {"wght": 900}, "stylename": "Black"}],
+    )
+    builder.setupGvar({})
+    builder.setupStat([{"tag": "wght", "name": "Weight", "values": [{"value": 400, "name": "Regular"}]}])
+    path = tmp_path / "variable.ttf"
+    builder.save(path)
+
+    made, uncovered = utilities.subset_covering_fonts(
+        "Adobe Arabic", {0}, ARABIC, utilities.index_fonts([path]), tmp_path
+    )
+
+    font = TTFont(made["Example Variable"][0])
+    assert font["name"].getDebugName(1) == "Adobe Arabic"
+    assert "fvar" not in font and font["OS/2"].usWeightClass == 400
+    assert cmap(made["Example Variable"][0]) == set(ARABIC + " ")
+
+
+def test_text_that_no_installed_font_draws_keeps_the_name_missing_beside_the_subsets(covering, caplog):
+    with caplog.at_level(logging.WARNING, logger="test-dl"):
+        count, missing, added = attach("Adobe Arabic", text=LATIN + "\ufeff\u05d0\u05d1")
+
+    assert (count, missing) == (1, ["Adobe Arabic"])
+    assert names(added[0].path)[1] == {"Adobe Arabic"}
+    assert [r.message for r in caplog.records] == ["No installed font draws 2 characters of font 'Adobe Arabic'"]
+
+
+def test_the_families_of_a_script_font_come_before_the_other_covering_fonts(covering, monkeypatch, caplog):
+    monkeypatch.setitem(utilities.SCRIPT_FONTS, "adobe arabic", ["Example Arabic"])
+
+    with caplog.at_level(logging.INFO, logger="test-dl"):
+        count, missing, added = attach("Adobe Arabic", text=LATIN + ARABIC)
+
+    assert (count, missing) == (2, [])
+    assert cmap(added[0].path) == set(ARABIC + "1 ")
+    assert cmap(added[1].path) == set(LATIN) - {"1"}
+    assert [r.message for r in caplog.records] == [
+        "Using subsets of 'Example Arabic', 'Example Latin' as fallback for 'Adobe Arabic'"
+    ]
