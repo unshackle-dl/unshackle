@@ -5,6 +5,7 @@ from .requests import (
     requests,
     retries_exhausted,
     set_speed_limit,
+    set_worker_ceiling,
 )
 
 __all__ = (
@@ -14,4 +15,5 @@ __all__ = (
     "parse_speed_limit",
     "retries_exhausted",
     "set_speed_limit",
+    "set_worker_ceiling",
 )

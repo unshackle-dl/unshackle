@@ -242,14 +242,16 @@ def test_a_segment_whose_rename_fails_after_its_claim_fails_the_batch(
 def test_the_adaptive_target_backs_off_on_an_error_burst_and_ramps_up_after_it(
     segments: Callable[[int], Segments], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name, value in dict(ADAPTIVE_TICK=0.2, RETRY_WAIT=0.05, MAX_ATTEMPTS=5, HEDGE_MIN_WAIT=60.0).items():
+    for name, value in dict(
+        ADAPTIVE_TICK=0.2, ADAPTIVE_WAIT=0.2, RETRY_WAIT=0.05, MAX_ATTEMPTS=5, HEDGE_MIN_WAIT=60.0
+    ).items():
         monkeypatch.setattr(dl, name, value)
     changes: list[tuple[int, int, str | None]] = []
     backed_off, ramped = threading.Event(), threading.Event()
 
     def record(old: int, new: int, speed: float, reason: str | None) -> None:
         changes.append((old, new, reason))
-        (backed_off if reason == "error_burst" else ramped if backed_off.is_set() else threading.Event()).set()
+        (backed_off if reason == "errors" else ramped if backed_off.is_set() else threading.Event()).set()
 
     monkeypatch.setattr(dl, "log_worker_target", record)
     srv = segments(4 << 10)
@@ -266,8 +268,8 @@ def test_the_adaptive_target_backs_off_on_an_error_burst_and_ramps_up_after_it(
     finally:
         ramped.set()
 
-    assert changes[0] == (8, 4, "error_burst")
-    assert (4, 6, "increase") in changes[1:]
+    assert changes[0] == (8, 4, "errors")
+    assert (4, 5, "probe_up") in changes[1:]
     assert_complete(tmp_path, 200, srv.size, events)
 
 

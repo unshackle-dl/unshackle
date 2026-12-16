@@ -59,13 +59,13 @@ HEDGE_STALL_WAIT = 1.0
 # A small segment costs a round trip for few bytes. With the default worker count, each worker runs more requests at
 # once while the finished segments are small: enough to keep FAN_BYTES in flight per worker, as a 1 MiB segment does.
 # Over HTTP/2 they share the connection of the worker, at most FAN_MAX_H2 streams; over HTTP/1 each takes a connection,
-# at most FAN_MAX_H1 per worker and FAN_MAX_CONNECTIONS in all. A failure with no progress ends it for the batch.
+# at most FAN_MAX_H1 per worker. A failure with no progress ends it for the batch.
 FAN_BYTES = 1024 * 1024
 FAN_MAX_H2 = 16
 FAN_MAX_H1 = 4
-FAN_MAX_CONNECTIONS = 64
-
-SPEED_ROLLING_WINDOW = 10  # seconds of history to keep for speed calculation
+# The connections above the workers of each batch, from the fan-out and the adaptive count, come from one budget for
+# the run: the ceiling minus the workers. The ceiling is max_adaptive_workers, else the given workers, else this.
+WORKER_CEILING = 64
 
 RANGE_PARALLEL_MIN_SIZE = 64 * 1024 * 1024
 RANGE_PARALLEL_MIN_PART_SIZE = 4 * 1024 * 1024
@@ -164,11 +164,27 @@ def rnet_read_timeout() -> float:
     return config.network.get("read_timeout") or READ_TIMEOUT
 
 
-ADAPTIVE_TICK = 4.0
-ADAPTIVE_STEP = 2
+# The adaptive count decides once per tick from the received bytes. It doubles from the start while a step gains
+# ADAPTIVE_GAIN, then probes one step up or down after ADAPTIVE_WAIT seconds, twice as long after each probe that does
+# not pay. ADAPTIVE_ERROR_BURST failures in one tick halve it, never below ADAPTIVE_MIN.
+ADAPTIVE_TICK = 0.5
 ADAPTIVE_MIN = 2
 ADAPTIVE_ERROR_BURST = 3
-ADAPTIVE_PLATEAU_GAIN = 1.10
+ADAPTIVE_GAIN = 0.05
+ADAPTIVE_WAIT = 8.0
+
+worker_ceiling: int | None = None
+
+
+def set_worker_ceiling(ceiling: int | None) -> None:
+    """Set (or clear) the max_adaptive_workers of the run."""
+    global worker_ceiling
+    worker_ceiling = ceiling
+
+
+def ceiling_of(workers: int, default_workers: bool) -> int:
+    """The most connections of a batch of workers: max_adaptive_workers, else the given workers, else WORKER_CEILING."""
+    return max(workers, worker_ceiling or (WORKER_CEILING if default_workers else workers))
 
 
 def log_worker_target(old: int, new: int, speed: float, reason: str | None) -> None:
@@ -338,7 +354,7 @@ def requests(
             boltcutter sends each request as this HTTP session would. With None, it sends them as a
             new requests.Session with `headers`, `cookies` and `proxy` would.
         adaptive: Scale the download workers of a segmented (multi-URL) batch to the measured
-            throughput and CDN errors, capped at max_workers.
+            throughput and CDN errors, from max_workers up to the ceiling of ceiling_of().
         skip: The indices of the files an earlier step already holds in another form. This function makes
             no request for them and counts them as done in one {advance: n}, never as file_downloaded.
 
@@ -446,4 +462,4 @@ def requests(
         )
 
 
-__all__ = ("requests", "format_speed", "parse_speed_limit", "set_speed_limit")
+__all__ = ("requests", "format_speed", "parse_speed_limit", "set_speed_limit", "set_worker_ceiling")

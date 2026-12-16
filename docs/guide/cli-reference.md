@@ -238,7 +238,8 @@ Keep only certain track types, or skip certain track types.
 | Flag | Default | Description |
 |---|---|---|
 | `--workers` | downloader default | Per-track download threads, and the limit on the requests at a time of a track. Without it, a track of small segments can run more requests per thread. |
-| `--adaptive-workers` | off | Scale per-track segment workers dynamically (up to the `--workers` cap) based on measured CDN throughput and errors. |
+| `--adaptive-workers` | off | Change the requests at a time of a segmented track while it downloads: more while more are faster, fewer when fewer are as fast or on 429, 5xx or resets. It starts at `--workers` and stays under `--max-adaptive-workers`. |
+| `--max-adaptive-workers` | `--workers`, else 64 | The most connections of a track. The connections above the workers of each track come from one budget of the run, which the tracks that download at the same time share. unshackle refuses a value below the workers. |
 | `--continue-downloads` | off | Keep completed segment files across runs and resume a previously failed download. One-off enable of the [`continue_downloads`](../reference/configuration/download.md#continue_downloads) config option. |
 | `--downloads` | `1` | Number of tracks downloaded concurrently. |
 | `--speed-limit` | unlimited | Cap total download speed across all threads and tracks, e.g. `500k`, `5M`, `1.5G` or plain bytes/sec. Values are bytes, not bits (`5M` = 5.0 MB/s). `off` disables a configured limit. |

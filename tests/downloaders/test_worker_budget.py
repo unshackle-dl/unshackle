@@ -1,0 +1,113 @@
+"""The connections above the workers of each batch come from one budget of the run, which helper splits equally."""
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from unshackle.core.downloaders import helper
+
+dl = helper.dl
+
+
+class Told:
+    """A process that records the lines it is told."""
+
+    def __init__(self) -> None:
+        self.lines: list[dict[str, Any]] = []
+
+    def tell(self, line: dict[str, Any]) -> None:
+        self.lines.append(line)
+
+    def close(self) -> str:
+        return ""
+
+
+class Ends(Told):
+    """A process whose job ends at once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.proc = SimpleNamespace(stdout=iter(['{"ev": "done", "ok": true}\n']))
+
+
+@pytest.fixture(autouse=True)
+def no_sharing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(helper, "sharing", {})
+
+
+def test_the_budget_is_split_equally_and_an_ended_batch_gives_its_share_back() -> None:
+    first, second, third = Told(), Told(), Told()
+    helper.sharing[1] = (first, 48)  # type: ignore[assignment]
+    assert helper.share_out(1) == 48
+    helper.sharing[2] = (second, 48)  # type: ignore[assignment]
+    assert helper.share_out(2) == 24
+    assert first.lines == [{"id": 1, "extra": 24}]
+    helper.sharing[5] = (third, 48)  # type: ignore[assignment]
+    assert helper.share_out(5) == 16
+    assert (first.lines[-1], second.lines[-1]) == ({"id": 1, "extra": 16}, {"id": 2, "extra": 16})
+    del helper.sharing[1]
+    helper.share_out()
+    assert (second.lines[-1], third.lines[-1]) == ({"id": 2, "extra": 24}, {"id": 5, "extra": 24})
+
+
+def test_the_remainder_goes_to_the_oldest_and_no_batch_gets_more_than_it_can_use() -> None:
+    batches = {i: Told() for i in (3, 4, 7)}
+    helper.sharing.update({3: (batches[3], 10), 4: (batches[4], 10), 7: (batches[7], 2)})  # type: ignore[dict-item]
+    assert helper.share_out(7) == 2
+    assert [batches[i].lines[-1]["extra"] for i in (3, 4)] == [4, 3]
+
+
+@pytest.mark.parametrize(
+    ("job", "spare"),
+    [
+        (dict(segmented=True, grant=0, adaptive=True, default_workers=False, hooks=False, ceiling=40, workers=8), 32),
+        (dict(segmented=True, grant=0, adaptive=False, default_workers=True, hooks=False, ceiling=64, workers=16), 48),
+        (dict(segmented=True, grant=0, adaptive=False, default_workers=False, hooks=False, ceiling=8, workers=8), 0),
+        (dict(segmented=True, grant=4096, adaptive=True, default_workers=True, hooks=False, ceiling=64, workers=16), 0),
+        (dict(segmented=True, grant=0, adaptive=False, default_workers=True, hooks=True, ceiling=64, workers=16), 0),
+        (dict(segmented=True, grant=0, adaptive=True, default_workers=True, hooks=True, ceiling=64, workers=16), 48),
+        (dict(segmented=False, grant=0, adaptive=True, default_workers=True, hooks=False, ceiling=64, workers=16), 0),
+    ],
+)
+def test_only_a_batch_that_adapts_or_fans_out_without_a_speed_limit_shares(job: dict[str, Any], spare: int) -> None:
+    assert helper.spare(job) == spare
+
+
+def test_the_ceiling_is_max_adaptive_workers_else_the_given_workers_else_the_default() -> None:
+    assert dl.ceiling_of(16, default_workers=True) == dl.WORKER_CEILING
+    assert dl.ceiling_of(8, default_workers=False) == 8
+    dl.set_worker_ceiling(32)
+    assert (dl.ceiling_of(16, True), dl.ceiling_of(8, False), dl.ceiling_of(40, False)) == (32, 32, 40)
+
+
+def test_a_batch_holds_its_share_while_it_runs_and_gives_it_back_when_it_ends_or_fails_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = Told()
+    helper.sharing[0] = (other, 48)  # type: ignore[assignment]
+    job = dict(segmented=True, grant=0, adaptive=True, default_workers=True, hooks=False, ceiling=64, workers=16)
+    sent: list[dict[str, Any]] = []
+
+    def started(worker: Any, path: Any, line: dict[str, Any]) -> Any:
+        sent.append(dict(line["job"]))
+        assert other.lines[-1] == {"id": 0, "extra": 24}
+        return worker
+
+    monkeypatch.setattr(helper, "binary", lambda: "boltcutter")
+    monkeypatch.setattr(helper, "take", lambda session, path: Ends())
+    monkeypatch.setattr(helper, "give", lambda session, worker: None)
+    monkeypatch.setattr(helper, "start", started)
+    assert list(helper.run(dict(job, segments=[]), None)) == []
+    assert sent[0]["extra"] == 24
+    assert other.lines == [{"id": 0, "extra": 24}, {"id": 0, "extra": 48}]
+    assert list(helper.sharing) == [0]
+
+    def refused(worker: Any, path: Any, line: dict[str, Any]) -> Any:
+        raise OSError("boltcutter exited")
+
+    monkeypatch.setattr(helper, "start", refused)
+    with pytest.raises(OSError):
+        list(helper.run(dict(job, segments=[]), None))
+    assert other.lines[-1] == {"id": 0, "extra": 48}
+    assert list(helper.sharing) == [0]

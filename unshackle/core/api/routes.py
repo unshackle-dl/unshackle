@@ -1396,7 +1396,15 @@ async def download(request: web.Request) -> web.Response:
                 type: boolean
                 default: false
                 description: >-
-                  Scale the segment workers of each track to the measured CDN throughput, up to the `workers` limit.
+                  Scale the segment workers of each track up or down by the measured speed, 429 answers and server
+                  errors, from `workers` up to `max_adaptive_workers`.
+              max_adaptive_workers:
+                type: integer
+                minimum: 1
+                description: >-
+                  The most connections of a track. The connections above `workers`, from `adaptive_workers` and
+                  from the extra requests of small segments, come from one budget for the job. Default: `workers`
+                  when given, else 64. A value below the start count is refused.
               continue_downloads:
                 type: boolean
                 default: false

@@ -10,7 +10,7 @@ from click.core import ParameterSource
 
 from unshackle.core import providers
 from unshackle.core.dl_options import DL_OPTION_API_NAMES, FORWARDED_DL_PARAMS, cast_dl_params
-from unshackle.core.downloaders import parse_speed_limit
+from unshackle.core.downloaders import default_max_workers, parse_speed_limit
 from unshackle.core.providers.anilist import parse_anilist_ref
 from unshackle.core.providers.tvdb import SEASON_TYPES
 from unshackle.core.remote_protocol import APIErrorCode, SessionCreate
@@ -158,6 +158,9 @@ def check_options(params: Mapping[str, Any]) -> None:
         parse_speed_limit(params.get("speed_limit"))
     except ValueError as e:
         raise PlanError(str(e)) from None
+    ceiling, start = params.get("max_adaptive_workers"), params.get("workers") or default_max_workers()
+    if ceiling is not None and ceiling < start:
+        raise PlanError(f"--max-adaptive-workers {ceiling} is below the {start} workers a track starts with.")
 
     for kind, example in (("v", "6000-7000"), ("a", "128-256")):
         if params.get(f"{kind}bitrate_range"):

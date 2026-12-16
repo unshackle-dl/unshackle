@@ -5,8 +5,10 @@ the binaries folders or PATH; a missing binary, or one of another job protocol, 
 .!dev partial and resume, the range verdicts, the retry budget and the proxy, and splits a large single URL into
 ranged parallel parts. A batch keeps the submission window, races a slow or stalled segment with a second request,
 hands its last big segments to ranged parts on idle workers, runs more requests per worker for small segments when the
-worker count is the default, and with adaptive on follows its worker target. A process stays with its HTTP session and runs the next batch on
-the connections of the last one. Under a speed limit it asks this process for byte grants from the one TokenBucket.
+worker count is the default, and with adaptive on follows its worker target. The connections above the workers of each
+batch come from one budget of the run, which this process splits among the running batches. A process stays with its
+HTTP session and runs the next batch on the connections of the last one. Under a speed limit it asks this process for
+byte grants from the one TokenBucket.
 requests prepares each request of a requests session, so the URL, headers, auth, cookies and proxy are the ones
 requests would send; a redirect follows the limit and the cookie jar of the session kind. An HTTP session setting
 boltcutter cannot copy fails the batch (Uncopyable). boltcutter sends events and this module writes the debug-log
@@ -389,19 +391,17 @@ def tuning() -> dict[str, Any]:
         hedge_min_wait=float(dl.HEDGE_MIN_WAIT),
         hedge_stall_wait=float(dl.HEDGE_STALL_WAIT),
         submission_window=dl.submission_window(1),
-        speed_window=float(dl.SPEED_ROLLING_WINDOW),
         adaptive_tick=float(dl.ADAPTIVE_TICK),
-        adaptive_step=dl.ADAPTIVE_STEP,
         adaptive_min=dl.ADAPTIVE_MIN,
         adaptive_error_burst=dl.ADAPTIVE_ERROR_BURST,
-        adaptive_plateau_gain=float(dl.ADAPTIVE_PLATEAU_GAIN),
+        adaptive_gain=float(dl.ADAPTIVE_GAIN),
+        adaptive_wait=float(dl.ADAPTIVE_WAIT),
         tail_boost_max_per_cycle=dl.TAIL_BOOST_MAX_PER_CYCLE,
         tail_boost_min_segment_size=dl.TAIL_BOOST_MIN_SEGMENT_SIZE,
         tail_boost_part_size=dl.TAIL_BOOST_PART_SIZE,
         fan_bytes=dl.FAN_BYTES,
         fan_max_h2=dl.FAN_MAX_H2,
         fan_max_h1=dl.FAN_MAX_H1,
-        fan_max_connections=dl.FAN_MAX_CONNECTIONS,
         shared_writer_min_runners=dl.SHARED_WRITER_MIN_RUNNERS,
     )
 
@@ -461,6 +461,7 @@ def build_job(
     )
     return dict(
         workers=workers,
+        ceiling=dl.ceiling_of(workers, default_workers),
         adaptive=adaptive,
         default_workers=default_workers,
         ranged=ranged,
@@ -808,6 +809,7 @@ class Process:
         if sys.platform == "win32":
             group = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         self.path = path
+        self.lock = threading.Lock()
         self.stderr = tempfile.TemporaryFile()
         try:
             self.proc = subprocess.Popen(  # noqa: S603 - the binary path comes from the operator's environment
@@ -818,9 +820,16 @@ class Process:
             raise
 
     def send(self, line: dict[str, Any]) -> None:
+        """Write a line to stdin: the run thread of the job and the budget of other batches both write."""
         assert self.proc.stdin is not None
-        self.proc.stdin.write(json.dumps(line).encode() + b"\n")
-        self.proc.stdin.flush()
+        with self.lock:
+            self.proc.stdin.write(json.dumps(line).encode() + b"\n")
+            self.proc.stdin.flush()
+
+    def tell(self, line: dict[str, Any]) -> None:
+        """Send a line to the running job; a process that has died takes no line, and its job fails on its own."""
+        with contextlib.suppress(OSError):
+            self.send(line)
 
     def close(self) -> str:
         """End the process: the end of stdin cancels its job and ends it, a kill ends one that does not stop.
@@ -844,6 +853,51 @@ class Process:
 idle: weakref.WeakKeyDictionary[Any, list[Process]] = weakref.WeakKeyDictionary()
 idle_lock = threading.Lock()
 job_ids = itertools.count(1)
+# the running batches that hold a share of the run budget: job id to process and the most the batch can use
+sharing: dict[int, tuple[Process, int]] = {}
+budget_lock = threading.Lock()
+
+
+def spare(job: dict[str, Any]) -> int:
+    """The connections a job may run above its workers: none for a single file, under a speed limit, or for a batch
+    that neither adapts nor fans out. It mirrors Job::fans and Job::adapts of boltcutter."""
+    fans = job["default_workers"] and not job["hooks"]
+    if not job["segmented"] or job["grant"] or not (job["adaptive"] or fans):
+        return 0
+    return int(job["ceiling"]) - int(job["workers"])
+
+
+def share_out(new: int | None = None) -> int:
+    """Split the budget of the run equally among the batches in sharing, the remainder to the oldest, and tell each
+    running batch its share. Gives the share of the job new, which has not started yet.
+
+    The budget is the largest spare of the running batches, which is the same for every batch of a run.
+    """
+    pool = max((most for _, most in sharing.values()), default=0)
+    mine = 0
+    for rank, job_id in enumerate(sorted(sharing)):
+        worker, most = sharing[job_id]
+        share = min(most, pool // len(sharing) + (rank < pool % len(sharing)))
+        if job_id == new:
+            mine = share
+        else:
+            worker.tell(dict(id=job_id, extra=share))
+    return mine
+
+
+def start(worker: Process, path: Path, line: dict[str, Any]) -> Process:
+    """Send the job line to worker, or to a new process when the idle one died after take() looked at it."""
+    try:
+        worker.send(line)
+        return worker
+    except OSError:
+        worker.close()
+    worker = Process(path)
+    try:
+        worker.send(line)
+    except OSError:
+        raise OSError(f"boltcutter {worker.close()}") from None
+    return worker
 
 
 def close_all(processes: list[Process]) -> None:
@@ -894,18 +948,22 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
 
     job_id = next(job_ids)
     worker = take(session, path)
-    try:
-        worker.send(dict(id=job_id, job=job))
-    except OSError:
-        # the idle process died after take() looked at it
-        worker.close()
-        worker = Process(path)
+    most = spare(job)
+    # under the lock, so that no share line for this job reaches its process before the job
+    with budget_lock:
+        if most > 0:
+            sharing[job_id] = (worker, most)
+        job["extra"] = share_out(job_id) if most > 0 else 0
         try:
-            worker.send(dict(id=job_id, job=job))
+            worker = start(worker, path, dict(id=job_id, job=job))
         except OSError:
-            raise OSError(f"boltcutter {worker.close()}") from None
-    stdin, stdout = worker.proc.stdin, worker.proc.stdout
-    assert stdin is not None and stdout is not None
+            if sharing.pop(job_id, None) is not None:
+                share_out()
+            raise
+        if most > 0:
+            sharing[job_id] = (worker, most)
+    stdout = worker.proc.stdout
+    assert stdout is not None
     error: Exception | None = None
     ok: bool | None = None
     exited = ""
@@ -930,9 +988,7 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
                 if dl.speed_limiter is not None:
                     dl.speed_limiter.consume(event["n"])
                 if not DOWNLOAD_CANCELLED.is_set():
-                    with contextlib.suppress(OSError):
-                        stdin.write(b'{"id": %d, "grant": %d}\n' % (job_id, event["n"]))
-                        stdin.flush()
+                    worker.tell(dict(id=job_id, grant=event["n"]))
             elif ev == "rate" and event["bps"] > 0:
                 yield dict(downloaded=format_speed(event["bps"]))
             elif ev == "head":
@@ -946,9 +1002,7 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
                         answer["retry_after"] = str(failed.headers["Retry-After"])
                 if DOWNLOAD_CANCELLED.is_set():
                     break
-                with contextlib.suppress(OSError):
-                    stdin.write(json.dumps(answer).encode() + b"\n")
-                    stdin.flush()
+                worker.tell(answer)
             elif ev == "retry":
                 hook = raised.pop(event.get("head"), None)
                 reason = failure_reason(hook) if hook is not None else event["message"]
@@ -976,6 +1030,9 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
                 ok = event["ok"]
                 break
     finally:
+        with budget_lock:
+            if sharing.pop(job_id, None) is not None:
+                share_out()
         if ok and error is None:
             give(session, worker)
         else:

@@ -43,6 +43,13 @@ def cli_params(*args: str) -> dict[str, Any]:
         (["-S", "--no-subs"], {"subs_only": True, "no_subs": True}, "--subs-only cannot be used with --no-subs"),
         (["-V", "-A"], {"video_only": True, "audio_only": True}, None),
         (["--tvdb-order", "official"], {"tvdb_order": "absolute", "tvdb_id": 1}, None),
+        (
+            ["--workers", "8", "--max-adaptive-workers", "4"],
+            {"workers": 8, "max_adaptive_workers": 4},
+            "4 is below the 8",
+        ),
+        (["--max-adaptive-workers", "1"], {"max_adaptive_workers": 1}, "--max-adaptive-workers 1 is below"),
+        (["--workers", "8", "--max-adaptive-workers", "8"], {"workers": 8, "max_adaptive_workers": 8}, None),
     ],
 )
 def test_the_cli_and_the_api_refuse_the_same_run(args: list[str], data: dict, message: str | None) -> None:

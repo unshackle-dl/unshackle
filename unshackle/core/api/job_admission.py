@@ -36,6 +36,7 @@ POSITIVE_INT_KEYS = (
     "vbitrate",
     "abitrate",
     "workers",
+    "max_adaptive_workers",
     "downloads",
     "tmdb_id",
     "tvdb_id",

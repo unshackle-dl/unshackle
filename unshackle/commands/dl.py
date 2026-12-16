@@ -57,6 +57,7 @@ from unshackle.core.downloaders import (
     parse_speed_limit,
     retries_exhausted,
     set_speed_limit,
+    set_worker_ceiling,
 )
 from unshackle.core.drm import drm_type_name, held_key, own_cipher, verify
 from unshackle.core.drm.discovery import fairplay_only
@@ -1255,8 +1256,17 @@ class dl:
         is_flag=True,
         default=False,
         help=(
-            "Dynamically scale per-track segment workers up to the --workers cap (or the built-in cap "
-            "when --workers is unset) based on measured CDN throughput and errors. Off by default."
+            "Scale the segment workers of each track from --workers up or down by the measured speed, "
+            "429 answers and server errors, up to --max-adaptive-workers. Off by default."
+        ),
+    )
+    @click.option(
+        "--max-adaptive-workers",
+        type=click.IntRange(min=1),
+        default=None,
+        help=(
+            "The most connections of a track, shared by all tracks of the run above their workers. "
+            "Default: --workers when given, else 64."
         ),
     )
     @click.option(
@@ -1708,6 +1718,7 @@ class dl:
         worst: bool,
         best_available: bool,
         speed_limit: str | float | None = None,
+        max_adaptive_workers: int | None = None,
         split_audio: bool | None = None,
         merge_video: bool | None = None,
         real_video_bitrate: bool = False,
@@ -1785,6 +1796,7 @@ class dl:
 
         speed_limit_bps = parse_speed_limit(speed_limit)
         set_speed_limit(speed_limit_bps)
+        set_worker_ceiling(max_adaptive_workers)
         if not (list_ or list_titles or skip_dl):
             helper.binary()
         if speed_limit_bps:
