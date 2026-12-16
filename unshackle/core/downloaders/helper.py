@@ -1015,6 +1015,8 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
                 yield dict(merged=(event["cursor"], event["length"]))
             elif ev == "aes":
                 yield dict(aes=(event["index"], event["note"], event["bytes"], event["file"]))
+            elif ev == "kids":
+                yield dict(kids=(event["index"], event["kids"]))
             elif ev == "refused" and error is None:
                 error = MergeRefused(f"{event['reason']}: {event['message']}")
             elif ev == "total":

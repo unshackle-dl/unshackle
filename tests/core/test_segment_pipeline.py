@@ -403,7 +403,9 @@ def test_complete_track_after_segment_decryption_only_checks(tmp_path, seen):
 
 def test_complete_track_passes_the_track_kid_and_flags_a_repack(tmp_path, seen, monkeypatch):
     kids: list[UUID | None] = []
-    monkeypatch.setattr(verify, "DECRYPT_HOOK", lambda drm, path, licence, kid, decrypt, track: kids.append(kid))
+    monkeypatch.setattr(
+        verify, "DECRYPT_HOOK", lambda drm, path, licence, kid, decrypt, track, cipher_map: kids.append(kid)
+    )
     monkeypatch.setattr(segment_pipeline, "has_encrypted_sample_entry", lambda path: True)
     ctx = make_ctx(tmp_path)
     ctx.save_path.write_bytes(b"merged")

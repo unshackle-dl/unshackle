@@ -35,6 +35,7 @@ from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decryp
 from unshackle.core.drm.verify import has_encrypted_entry, has_encrypted_sample_entry, walk
 from unshackle.core.manifests.segment_pipeline import (
     Engine,
+    adopt_first,
     append_segment,
     check_merged,
     complete_track,
@@ -42,6 +43,8 @@ from unshackle.core.manifests.segment_pipeline import (
     fetch_segments,
     license_drm,
     merge_downloaded,
+    prove_first,
+    staging,
 )
 from unshackle.core.manifests.trim import trim_overlaps
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -709,6 +712,22 @@ class DASH:
         use_segment_decrypt = (
             not collapse_single_url and bool(init_data) and can_use(drm, config.decryption, init_data, merges)
         )
+        urls: list[dict[str, Any]]
+        if collapse_single_url:
+            # must carry no Range header, or the downloader would skip its ranged-parallel path
+            urls, output_dir, filename = [{"url": segments[0][0]}], save_path.parent, save_path.name
+        else:
+            urls = [
+                {"url": url, "headers": {"Range": f"bytes={bytes_range}"} if bytes_range else {}}
+                for url, bytes_range in segments
+            ]
+            output_dir, filename = save_dir, f"{{i:0{len(str(len(segments)))}}}.mp4"
+
+        first = staging(save_dir)
+        if use_segment_decrypt:
+            seconds = [duration / segment_timescale for duration in segment_durations] if segment_timescale else []
+            prove_first(track, ctx, session, drm, init_data, urls, filename, first, seconds, track_kid)
+
         engine = Engine(init_data) if merges else None
         decrypter: SegmentPool | None = None
         if engine and use_segment_decrypt and str(config.decryption).lower() == "boltcutter":
@@ -729,17 +748,7 @@ class DASH:
                     merge_rewrites=rebase_vtt,
                 ),
             )
-
-        urls: list[dict[str, Any]]
-        if collapse_single_url:
-            # must carry no Range header, or the downloader would skip its ranged-parallel path
-            urls, output_dir, filename = [{"url": segments[0][0]}], save_path.parent, save_path.name
-        else:
-            urls = [
-                {"url": url, "headers": {"Range": f"bytes={bytes_range}"} if bytes_range else {}}
-                for url, bytes_range in segments
-            ]
-            output_dir, filename = save_dir, f"{{i:0{len(str(len(segments)))}}}.mp4"
+            adopt_first(first, output_dir, store)
 
         log_event(
             "manifest_dash_download_start",
@@ -802,7 +811,8 @@ class DASH:
             save_path.unlink()
             raise DASH.unsupported_systems(protections)
 
-        complete_track(track, ctx, drm, decrypt=not decrypter and not (merger and merger.decrypted))
+        kids = engine.kids if engine and engine.drm else (decrypter.kids if decrypter else None)
+        complete_track(track, ctx, drm, decrypt=not decrypter and not (merger and merger.decrypted), kids=kids)
 
     @staticmethod
     def unsupported_systems(protections: list[Element]) -> NotImplementedError:

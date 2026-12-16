@@ -61,6 +61,7 @@ from unshackle.core.manifests.hls_keys import (
 )
 from unshackle.core.manifests.segment_pipeline import (
     Engine,
+    adopt_first,
     append_segment,
     check_decrypted,
     check_merged,
@@ -68,6 +69,8 @@ from unshackle.core.manifests.segment_pipeline import (
     complete_track,
     engine_merges,
     fetch_segments,
+    prove_first,
+    staging,
 )
 from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
@@ -812,6 +815,12 @@ class HLS:
             seq = getattr(wanted_segments[index], "media_sequence", None)
             return int(media_sequence_start + index if seq is None else seq).to_bytes(16, "big")
 
+        filename = f"{{i:0{len(str(len(urls)))}}}{{ext}}"
+        first = staging(save_dir)
+        if use_segment_decrypt and map_data:
+            durations = [segment.duration or 0.0 for segment in wanted_segments]
+            prove_first(track, ctx, session, session_drm, map_data[1], urls, filename, first, durations)
+
         engine = Engine(map_data[1] if map_data else None) if cenc_engine else None
         if engine and use_segment_decrypt:
             if str(config.decryption).lower() == "boltcutter":
@@ -846,6 +855,7 @@ class HLS:
             ),
         )
         segment_save_dir.mkdir(exist_ok=True)
+        adopt_first(first, segment_save_dir, store)
 
         log_event(
             "manifest_hls_download_start",
@@ -868,7 +878,7 @@ class HLS:
             "HLS",
             urls,
             segment_save_dir,
-            f"{{i:0{len(str(len(urls)))}}}{{ext}}",
+            filename,
             store,
             rolling=use_rolling_merge or bool(engine),
             init=map_data[1] if map_data else None,
@@ -901,7 +911,10 @@ class HLS:
                 track.drm = None
                 complete_track(track, ctx, None)
             else:
-                complete_track(track, ctx, session_drm, decrypt=not segment_decrypter and not merger.decrypted)
+                kids = engine.kids if engine and engine.drm else (segment_decrypter.kids if segment_decrypter else None)
+                complete_track(
+                    track, ctx, session_drm, decrypt=not segment_decrypter and not merger.decrypted, kids=kids
+                )
             return
 
         progress(total=total_segments, completed=0, downloaded="Merging")
@@ -1002,7 +1015,17 @@ class HLS:
                     assert decrypted_init is not None
                     map_data = (map_data[0], decrypted_init)
                 merge(to=merged_path, via=files, delete=True, include_map_data=True, raw=True)
-                decrypt_track(drm, merged_path, license_widevine, decrypt=not segment_decrypter, track=track)
+                kids = segment_decrypter.kids if segment_decrypter else None
+                indexes = range(first_segment_i, last_segment_i + 1)
+                cipher_map = kids.kid_map(merged_path, indexes) if kids else None
+                decrypt_track(
+                    drm,
+                    merged_path,
+                    license_widevine,
+                    decrypt=not segment_decrypter,
+                    track=track,
+                    cipher_map=cipher_map,
+                )
                 check_decrypted(track, merged_path, drm)
                 merged_path = merged_path.rename(decrypted_path)
             elif isinstance(drm, CustomDRM) and drm.plugin.mode == "track":

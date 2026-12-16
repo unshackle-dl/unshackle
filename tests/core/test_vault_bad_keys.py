@@ -6,7 +6,7 @@ from uuid import UUID
 import pytest
 
 from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
-from unshackle.core.drm import key_resolution
+from unshackle.core.drm import key_resolution, verify
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch
 from unshackle.core.vault import RateLimited
@@ -174,7 +174,9 @@ def test_no_local_vault_raises_instead_of_reusing_the_poison(tmp_path: Path, mon
     assert not (tmp_path / "video.mp4.enc").exists()
 
 
-def test_segment_decrypted_track_flags_and_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_segment_decrypted_track_flags_licenses_again_and_downloads_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     local = SQLite("local", tmp_path / "local.db")
     poisoned = Remote("poisoned", tmp_path / "poisoned.db")
     poisoned.add_key("SVC", KID, BAD)
@@ -184,8 +186,95 @@ def test_segment_decrypted_track_flags_and_raises(tmp_path: Path, monkeypatch: p
     keys = make_resolver(monkeypatch, vaults)
     path = tmp_path / "video.mp4"
     path.write_bytes(b"plain:" + BAD.encode())
+    drm = FakeDRM({KID: BAD})
+
+    def licence(drm: FakeDRM, track_kid: UUID) -> None:
+        drm.content_keys[KID] = GOOD
+
+    with pytest.raises(verify.DownloadAgain):
+        keys.decrypt_verified(drm, path, licence, KID, decrypt=False)
+    assert local.is_bad_key(KID, BAD)
+    assert drm.content_keys == {KID: GOOD} and not path.exists()
+
+
+def test_a_segment_decrypted_track_whose_licence_confirms_the_key_keeps_its_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = SQLite("local", tmp_path / "local.db")
+    poisoned = Remote("poisoned", tmp_path / "poisoned.db")
+    poisoned.add_key("SVC", KID, BAD)
+    vaults = Vaults("SVC")
+    vaults.vaults = [local, poisoned]
+    vaults.get_key(KID)
+    keys = make_resolver(monkeypatch, vaults)
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"plain:" + GOOD.encode())
+    drm = FakeDRM({KID: BAD})
+
+    keys.decrypt_verified(drm, path, lambda drm, track_kid: None, KID, decrypt=False)
+
+    assert drm.content_keys == {KID: BAD} and path.exists()
+    assert not local.is_bad_key(KID, BAD)
+
+
+def test_a_segment_decrypted_track_with_a_key_another_track_proved_wrong_downloads_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = SQLite("local", tmp_path / "local.db")
+    poisoned = Remote("poisoned", tmp_path / "poisoned.db")
+    poisoned.add_key("SVC", KID, BAD)
+    vaults = Vaults("SVC")
+    vaults.vaults = [local, poisoned]
+    vaults.get_key(KID)
+    keys = make_resolver(monkeypatch, vaults)
+    vaults.flag_bad_key(KID, BAD)
+    monkeypatch.setitem(ContentKeyResolver.LICENSE_KEY_CACHE, KID, GOOD)
+    path = tmp_path / "audio.mp4"
+    path.write_bytes(b"plain:" + BAD.encode())
+    drm = FakeDRM({KID: BAD})
+
+    with pytest.raises(verify.DownloadAgain):
+        keys.decrypt_verified(drm, path, lambda d, track_kid: d.content_keys.update({KID: GOOD}), KID, decrypt=False)
+    assert not path.exists()
+
+
+def test_a_segment_decrypted_track_keeps_its_output_when_a_kid_it_does_not_use_was_proved_wrong(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = UUID(int=7)
+    local = SQLite("local", tmp_path / "local.db")
+    poisoned = Remote("poisoned", tmp_path / "poisoned.db")
+    poisoned.add_key("SVC", other, BAD)
+    vaults = Vaults("SVC")
+    vaults.vaults = [local, poisoned]
+    vaults.get_key(other)
+    keys = make_resolver(monkeypatch, vaults)
+    vaults.flag_bad_key(other, BAD)
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"plain:" + GOOD.encode())
+    drm = FakeDRM({KID: GOOD, other: BAD})
+    cipher_map = verify.KidMap({KID: [(0.0, 4.0)]}, True)
+
+    keys.decrypt_verified(
+        drm, path, lambda d, track_kid: d.content_keys.update({other: GOOD}), KID, decrypt=False, cipher_map=cipher_map
+    )
+
+    assert path.exists() and drm.content_keys == {KID: GOOD, other: GOOD}
+
+
+def test_segment_decrypted_track_without_a_licence_flags_and_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = SQLite("local", tmp_path / "local.db")
+    vaults = Vaults("SVC")
+    vaults.vaults = [local, Remote("poisoned", tmp_path / "poisoned.db")]
+    vaults.vaults[1].add_key("SVC", KID, BAD)
+    vaults.get_key(KID)
+    keys = make_resolver(monkeypatch, vaults)
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"plain:" + BAD.encode())
     with pytest.raises(ValueError, match="run again"):
-        keys.decrypt_verified(FakeDRM({KID: BAD}), path, lambda *a, **k: None, KID, decrypt=False)
+        keys.decrypt_verified(FakeDRM({KID: BAD}), path, None, KID, decrypt=False)
     assert local.is_bad_key(KID, BAD)
 
 

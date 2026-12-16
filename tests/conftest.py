@@ -116,8 +116,9 @@ def no_filename_replacements(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_dl_run_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start without the decrypt hook and the licence-only flag that a dl run of an earlier test leaves set."""
+    """Start without the decrypt hooks and the licence-only flag that a dl run of an earlier test leaves set."""
     monkeypatch.setattr(verify, "DECRYPT_HOOK", None)
+    monkeypatch.setattr(verify, "EARLY_HOOK", None)
     DOWNLOAD_LICENCE_ONLY.clear()
 
 

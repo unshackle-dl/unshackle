@@ -30,6 +30,7 @@ from unshackle.core.downloaders.requests import requests
 from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.cenc import cenc_key, init_kid
 from unshackle.core.drm.verify import (
+    DownloadAgain,
     children,
     find_child_box,
     read_top_level_box,
@@ -830,7 +831,16 @@ class Track:
                 on_merge=on_merge,
             )
             if self.descriptor in manifest_parsers:
-                manifest_parsers[self.descriptor].download_track(track=self, ctx=ctx)
+                while True:
+                    try:
+                        manifest_parsers[self.descriptor].download_track(track=self, ctx=ctx)
+                        break
+                    except DownloadAgain:
+                        # a stream mux holds the bytes of the failed content key, and the disk check has the track
+                        if ctx.on_merge:
+                            ctx.on_merge(self, save_path, False)
+                        ctx.on_merge = ctx.on_segments = None
+                        progress(completed=0)
             elif self.descriptor == self.Descriptor.URL:
                 url.download_track(self, ctx, session)
 

@@ -22,7 +22,7 @@ from typing import Any, BinaryIO
 from uuid import UUID
 
 from unshackle.core.config import config
-from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack
+from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack, DownloadCancelled
 from unshackle.core.drm import (
     DRM_T,
     ClearKey,
@@ -34,15 +34,16 @@ from unshackle.core.drm import (
     drm_type_name,
     held_key,
     own_cipher,
+    verify,
 )
 from unshackle.core.drm.segment_decrypt import SegmentPool
-from unshackle.core.drm.verify import decrypt_track, has_encrypted_sample_entry, kidless_track_kids
+from unshackle.core.drm.verify import CipherKids, decrypt_track, has_encrypted_sample_entry, kidless_track_kids
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
 from unshackle.core.temp import low_free_space
 from unshackle.core.tracks import DownloadContext, Track
-from unshackle.core.tracks.segment_store import SegmentStore, decrypted
+from unshackle.core.tracks.segment_store import SegmentStore, decrypted, segment_index
 from unshackle.core.tracks.track import assert_fragments_decrypted
 from unshackle.core.utilities import log_event, try_ensure_utf8
 
@@ -145,6 +146,11 @@ class Engine:
     @property
     def decrypts(self) -> bool:
         return bool(self.keys or self.aes)
+
+    @cached_property
+    def kids(self) -> CipherKids:
+        """The KIDs of the ciphertext of each segment, as the kids events of boltcutter report them."""
+        return CipherKids(self.init or b"")
 
     def job(self, store: SegmentStore, path: Path) -> dict[str, Any]:
         """The merge field of the boltcutter job: the segments from the store cursor on go to the output at path."""
@@ -447,6 +453,9 @@ def engine_merge(
                 elif "aes" in update:
                     index, *note = update["aes"]
                     engine.warn(store.cursor + index, *note)
+                elif "kids" in update:
+                    index, kids = update["kids"]
+                    engine.kids.add(store.cursor + index, kids)
                 else:
                     update.pop("written", None)
                     downloaded = update.get("downloaded")
@@ -468,6 +477,116 @@ def engine_merge(
     if ctx.on_merge:
         ctx.on_merge(track, ctx.save_path, merged.cursor == len(urls))
     return merged
+
+
+def staging(save_dir: Path) -> Path:
+    """The folder beside the segment folder where the first segments wait for the store, with no leftover of a killed run."""
+    folder = save_dir.with_name(save_dir.name + ".first")
+    for stale in (folder, folder.with_name(folder.name + ".!dev"), folder.with_name(folder.name + ".mp4")):
+        if stale.is_dir():
+            shutil.rmtree(stale, ignore_errors=True)
+        else:
+            stale.unlink(missing_ok=True)
+    return folder
+
+
+def first_count(durations: list[float], total: int, seconds: float = 4.0, most: int = 10, fallback: int = 3) -> int:
+    """How many first segments hold `seconds` of media (the longest decode window of a content key check), at most `most`.
+
+    `fallback` when the durations do not add up in `most` segments: a parser can give no durations or placeholder ones.
+    """
+    held = 0.0
+    for count, duration in enumerate(durations[:most], 1):
+        held += duration
+        if held >= seconds:
+            return min(count, total)
+    return min(fallback, total)
+
+
+def prove_first(
+    track: AnyTrack,
+    ctx: DownloadContext,
+    session: AnySession,
+    drm: DRM_T | None,
+    init: bytes | None,
+    urls: list[dict[str, Any]],
+    filename: str,
+    folder: Path,
+    durations: list[float],
+    kid: UUID | None = None,
+    append: Callable[[BinaryIO, Path], None] | None = None,
+) -> None:
+    """Test a vault content key of `drm` on the first segments of the track before the batch downloads the rest.
+
+    The test needs a CENC init. Only a content key with no verdict in this run downloads the first segments into
+    `folder` under their final names (a segment already there makes no request), where `adopt_first` hands them
+    to the store, so the batch fetches none of them again. A clear lead adds segments up to 30 s, so that 4 s of
+    encrypted media follow it. The track sends no other request until the test ends. A probe file of the init and
+    these segments, joined by `append`, is what the test decrypts and decodes.
+    """
+    if not isinstance(drm, (Widevine, PlayReady, ClearKeyCENC)) or not init:
+        return
+    probe = folder.with_name(folder.name + ".mp4")
+    join = append or (lambda dst, path: append_segment(dst, path, is_text_subtitle=False))
+    cipher = CipherKids(init)
+
+    def fetch(count: int) -> None:
+        for _ in track.downloader(
+            urls=urls[:count],
+            output_dir=folder,
+            filename=filename,
+            headers=session.headers,
+            cookies=session.cookies,
+            proxy=ctx.proxy,
+            max_workers=ctx.max_workers,
+            session=session,
+            adaptive=ctx.adaptive_workers,
+        ):
+            pass
+        for path in folder.iterdir():
+            index = segment_index(path)
+            if index is not None and index not in cipher.segments:
+                inflate_gzip(path)
+                cipher.read(index, path)
+
+    def stage() -> Path:
+        count, most = first_count(durations, len(urls)), first_count(durations, len(urls), 30, 30, 30)
+        while True:
+            fetch(count)
+            first = next((i for i in range(count) if cipher.protects(i)), None)
+            need = first + first_count(durations[first:], len(urls) - first) if first is not None else count * 2
+            if need <= count or count >= most:
+                break
+            count = min(need, most)
+        with open(probe, "wb") as out:
+            out.write(init)
+            for path in sorted(folder.iterdir()):
+                join(out, path)
+        return probe
+
+    try:
+        with licensing(ctx):
+            verify.prove_first(drm, stage, ctx.license_widevine, kid, track=track, kids=cipher.moov.kids)
+        if DOWNLOAD_CANCELLED.is_set():
+            raise DownloadCancelled()
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+def adopt_first(folder: Path, output_dir: Path, store: SegmentStore) -> None:
+    """Move the segments that wait in `folder` into the segment folder, unless the kept output or a kept file holds one."""
+    if not folder.is_dir():
+        return
+    for path in folder.iterdir():
+        index, target = segment_index(path), output_dir / path.name
+        if index is None or index < store.cursor or index in store.clear or target.exists():
+            path.unlink()
+        else:
+            path.replace(target)
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def check_merged(
@@ -575,15 +694,30 @@ def check_decrypted(track: AnyTrack, path: Path, drm: DRM_T) -> None:
 
 
 def check_segments(
-    track: AnyTrack, path: Path, drm: DRM_T, licence: Callable | None = None, kid: UUID | None = None
+    track: AnyTrack,
+    path: Path,
+    drm: DRM_T,
+    licence: Callable | None = None,
+    kid: UUID | None = None,
+    kids: CipherKids | None = None,
 ) -> None:
-    """Check a file whose segments are already clear; a plugin first runs its finish, which says if it proves a content key."""
+    """Check a file whose segments are already clear, with the KID map of their ciphertext `kids` when there is one.
+
+    A plugin first runs its finish, which says if it proves a content key.
+    """
     if not isinstance(drm, CustomDRM) or drm.finish(path, track):
-        decrypt_track(drm, path, licence, kid, decrypt=False, track=track)
+        decrypt_track(
+            drm, path, licence, kid, decrypt=False, track=track, cipher_map=kids.kid_map(path) if kids else None
+        )
 
 
 def decrypt_output(
-    track: AnyTrack, ctx: DownloadContext, drm: DRM_T, decrypt: bool = True, kid: UUID | None = None
+    track: AnyTrack,
+    ctx: DownloadContext,
+    drm: DRM_T,
+    decrypt: bool = True,
+    kid: UUID | None = None,
+    kids: CipherKids | None = None,
 ) -> None:
     """Decrypt ctx.save_path through decrypt_track, check it, and emit TRACK_DECRYPTED.
 
@@ -592,22 +726,30 @@ def decrypt_output(
     if decrypt:
         decrypt_track(drm, ctx.save_path, ctx.license_widevine, kid, track=track)
     else:
-        check_segments(track, ctx.save_path, drm, ctx.license_widevine, kid)
+        check_segments(track, ctx.save_path, drm, ctx.license_widevine, kid, kids)
     check_decrypted(track, ctx.save_path, drm)
     track.drm = None
     events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=None)
 
 
 def complete_track(
-    track: AnyTrack, ctx: DownloadContext, drm: DRM_T | None, decrypt: bool = True, kid: UUID | None = None
+    track: AnyTrack,
+    ctx: DownloadContext,
+    drm: DRM_T | None,
+    decrypt: bool = True,
+    kid: UUID | None = None,
+    kids: CipherKids | None = None,
 ) -> None:
-    """Hand the merged file to the track, decrypt it with `drm` (key ID `kid`), and remove the segment directory."""
+    """Hand the merged file to the track, decrypt it with `drm` (key ID `kid`), and remove the segment directory.
+
+    `kids` holds the KIDs of the ciphertext of segments that a segment decrypter cleared.
+    """
     track.path = ctx.save_path
 
     if drm:
         if decrypt:
             ctx.progress(downloaded="Decrypting", completed=0, total=None)
-        decrypt_output(track, ctx, drm, decrypt, kid)
+        decrypt_output(track, ctx, drm, decrypt, kid, kids)
         ctx.progress(downloaded="Decrypted", completed=100, total=100)
 
     SegmentStore(track, ctx.save_dir).complete()
@@ -616,6 +758,9 @@ def complete_track(
 
 __all__ = (
     "Engine",
+    "adopt_first",
+    "prove_first",
+    "staging",
     "EngineMerge",
     "RollingMerge",
     "append_segment",

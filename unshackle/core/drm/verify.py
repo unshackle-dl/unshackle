@@ -1,7 +1,7 @@
 import logging
 import os
 import struct
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 from uuid import UUID
@@ -11,6 +11,7 @@ from unshackle.core.config import config
 log = logging.getLogger(__name__)
 
 DECRYPT_HOOK: Callable[..., None] | None = None
+EARLY_HOOK: Callable[..., None] | None = None
 
 CONTAINERS = {b"moov", b"trak", b"mdia", b"minf", b"stbl", b"mvex", b"moof", b"traf", b"sinf", b"schi"}
 PIFF_TENC = bytes.fromhex("8974dbce7be74c5184f97148f9882554")
@@ -33,6 +34,10 @@ class KidMap(NamedTuple):
     video: bool  # the encrypted track is video
 
 
+class DownloadAgain(Exception):
+    """A content key that decrypted the segments of a track did not decode, and another key replaced it."""
+
+
 def decrypt_track(
     drm: Any,
     path: Path,
@@ -40,16 +45,34 @@ def decrypt_track(
     track_kid: UUID | None = None,
     decrypt: bool = True,
     track: Any = None,
+    cipher_map: KidMap | None = None,
 ) -> None:
     """Decrypt ``path`` with ``drm`` through the installed hook, or directly when there is none.
 
     ``decrypt=False`` means the downloader already decrypted the segments in place; the hook
-    then only checks the result, because there is no ciphertext left to retry with.
+    then only checks the result, with ``cipher_map`` read from the ciphertext, and raises DownloadAgain
+    when a content key failed and another replaced it.
     """
     if DECRYPT_HOOK:
-        DECRYPT_HOOK(drm, path, licence, track_kid, decrypt, track=track)
+        DECRYPT_HOOK(drm, path, licence, track_kid, decrypt, track=track, cipher_map=cipher_map)
     elif decrypt:
         drm.decrypt(path)
+
+
+def prove_first(
+    drm: Any,
+    stage: Callable[[], Path],
+    licence: Callable | None = None,
+    track_kid: UUID | None = None,
+    track: Any = None,
+    kids: set[UUID] | None = None,
+) -> None:
+    """Test the vault content keys of ``drm`` on the ciphertext file that ``stage`` downloads, through the installed hook.
+
+    The hook calls ``stage`` only for a content key of ``kids`` (all of them when empty) with no verdict in this run.
+    """
+    if EARLY_HOOK:
+        EARLY_HOOK(drm, stage, licence, track_kid, track=track, kids=kids)
 
 
 def children(data: bytes, start: int = 0, end: int | None = None) -> Iterator[tuple[bytes, int, int]]:
@@ -317,7 +340,65 @@ def read_top_boxes(f: BinaryIO) -> Iterator[tuple[bytes, bytes | None]]:
             yield kind, None
 
 
-def kid_windows(path: Path) -> KidMap | None:
+class Moov:
+    """What a moov tells about the fragments of its tracks: timescale, handler, sample entry KIDs, trex defaults and seig groups."""
+
+    def __init__(self) -> None:
+        self.timescales: dict[int, int] = {}
+        self.handlers: dict[int, bytes] = {}
+        self.entries: dict[int, list[UUID | None]] = {}
+        self.defaults: dict[int, tuple[int, int]] = {}
+        self.groups: dict[int, list[Seig]] = {}
+        self.protected: set[int] = set()
+
+    @classmethod
+    def of(cls, init: bytes) -> "Moov":
+        """The moov of an init segment."""
+        moov = cls()
+        for kind, body, end in children(init):
+            if kind == b"moov":
+                moov.read(init[body:end])
+        return moov
+
+    @property
+    def kids(self) -> set[UUID]:
+        """The KIDs that the sample entries and the seig groups name, without an all-zero one."""
+        named = {kid for kids in self.entries.values() for kid in kids if kid}
+        named |= {kid for groups in self.groups.values() for protected, kid in groups if protected}
+        return {kid for kid in named if kid.int}
+
+    def read(self, box: bytes) -> None:
+        """Read the body of a moov box."""
+        for trak_kind, trak, trak_end in children(box):
+            if trak_kind == b"mvex":
+                for kind_, body, _ in children(box, trak, trak_end):
+                    if kind_ == b"trex":
+                        track, index, duration = struct.unpack_from(">III", box, body + 4)
+                        self.defaults[track] = (index, duration)
+            if trak_kind != b"trak":
+                continue
+            track = 0
+            for kind_, body, box_end in walk(box, trak, trak_end):
+                if kind_ == b"tkhd":
+                    track = struct.unpack_from(">I", box, body + (20 if box[body] == 1 else 12))[0]
+                elif kind_ == b"mdhd":
+                    self.timescales[track] = struct.unpack_from(">I", box, body + (20 if box[body] == 1 else 12))[0]
+                elif kind_ == b"hdlr":
+                    # the mdia handler comes first; a QuickTime minf can hold a data handler after it
+                    self.handlers.setdefault(track, box[body + 8 : body + 12])
+                elif kind_ == b"stsd":
+                    self.entries[track], encrypted = sample_entries(box, body, box_end)
+                    if encrypted:
+                        self.protected.add(track)
+                elif kind_ == b"sgpd":
+                    groups = seig_entries(box, body)
+                    if groups is not None:
+                        self.groups[track] = groups
+
+
+def kid_windows(
+    path: Path, init: bytes | None = None, traf_kids: Sequence[set[UUID]] | None = None, tail: bool = False
+) -> KidMap | None:
     """Map each KID that encrypts part of a fragmented MP4 to a few fragment time windows, in seconds.
 
     Reads only the moov and moof boxes of the ciphertext and skips every mdat, so a large
@@ -330,57 +411,40 @@ def kid_windows(path: Path) -> KidMap | None:
     without fragments, no track) has an encrypted sample entry or a senc. Returns None when
     the file has no encrypted fragment this reader can place in time, so the caller must
     use another check; that includes an encrypted sample entry whose fragments are all clear.
+
+    The clear output of a segment decrypter keeps the moof times but not the tenc and the seig groups: ``init`` gives the
+    moov of the ciphertext in place of the moov of the file, and ``traf_kids`` the KIDs of each traf of the file in
+    order, which count only when the file has as many trafs. With ``tail`` they are the KIDs of the last trafs only,
+    and the trafs before them judge no KID but keep their place in time.
     """
-    timescales: dict[int, int] = {}
-    handlers: dict[int, bytes] = {}
-    entries: dict[int, list[UUID | None]] = {}
-    defaults: dict[int, tuple[int, int]] = {}
-    moov_groups: dict[int, list[Seig]] = {}
-    fragments: list[Fragment] = []
+    moov = Moov()
+    fragments: list[Fragment | None] = []
     clock: dict[int, int] = {}
-    protected: set[int] = set()
     try:
+        if init is not None:
+            moov = Moov.of(init)
         with path.open("rb") as f:
             for kind, box in read_top_boxes(f):
-                if kind == b"moov" and box:
-                    for trak_kind, trak, trak_end in children(box):
-                        if trak_kind == b"mvex":
-                            for kind_, body, _ in children(box, trak, trak_end):
-                                if kind_ == b"trex":
-                                    track, index, duration = struct.unpack_from(">III", box, body + 4)
-                                    defaults[track] = (index, duration)
-                        if trak_kind != b"trak":
-                            continue
-                        track = 0
-                        for kind_, body, box_end in walk(box, trak, trak_end):
-                            if kind_ == b"tkhd":
-                                track = struct.unpack_from(">I", box, body + (20 if box[body] == 1 else 12))[0]
-                            elif kind_ == b"mdhd":
-                                timescale = struct.unpack_from(">I", box, body + (20 if box[body] == 1 else 12))[0]
-                                timescales[track] = timescale
-                            elif kind_ == b"hdlr":
-                                # the mdia handler comes first; a QuickTime minf can hold a data handler after it
-                                handlers.setdefault(track, box[body + 8 : body + 12])
-                            elif kind_ == b"stsd":
-                                entries[track], encrypted = sample_entries(box, body, box_end)
-                                if encrypted:
-                                    protected.add(track)
-                            elif kind_ == b"sgpd":
-                                groups = seig_entries(box, body)
-                                if groups is not None:
-                                    moov_groups[track] = groups
+                if kind == b"moov" and box and init is None:
+                    moov.read(box)
                 elif kind == b"moof" and box:
-                    fragments.extend(read_fragment(box, entries, defaults, moov_groups, clock, protected))
+                    fragments.extend(read_fragment(box, moov, clock))
     except (OSError, struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError):
         return None
+    if traf_kids is not None and (len(traf_kids) == len(fragments) or tail and len(traf_kids) < len(fragments)):
+        known: list[set[UUID]] = [set() for _ in range(len(fragments) - len(traf_kids))] + [
+            set(kids) for kids in traf_kids
+        ]
+        fragments = [fragment and (*fragment[:3], kids) for fragment, kids in zip(fragments, known, strict=True)]
 
     tracks: dict[int, list[Fragment]] = {}
     for fragment in fragments:
-        tracks.setdefault(fragment[0], []).append(fragment)
+        if fragment:
+            tracks.setdefault(fragment[0], []).append(fragment)
     spans: dict[UUID, list[tuple[float, float]]] = {}
     video = False
     for track, track_fragments in tracks.items():
-        timescale = timescales.get(track)
+        timescale = moov.timescales.get(track)
         if not timescale:
             return None
         track_fragments.sort(key=lambda fragment: fragment[1])
@@ -393,12 +457,61 @@ def kid_windows(path: Path) -> KidMap | None:
                 end = (track_fragments[i + 1][1] - first) / timescale
             else:
                 end = start + (duration / timescale if duration else 3.0)
-            video = video or handlers.get(track) == b"vide"
+            video = video or moov.handlers.get(track) == b"vide"
             for kid in kids:
                 spans.setdefault(kid, []).append((start, end))
     if not spans:
-        return KidMap({}, False) if entries and protected.isdisjoint(tracks or entries) else None
+        return KidMap({}, False) if moov.entries and moov.protected.isdisjoint(tracks or moov.entries) else None
     return KidMap({kid: pick_windows(fragment_spans) for kid, fragment_spans in spans.items()}, video)
+
+
+class CipherKids:
+    """The KIDs of each traf of the ciphertext segments of a track, which a segment decrypter clears before the merge.
+
+    The mp4decrypt pool reads them from each segment, boltcutter reports them in its kids event. A segment that an
+    earlier run decrypted has none: when such segments come first, their fragments judge no KID, else every fragment
+    takes the KIDs of the init.
+    """
+
+    def __init__(self, init: bytes) -> None:
+        self.init = init
+        self.segments: dict[int, list[set[UUID]]] = {}
+        try:
+            self.moov = Moov.of(init)
+        except (struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError):
+            self.moov = Moov()
+
+    def read(self, index: int, segment: Path) -> None:
+        """Record the KIDs of the ciphertext segment file of ``index``; a segment this reader cannot parse records none."""
+        try:
+            with segment.open("rb") as f:
+                fragments = [
+                    fragment
+                    for kind, box in read_top_boxes(f)
+                    if kind == b"moof" and box
+                    for fragment in read_fragment(box, self.moov, {})
+                ]
+        except (OSError, struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError):
+            return
+        self.segments[index] = [fragment[3] if fragment else set() for fragment in fragments]
+
+    def add(self, index: int, kids: list[list[str]]) -> None:
+        """Record the KIDs of segment ``index`` as boltcutter reports them: the hex KIDs of each traf."""
+        self.segments[index] = [{UUID(hex=kid) for kid in traf} for traf in kids]
+
+    def kid_map(self, path: Path, indexes: Sequence[int] | None = None) -> KidMap | None:
+        """The KID map of the clear file ``path``, which holds the segments ``indexes`` (all from 0) after the init."""
+        if indexes is None:
+            indexes = range(max(self.segments, default=-1) + 1)
+        known = [index in self.segments for index in indexes]
+        if not any(known) or known != sorted(known):
+            return kid_windows(path, self.init)
+        traf_kids = [kids for i in indexes if i in self.segments for kids in self.segments[i]]
+        return kid_windows(path, self.init, traf_kids, tail=not all(known))
+
+    def protects(self, index: int) -> bool:
+        """True when a traf of segment ``index`` encrypts samples."""
+        return any(self.segments.get(index, ()))
 
 
 def pick_windows(spans: list[tuple[float, float]], longest: float = 4.0) -> list[tuple[float, float]]:
@@ -445,20 +558,14 @@ def trun_totals(moof: bytes, truns: list[int], default_duration: int) -> tuple[i
     return samples, ticks
 
 
-def read_fragment(
-    moof: bytes,
-    entries: dict[int, list[UUID | None]],
-    defaults: dict[int, tuple[int, int]],
-    moov_groups: dict[int, list[Seig]],
-    clock: dict[int, int],
-    protected: set[int],
-) -> Iterator[Fragment]:
+def read_fragment(moof: bytes, moov: Moov, clock: dict[int, int]) -> Iterator[Fragment | None]:
     """Yield (track, decode time, duration, KIDs that encrypt samples) for each track fragment in a moof.
 
-    A fragment without a tfdt or tfxd starts where the track's previous fragment ended, by
-    the running sum of sample durations in ``clock``. A track with a senc that protects
-    samples goes into ``protected``.
+    A traf of a track the moov lacks, or with no time, yields None. A fragment without a tfdt or tfxd starts where the
+    track's previous fragment ended, by the running sum of sample durations in ``clock``. A track with a senc that
+    protects samples goes into the protected tracks of the moov.
     """
+    entries, defaults, moov_groups, protected = moov.entries, moov.defaults, moov.groups, moov.protected
     for kind, traf, traf_end in children(moof):
         if kind != b"traf":
             continue
@@ -489,11 +596,13 @@ def read_fragment(
             elif kind_ in SENC and senc_protects_samples(moof, body, box_end):
                 protected.add(track)
         if track not in entries:
+            yield None
             continue
         default_entry, trex_duration = defaults.get(track, (1, 0))
         samples, duration = trun_totals(moof, truns, default_duration or trex_duration)
         if time is None:
             if not duration:
+                yield None
                 continue
             time = clock.get(track, 0)
         clock[track] = time + duration

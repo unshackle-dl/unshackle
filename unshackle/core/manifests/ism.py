@@ -30,6 +30,7 @@ from unshackle.core.manifests.ism_init import (
 )
 from unshackle.core.manifests.segment_pipeline import (
     Engine,
+    adopt_first,
     append_segment,
     check_merged,
     complete_track,
@@ -39,6 +40,8 @@ from unshackle.core.manifests.segment_pipeline import (
     license_drm,
     licensing,
     merge_downloaded,
+    prove_first,
+    staging,
     text_subtitle_bytes,
 )
 from unshackle.core.session import RnetSession
@@ -450,19 +453,28 @@ class ISM:
             Engine() if use_rolling_merge and not isinstance(session_drm, CustomDRM) and engine_merges(track) else None
         )
         first: bytes | None = None
-        staged = save_dir.with_name(save_dir.name + ".first")
+        staged = staging(save_dir)
         if (
             engine
             and str(config.decryption).lower() == "boltcutter"
             and can_use(session_drm, "boltcutter", engine=True)
         ):
             # the init that decrypts comes from segment 0, also for a resumed output, whose head is clear
-            for stale in (staged, staged.with_name(staged.name + ".!dev")):
-                stale.unlink(missing_ok=True)
-            first = ISM.fetch_first(track, ctx, session, urls[0], staged)
+            first_file = staged / filename.format(i=0)
+            first = ISM.fetch_first(track, ctx, session, urls[0], first_file)
             engine.init = ISM.init_segment(track, session_drm, first)
             # boltcutter places the samples of a segment on its own only from the start of its moof
-            if engine.init and not offsets_not_moof_relative(staged):
+            if engine.init and not offsets_not_moof_relative(first_file):
+                times = track.data["ism"].get("fragment_times") or []
+                durations = [(b - a) / track.data["ism"]["timescale"] for a, b in zip(times, times[1:], strict=False)]
+                piff = read_per_sample_iv_size(first) or 8
+
+                def append_piff(dst: BinaryIO, segment_file: Path) -> None:
+                    dst.write(piff_senc_to_cenc(segment_file.read_bytes(), piff))
+
+                prove_first(
+                    track, ctx, session, session_drm, engine.init, urls, filename, staged, durations, None, append_piff
+                )
                 engine.drm = session_drm
 
         assert isinstance(track.url, str)
@@ -474,10 +486,7 @@ class ISM:
         )
         head_file = save_dir / filename.format(i=0)
         if first is not None:
-            if store.cursor or head_file.exists():
-                staged.unlink()
-            else:
-                staged.replace(head_file)
+            adopt_first(staged, save_dir, store)
         elif engine and not store.cursor:
             # boltcutter writes the head before the first segment, and ISM builds the head from segment 0
             first = ISM.fetch_first(track, ctx, session, urls[0], head_file)
@@ -549,7 +558,8 @@ class ISM:
         else:
             merge_downloaded(track, ctx, "ISM", store, None, append_ism)
 
-        complete_track(track, ctx, session_drm, decrypt=not (merger and merger.decrypted))
+        kids = engine.kids if engine and engine.drm else None
+        complete_track(track, ctx, session_drm, decrypt=not (merger and merger.decrypted), kids=kids)
 
     @staticmethod
     def fetch_first(track: AnyTrack, ctx: DownloadContext, session: Any, url: dict[str, Any], path: Path) -> bytes:

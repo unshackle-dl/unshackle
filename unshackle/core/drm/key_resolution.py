@@ -68,6 +68,9 @@ if TYPE_CHECKING:
     from unshackle.core.utilities import DebugLogger
 
 
+RUN_AGAIN = "The content key from the vault did not decrypt the track; run again"
+
+
 def no_cdm_source(tracks: list[AnyTrack]) -> str | None:
     """Where the server content keys of ``tracks`` come from when no CDM licenses them; None when a CDM licenses one
     of them or none is encrypted.
@@ -160,6 +163,11 @@ class ContentKeyResolver:
         self.all_drm_attempted: defaultdict[type, set[UUID]] = defaultdict(set)
         self.all_drm_warned: set[str] = set()
         self.key_origins: dict[tuple[UUID, str], str] = {}
+        self.tried: set[tuple[UUID, str]] = set()
+        """The vault pairs that no track tests on its first segments again in this run: a decode check passed them, or
+        the first segments of a track could not judge them."""
+        self.kid_locks: dict[UUID, Lock] = {}
+        self.kid_locks_guard = Lock()
 
     @property
     def server_vault(self) -> ServerVault | None:
@@ -185,6 +193,8 @@ class ContentKeyResolver:
         track_kid: UUID | None = None,
         decrypt: bool = True,
         track: AnyTrack | None = None,
+        cipher_map: verify.KidMap | None = None,
+        early: bool = False,
     ) -> None:
         """Decrypt the file, and when a vault supplied a content key, prove the output decodes.
 
@@ -205,8 +215,11 @@ class ContentKeyResolver:
         that returns the flagged key clears the flag and stores the content key again, because
         then the decode check was wrong.
 
-        With ``decrypt=False`` the downloader already decrypted the segments in place, so a
-        failure can only flag and raise; the next run skips the flagged pair. A licensed plugin track also loses its output.
+        With ``decrypt=False`` the downloader already decrypted the segments in place, and ``cipher_map`` maps the KIDs of
+        its ciphertext. A failure flags the pair, licenses again and raises DownloadAgain, so the track downloads again
+        with the new key; a licensed plugin track loses its output and stops.
+        ``early`` tests the vault keys on the first segments (``prove_first``): it judges only the untested KIDs the file
+        maps, one window each, and a pass copies no key to another vault.
         A DRM that is not ``vaulted`` has a stand-in KID: its content key reaches no ledger entry and no vault, whatever the decode says.
 
         After a decrypt that passes, the ledger gets the proven KIDs of ``track``: each licence key, and each
@@ -221,36 +234,13 @@ class ContentKeyResolver:
                 drm.decrypt(path)
             return
 
-        def flagged_kids() -> list[UUID]:
-            """The KIDs on this track whose content key another track already proved wrong."""
-            return [kid for kid, key in keys.items() if self.vaults.proved_wrong(kid, key)]
-
-        def drop(kid: UUID) -> str:
-            key = keys.pop(kid)
-            if self.LICENSE_KEY_CACHE.get(kid) == key:
-                self.LICENSE_KEY_CACHE.pop(kid)
-            return key
-
         def relicense(bad: dict[UUID, str], kids: dict[UUID, KeySource]) -> None:
-            """Licence again for each dropped KID, then let the ledger settle each dropped pair against the new key.
-
-            _prepare_drm licenses only for a KID it is told to need, so without the second call a
-            track that still holds other content keys would decrypt without the dropped one. A
-            licence can replace the DRM's dict, so ``keys`` is read from the DRM again afterwards.
-            """
             nonlocal keys
-            if not licence:
-                return
-            licence(drm, track_kid=track_kid)
-            for kid in sorted(bad):
-                if kid != track_kid and kid not in getattr(drm, "content_keys", {}):
-                    licence(drm, track_kid=kid)
-            keys = getattr(drm, "content_keys", keys)
-            self.vaults.relicensed(bad, keys, kids)
+            keys = self._relicense(drm, keys, bad, kids, licence, track_kid)
 
-        known_bad = flagged_kids()
-        if known_bad and licence:
-            relicense({kid: drop(kid) for kid in known_bad}, {})
+        # a decrypted file holds the output of a wrong key of a KID it uses, which the stale pass below downloads again
+        used = set() if decrypt else set(cipher_map.windows) if cipher_map else set(keys)
+        keys = self._replace_wrong(drm, keys, licence, track_kid, used)
 
         unkeyed = [kid for kid in getattr(drm, "kids", None) or [] if kid not in keys]
         mapped = bool(unkeyed and decrypt and licence)
@@ -277,7 +267,7 @@ class ContentKeyResolver:
                 os.link(path, backup)
             except OSError as e:
                 self.log.debug(f"Cannot keep the ciphertext for a decrypt retry: {e!r}")
-        kid_map = (kid_map if mapped else verify.kid_windows(path)) if checking else None
+        kid_map = (kid_map if mapped else verify.kid_windows(path)) if checking else cipher_map
         windows = kid_map.windows if kid_map else {}
         video = kid_map.video if kid_map else None
 
@@ -296,6 +286,10 @@ class ContentKeyResolver:
         def judged_kids(kids: dict[UUID, Any] | None = None) -> dict[UUID, Any]:
             """The vault KIDs, or ``kids``, this file can judge. A map whose KIDs all have keys skips the KIDs it lacks."""
             kids = vault_kids() if kids is None else kids
+            if early:
+                return {
+                    kid: vault for kid, vault in kids.items() if kid in windows and (kid, keys[kid]) not in self.tried
+                }
             if kid_map is not None and all(kid in keys for kid in windows):
                 return {kid: vault for kid, vault in kids.items() if kid in windows}
             return kids
@@ -319,7 +313,7 @@ class ContentKeyResolver:
             if bad := failed_kids(licensed):
                 if vaulted:
                     for kid in bad:
-                        self.vaults.flag_bad_key(kid, drop(kid), licence=True)
+                        self.vaults.flag_bad_key(kid, self._drop(keys, kid), licence=True)
                 refuse(next(kid for kid in licensed if kid in bad))
             return set(licensed)
 
@@ -331,7 +325,11 @@ class ContentKeyResolver:
             every mapped KID passed: a wrong mapped key fails that check too and would flag them
             for noise that is not theirs. The retry judges them again with the replaced key.
             """
-            failed = {kid for kid in kids if kid in windows and not all(window_decodes(*w) for w in windows[kid])}
+            failed = {
+                kid
+                for kid in kids
+                if kid in windows and not all(window_decodes(*w) for w in (windows[kid][:1] if early else windows[kid]))
+            }
             absent = {kid for kid in kids if kid not in windows}
             if absent and not failed and not ffmpeg_decodes(path, video=video):
                 failed |= absent
@@ -354,19 +352,23 @@ class ContentKeyResolver:
                 if decrypt:
                     drm.decrypt(path)
                 kids = judged_kids()
-                stale = flagged_kids()
+                stale = self._flagged(keys)
                 failed: set[UUID] = set()
                 if not stale:
                     checked = bool(kids and binaries.FFMPEG and path.exists())
                     failed = failed_kids(kids) if checked else set()
                     if not failed:
-                        decoded = refuse_bad_licence_keys()
                         passed = kids if checked else {}
+                        self.tried |= {(kid, keys[kid]) for kid in passed}
+                        if early:
+                            return
+                        decoded = refuse_bad_licence_keys()
                         if vaulted:
                             self.vaults.proven(keys, proven_kids(passed, decoded), track, self.server_vault)
                         return
-                bad = {kid: drop(kid) for kid in {*failed, *stale}}
-                retry = backup.exists() and licence
+                bad = {kid: self._drop(keys, kid) for kid in {*failed, *stale}}
+                again = not decrypt and bool(licence) and not by_plugin
+                retry = again or (backup.exists() and licence)
                 for kid, key in bad.items():
                     if kid not in kids:
                         continue
@@ -378,13 +380,119 @@ class ContentKeyResolver:
                 if not retry:
                     if by_plugin:
                         refuse(min(bad))
-                    raise ValueError("The content key from the vault did not decrypt the track; run again")
+                    raise ValueError(RUN_AGAIN)
+                if again:
+                    relicense(bad, kids)
+                    if all(keys.get(kid) == key for kid, key in bad.items()):
+                        continue
+                    if bad.keys() - keys.keys():
+                        raise ValueError(RUN_AGAIN)
+                    path.unlink(missing_ok=True)
+                    raise verify.DownloadAgain(
+                        f"Another content key replaced {len(bad)} that did not decode {path.name}"
+                    )
                 path.unlink()
                 os.link(backup, path)
                 relicense(bad, kids)
             raise ValueError("No vault or CDM produced a content key that decrypts the track")
         finally:
             backup.unlink(missing_ok=True)
+
+    def _flagged(self, keys: dict[UUID, str]) -> list[UUID]:
+        """The KIDs of ``keys`` whose content key a track proved wrong in this run."""
+        return [kid for kid, key in keys.items() if self.vaults.proved_wrong(kid, key)]
+
+    def _drop(self, keys: dict[UUID, str], kid: UUID) -> str:
+        """Remove the content key of ``kid`` from ``keys`` and from the run cache; the key."""
+        key = keys.pop(kid)
+        if self.LICENSE_KEY_CACHE.get(kid) == key:
+            self.LICENSE_KEY_CACHE.pop(kid)
+        return key
+
+    def _relicense(
+        self,
+        drm: DRM_T,
+        keys: dict[UUID, str],
+        bad: dict[UUID, str],
+        kids: dict[UUID, KeySource],
+        licence: Callable | None,
+        track_kid: UUID | None,
+    ) -> dict[UUID, str]:
+        """Licence again for each dropped KID, then let the ledger settle each dropped pair against the new key.
+
+        _prepare_drm licenses only for a KID it is told to need, so without the second call a
+        track that still holds other content keys would decrypt without the dropped one. A
+        licence can replace the DRM's dict, so the keys are read from the DRM again afterwards; returns them.
+        """
+        if not licence:
+            return keys
+        licence(drm, track_kid=track_kid)
+        for kid in sorted(bad):
+            if kid != track_kid and kid not in getattr(drm, "content_keys", {}):
+                licence(drm, track_kid=kid)
+        keys = getattr(drm, "content_keys", keys)
+        self.vaults.relicensed(bad, keys, kids)
+        return keys
+
+    def _replace_wrong(
+        self,
+        drm: DRM_T,
+        keys: dict[UUID, str],
+        licence: Callable | None,
+        track_kid: UUID | None,
+        keep: frozenset[UUID] | set[UUID] = frozenset(),
+    ) -> dict[UUID, str]:
+        """Drop each content key, but those of ``keep``, that another track proved wrong in this run and license again
+        for it; the keys."""
+        known_bad = [kid for kid in self._flagged(keys) if kid not in keep]
+        if not (known_bad and licence):
+            return keys
+        return self._relicense(drm, keys, {kid: self._drop(keys, kid) for kid in known_bad}, {}, licence, track_kid)
+
+    def prove_first(
+        self,
+        drm: DRM_T,
+        stage: Callable[[], Path],
+        licence: Callable | None = None,
+        track_kid: UUID | None = None,
+        track: AnyTrack | None = None,
+        kids: set[UUID] | None = None,
+    ) -> None:
+        """Test the vault content keys of ``drm`` on the ciphertext file of the first segments, before the rest download.
+
+        Only a vault pair of the KIDs the track names (``kids`` and ``track_kid``, else every KID of the DRM) with no
+        verdict in this run is tested: ``stage`` downloads the file only then, and
+        ``decrypt_verified`` flags a wrong pair, asks the next vault and then the CDM. The tracks that share a KID take
+        turns, so the second one finds the verdict, or the replaced key in the run cache, and tests nothing.
+        """
+        keys = getattr(drm, "content_keys", None)
+        if not keys or not binaries.FFMPEG or plugin_licensed(drm) or getattr(drm, "bridged", False):
+            return
+
+        named = (kids | {track_kid}) - {None} if kids else set()
+
+        def untested() -> list[UUID]:
+            return sorted(
+                kid
+                for kid, key in getattr(drm, "content_keys", {}).items()
+                if (not named or kid in named)
+                and (
+                    self.vaults.proved_wrong(kid, key)
+                    or ((kid, key) not in self.tried and self.vaults.source_of(kid, key) is not None)
+                )
+            )
+
+        with ExitStack() as turn:
+            for kid in untested():
+                with self.kid_locks_guard:
+                    lock = self.kid_locks.setdefault(kid, Lock())
+                turn.enter_context(lock)
+            self._replace_wrong(drm, keys, licence, track_kid)
+            if untested():
+                self.decrypt_verified(drm, stage(), licence, track_kid, track=track, early=True)
+                # a pair the first segments cannot judge waits for the end check, not for the test of each track
+                held = getattr(drm, "content_keys", {})
+                self.tried |= {(kid, held[kid]) for kid in untested() if not self.vaults.proved_wrong(kid, held[kid])}
 
     def wait_vault_writes(self) -> None:
         """Block until every queued vault write has run, then log the stored tally once."""

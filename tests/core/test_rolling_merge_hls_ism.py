@@ -238,6 +238,7 @@ class FakeSegmentDecrypter:
     """Per-segment decryption that hands each segment straight back, with a fixed decrypted init."""
 
     track_keys: list[str] = []
+    kids = None
 
     def __init__(self, drm, init_content, workdir, max_workers, ivs=()):
         self.submitted: list = []
@@ -266,7 +267,7 @@ def no_decrypt(monkeypatch, mark: bytes = b"") -> list[tuple[object, bool]]:
     """
     calls: list[tuple[object, bool]] = []
 
-    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None):
+    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None, cipher_map=None):
         calls.append((drm, decrypt))
         if mark:
             path.write_bytes(mark + path.read_bytes())
@@ -498,7 +499,7 @@ def test_hls_segment_plugin_decrypts_as_segments_land(
 
     monkeypatch.setattr(plugins, "PLUGINS", {"example": dataclasses.replace(EXAMPLE, decrypt=run_tool, finish=finish)})
 
-    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None):
+    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None, cipher_map=None):
         order.append(f"check decrypt={decrypt}")
 
     for module in (segment_pipeline, hls_module):
@@ -701,7 +702,7 @@ def test_a_url_track_decrypts_with_its_track_kid(server, tmp_path, monkeypatch):
     monkeypatch.setattr(segment_pipeline, "assert_fragments_decrypted", lambda *a, **kw: None)
     kids: list[UUID | None] = []
 
-    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None):
+    def decrypt_track(drm, path, licence=None, track_kid=None, decrypt=True, track=None, cipher_map=None):
         kids.append(track_kid)
 
     monkeypatch.setattr(segment_pipeline, "decrypt_track", decrypt_track)

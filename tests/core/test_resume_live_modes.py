@@ -41,7 +41,7 @@ from unshackle.core.manifests import DASH, HLS, ISM
 from unshackle.core.manifests import dash as dash_module
 from unshackle.core.manifests import hls as hls_module
 from unshackle.core.temp import RESUME_STASH, task_temp_dir
-from unshackle.core.tracks.segment_store import SegmentStore, _index
+from unshackle.core.tracks.segment_store import SegmentStore, segment_index
 
 KEY_A, KEY_B = "aa" * 16, "bb" * 16
 FAIL_AT = 3
@@ -91,7 +91,7 @@ def decrypted(monkeypatch) -> list[str]:
 
 def segment_indices(names: list[str]) -> list[int]:
     """The segment indices among the decrypted file names; the init has none."""
-    return [index for name in names if (index := _index(Path(name))) is not None]
+    return [index for name in names if (index := segment_index(Path(name))) is not None]
 
 
 def segment_decryption(monkeypatch, on: bool) -> None:

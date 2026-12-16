@@ -3164,6 +3164,7 @@ class dl:
             debug_logger=self.debug_logger,
         )
         verify.DECRYPT_HOOK = self.keys.decrypt_verified
+        verify.EARLY_HOOK = self.keys.prove_first
 
     def cdm_for(self, system: str, quality: int | None = None) -> object | None:
         """Get the CDM for one DRM system, ``widevine``, ``playready`` or a DRM plugin id.

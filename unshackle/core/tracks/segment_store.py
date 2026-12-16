@@ -140,7 +140,7 @@ def _move(save_dir: Path, target: Path) -> None:
             log.debug("Could not move %s: %s", source, e)
 
 
-def _index(path: Path) -> int | None:
+def segment_index(path: Path) -> int | None:
     """The segment index at the start of a segment file name; None for any other file."""
     head = path.name.split(".", 1)[0]
     return int(head) if head.isdigit() else None
@@ -348,7 +348,7 @@ class SegmentStore:
         return [
             (index, path)
             for path in self.save_dir.rglob("*")
-            if path.is_file() and not path.name.endswith(".!dev") and (index := _index(path)) is not None
+            if path.is_file() and not path.name.endswith(".!dev") and (index := segment_index(path)) is not None
         ]
 
     def _settle(self, record: dict[str, Any], keys: str | None) -> None:

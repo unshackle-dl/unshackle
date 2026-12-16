@@ -23,7 +23,7 @@ from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
 from unshackle.core.drm.key_args import _hex
 from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.sample_aes import SampleAES
-from unshackle.core.drm.verify import kidless_track_kids
+from unshackle.core.drm.verify import CipherKids, kidless_track_kids
 from unshackle.core.drm.widevine import Widevine
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utils.subprocess import ToolFailed
@@ -63,6 +63,9 @@ class SegmentPool:
 
     track_keys: list[str]
     """The KID:KEY pairs that decrypt the segments: a resume reuses a decrypted segment only with the same pairs."""
+
+    kids: CipherKids | None = None
+    """The KIDs of each ciphertext segment, for a decrypter that reads them."""
 
     def __init__(self, workers: int | None = None, initializer: Callable[[], None] | None = None) -> None:
         self.pool = ThreadPoolExecutor(min(workers or os.cpu_count() or 4, MAX_WORKERS), initializer=initializer)
@@ -127,6 +130,8 @@ class SegmentDecrypter(SegmentPool):
     bytes as decrypting the merged file in one pass.
     """
 
+    kids: CipherKids
+
     def __init__(self, drm: SEGMENT_DRM_T, init_data: bytes, work_dir: Path, workers: int | None = None) -> None:
         if not binaries.Mp4decrypt:
             raise coded(OSError("mp4decrypt executable not found but is required."), APIErrorCode.DRM_ERROR)
@@ -144,11 +149,13 @@ class SegmentDecrypter(SegmentPool):
         self.work_dir = Path(tempfile.mkdtemp(prefix="segdec-", dir=work_dir))
         self.init_path = self.work_dir / "init.mp4"
         self.init_path.write_bytes(init_data)
+        self.kids = CipherKids(init_data)
 
         super().__init__(workers)
         self._init_bytes: bytes | None = None
 
     def write(self, segment: Path, output: Path) -> None:
+        self.kids.read(int(segment.stem), segment)
         self.run(["--fragments-info", str(self.init_path), str(segment), str(output)])
 
     def init_bytes(self) -> bytes:
