@@ -1207,7 +1207,9 @@ class HLS:
         else:
             progress(downloaded="Merging", completed=0, total=len(segments_to_merge))
             if isinstance(track, (Video, Audio)):
-                HLS.merge_segments(segments=segments_to_merge, save_path=save_path, progress=progress)
+                in_band = HLS.merge_segments(segments=segments_to_merge, save_path=save_path, progress=progress)
+                if isinstance(track, Video):
+                    track.in_band_join = in_band
             else:
                 append = HLS.discontinuity_append(track, wanted_segments, segments_to_merge, splits)
                 with open(save_path, "wb") as f:
@@ -1333,7 +1335,7 @@ class HLS:
         return plain
 
     @staticmethod
-    def merge_segments(segments: list[Path], save_path: Path, progress: Any | None = None) -> int:
+    def merge_segments(segments: list[Path], save_path: Path, progress: Any | None = None) -> bool:
         """
         Concatenate Segments using FFmpeg concat with binary fallback.
 
@@ -1341,11 +1343,12 @@ class HLS:
         fallback, which copies one segment at a time. The concat demuxer keeps the hvcC of the first
         block only, so H.265 blocks with other parameter sets are first remuxed with them in band. The remux keeps
         the timestamps and fragments of each block, so the join gives the timeline that the audio blocks get.
+        The MP4 muxer keeps a dvcC or dvvC box only with `-strict unofficial`.
         The concat demuxer starts each next file at the duration of the one before it, which FFmpeg counts from 0
         for a fragmented MP4. So when a block starts later, the script gives each block its length from its first
         to the next block's first presentation time.
 
-        Returns the file size of the merged file.
+        Returns True when the join took H.265 blocks with their parameter sets in band.
         """
         segment_dirs = set()
         for segment in segments:
@@ -1375,10 +1378,8 @@ class HLS:
                 sizes = [segment.stat().st_size for segment in segments]
                 concat_timeout = 300 + sum(sizes) // (5 * 1024 * 1024)
                 heads = [first_entry(segment) for segment in segments]
-                if (
-                    any(head and head[0] == b"soun" for head in heads)
-                    and len({head and audio_entry_config(head[1]) for head in heads}) > 1
-                ):
+                kinds = {head[0] for head in heads if head}
+                if b"soun" in kinds and len({head and audio_entry_config(head[1]) for head in heads}) > 1:
                     logging.getLogger("HLS").warning(
                         f"Audio codec config changes between the merge blocks of {save_path.name}: the join keeps the first"
                     )
@@ -1435,7 +1436,7 @@ class HLS:
                         "0",
                         "-c",
                         "copy",
-                        *(["-strict", "unofficial"] if in_band else []),
+                        *(["-strict", "unofficial"] if b"vide" in kinds else []),
                         save_path,
                     ],
                     check=True,
@@ -1468,7 +1469,7 @@ class HLS:
                     in_band=bool(in_band),
                     output_size=save_path.stat().st_size if save_path.exists() else 0,
                 )
-                return save_path.stat().st_size
+                return bool(in_band)
             finally:
                 for temp in (demuxer_file, *in_band):
                     with suppress(OSError):
@@ -1483,7 +1484,7 @@ class HLS:
                     progress(advance=1)
 
         cleanup_segments_and_dirs()
-        return save_path.stat().st_size
+        return False
 
     @staticmethod
     def parse_session_data_keys(manifest: M3U8, session: Session | RnetSession | None = None) -> list[m3u8.model.Key]:

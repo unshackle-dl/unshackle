@@ -19,6 +19,7 @@ from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn, TimeRemai
 
 from unshackle.core.config import config
 from unshackle.core.console import GradientPulseBarColumn, SyncLive, console
+from unshackle.core.drm.verify import drop_hvcc_arrays
 from unshackle.core.placement import Placement
 from unshackle.core.run_plan import RunStopped
 from unshackle.core.temp import low_free_space
@@ -129,7 +130,12 @@ def mux_title(
     take the file of ``stream_mux``, made while the tracks downloaded.
     A failed mux stops the run with RunStopped, whose reason names the muxer, its exit, its error and the free space
     of a nearly full temp volume, read before the temp files go.
+    A video that the DV fixup or a hybrid takes as a raw H.265 stream, after a join with its parameter sets in band,
+    first loses the parameter sets of its hvcC: the extraction puts those before the in-band ones at each IRAP.
     """
+    for video in title.tracks.videos:
+        if video.in_band_join and video.path and (video.dv_compatible_bitstream or video.hybrid_ingredient):
+            drop_hvcc_arrays(video.path)
     outputs: list[MuxOutput] = []
     sidecars: dict[Path | None, list[Path]] = {}
     progress = Progress(

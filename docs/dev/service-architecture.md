@@ -428,7 +428,10 @@ least one and no track is left.
   that differs only in its encryption boxes. A subtitle block that starts at such a change keeps its
   cue times. The FFmpeg join keeps the codec configuration of the first block only. When H.265
   blocks have other parameter sets, unshackle first remuxes each block with its parameter sets in
-  band. A join without re-encoding cannot repair an audio block with another codec configuration,
+  band. Before the mux, such a track that goes to the Dolby Vision fixup or a hybrid loses the
+  parameter sets of its `hvcC` box, so its raw H.265 stream keeps every frame of an open GOP. A
+  video join keeps the Dolby Vision configuration box (`dvcC` or `dvvC`) of the first block. A
+  join without re-encoding cannot repair an audio block with another codec configuration,
   so unshackle logs a warning for that track. When a block does not start at time 0, unshackle
   gives FFmpeg the length of each block from its fragment headers, so the blocks keep the timeline of the
   track with no gap between them.

@@ -5,6 +5,7 @@ terminal moves the cursor out from under rich, which leaves an orphaned copy of 
 on screen. Real trigger: ffmpeg refuses DTS-UHD audio with "Cannot map stream #0:0".
 """
 
+import json
 import logging
 import os
 import subprocess
@@ -17,10 +18,19 @@ import pytest
 
 from tests.core.test_hls_keys import decoded, timeline
 from unshackle.core import binaries
-from unshackle.core.drm.verify import children, find_child_box, media_span, read_top_level_box, walk
+from unshackle.core.drm.verify import (
+    children,
+    drop_hvcc_arrays,
+    find_child_box,
+    first_entry,
+    media_span,
+    read_top_level_box,
+    walk,
+)
 from unshackle.core.manifests.dash import retime
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.ism_init import build_dvcc
+from unshackle.core.utils import dovi
 
 FFMPEG_ERROR = "[out#0/mp4 @ 0x0] Cannot map stream #0:0 - unsupported type."
 
@@ -152,9 +162,8 @@ def test_segment_delete_error_after_ffmpeg_success_keeps_the_output(
     monkeypatch.setattr(Path, "unlink", locked_unlink)
 
     save_path = tmp_path / "out.mp4"
-    size = HLS.merge_segments(segments=segments, save_path=save_path)
+    HLS.merge_segments(segments=segments, save_path=save_path)
 
-    assert size == len(b"merged")
     assert save_path.read_bytes() == b"merged"
 
 
@@ -235,6 +244,78 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
             "-b:a", bitrate, "-aac_pns", "0", *FRAGMENTED, tmp / f"{name}.mp4",
         )  # fmt: skip
     return {path.stem: path for path in tmp.iterdir()}
+
+
+OPEN_GOP = "keyint=24:min-keyint=24:scenecut=0:open-gop=1:bframes=4:repeat-headers=0:log-level=none" + HDR10
+
+
+@pytest.fixture(scope="module")
+def dovi_clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """Fragmented 2 s HDR10 clips with open GOPs: plain, with a profile 8.1 RPU and with a profile 5 RPU, for two
+    encoder settings that give other parameter sets."""
+    if not (binaries.FFMPEG and binaries.DoviTool and binaries.MKVToolNix):
+        pytest.skip("requires ffmpeg, dovi_tool and mkvmerge")
+    tmp = tmp_path_factory.mktemp("dovi-join")
+    level6 = {"max_display_mastering_luminance": 1000, "min_display_mastering_luminance": 1}
+    level6 |= {"max_content_light_level": 1000, "max_frame_average_light_level": 400}
+    for profile in ("8.1", "5"):
+        meta = tmp / f"{profile}.json"
+        meta.write_text(json.dumps({"cm_version": "V40", "profile": profile, "length": 48, "level6": level6}))
+        dovi.generate(meta, tmp / f"{profile}.rpu")
+    clips = {}
+    for name, extra in (("a", ""), ("c", ":ctu=16:no-sao=1:ref=1")):
+        raw = tmp / f"{name}.hevc"
+        ffmpeg(
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2", "-c:v", "libx265", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p10le", "-x265-params", OPEN_GOP + extra, "-f", "hevc", raw,
+        )  # fmt: skip
+        for variant, profile, tag in (
+            (f"hdr-{name}", None, "hvc1"),
+            (f"dv-{name}", "8.1", "hvc1"),
+            (f"dv5-{name}", "5", "dvh1"),
+        ):
+            stream = raw
+            if profile:
+                stream = tmp / f"{variant}.hevc"
+                dovi.inject_rpu(raw, tmp / f"{profile}.rpu", stream)
+            subprocess.run(  # nosec B603
+                [str(binaries.MKVToolNix), "-q", "-o", str(tmp / f"{variant}.mkv"), "--default-duration", "0:24fps"]
+                + [str(stream)],
+                check=True,
+            )
+            clips[variant] = tmp / f"{variant}.mp4"
+            ffmpeg("-i", tmp / f"{variant}.mkv", "-c", "copy", "-tag:v", tag, "-strict", "unofficial", *FRAGMENTED, clips[variant])  # fmt: skip
+    return clips
+
+
+def dv_records(path: Path) -> list[str]:
+    """The Dolby Vision profile and compatibility ID of each configuration record of the video of `path`."""
+    run = subprocess.run(  # nosec B603
+        [str(binaries.FFProbe), "-v", "error", "-select_streams", "v", "-show_streams", "-of", "json", str(path)],
+        capture_output=True,
+        check=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    side_data = [data for stream in json.loads(run.stdout)["streams"] for data in stream.get("side_data_list", [])]
+    return [
+        f"{data['dv_profile']}.{data['dv_bl_signal_compatibility_id']}" for data in side_data if "dv_profile" in data
+    ]
+
+
+def mkv(path: Path) -> Path:
+    """`path` muxed by mkvmerge."""
+    out = path.with_suffix(".mkv")
+    subprocess.run([str(binaries.MKVToolNix), "-q", "-o", str(out), str(path)], check=True)  # nosec B603
+    return out
+
+
+def rpu_frames(stream: Path) -> str:
+    """The frame count line of the summary of the RPUs of a raw H.265 stream."""
+    rpu = stream.with_suffix(".rpu")
+    dovi.extract_rpu(stream, rpu, mode=None)
+    return next(line.strip() for line in dovi.info_summary(rpu).splitlines() if "Frames" in line)
 
 
 def blocks(tmp_path: Path, clips: dict[str, Path], names: Sequence[str], start: int | None = 10) -> list[Path]:
@@ -368,6 +449,53 @@ def test_media_span(clips: dict[str, Path], name: str, span: tuple[int, int, int
     assert media_span(clips[name]) == span
 
 
+@pytest.mark.parametrize(("names", "in_band"), [(("a", "c", "a"), True), (("a", "a"), False)], ids=["in band", "equal"])
+def test_a_join_keeps_the_parameter_sets_of_its_hvcc_for_the_muxer(
+    tmp_path: Path, clips: dict[str, Path], names: tuple[str, ...], in_band: bool
+) -> None:
+    """mkvmerge takes the hvcC as the CodecPrivate, which some hardware players read for the parameter sets."""
+    save_path = tmp_path / "Video.mp4"
+
+    assert HLS.merge_segments(blocks(tmp_path, clips, names), save_path) is in_band
+
+    head = first_entry(save_path)
+    hvcc = head and find_child_box(head[1], b"hvcC")
+    assert hvcc and hvcc[30] >= 3 and head[1][:4] == (b"hev1" if in_band else b"hvc1")
+    probe = subprocess.run(  # nosec B603
+        [str(binaries.MKVToolNix), "-J", str(mkv(save_path))], capture_output=True, check=True, text=True,
+        encoding="utf-8", errors="replace",
+    )  # fmt: skip
+    [track] = json.loads(probe.stdout)["tracks"]
+    assert bytes.fromhex(track["properties"]["codec_private_data"]) == hvcc[8:]
+
+
+@pytest.mark.parametrize(
+    ("names", "record"),
+    [(("dv-a", "dv-a", "dv-a"), "8.1"), (("dv5-a", "dv5-a", "dv5-a"), "5.0"), (("dv-a", "dv-c", "dv-a"), "8.1")],
+    ids=["8.1", "5", "8.1 in band"],
+)
+def test_a_dolby_vision_join_keeps_its_configuration_record(
+    tmp_path: Path, dovi_clips: dict[str, Path], names: tuple[str, ...], record: str
+) -> None:
+    save_path = tmp_path / "Video.mp4"
+
+    HLS.merge_segments(blocks(tmp_path, dovi_clips, names), save_path)
+
+    assert dv_records(save_path) == dv_records(mkv(save_path)) == [record]
+
+
+@pytest.mark.parametrize("name", ["a", "ts", "avc-a"])
+def test_drop_hvcc_arrays_leaves_a_file_with_no_hev1_entry_as_it_is(
+    tmp_path: Path, clips: dict[str, Path], name: str
+) -> None:
+    copy = tmp_path / clips[name].name
+    copy.write_bytes(clips[name].read_bytes())
+
+    drop_hvcc_arrays(copy)
+
+    assert copy.read_bytes() == clips[name].read_bytes()
+
+
 def keeps_timeline(tmp_path: Path, sources: list[Path], stream: str) -> None:
     save_path = tmp_path / "Video.mp4"
     source = [time for block in sources for time in timeline(block, stream)]
@@ -381,12 +509,23 @@ def keeps_timeline(tmp_path: Path, sources: list[Path], stream: str) -> None:
     assert frames is None or decoded(save_path, SCALE) == frames
 
 
+STRICT = ["-strict", "unofficial"]
+
+
 @pytest.mark.parametrize(
-    "names", [("a", "a"), ("a", "a-rate"), ("avc-a", "avc-b"), ("ts", "ts", "ts")], ids=["equal", "sei", "h264", "ts"]
+    ("names", "flag"),
+    [
+        (("a", "a"), STRICT),
+        (("a", "a-rate"), STRICT),
+        (("avc-a", "avc-b"), STRICT),
+        (("ts", "ts", "ts"), []),
+    ],
+    ids=["equal", "sei", "h264", "ts"],
 )
 def test_blocks_ffmpeg_can_join_run_todays_command_only(
-    tmp_path: Path, clips: dict[str, Path], runs: list[list[str]], names: tuple[str, ...]
+    tmp_path: Path, clips: dict[str, Path], runs: list[list[str]], names: tuple[str, ...], flag: list[str]
 ) -> None:
+    """A video join gets the flag that keeps a Dolby Vision configuration box."""
     save_path = tmp_path / "Video.mp4"
     listing = save_path.parent / f"ffmpeg_concat_demuxer_{save_path.stem}.txt"
 
@@ -396,9 +535,17 @@ def test_blocks_ffmpeg_can_join_run_todays_command_only(
 
     assert runs == [
         [str(binaries.FFMPEG), "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i",
-         str(listing), "-map", "0", "-c", "copy", str(save_path), *(f"file '{source}'" for source in sources)],
+         str(listing), "-map", "0", "-c", "copy", *flag, str(save_path), *(f"file '{source}'" for source in sources)],
     ]  # fmt: skip
     assert decoded(save_path, SCALE) == [frame for name in names for frame in decoded(clips[name], SCALE)]
+
+
+def test_an_audio_join_runs_without_the_strict_flag(
+    tmp_path: Path, clips: dict[str, Path], runs: list[list[str]]
+) -> None:
+    HLS.merge_segments(blocks(tmp_path, clips, ("tone", "tone-rate"), start=None), tmp_path / "Audio.mp4")
+
+    assert len(runs) == 1 and "-strict" not in runs[0]
 
 
 def test_a_failed_conversion_takes_the_binary_join_and_leaves_no_file(

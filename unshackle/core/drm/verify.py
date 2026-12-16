@@ -264,6 +264,38 @@ def hevc_config(entry: bytes) -> bytes | None:
     return config
 
 
+def drop_hvcc_arrays(path: Path) -> None:
+    """Cut the parameter set arrays off each hev1 hvcC in the moov of `path` into a free box, in place, or leave the
+    file as it is.
+
+    A hev1 track carries its parameter sets in band. A raw H.265 extraction puts the hvcC ones before the in-band
+    ones at each IRAP, so a decoder sees a config change there and drops the leading pictures of an open GOP.
+    The box size goes last, so a write that stops halfway leaves a valid hvcC.
+    """
+    try:
+        with path.open("r+b") as f:
+            moov = next((box for kind, box in read_top_boxes(f) if kind == b"moov" and box), None)
+            if not moov:
+                return
+            start = f.tell() - len(moov)
+            hvccs = [
+                (body, end)
+                for stsd, stsd_body, stsd_end in walk(moov)
+                if stsd == b"stsd"
+                for entry, entry_body, entry_end in children(moov, stsd_body + 8, stsd_end)
+                if entry == b"hev1"
+                for kind, body, end in children(moov, entry_body + ENTRY_FIELDS[b"encv"][0], entry_end)
+                if kind == b"hvcC" and moov[body - 4 : body] == b"hvcC" and end - body >= 31
+            ]
+            for body, end in hvccs:
+                f.seek(start + body + 22)
+                f.write(b"\0" + struct.pack(">I", end - body - 23) + b"free")
+                f.seek(start + body - 8)
+                f.write(struct.pack(">I", 31))
+    except (OSError, struct.error, ValueError, IndexError, RecursionError) as e:
+        log.debug(f"Kept the hvcC parameter sets of {path.name}: {e}")
+
+
 def audio_entry_config(entry: bytes) -> bytes:
     """The format, the `channelcount` and `samplerate` fields and the child boxes of an audio sample entry from
     `clear_entry`, without the bitrates: no btrt box, and an esds box gives only its DecoderSpecificInfo."""
