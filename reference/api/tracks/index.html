@@ -2760,10 +2760,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#unshackle.core.tracks.Subtitle.extract_fonts" class="md-nav__link">
+  <a href="#unshackle.core.tracks.Subtitle.used_fonts" class="md-nav__link">
     <span class="md-ellipsis">
       
-        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;extract_fonts
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;used_fonts
       
     </span>
   </a>
@@ -4643,10 +4643,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#unshackle.core.tracks.Subtitle.extract_fonts" class="md-nav__link">
+  <a href="#unshackle.core.tracks.Subtitle.used_fonts" class="md-nav__link">
     <span class="md-ellipsis">
       
-        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;extract_fonts
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;used_fonts
       
     </span>
   </a>
@@ -8405,27 +8405,25 @@ downconverts of styled formats (SSA/ASS -&gt; SRT) unless <code>forced</code> is
 <div class="doc doc-object doc-function">
 
 
-<h3 id="unshackle.core.tracks.Subtitle.extract_fonts" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">extract_fonts</span>
+<h3 id="unshackle.core.tracks.Subtitle.used_fonts" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">used_fonts</span>
 
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-staticmethod"><code>staticmethod</code></small>
   </span>
 
-<a href="#unshackle.core.tracks.Subtitle.extract_fonts" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">extract_fonts</span><span class="p">(</span><span class="n">text</span><span class="p">)</span>
+<a href="#unshackle.core.tracks.Subtitle.used_fonts" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">used_fonts</span><span class="p">(</span><span class="n">text</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
 
-        <p>Font names referenced by an ASS/SSA subtitle.</p>
-<p>Covers both sources that need attaching for correct rendering:
-- the <code>Fontname</code> column of every <code>Style:</code> line in <code>[V4+ Styles]</code>/<code>[V4 Styles]</code>
-  (column located from the section's <code>Format:</code> line, not assumed by index), and
-- inline <code>\fn</code> font overrides inside <code>Dialogue</code> override blocks.</p>
-<p>This method removes a leading <code>@</code> (vertical-writing prefix), de-duplicates the
-names case-insensitively, and prefers a mixed-case spelling over an all-lowercase one.</p>
+        <p>The fonts that the Dialogue lines of an ASS/SSA subtitle can ask for, each as (name, bold, italic).</p>
+<p>A line asks for the font of its style, of each \r style and of each \fn name in its override blocks. A \b or
+\i tag opens both values for the fonts of that line. Sections and style names follow libass: a style name
+that is not an exact match (libass then draws the Default style) keeps every style, with the built-in Arial
+Default when the file has none, and a bold weight keeps both bold values.</p>
 
 
     </div>

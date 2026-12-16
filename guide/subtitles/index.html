@@ -1079,6 +1079,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Fonts for styled subtitles">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#missing-fonts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Missing fonts
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2479,6 +2496,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Fonts for styled subtitles">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#missing-fonts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Missing fonts
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3119,24 +3153,48 @@ than on a 1920x1080 video.</p>
 </div>
 <p>The font must be on your system or in <a href="../../reference/configuration/directories/"><code>directories.fonts</code></a>,
 in a folder with the family name, for example <code>fonts/Noto Sans/NotoSans-Regular.ttf</code>. unshackle
-attaches each font file of that folder to the MKV, as described below.</p>
+attaches the font files of that folder that the subtitle uses, as described below.</p>
 <h2 id="fonts-for-styled-subtitles">Fonts for styled subtitles<a class="headerlink" href="#fonts-for-styled-subtitles" title="Permanent link">&para;</a></h2>
-<p>Styled SSA/ASS subtitles reference specific fonts by name. When unshackle muxes such a
-subtitle it scans it for the fonts it uses and attaches the matching font files to the
-Matroska output so the styling renders correctly on playback. On Linux and macOS it finds
-installed TTF, OTF, TTC and OTC files.</p>
+<p>Styled SSA/ASS subtitles name their fonts. When unshackle muxes such a subtitle, it attaches
+the font files that the subtitle uses to the Matroska output, so that the text shows in the
+correct font on playback. Windows, Linux and macOS use the same rules. On Linux and macOS unshackle
+finds the installed TTF, OTF, TTC and OTC files, also through linked folders.</p>
 <ul>
-<li>A family name, such as <code>Arial</code>, attaches up to four files of the family: the Regular, Bold,
-  Italic and Bold Italic faces, so bold and italic text shows in the real face.</li>
+<li>Only the <code>Dialogue</code> lines count. A line uses the font of its style, of each <code>\r</code> style and
+  of each <code>\fn</code> font in its override tags. A style that no line uses brings no font.</li>
+<li>A family name, such as <code>Arial</code>, attaches the faces that the lines ask for: Regular, Bold,
+  Italic or Bold Italic. A <code>\b</code> or <code>\i</code> tag in a line adds both values for the fonts of that
+  line. When the family has no file for a face that a line asks for, unshackle attaches each
+  face of the family, and the subtitle renderer makes the missing face from one of them.</li>
 <li>A full name or a PostScript name, such as <code>Arial Bold</code> or <code>Arial-BoldMT</code>, attaches the file
   of that face only.</li>
-<li>unshackle attaches each file once. A collection (TTC or OTC) can hold several families, and
-  unshackle attaches the file once for all of them.</li>
+<li>unshackle attaches each file once, for all subtitle tracks of a title. A collection (TTC or
+  OTC) can hold several families, and unshackle attaches the file once for all of them.</li>
 <li>A font in a folder of <code>directories.fonts</code> comes first. A full name such as
-  <code>Noto Sans Bold</code> also finds the folder <code>Noto Sans</code>.</li>
+  <code>Noto Sans Bold</code> also finds the folder <code>Noto Sans</code>. When a name inside the font files of the
+  folder matches, unshackle attaches only the faces that the lines ask for. Otherwise it
+  attaches each font file of the folder.</li>
 </ul>
-<p>If a referenced font is not available locally, unshackle logs the missing font names and
-suggests installing the relevant font packages.</p>
+<h3 id="missing-fonts">Missing fonts<a class="headerlink" href="#missing-fonts" title="Permanent link">&para;</a></h3>
+<p>When a font is not installed, unshackle attaches only a metric-compatible substitute: a font
+with the same character widths, which fontconfig puts in place of the missing font, so the
+subtitle renderer on Linux uses it. The substitutes are Liberation Sans or Arimo for Arial,
+Liberation Serif or Tinos for Times New Roman, Liberation Mono or Cousine for Courier New,
+Gelasio for Georgia, Carlito for Calibri and Caladea for Cambria. The case of the font name does
+not matter. The log names each substitute once.</p>
+<p>For each other missing font, unshackle logs a warning and attaches nothing. On playback, a system
+without the font shows the text in a fallback font. Where <code>apt</code> is on the <code>PATH</code>,
+unshackle shows the <code>apt install</code> command for the packages that give the missing fonts. On
+other systems it logs one line with the missing fonts that a free package gives.</p>
+<div class="admonition tip">
+<p class="admonition-title">Install the Microsoft core fonts</p>
+<ul>
+<li>Debian or Ubuntu: <code>sudo apt install ttf-mscorefonts-installer</code> installs Arial, Times New
+  Roman, Courier New, Georgia, Trebuchet MS, Verdana and the other core fonts.</li>
+<li>WSL: Windows has the fonts in <code>C:\Windows\Fonts</code>. Link that folder into your font folder:
+  <code>ln -s /mnt/c/Windows/Fonts ~/.local/share/fonts/windows</code>.</li>
+</ul>
+</div>
 <h2 id="subtitle-configuration">Subtitle configuration<a class="headerlink" href="#subtitle-configuration" title="Permanent link">&para;</a></h2>
 <p>You can set defaults for all of the behaviour above in the <code>subtitle</code> block of your
 <a href="../../getting-started/configuration-file/">configuration file</a>:</p>
@@ -3236,8 +3294,9 @@ knowing when working with subtitle tracks in code:</p>
   <code>config.subtitle["sdh_method"]</code>.</li>
 <li><strong><code>parse(data, codec)</code></strong>: the central parser, returning a <code>pycaption.CaptionSet</code>. It
   handles the boxed DASH formats, SAMI, and the WebVTT repair helpers.</li>
-<li><strong><code>extract_fonts(text)</code></strong>: returns the set of font names referenced by an ASS/SSA
-  subtitle, used to decide which fonts to attach at mux time.</li>
+<li><strong><code>used_fonts(text)</code></strong>: returns the <code>(name, bold, italic)</code> faces that the <code>Dialogue</code>
+  lines of an ASS/SSA subtitle can ask for. <code>dl</code> attaches the font files of these faces at
+  mux time.</li>
 </ul>
 <p>The conversion backends (<code>SubtitleEditBackend</code>, <code>SubbyBackend</code>, <code>Pysubs2Backend</code>,
 <code>PycaptionBackend</code>) each have a small protocol (<code>is_available()</code>, <code>can_convert()</code>,

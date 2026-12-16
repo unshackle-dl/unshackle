@@ -2666,6 +2666,9 @@ in two ways:</p>
 this wait. The client stops with an error when the new remote session licenses differently from the
 old one, for example after a change to the <code>server_cdm</code> grant of the API key. An interactive login
 asks for its input again.</p>
+<p>A call that starts while another thread replaces the remote session waits for the new one. When the
+client cannot open a new remote session, each later call stops with <code>No remote session is open</code>
+and sends no request. The client does not log in again for each call.</p>
 <h2 id="when-the-client-ends-a-remote-session">When the client ends a remote session<a class="headerlink" href="#when-the-client-ends-a-remote-session" title="Permanent link">&para;</a></h2>
 <p>The client ends the remote session, closes its tunnel, and saves the returned cache:</p>
 <ul>
