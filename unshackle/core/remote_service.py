@@ -1541,8 +1541,12 @@ class RemoteService(TitleSource):
         return remap_titles(self.get_titles(), title_map)
 
     def get_tracks(self, title: Title_T) -> Tracks:
+        """Load the tracks of a title; a new title on a draining server reopens first.
+
+        Not inside a reopen, which holds ``_reopen_lock`` and loads its title on the draining server.
+        """
         title_id = str(title.id)
-        if title_id not in self._tracks_by_title and self.server_draining():  # dl has finished the title before
+        if title_id not in self._tracks_by_title and not _mute.recovering and self.server_draining():
             self.reopen_after_drain()
         self._current_title = title
         if title_id in self._tracks_by_title:

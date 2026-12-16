@@ -6,6 +6,7 @@ import json
 import logging
 from collections.abc import Callable
 from threading import Event, Lock
+from types import SimpleNamespace
 from typing import Any
 
 import click
@@ -403,3 +404,40 @@ def test_a_call_inside_a_reopen_whose_session_is_gone_sends_nothing():
         license_call(service, audio("a1"))
 
     assert sent_urls() == []
+
+
+@responses.activate
+def test_a_drain_that_starts_during_a_reopen_waits_for_the_next_title(monkeypatch):
+    service = make_service()
+    service._chapters_by_title = {}
+    service.session = requests.Session()  # type: ignore[assignment]
+    episode = {"type": "episode", "id": "ep3-aaaa", "season": 1, "number": 3}
+    title = build_title(episode, "TEST", "x")
+    service._titles, service._current_title = [title], title
+    service._tracks_by_title["ep3-aaaa"] = [audio("a1")]
+    logins = []
+
+    def authenticate(credential=None):
+        logins.append(credential)
+        service.lifetime.adopt("s2")
+        service.lifetime.channel = SimpleNamespace(draining_now=True, close=lambda: None)  # type: ignore[assignment]
+
+    monkeypatch.setattr(service, "authenticate", authenticate)
+    lose_s1()
+    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": [episode]})
+    no_tracks = {"video": [], "audio": [], "subtitles": []}
+    responses.add(responses.POST, f"{SERVER}/api/session/s2/tracks", json=no_tracks)
+    responses.add(responses.POST, f"{SERVER}/api/session/s2/license", json={"license": "AA=="})
+
+    drained: list[bool] = []
+    following = build_title({"type": "episode", "id": "ep4-aaaa", "season": 1, "number": 4}, "TEST", "x")
+
+    def call_then_next_title() -> dict:
+        answer = license_call(service, audio("a1"))
+        monkeypatch.setattr(service, "reopen_after_drain", lambda: drained.append(True))
+        service.get_tracks(following)  # on the thread that reopened
+        return answer
+
+    assert in_thread(call_then_next_title)() == {"license": "AA=="}
+    assert len(logins) == 1
+    assert drained == [True]
