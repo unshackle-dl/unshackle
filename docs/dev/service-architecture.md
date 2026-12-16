@@ -426,7 +426,10 @@ least one and no track is left.
   track ID or `trex` defaults needs a header of its own, and so does a change between a clear and an
   encrypted init segment. The same init segment at another URL stays in the block, and so does one
   that differs only in its encryption boxes. A subtitle block that starts at such a change keeps its
-  cue times.
+  cue times. The FFmpeg join keeps the codec configuration of the first block only. When H.265
+  blocks have other parameter sets, unshackle first remuxes each block with its parameter sets in
+  band. A join without re-encoding cannot repair an audio block with another codec configuration,
+  so unshackle logs a warning for that track.
 - **DASH** periods can each have their own content key. unshackle groups the adjacent periods
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with

@@ -47,7 +47,7 @@ from unshackle.core.drm.cenc import (
 )
 from unshackle.core.drm.sample_aes import SampleAES, id3_size
 from unshackle.core.drm.segment_decrypt import SampleAESDecrypter, SegmentPool, can_use, make_decrypter
-from unshackle.core.drm.verify import decrypt_track, header_shape
+from unshackle.core.drm.verify import audio_entry_config, decrypt_track, first_entry, header_shape, hevc_config
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
 from unshackle.core.manifests.hls_keys import (
@@ -1330,7 +1330,9 @@ class HLS:
         Concatenate Segments using FFmpeg concat with binary fallback.
 
         FFmpeg concat reports nothing per segment, so progress only advances on the binary
-        fallback, which copies one segment at a time.
+        fallback, which copies one segment at a time. The concat demuxer keeps the hvcC of the first
+        block only, so H.265 blocks with other parameter sets are first remuxed with them in band. The remux keeps
+        the timestamps and fragments of each block, so the join gives the timeline that the audio blocks get.
 
         Returns the file size of the merged file.
         """
@@ -1357,10 +1359,36 @@ class HLS:
 
         if binaries.FFMPEG:
             demuxer_file = save_path.parent / f"ffmpeg_concat_demuxer_{save_path.stem}.txt"
+            in_band: list[Path] = []
             try:
-                concat_timeout = 300 + sum(s.stat().st_size for s in segments) // (5 * 1024 * 1024)
+                sizes = [segment.stat().st_size for segment in segments]
+                concat_timeout = 300 + sum(sizes) // (5 * 1024 * 1024)
+                heads = [first_entry(segment) for segment in segments]
+                if (
+                    any(head and head[0] == b"soun" for head in heads)
+                    and len({head and audio_entry_config(head[1]) for head in heads}) > 1
+                ):
+                    logging.getLogger("HLS").warning(
+                        f"Audio codec config changes between the merge blocks of {save_path.name}: the join keeps the first"
+                    )
+                configs = [head and hevc_config(head[1]) for head in heads]
+                if None not in configs and len(set(configs)) > 1:
+                    in_band = [save_path.parent / f"ffmpeg_in_band_{save_path.stem}_{i}.mp4" for i in range(len(sizes))]
+                    for segment, converted, size in zip(segments, in_band, sizes, strict=True):
+                        subprocess.run(
+                            [str(binaries.FFMPEG), *"-nostdin -hide_banner -loglevel error -y -i".split(), str(segment)]
+                            + "-map 0 -c copy -bsf:v hevc_mp4toannexb -tag:v hev1 -strict unofficial".split()
+                            + "-copyts -avoid_negative_ts disabled -use_editlist 0 -movflags".split()
+                            + ["frag_keyframe+empty_moov+default_base_moof+frag_discont+delay_moov", str(converted)],
+                            check=True,
+                            timeout=300 + size // (5 * 1024 * 1024),
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                        )
                 demuxer_file.write_text(
-                    "\n".join([f"file '{segment.absolute()}'" for segment in segments]),
+                    "\n".join([f"file '{segment.absolute()}'" for segment in in_band or segments]),
                     encoding="utf-8",
                     newline="",
                 )
@@ -1383,6 +1411,7 @@ class HLS:
                         "0",
                         "-c",
                         "copy",
+                        *(["-strict", "unofficial"] if in_band else []),
                         save_path,
                     ],
                     check=True,
@@ -1412,12 +1441,14 @@ class HLS:
                     0,
                     duration_ms=round((time.monotonic() - concat_start) * 1000, 1),
                     segments=len(segments),
+                    in_band=bool(in_band),
                     output_size=save_path.stat().st_size if save_path.exists() else 0,
                 )
                 return save_path.stat().st_size
             finally:
-                with suppress(OSError):
-                    demuxer_file.unlink(missing_ok=True)
+                for temp in (demuxer_file, *in_band):
+                    with suppress(OSError):
+                        temp.unlink(missing_ok=True)
 
         logging.getLogger("HLS").debug(f"Using binary concatenation for {len(segments)} segments")
         with open(save_path, "wb") as output_file:

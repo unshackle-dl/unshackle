@@ -225,6 +225,80 @@ def header_shape(init: bytes) -> tuple[bytes, ...] | None:
     return tuple(shape) if b"stsd" in shape else None
 
 
+def first_entry(path: Path) -> tuple[bytes, bytes] | None:
+    """The handler type and the first sample entry, as `clear_entry` gives it, of the moov at the head of an MP4 file.
+
+    None when the file has no moov or the moov holds no sample entry it can read.
+    """
+    moov, handler = read_top_level_box(path, b"moov") or b"", b""
+    try:
+        for kind, body, end in walk(moov):
+            if kind == b"hdlr":
+                handler = handler or moov[body + 8 : body + 12]
+            elif kind == b"stsd":
+                for entry in children(moov, body + 8, end):
+                    return handler, clear_entry(moov, *entry)
+    except (struct.error, IndexError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def hevc_config(entry: bytes) -> bytes | None:
+    """The hvcC header and the VPS, SPS and PPS of an H.265 sample entry from `clear_entry`, without its SEI arrays.
+
+    None for an entry of another format, or with no hvcC box it can read.
+    """
+    hvcc = find_child_box(entry, b"hvcC") if entry[:4] in (b"hvc1", b"hev1", b"dvh1", b"dvhe") else None
+    if not hvcc or len(hvcc) < 31:
+        return None
+    config, at = hvcc[8:30], 31
+    try:
+        for _ in range(hvcc[30]):
+            kind, count, at = hvcc[at] & 0x3F, int.from_bytes(hvcc[at + 1 : at + 3], "big"), at + 3
+            for _ in range(count):
+                end = at + 2 + int.from_bytes(hvcc[at : at + 2], "big")
+                config += hvcc[at:end] if kind in (32, 33, 34) else b""
+                at = end
+    except IndexError:
+        return None
+    return config
+
+
+def audio_entry_config(entry: bytes) -> bytes:
+    """The format, the `channelcount` and `samplerate` fields and the child boxes of an audio sample entry from
+    `clear_entry`, without the bitrates: no btrt box, and an esds box gives only its DecoderSpecificInfo."""
+    fields = ENTRY_FIELDS[b"enca"][min(int.from_bytes(entry[12:14], "big"), 2)]
+    config = entry[:4] + entry[20:22] + entry[28:32]
+    for kind, body, end in children(entry, 4 + fields):
+        if kind == b"esds":
+            config += kind + decoder_info(entry[body + 4 : end])
+        elif kind != b"btrt":
+            config += entry[body - 8 : end]
+    return config
+
+
+def decoder_info(esds: bytes) -> bytes:
+    """The DecoderSpecificInfo of an esds box after its version and flags, or all of `esds` when it holds none."""
+    at = 0
+    try:
+        while at < len(esds):
+            tag, size, at = esds[at], 0, at + 1
+            for byte in esds[at : at + 4]:
+                size, at = size << 7 | byte & 0x7F, at + 1
+                if byte < 0x80:
+                    break
+            if tag == 0x05:
+                return esds[at : at + size]
+            if tag == 0x03:
+                flags, at = esds[at + 2], at + 3 + 2 * (esds[at + 2] >> 7)
+                at += (1 + esds[at] if flags & 0x40 else 0) + 2 * (flags >> 5 & 1)
+            else:
+                at += 13 if tag == 0x04 else size
+    except IndexError:
+        pass
+    return esds
+
+
 def has_encrypted_entry(moov: bytes) -> bool:
     """True if a moov box holds a sample entry of an encrypted type (``enc*`` or ``drm*``)."""
     return any(
