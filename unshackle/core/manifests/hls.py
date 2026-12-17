@@ -89,7 +89,6 @@ from unshackle.core.manifests.segment_pipeline import (
     fetch_segments,
     prove_first,
     staging,
-    text_subtitle_bytes,
 )
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
@@ -97,7 +96,7 @@ from unshackle.core.temp import low_free_space
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore, segment_index
 from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, moof_still_encrypted
-from unshackle.core.utilities import get_extension, is_close_match, log_event, try_ensure_utf8
+from unshackle.core.utilities import get_extension, is_close_match, log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
 from unshackle.core.utils.subprocess import ToolFailed, log_tool_run
@@ -1059,20 +1058,11 @@ class HLS:
 
         name_len = len(str(total_segments))
         files = {index: path for path in segment_save_dir.iterdir() if (index := segment_index(path)) is not None}
-        if isinstance(track, Subtitle):
-            for path in files.values():
-                original_data = path.read_bytes()
-                segment_data = (
-                    try_ensure_utf8(original_data)
-                    if track.codec in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
-                    else text_subtitle_bytes(original_data)
-                )
-                if segment_data != original_data:
-                    store.rewriting()
-                    path.write_bytes(segment_data)
 
         keep: Append = partial(append_segment, is_text_subtitle=False)
         plain: Append = append_packed_audio if packed else keep
+        if isinstance(track, Subtitle) and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML):
+            plain = partial(append_segment, is_text_subtitle=True)
         sample_pool: SampleAESDecrypter | None = None
 
         def merge(to: Path, parts: list[tuple[Path, Append]], head: bytes = b"") -> None:
@@ -1099,8 +1089,9 @@ class HLS:
         def decrypt(run: Run, drm: DRM_T, paths: list[Path], init: bytes) -> Path:
             """Decrypt the segment files `paths` of a run into one file behind `init`, and return that file.
 
-            A whole-span decrypter reads the merged ciphertext, so packed audio keeps its ID3 tags there. Any other
-            cipher decrypts each segment before the merge, because each one can carry its own padding and IV.
+            A whole-span decrypter reads the merged ciphertext, so packed audio keeps its ID3 tags there and the caller
+            appends the file with `plain`. Any other cipher decrypts each segment before the merge, because each one
+            can carry its own padding and IV, and the merge appends each one with `plain`.
             """
             nonlocal sample_pool
             name = f"{str(run.start).zfill(name_len)}-{str(run.end - 1).zfill(name_len)}"
@@ -1164,18 +1155,19 @@ class HLS:
                         map_data = (run.key_init, init_bytes(run.key_init)) if run.key_init else None
                         in_force = plan.switch(ctx, run.key, in_force, map_data)
                     tag = run.key
+                    joined = plain if decrypts_spans(in_force) else keep
                     if in_force is None:
                         head = head or (clear_header(init) if run.clear else init)
                         parts += [(path, plain) for path in paths]
                     elif len(block) == 1:
-                        parts.append((decrypt(run, in_force, paths, decrypted_init or init), plain))
+                        parts.append((decrypt(run, in_force, paths, decrypted_init or init), joined))
                     else:
                         source = first_moof(paths[0])
                         merged = decrypt(run, in_force, paths, init)
                         append = HLS.append_run(merged, in_force, init, source)
                         if append:
                             head = head or clear_header(init)
-                        parts.append((merged, append or plain))
+                        parts.append((merged, append or joined))
                     progress(advance=run.end - run.start)
                 merged_blocks.append(save_dir / f"{str(number).zfill(name_len)}{parts[-1][0].suffix}")
                 merge(merged_blocks[-1], parts, head)
