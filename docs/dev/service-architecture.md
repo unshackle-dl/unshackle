@@ -506,6 +506,18 @@ When a `--remote` client licenses with its own CDM, the callback on the server g
 During a licence call for a track whose content key changes part-way, `track.drm` holds only the DRM
 objects of the content key that the challenge is for, on a local run and on the server.
 
+A callback that gets the content keys itself writes them on the DRM object of the system that the challenge is for,
+and returns `b""`. A track can carry the DRM objects of two systems, so select the object by its type:
+
+```python
+drm = next(drm for drm in track.drm if isinstance(drm, Widevine))
+drm.content_keys[kid] = key_hex  # kid is a UUID
+return b""
+```
+
+unshackle then uses the written content keys on a local run, with a server CDM, and with the CDM of a `--remote`
+client.
+
 You do not open CDM sessions or operate shaka-packager yourself. The `Widevine`/`PlayReady`
 classes drive the CDM handshake and call the decryption backend. Your callback is only the
 "send this challenge, give me back the licence" step.

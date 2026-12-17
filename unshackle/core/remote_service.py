@@ -88,6 +88,7 @@ from unshackle.core.remote_protocol import (
     TracksRequest,
     cap_note,
     coded,
+    is_key_pair,
     is_preference,
 )
 from unshackle.core.run_plan import session_request
@@ -866,6 +867,14 @@ def held_keys(keys: Mapping[str, str], vault_kids: set[str], **placement: Any) -
         vault_kids=frozenset(UUID(hex=kid) for kid in keys if kid in vault_kids),
         **placement,
     )
+
+
+def relayed_keys(reply: dict[str, Any]) -> dict[UUID, str]:
+    """The content keys by KID that the service wrote in a licence relay ``reply``; ValueError when they are malformed."""
+    keys = reply.get("keys", {})
+    if not isinstance(keys, dict) or not all(is_key_pair(kid, key) for kid, key in keys.items()):
+        raise ValueError("The content keys are malformed")
+    return {UUID(hex=kid): key for kid, key in keys.items()}
 
 
 def key_batch(reply: LicenseReply, tracks: Tracks, server_id: Callable[[Any], str], drm_type: str) -> KeyBatch:
@@ -1979,7 +1988,9 @@ class RemoteService(TitleSource):
     ) -> bytes:
         """Relay a licence challenge and the PSSH of its header, by default the track's first, to the server.
 
-        A failed relay raises ClickException, so dl's licence fallbacks see it.
+        The content keys that the service wrote in place of a licence go on the first DRM of ``drm_type`` of the track:
+        the one ``Track.get_drm_for_cdm`` gives to the CDM. A failed relay raises ClickException, so dl's licence
+        fallbacks see it.
         """
         if isinstance(challenge, str):
             challenge = challenge.encode("utf-8")
@@ -2001,8 +2012,13 @@ class RemoteService(TitleSource):
         except RemoteError as e:
             raise click.ClickException(e.message) from None
         try:
-            return base64.b64decode(resp["license"])
-        except (KeyError, TypeError, ValueError):
+            keys = relayed_keys(resp)
+            licence = base64.b64decode(resp["license"])
+            if keys:
+                drm: Any = next(d for d in track.drm or () if d.__class__.__name__.lower() == drm_type)
+                drm.content_keys.update(keys)
+            return licence
+        except (KeyError, TypeError, ValueError, StopIteration):
             raise coded(
                 click.ClickException(f"The remote server sent no valid licence for track {track.id}"),
                 APIErrorCode.DRM_ERROR,

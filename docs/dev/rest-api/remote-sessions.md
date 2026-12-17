@@ -547,6 +547,12 @@ endpoint of the service and returns the raw licence bytes. A Widevine licence or
 service returns as Base64 text arrives decoded, as raw bytes in Base64. `is_certificate: true` asks
 for the service certificate in place of a licence.
 
+A licence callback can get the content keys itself, write them in `content_keys` of the DRM objects on
+`track.drm`, and return a value that is no licence. The response then has those content keys in `keys`, and
+`license` is empty when the callback returned `b""` or `None`. The client puts the content keys on the DRM
+object that it licenses, as a local run does. The server never sends a content key that the callback did not
+write, such as one from a server vault or the server CDM. An older client ignores the field.
+
 === "Request"
 
     ```json
@@ -557,6 +563,12 @@ for the service certificate in place of a licence.
 
     ```json
     { "license": "<base64 licence bytes>" }
+    ```
+
+=== "Response `200`, content keys from the callback"
+
+    ```json
+    { "license": "", "keys": { "<kid_hex>": "<key_hex>" } }
     ```
 
 **Server-CDM mode** (`mode: "server_cdm"`) licenses on the server with the device of the API key and
@@ -585,7 +597,7 @@ answers only from the server vault.
 | `drm_type` | `widevine` (default), `playready`, or the id of a DRM plugin that both peers load. In server-CDM mode the server's `cdm` mapping for the service decides the DRM system, and the response `drm_type` names the system that licensed. A mapping with a device for each system takes the system of the device that the remote session loaded. With no mapping, the client's value decides when the track carries that system; else a system that the track carries decides, PlayReady first. A track whose DRM is a whole-file cipher takes `clearkeyctr` with no `pssh`: the service on the server licenses it. A track of a DRM plugin that licenses locally takes the plugin id with no `pssh` and `mode` `server_cdm`: the server answers in `keys` with the content key from a server vault or from a licence of its own plugin device, only in a server-CDM remote session, and only under the licence cap. A track of a DRM plugin that licenses through the service takes `cenckeys` in the same way: the server licenses it through the service callback, and the client never sends a challenge. |
 | `mode` | `proxy` (default) or `server_cdm`. |
 | `is_certificate` | `true` for a service certificate request (relay mode). |
-| `keys` (response) | KID to content key for `track_id`, or track ID to that map for `track_ids`. |
+| `keys` (response) | KID to content key for `track_id`, or track ID to that map for `track_ids`. In relay mode, only the content keys that the licence callback wrote, and absent when it wrote none. |
 | `vault_keys` (response) | The KIDs whose content key came from a server vault, not the CDM. The client proves such a content key with a decode before it trusts it. Absent when each content key came from the CDM. |
 | `capped_tracks` (response) | For a batch: the tracks above the licence cap, each with `reason` and `max_height`, and `drm_type` for a plugin DRM that only the server licenses. They get no content keys, and the client licenses them with its own device, or stops such a plugin track with one line. |
 | `failed_tracks` (response) | For a batch: each track of a plugin DRM that only the server licenses and that the server cannot license, with the one line that stops the client. Examples are an init segment that names no key ID and a failed service licence. When the `tenc` key ID of an init segment is all zeros and the playlist has exactly one key tag of the plugin, the server takes the key ID from its `pssh` boxes. |

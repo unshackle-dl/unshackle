@@ -8,6 +8,7 @@ record. Titles, tracks and DRM keep the form of :mod:`unshackle.core.wire`, and 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, replace
 from enum import Enum, StrEnum
 from typing import Any, NotRequired, TypedDict, TypeVar
@@ -342,7 +343,8 @@ class LicenseRequest(TypedDict, total=False):
 class LicenseReply(TypedDict, total=False):
     """A licence, a certificate, or the content keys of the server CDM.
 
-    ``keys`` maps KID to content key for one ``track_id``, and track id to that map for ``track_ids``. A capped
+    ``keys`` maps KID to content key for one ``track_id``, and track id to that map for ``track_ids``. A licence relay
+    has it only when the licence callback of the service wrote content keys on the DRM of the track. A capped
     track gets no content keys: ``capped_tracks`` holds its refusal details, ``reason`` and ``max_height``.
     ``file_keys`` maps track id to the content key the server licensed for a track's whole-file cipher.
     ``bridge_kids`` maps the id of a FairPlay-only track that the server licensed through the bridge to the KIDs of
@@ -364,6 +366,11 @@ class LicenseReply(TypedDict, total=False):
     capped_tracks: dict[str, dict[str, Any]]
     failed_tracks: dict[str, str]
     key_ivs: dict[str, dict[str, str | None]]
+
+
+def is_key_pair(kid: Any, key: Any) -> bool:
+    """True when ``kid`` and ``key`` are the hex text of a KID and a content key that is not the null key."""
+    return key != "0" * 32 and all(isinstance(t, str) and re.fullmatch("[0-9a-fA-F]{32}", t) for t in (kid, key))
 
 
 class BadKeyReport(TypedDict):

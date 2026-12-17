@@ -829,6 +829,8 @@ class ContentKeyResolver:
         ``decrypt_verified`` licenses any other KID the file turns out to use.
         ``force`` skips the run cache, so the licence runs again for each KID no vault answers.
         A licence can answer a KID with a blank or null key; a vault key for that KID wins.
+        A licence that fails passes when the DRM holds the content key of ``track_kid``. With no ``track_kid`` any key
+        passes a local run, and a run with a server key source needs the key of each KID, as a service can write them.
         Every content key of the licence goes to the vaults and to the server key source's vault at once; for a
         bridged DRM or a plugin DRM, the server key source's vault gets them only once ``decrypt_verified`` passes the track.
         A plugin DRM that is not ``vaulted`` skips the run cache and the vaults: its KID comes from an EXT-X-KEY URI.
@@ -910,7 +912,8 @@ class ContentKeyResolver:
                 except DownloadCancelled:
                     raise
                 except Exception as e:
-                    if drm.content_keys and (track_kid in drm.content_keys if track_kid else self.source is None):
+                    needed = [track_kid] if track_kid else [] if self.source is None else all_kids
+                    if drm.content_keys and all(kid in drm.content_keys for kid in needed):
                         self.log.warning(
                             f"Licence failed, using the {len(drm.content_keys)} known key(s): {redact_secrets(str(e))}"
                         )

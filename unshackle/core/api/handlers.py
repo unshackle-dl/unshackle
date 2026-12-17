@@ -82,6 +82,7 @@ from unshackle.core.remote_protocol import (
     TrackKeys,
     TracksReply,
     TracksRequest,
+    is_key_pair,
     is_preference,
 )
 from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
@@ -3494,6 +3495,7 @@ async def session_segments_handler(
         async with session.work():
             urls = await asyncio.to_thread(lambda: {track_id: served_url(t) for track_id, t in tracks.items()})
             headers, cookies = client_session_auth(session)
+            drms = {track_id: serialize_drm(getattr(t, "drm", None)) for track_id, t in tracks.items()}
 
         for track_id, track in tracks.items():
             descriptor_name = track.descriptor.name if hasattr(track.descriptor, "name") else str(track.descriptor)
@@ -3501,7 +3503,7 @@ async def session_segments_handler(
             track_info: dict[str, Any] = {
                 "descriptor": descriptor_name,
                 "url": urls[track_id],
-                "drm": serialize_drm(track.drm) if hasattr(track, "drm") and track.drm else None,
+                "drm": drms[track_id],
                 "headers": headers,
                 "cookies": cookie_values(cookies),
                 "cookie_jar": cookies,
@@ -3625,6 +3627,7 @@ def handle_proxy_license(
 
     ``pssh_b64`` is the PSSH of the header the challenge is for. It goes to the service as on the local path:
     ``pssh`` (a Widevine PSSH) or ``pssh_b64`` (PlayReady), and ``call_licence`` drops it for a service that refuses it.
+    The reply also has the content keys that the licence callback wrote on the DRM of the track, and no other key.
     """
     import base64
 
@@ -3642,10 +3645,11 @@ def handle_proxy_license(
             details={"drm_type": drm_type, "supported": ["widevine", "playready"]},
         )
 
+    injected: dict[str, str] = {}
     # A service raises when the upstream licence server rejects the challenge.
     # Surface it as a structured licence error, not an uncaught 500.
     try:
-        if drm_type == "widevine" and certificate:
+        if certificate:
             license_blob = service.get_widevine_service_certificate(
                 **declared_kwargs(
                     service.get_widevine_service_certificate,
@@ -3664,7 +3668,7 @@ def handle_proxy_license(
                 challenge = challenge_bytes.decode("utf-8", errors="replace")
                 relayed = {"pssh_b64": pssh_b64} if pssh_b64 else {}
             license_blob = server_keys.header_licence(
-                service, drm_type, challenge=challenge, title=title, track=track, **relayed
+                service, drm_type, challenge=challenge, title=title, track=track, injected=injected, **relayed
             )
     except APIError:
         raise
@@ -3672,13 +3676,20 @@ def handle_proxy_license(
         log.exception(f"{sanitize_log(drm_type)} licence request failed for the proxied challenge")
         raise APIError(APIErrorCode.SERVICE_ERROR, f"Licence request failed: {exc}") from None
 
-    if license_blob is None:
-        return web.json_response(LicenseReply(license=None))
-    if isinstance(license_blob, str):
-        # a Widevine service may answer in Base64 text, and the client hands its CDM the raw bytes
-        license_blob = base64.b64decode(license_blob) if drm_type == "widevine" else license_blob.encode("utf-8")
-
-    return web.json_response(LicenseReply(license=base64.b64encode(license_blob).decode("ascii")))
+    keys = {kid: key for kid, key in injected.items() if is_key_pair(kid, key)}
+    reply = LicenseReply(license="" if keys else None)
+    if keys:
+        reply["keys"] = keys
+    try:
+        if isinstance(license_blob, str):
+            # a Widevine service may answer in Base64 text, and the client hands its CDM the raw bytes
+            license_blob = base64.b64decode(license_blob) if drm_type == "widevine" else license_blob.encode("utf-8")
+        if license_blob is not None:
+            reply["license"] = base64.b64encode(license_blob).decode("ascii")
+    except (TypeError, ValueError):
+        if not keys:
+            raise
+    return web.json_response(reply)
 
 
 async def session_segment_filter_handler(
@@ -3891,7 +3902,7 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
                 log.debug(f"Relaying track {track_log_label(track)} without the client PSSH: {e.message}")
                 pssh_b64 = None
 
-        certificate = data.get("is_certificate") is True
+        certificate = drm_type == "widevine" and data.get("is_certificate") is True
         if licensing.server_device and not certificate:
             denied = server_keys.live_licence_refusal(session, track)
             if denied:
@@ -3969,9 +3980,9 @@ async def session_keys_handler(data: TrackKeys, session_id: str, request: web.Re
 
     track_id, posted = data.get("track_id"), data.get("keys")
     pairs = {
-        str(kid).replace("-", "").lower(): key.lower()
-        for kid, key in (posted.items() if isinstance(posted, dict) else ())
-        if isinstance(key, str) and re.fullmatch(r"[0-9a-fA-F]{32}", key)
+        kid: key.lower()
+        for raw, key in (posted.items() if isinstance(posted, dict) else ())
+        if is_key_pair(kid := str(raw).replace("-", "").lower(), key)
     }
     if not pairs:
         return web.json_response({})

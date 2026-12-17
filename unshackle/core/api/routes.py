@@ -2716,7 +2716,9 @@ async def session_license(request: web.Request) -> web.Response:
       '200':
         description: >-
           License response. A Widevine licence or certificate that the service returns as Base64
-          text arrives decoded, as raw bytes in Base64. In server_cdm mode `keys` maps KID to content key and `vault_keys`,
+          text arrives decoded, as raw bytes in Base64. In proxy mode `keys`, absent when empty, maps KID to each
+          content key that the licence callback of the service wrote on the DRM of the track, and `license` is empty when
+          the callback returned no licence. In server_cdm mode `keys` maps KID to content key and `vault_keys`,
           an array of KID hex strings that may be absent and may repeat a KID shared by several
           tracks, lists the content keys a server vault supplied, which the client has to prove
           before it trusts them. `clear_tracks`, absent when empty, lists the requested track ids

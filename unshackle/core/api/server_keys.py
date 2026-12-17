@@ -329,7 +329,8 @@ def track_injected_keys(track: Any, drm_class: str) -> dict[str, str]:
     Some services skip the CDM exchange: the licence callback fetches the keys itself,
     writes them into ``track.drm[0].content_keys`` and returns a value the CDM cannot
     parse. ``dl.py`` accepts that failed parse because the object it licensed holds the
-    keys. The server licenses a rebuilt object, so it reads the track's objects instead.
+    keys. The server licenses a rebuilt object, or the client licenses its own, so the server
+    reads the track's objects instead.
     """
     keys: dict[str, str] = {}
     for drm in getattr(track, "drm", None) or []:
@@ -338,6 +339,25 @@ def track_injected_keys(track: Any, drm_class: str) -> dict[str, str]:
         for kid, key in (getattr(drm, "content_keys", None) or {}).items():
             keys[kid.hex if hasattr(kid, "hex") else str(kid).replace("-", "")] = key
     return keys
+
+
+@contextmanager
+def callback_keys(track: Any, drm_type: str, injected: dict[str, str]) -> Iterator[None]:
+    """Put in ``injected`` the content keys that the block writes on the ``drm_type`` DRM objects of ``track``.
+
+    The objects hold no key during the block, so a content key that was there before never counts, and one that the block
+    writes again does. After it they hold both.
+    """
+    drms = [drm for drm in getattr(track, "drm", None) or [] if drm.__class__.__name__.lower() == drm_type]
+    held = [(drm, drm.content_keys) for drm in drms]
+    for drm in drms:
+        drm.content_keys = {}
+    try:
+        yield
+    finally:
+        injected.update(track_injected_keys(track, drm_type))
+        for drm, keys in held:
+            drm.content_keys = {**keys, **drm.content_keys}
 
 
 def header_drms(track: Any, drm_type: str, pssh_b64: str) -> list[Any]:
@@ -380,34 +400,31 @@ def header_licence(
     challenge: Any,
     title: Any,
     track: Any,
-    injected: dict[str, str] | None = None,
+    injected: dict[str, str],
     **extras: Any,
 ) -> Any:
     """Call the licence callback of ``service`` while ``track.drm`` is the DRM of the header the challenge is for.
 
     The header is the ``pssh`` or ``pssh_b64`` in ``extras``. Without one the track keeps its DRM, and so does a track
     that is not HLS and has one DASH period or none, as on a local run. ``injected`` gets the content keys that the
-    callback wrote on the DRM of the header. A retry of ``call_licence`` without the PSSH keeps that DRM.
+    callback wrote (``callback_keys``). A retry of ``call_licence`` without the PSSH keeps that DRM.
     """
     licence = partial(service_licence, service, drm_type, title=title, track=track)
     header = extras.get("pssh") or extras.get("pssh_b64")
     if not header or not (
         getattr(track, "descriptor", None) is Track.Descriptor.HLS or len(DASH.period_protections(track)) > 1
     ):
-        return call_licence(licence, challenge, **extras)
-    drms = header_drms(track, drm_type, header if isinstance(header, str) else header.dumps())
-    with only_drm(track, drms):
-        try:
+        with callback_keys(track, drm_type, injected):
             return call_licence(licence, challenge, **extras)
-        finally:
-            if injected is not None:
-                injected.update(track_injected_keys(track, drm_type))
+    drms = header_drms(track, drm_type, header if isinstance(header, str) else header.dumps())
+    with only_drm(track, drms), callback_keys(track, drm_type, injected):
+        return call_licence(licence, challenge, **extras)
 
 
 def license_with_track_fallback(drm: Any, track: Any, licence: Callable[..., Any], **kwargs: Any) -> dict[str, str]:
     """Run `drm.get_content_keys`, merge in the keys the service put on the track itself, and drop the null keys.
 
-    ``licence`` is a ``header_licence``, which puts the keys of a swapped DRM in ``injected``.
+    ``licence`` is a ``header_licence``, which puts the keys that the service wrote in ``injected``.
     """
     injected: dict[str, str] = {}
     try:
