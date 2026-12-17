@@ -115,41 +115,43 @@ def ts_spans(path: Path) -> tuple[Fraction, dict[str, tuple[Fraction, Fraction]]
     seconds; None for another format or a file that FFprobe cannot read.
 
     The duration in the header ends up to 0.15 s early, as the last PES can hold several AAC frames, so the end comes
-    from the packets of the last 1.5 s.
+    from the packets. It reads them all: with `-read_intervals`, FFprobe on Windows sometimes leaves the last ones out.
     """
-
-    def probe(*args: str) -> Any:
+    entries = "format=format_name,start_time:stream=codec_type,start_time,duration"
+    try:
         run = subprocess.run(  # nosec B603
-            [str(binaries.FFProbe), "-v", "error", *args, "-of", "json", str(path)],
+            [
+                str(binaries.FFProbe),
+                "-v",
+                "error",
+                "-show_entries",
+                f"{entries}:packet=codec_type,pts_time,duration_time",
+            ]
+            + ["-of", "json", str(path)],
             capture_output=True,
             check=True,
-            timeout=60,
+            timeout=60 + path.stat().st_size // (5 * 1024 * 1024),
             text=True,
             encoding="utf-8",
             errors="replace",
         )
-        return json.loads(run.stdout)
-
-    try:
-        head = probe("-show_entries", "format=format_name,start_time:stream=codec_type,start_time,duration")
-        if head["format"]["format_name"] != "mpegts":
+        found = json.loads(run.stdout)
+        if found["format"]["format_name"] != "mpegts":
             return None
         spans: dict[str, tuple[Fraction, Fraction]] = {}
-        for stream in head["streams"]:
+        for stream in found["streams"]:
             kind = stream.get("codec_type")
             if kind in ("video", "audio"):
                 start = Fraction(stream["start_time"])
                 end = start + Fraction(stream["duration"])
                 known = spans.get(kind, (start, end))
                 spans[kind] = min(start, known[0]), max(end, known[1])
-        tail = f"{float(max(end for _, end in spans.values())) - 1.5:.6f}%"
-        packets = probe("-read_intervals", tail, "-show_entries", "packet=codec_type,pts_time,duration_time")["packets"]
-        for packet in packets:
+        for packet in found["packets"]:
             kind = packet.get("codec_type")
             if kind in spans and "pts_time" in packet:
                 end = Fraction(packet["pts_time"]) + Fraction(packet.get("duration_time", 0))
                 spans[kind] = spans[kind][0], max(end, spans[kind][1])
-        return Fraction(head["format"]["start_time"]), spans
+        return Fraction(found["format"]["start_time"]), spans
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError, KeyError, ValueError, TypeError):
         return None
 
