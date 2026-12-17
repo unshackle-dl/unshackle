@@ -811,7 +811,6 @@ class HLS:
         save_path = ctx.save_path
         save_dir = ctx.save_dir
         progress = ctx.progress
-        license_widevine = ctx.license_widevine
         cdm = ctx.cdm
 
         if ctx.proxy:
@@ -1107,16 +1106,17 @@ class HLS:
             name = f"{str(run.start).zfill(name_len)}-{str(run.end - 1).zfill(name_len)}"
             merged = segment_save_dir / f"{name}{get_extension(wanted_segments[run.end - 1].uri) or ''}"
             if decrypts_spans(drm):
+                licence = ctx.span_licence(track, plan.span_drms(drm))
                 merge(merged, [(path, keep) for path in paths], init)
                 if isinstance(drm, CustomDRM):
-                    decrypt_track(drm, merged, license_widevine, track=track)
+                    decrypt_track(drm, merged, licence, track=track)
                 else:
                     kids = segment_decrypter.kids if segment_decrypter else None
                     cipher_map = kids.kid_map(merged, range(run.start, run.end)) if kids else None
                     decrypt_track(
                         drm,
                         merged,
-                        license_widevine,
+                        licence,
                         decrypt=not segment_decrypter,
                         track=track,
                         cipher_map=cipher_map,

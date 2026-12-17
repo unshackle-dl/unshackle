@@ -21,6 +21,7 @@ import requests
 from pywidevine.pssh import PSSH
 
 from tests.core.key_resolver import MemoryVault, key_table
+from tests.core.test_all_drm import playready_object
 from tests.core.test_early_key_check import Cdm, Run, Vault, rows, samples, server
 from tests.core.test_engine_merge import WRONG_KEY, base, engine, make_ctx
 from unshackle.core import binaries
@@ -29,6 +30,7 @@ from unshackle.core.api.server_keys import client_track_kid, require_track_pssh
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
 from unshackle.core.drm import Widevine
+from unshackle.core.drm.cenc import PLAYREADY_ID
 from unshackle.core.drm.verify import walk
 from unshackle.core.import_service import ImportService
 from unshackle.core.manifests import DASH, dash
@@ -96,7 +98,7 @@ def clips(tmp_path_factory) -> dict[tuple[str, UUID | None], Media]:
 
 def protection(kid: UUID | None, system: str = "widevine") -> str:
     """The ContentProtection of a period: "cenc" names only the default KID, "pssh" only a Widevine PSSH, "zero" names
-    the zero default KID beside the PSSH, and another scheme URI adds that key system."""
+    the zero default KID beside the PSSH, "both" adds a PlayReady object, and another scheme URI adds that key system."""
     if kid is None:
         return ""
     default = UUID(int=0) if system == "zero" else kid
@@ -105,13 +107,16 @@ def protection(kid: UUID | None, system: str = "widevine") -> str:
     )
     if system == "cenc":
         return cenc
-    if system not in ("widevine", "pssh", "zero"):
+    if system not in ("widevine", "pssh", "zero", "both"):
         return cenc + f'<ContentProtection schemeIdUri="{system}"/>'
     pssh = PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[kid]).dumps()
     widevine = (
         f'<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"><cenc:pssh>{pssh}</cenc:pssh>'
         "</ContentProtection>"
     )
+    if system == "both":
+        pro = f'<pro xmlns="urn:microsoft:playready">{playready_object(kid)}</pro>'
+        widevine += f'<ContentProtection schemeIdUri="urn:uuid:{PLAYREADY_ID}">{pro}</ContentProtection>'
     return widevine if system == "pssh" else cenc + widevine
 
 

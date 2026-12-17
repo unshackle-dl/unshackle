@@ -405,6 +405,26 @@ class DownloadContext:
     """Called by the engine merge with None when save_path starts to grow in segment order, then True when it holds the
     whole track or False when the merge failed, before the file goes."""
 
+    def span_licence(self, track: "Track", span_drms: list[DRM_T] | None) -> Callable | None:
+        """The licence callback for one content key span of `track`; None keeps the DRM of the track.
+
+        For each call `track.drm` is `span_drms`, the DRM objects that are alternatives for the span, because
+        content-key resolution, the server request, the challenge relay and the service callback all read it there.
+        Not for two threads that license the same track at the same time.
+        """
+        licence = self.license_widevine
+        if licence is None or span_drms is None:
+            return licence
+
+        def license_span(drm: DRM_T, track_kid: UUID | None = None) -> None:
+            held, track.drm = track.drm, span_drms
+            try:
+                licence(drm, track_kid=track_kid)
+            finally:
+                track.drm = held
+
+        return license_span
+
     def ensure_session(self) -> AnySession:
         """Return the HTTP session, or a new ``Session`` if none was set."""
         session = self.session

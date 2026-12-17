@@ -634,8 +634,6 @@ unshackle dl --skip-dl --all-drm --export EXAMPLE 81234567
       warning one time when a track offers one system only.
     - A service that fetched its playback for one DRM system and refuses the other. That
       system does not license, so the title fails unless you use `--best-available`.
-    - An HLS playlist that changes its `EXT-X-KEY` entries part-way: only the first set
-      licenses with the second system.
     - An HLS playlist with only FairPlay key tags, for a service that defines the FairPlay
       route: the DRM system of the track's `drm_preference`, else of the configured CDM, licenses it.
     - A remote session that the server CDM licenses, and `unshackle import`. unshackle

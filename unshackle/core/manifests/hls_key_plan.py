@@ -249,7 +249,10 @@ class HlsKeyPlan:
     keys: dict[int, m3u8.model.Key | None]
     drm: DRM_T | None
     first_init: m3u8.model.InitializationSection | None = None
-    drms: dict[tuple[str, str | None, tuple[tuple[str, Any], ...], UUID | None], DRM_T] = field(default_factory=dict)
+    drms: dict[tuple[str, str | None, tuple[tuple[str, Any], ...], UUID | None], list[DRM_T]] = field(
+        default_factory=dict
+    )
+    """The DRM of each pair of tag and init Key ID, then under --all-drm the one that its span offers of the other system."""
     ciphers: dict[UUID, SampleAES] = field(default_factory=dict)
     claimed: dict[str, ClaimedTag] = field(default_factory=dict)
     """The init segments under each EXT-X-KEY tag that a DRM plugin claims, by tag URI (`claimed_tags`)."""
@@ -364,16 +367,19 @@ class HlsKeyPlan:
             return uri_kid(key) if key.method == "SAMPLE-AES" and (served or claimed_plugin(key)) else None
         return stand_in_kid(self.track, init_section, key, self.claimed, read_init or self.read_init, self.served)
 
-    def key_drm(self, key: m3u8.model.Key, kid: UUID | None) -> tuple[DRM_T, bool]:
-        """The DRM of `key` with the init Key ID `kid`, and whether this call built it.
+    def key_drm(
+        self, key: m3u8.model.Key, kid: UUID | None, init_section: m3u8.model.InitializationSection | None = None
+    ) -> tuple[DRM_T, bool]:
+        """The DRM of `key` with the Key ID `kid` of `init_section`, and whether this call built it.
 
         A tag whose keys-only DRM the server licensed gets that DRM, with the tag URI in its data for the export, and a
         tag that a DRM plugin claims its `claimed_drm`. The cache reads the extra attributes of the tag too: `str(key)`
         leaves out KEYID, and an m3u8 tag object is not hashable.
+        Under --all-drm the tags of the other system in the same span give its alternate.
         """
         at = (str(key), key.base_uri, tuple(sorted(key._extra_params.items())), kid)
         if at in self.drms:
-            return self.drms[at], False
+            return self.drms[at][0], False
         if kid is not None and kid in self.served:
             self.served[kid].data.setdefault("uri", key.uri)
             drm: DRM_T = self.served[kid]
@@ -385,8 +391,16 @@ class HlsKeyPlan:
             drm = SampleAES.from_m3u_key(key, self.session)
         else:
             drm = HLS.get_drm(key, self.session, **({"kid": kid} if kid else {}))
-        self.drms[at] = drm
+        self.drms[at] = [drm]
+        if DOWNLOAD_ALL_DRM.is_set() and isinstance(drm, (Widevine, PlayReady)):
+            spans = (span for span in self.spans if key in span.keys and span.init_section == init_section)
+            tags = [tag for span in spans for tag in span.keys]
+            self.drms[at] += HLS.alternate_drm(tags, drm, self.session, kid)
         return drm, True
+
+    def span_drms(self, drm: DRM_T) -> list[DRM_T] | None:
+        """The DRM objects that are alternatives for the span of `drm`, `drm` first; None when no EXT-X-KEY tag gave it."""
+        return next((drms for drms in self.drms.values() if drms[0] is drm), None)
 
     def license(self, ctx: DownloadContext) -> None:
         """License the DRM in force at the first wanted segment.
@@ -404,17 +418,14 @@ class HlsKeyPlan:
         key = self.keys[span.start]
         assert key is not None
         kid = self.kid(key, span.init_section)
-        drm, _ = self.key_drm(key, kid)
+        drm, _ = self.key_drm(key, kid, span.init_section)
         if isinstance(drm, (Widevine, PlayReady)):
             for held in self.track.drm or []:
                 drm.content_keys.update(getattr(held, "content_keys", None) or {})
         self.drm = drm
-        self.track.drm = [drm]
+        self.track.drm = self.span_drms(drm)
         if not isinstance(drm, (Widevine, PlayReady, CustomDRM)):
             return
-        if DOWNLOAD_ALL_DRM.is_set() and not isinstance(drm, CustomDRM):
-            tags = {id(tag): tag for span in self.spans for tag in span.keys if tag}
-            self.track.drm += HLS.alternate_drm(list(tags.values()), drm, self.session, kid)
         license_drm(self.track, drm, ctx, kid)
         self.drm = self.cipher(drm, key, span.init_section)
 
@@ -460,9 +471,9 @@ class HlsKeyPlan:
         """The DRM of `key` for `init_section` and its init Key ID; a pair of tag and Key ID gets one licence."""
         with licensing(ctx):
             kid = self.kid(key, init_section, read_init)
-            drm, new = self.key_drm(key, kid)
+            drm, new = self.key_drm(key, kid, init_section)
         if new:
-            license_drm(self.track, drm, ctx, kid)
+            license_drm(self.track, drm, ctx, kid, span_drms=self.span_drms(drm))
         return drm, kid
 
     def check_keys(self, ctx: DownloadContext) -> None:

@@ -367,8 +367,7 @@ def merge_spans(
         trim(parts[n], after)
         start = first_moof(parts[n])[1]
         if span.drm:
-            track.drm = span.drms
-            decrypt_track(span.drm, parts[n], ctx.license_widevine, span.kid, track=track)
+            decrypt_track(span.drm, parts[n], ctx.span_licence(track, span.drms), span.kid, track=track)
             check_decrypted(track, parts[n], span.drm)
             events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=span.drm, segment=parts[n])
         track_id, decrypted = first_moof(parts[n])
@@ -1086,9 +1085,8 @@ class DASH:
             keys = getattr(span.drm, "content_keys", None)
             if id(span.drm) not in licensed or (span.kid and keys is not None and span.kid not in keys):
                 licensed.add(id(span.drm))
-                track.drm = span.drms
                 probe = partial(track.get_key_id, url=segments[span.start][0], session=session)
-                license_drm(track, span.drm, ctx, span.kid, probe=probe)
+                license_drm(track, span.drm, ctx, span.kid, probe=probe, span_drms=span.drms)
                 keys = getattr(span.drm, "content_keys", None)
             if not span.kid or keys is None or DOWNLOAD_LICENCE_ONLY.is_set():
                 continue
