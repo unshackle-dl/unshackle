@@ -321,7 +321,7 @@ Each command reports how many files it removed and how much space it freed, then
 !!! example "A plugin DRM track stops after its decryption"
     **Symptom:** the download of a track of a DRM plugin stops with `The <label> content key of KID <kid> does not decrypt track <id>`, and unshackle keeps no output file.
 
-    **Inspect:** FFmpeg could not decode the decrypted track. The content key is wrong, or the platform changed its format and the plugin decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Read the README of the plugin for its other decrypter. See [DRM plugins](drm-and-cdm.md#drm-plugins).
+    **Inspect:** FFmpeg could not decode the decrypted track. The content key is wrong, or the platform changed its format and the plugin decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Over `--remote`, the server stores the content key at the licence, before this check, so a vault of the server can hold the wrong pair. Read the README of the plugin for its other decrypter. See [DRM plugins](drm-and-cdm.md#drm-plugins).
 !!! example "A network request fails at the connection or TLS layer"
     **Symptom:** timeouts, connection resets, or handshake errors, and unshackle's own logs do not give the full cause.
 

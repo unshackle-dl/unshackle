@@ -12,16 +12,17 @@ import dataclasses
 import json
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from uuid import UUID
 
 import click
 import pytest
 import requests
 
-from tests.core.key_resolver import MemoryVault, key_table, resolver, vaults_of
+from tests.core.key_resolver import BrokenVault, MemoryVault, key_table, resolver, vaults_of
 from tests.core.test_claimed_key_tag import (  # noqa: F401
     CHALLENGES,
     CLAIMED,
@@ -42,13 +43,14 @@ from tests.core.test_claimed_key_tag import (  # noqa: F401
     server,
     zero_ffprobe,
 )
-from tests.core.test_hls_service_drm_keys import CLEAR_INIT, KID, OTHER_KID
+from tests.core.test_hls_service_drm_keys import CLEAR_INIT, KID, OTHER_KID, ZERO_KID
 from tests.core.test_rolling_merge_hls_ism import base, make_ctx
 from tests.drm_plugins import xor
 from tests.remote.key_source import MemoryKeySource, one_title, remote_keys
-from tests.remote.sessions import session_entry
+from tests.remote.sessions import session_entry, stub_validated_session
 from unshackle.core import plugins
-from unshackle.core.api import handlers
+from unshackle.core.api import handlers, server_keys
+from unshackle.core.api.errors import APIError
 from unshackle.core.drm import CustomDRM, decrypters, key_resolution, verify
 from unshackle.core.drm.custom import PEER_KEYS
 from unshackle.core.manifests import HLS
@@ -58,6 +60,7 @@ from unshackle.core.title_source import KeyArrival
 from unshackle.core.tracks import Tracks, Video
 from unshackle.core.tracks.track import Track
 from unshackle.core.wire import build_tracks, drm_from_dict, reconstruct_drm, serialize_drm, serialize_video_track
+from unshackle.vaults.SQLite import SQLite
 
 pytestmark = pytest.mark.unit
 
@@ -368,6 +371,7 @@ def test_the_server_licenses_each_tag_over_a_placeholder_init_and_the_client_get
     server: Any,  # noqa: F811
     shown: None,
     shared_decrypter: list,
+    server_vaults: tuple[SQLite, MemoryVault],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,  # noqa: F811
     wire: bool,
@@ -408,7 +412,7 @@ def test_the_server_licenses_each_tag_over_a_placeholder_init_and_the_client_get
 
     assert download(track, keys, tmp_path, monkeypatch) == b"".join(plain)
     assert shared_decrypter == [({stand_in: key}, "FairPlay") for stand_in, key in zip(stand_ins, served, strict=True)]
-    assert source.asked == [] and entry.served_keys == {}
+    assert source.asked == [] and entry.served_keys == {} and server_vaults[1].pushes == []
     assert vault.asked == [] and vault.added == {} and vault.told == []
     assert not set(stand_ins) & set(keys.LICENSE_KEY_CACHE)
 
@@ -420,11 +424,158 @@ def test_a_server_vault_answers_a_claimed_track_before_the_service(
 ) -> None:
     calls: list = []
     entry = session_entry(service_instance=service_of(calls), tracks={"vid": hls_video(server)})
-    monkeypatch.setattr(handlers.server_keys, "load_server_vaults", lambda name: vaults_of(MemoryVault({KID: KEY})))
+    vault = MemoryVault({KID: KEY})
+    monkeypatch.setattr(handlers.server_keys, "load_server_vaults", lambda name: vaults_of(vault))
 
     reply = json.loads(handlers.license_response(BATCH, entry, "sess", None).text)
 
     assert reply["keys"] == {"vid": {KID.hex: KEY}} and reply["vault_keys"] == [KID.hex] and calls == []
+    assert vault.pushes == []
+
+
+SINGLE = {"mode": "server_cdm", "drm_type": "cenckeys", "track_id": "vid"}
+
+
+def licensed_session(server: Any, calls: list, request: dict = BATCH) -> tuple[Any, dict]:  # noqa: F811
+    """A new remote session and its reply to one licence ``request``; ``calls`` counts the licences of the service."""
+    entry = session_entry(service_instance=service_of(calls), tracks={"vid": hls_video(server)})
+    return entry, json.loads(handlers.license_response(request, entry, "sess", None).text)
+
+
+@pytest.mark.parametrize(
+    ("request_body", "keys"), [(BATCH, {"vid": {KID.hex: KEY}}), (SINGLE, {KID.hex: KEY})], ids=["batch", "single"]
+)
+def test_a_second_session_takes_the_content_key_of_the_first_licence_from_the_server_vault(
+    server: Any,  # noqa: F811
+    shown: None,
+    server_vaults: tuple[SQLite, MemoryVault],
+    request_body: dict,
+    keys: dict,
+) -> None:
+    local, remote = server_vaults
+    calls: list = []
+
+    first, licensed = licensed_session(server, calls, request_body)
+
+    assert licensed["keys"] == keys and not licensed.get("vault_keys") and len(calls) == 1
+    assert first.served_keys == {KID.hex: (KEY, "cdm")}
+    assert local.get_key(KID, "SimpleNamespace") == KEY and remote.pushes == [{KID: KEY}]
+
+    _, held = licensed_session(server, calls, request_body)
+
+    assert held["keys"] == keys and held["vault_keys"] == [KID.hex] and len(calls) == 1
+
+
+async def test_a_plugin_key_that_a_client_proved_wrong_stays_flagged_and_goes_to_no_vault_again(
+    server: Any,  # noqa: F811
+    shown: None,
+    server_vaults: tuple[SQLite, MemoryVault],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plugin returns the flagged pair in each later licence. Only a CDM licence of that pair removes the flag."""
+    local, remote = server_vaults
+    calls: list = []
+    licensed_session(server, calls)
+    second, _ = licensed_session(server, calls)
+    stub_validated_session(monkeypatch, second)
+    resp = await handlers.session_bad_key_handler({"kid": KID.hex, "key": KEY}, "sess")
+    assert json.loads(resp.text) == {"flagged": True} and len(calls) == 1
+
+    for licences in (2, 3):
+        _, reply = licensed_session(server, calls)
+        assert reply["keys"] == {"vid": {KID.hex: KEY}} and not reply.get("vault_keys") and len(calls) == licences
+        assert local.is_bad_key(KID, KEY) and local.get_key(KID, "SimpleNamespace") is None
+        assert remote.pushes == [{KID: KEY}]
+
+    server_keys.cache_to_vaults({KID.hex: KEY}, "SimpleNamespace")
+    assert local.get_key(KID, "SimpleNamespace") == KEY and not local.is_bad_key(KID, KEY)
+
+
+def test_two_content_keys_for_one_key_id_reach_no_vault_so_the_next_session_stops_too(
+    server: Any,  # noqa: F811
+    shown: None,
+    server_vaults: tuple[SQLite, MemoryVault],
+) -> None:
+    for _ in range(2):
+        entry, calls = two_tag_service(server, "a.mp4")
+        reply = json.loads(handlers.license_response(BATCH, entry, "sess", None).text)
+        assert list(reply["failed_tracks"]) == ["vid"] and len(calls) == 2
+    assert server_vaults[1].pushes == []
+
+
+THIRD_KID = UUID(int=3)
+
+
+@pytest.mark.parametrize(
+    ("licences", "stop", "stored"),
+    [
+        pytest.param(
+            [{KID: KEY, OTHER_KID: KEY, THIRD_KID: KEY}, {KID: WRONG, OTHER_KID: WRONG}],
+            APIError,
+            {THIRD_KID: KEY},
+            id="two-keys-for-each-of-two-kids",
+        ),
+        pytest.param([{KID: KEY}, {OTHER_KID: ""}], APIError, {KID: KEY}, id="a-later-licence-has-no-key"),
+        pytest.param([{KID: KEY}, {OTHER_KID: None}], SystemExit, {KID: KEY}, id="a-later-licence-exits"),
+        pytest.param([{KID: KEY}, {KID: None}], SystemExit, {}, id="a-later-licence-of-the-same-kid-exits"),
+        pytest.param([{KID: KEY, ZERO_KID: KEY, OTHER_KID: "00" * 16}], None, {KID: KEY}, id="placeholder-and-null"),
+    ],
+)
+def test_the_server_stores_only_the_usable_content_keys_of_the_licences_of_a_track(
+    monkeypatch: pytest.MonkeyPatch,
+    server_vaults: tuple[SQLite, MemoryVault],
+    licences: list,
+    stop: type[BaseException] | None,
+    stored: dict,
+) -> None:
+    """Each item of ``licences`` is the answer for one DRM, which names its first KID; None is a service that exits."""
+
+    def licence(drm: CustomDRM, carry: Any) -> None:
+        if None in drm.data["keys"].values():
+            raise SystemExit(1)
+        drm.content_keys.update(drm.data["keys"])
+
+    monkeypatch.setattr(plugins, "PLUGINS", {SHOWN.id: dataclasses.replace(SHOWN, licence=licence)})
+    drms = [CustomDRM(SHOWN.id, kids=[next(iter(keys))], data={"keys": keys}) for keys in licences]
+    entry = session_entry(service_instance=service_of([]))
+
+    with pytest.raises(stop) if stop else nullcontext():
+        server_keys.plugin_keys(entry, SimpleNamespace(id="vid", height=2160, drm=drms), {}, title="Title")
+
+    assert server_vaults[1].added == stored
+    assert dict(server_vaults[0].get_keys("SimpleNamespace")) == {kid.hex: key for kid, key in stored.items()}
+
+
+@pytest.mark.parametrize("request_body", [BATCH, SINGLE], ids=["batch", "single"])
+def test_a_vault_that_is_down_costs_one_failed_lookup_and_not_the_licence_reply(
+    server: Any,  # noqa: F811
+    shown: None,
+    monkeypatch: pytest.MonkeyPatch,
+    request_body: dict,
+) -> None:
+    up, down = MemoryVault(), BrokenVault(ConnectionError("EXAMPLE vault down"), local=False, name="down")
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda name: vaults_of(up, down))
+
+    _, reply = licensed_session(server, [], request_body)
+
+    assert KEY in json.dumps(reply["keys"]) and up.pushes == [{KID: KEY}] and down.pushes == []
+
+
+def test_a_second_track_of_the_session_that_licensed_a_key_gets_it_as_a_licence_key(
+    server: Any,  # noqa: F811
+    shown: None,
+    server_vaults: tuple[SQLite, MemoryVault],
+) -> None:
+    """The vault answers the second track, but the key stays a licence key of this session, so no report flags it."""
+    calls: list = []
+    second = hls_video(server)
+    second.id = "vid2"
+    entry = session_entry(service_instance=service_of(calls), tracks={"vid": hls_video(server), "vid2": second})
+
+    reply = json.loads(handlers.license_response({**BATCH, "track_ids": ["vid", "vid2"]}, entry, "sess", None).text)
+
+    assert reply["keys"] == {"vid": {KID.hex: KEY}, "vid2": {KID.hex: KEY}} and len(calls) == 1
+    assert not reply.get("vault_keys") and entry.served_keys == {KID.hex: (KEY, "cdm")}
 
 
 def test_the_server_gives_the_plugin_the_service_certificate(
@@ -536,12 +687,7 @@ async def test_the_server_stores_a_pushed_key_of_a_claimed_track(
 ) -> None:
     entry = session_entry(service_tag="EXAMPLE", service_instance=service_of([]), tracks={"vid": hls_video(server)})
     vault = MemoryVault()
-
-    async def validated(session_id: str, request: Any) -> Any:
-        return entry
-
-    monkeypatch.setattr(handlers, "get_validated_session", validated)
-    monkeypatch.setattr(handlers, "require_authenticated", lambda session: None)
+    stub_validated_session(monkeypatch, entry)
     monkeypatch.setattr(handlers.server_keys, "load_server_vaults", lambda name: vaults_of(vault))
 
     resp = await handlers.session_keys_handler({"track_id": "vid", "keys": {KID.hex: KEY}}, "sess")

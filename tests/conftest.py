@@ -96,6 +96,12 @@ def default_muxing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_config_vaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start with no key vault, so no test reads or writes the vaults that the local unshackle.yaml lists."""
+    monkeypatch.setattr(config, "key_vaults", [])
+
+
+@pytest.fixture(autouse=True)
 def default_codec_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """Name codecs with the built-in labels, whatever codec_names the local unshackle.yaml sets."""
     monkeypatch.setattr(config, "codec_names", {})

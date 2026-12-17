@@ -20,6 +20,7 @@ from unshackle.core.cdm.choice import SYSTEM_NAMES, SYSTEMS, choose_cdm, reporte
 from unshackle.core.cdm.detect import cdm_system, plugin_device
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.drm import CustomDRM, custom_drm, held_key, is_null_key, plugin_licensed, whole_file_cipher
+from unshackle.core.drm.cenc import PLACEHOLDER_KIDS
 from unshackle.core.drm.discovery import drm_from_init_segment, ensure_track_drm, fetch_init_segment, track_pssh
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.title_source import carried_keyformats, carry_plugin_licence, service_licence
@@ -260,13 +261,16 @@ def check_vaults(
 CACHED_PAIRS: set[tuple[str, str, str]] = set()
 
 
-def cache_to_vaults(keys: dict[str, str], service_name: str, shared: dict[str, Any] | None = None) -> None:
-    """Cache the content keys of a CDM licence to the server vaults.
+def cache_to_vaults(
+    keys: dict[str, str], service_name: str, shared: dict[str, Any] | None = None, authority: bool = True
+) -> None:
+    """Cache the content keys of a licence to the server vaults.
 
     A PlayReady licence always runs, and a Widevine licence runs when one PSSH KID has no content
     key in a vault, so the same content keys come back on every request for a title. This process
     does not send a pair again after every vault accepted it. A pair a client reported as bad
-    leaves that set, and is unflagged when the CDM returns it.
+    leaves that set, and is unflagged when the CDM returns it. Without ``authority``, as for the licence of a DRM
+    plugin, a pair flagged bad stays flagged and goes to no vault.
     """
     from uuid import UUID
 
@@ -278,8 +282,10 @@ def cache_to_vaults(keys: dict[str, str], service_name: str, shared: dict[str, A
         if not vaults:
             return
 
+        if not authority:
+            new = {kid: key for kid, key in new.items() if not vaults.is_flagged(UUID(hex=kid), key)}
         key_map = {UUID(hex=kid): key for kid, key in new.items()}
-        for kid in vaults.clear_licensed_flags(key_map):
+        for kid in vaults.clear_licensed_flags(key_map) if authority else ():
             log.info(f"Unflagged {kid.hex}:{key_map[kid]}, the CDM returned it")
         cached = vaults.add_keys(key_map)
         if vaults.stored_everywhere(cached):
@@ -506,49 +512,64 @@ def plugin_keys(
     callback of a plugin that licenses through the service.
 
     It raises the refusal of ``live_licence_refusal`` before a live licence, as for a CDM track, and records the
-    keys as served. ``sources`` gets the vault name of each content key a server vault supplied. The server vaults never
-    cache a licence content key: it stays unproven until the client decodes the track. The reply holds one content
-    key per KID, so two DRMs that give one KID different content keys raise a DRM_ERROR. A DRM that is not ``vaulted``
-    has a stand-in KID: ``ivs`` gets the IV its licence gave (``data["iv"]``, else None) for each of its KIDs, and
-    none of them is recorded as served.
+    keys as served. ``sources`` gets the vault name of each content key a server vault supplied, except one that this
+    remote session licensed. The server vaults cache each licence content key, also when a later DRM of the track fails,
+    unless that DRM names the same KID. The reply holds one content key per KID, so two DRMs that give one KID
+    different content keys raise a DRM_ERROR, and no vault gets that KID. A DRM that is not ``vaulted`` has a stand-in
+    KID: ``ivs`` gets the IV its licence gave (``data["iv"]``, else None) for each of its KIDs, and none of them is
+    cached or recorded as served.
     """
     service = session.service_instance
+    service_name = service.__class__.__name__
+    shared = {} if shared is None else shared
     keys: dict[str, str] = {}
+    licensed: dict[str, str] = {}
     ivs = {} if ivs is None else ivs
-    for drm in [d for d in track.drm or [] if isinstance(d, CustomDRM)]:
-        if drm.vaulted and drm.kids and (hit := check_vaults(drm.kids, service.__class__.__name__, shared=shared)):
-            found_keys, found = hit
-            sources.update(found)
-        else:
-            by_service = drm.plugin.licensing == "service"
-            if refusal := live_licence_refusal(session, track, drm.plugin if by_service else None):
-                if by_service:
-                    refusal.details["drm_type"] = drm.label
-                raise refusal
-            if by_service:
-                title = title or find_title_for_track(str(track.id), session)
-                if not carry_plugin_licence(service, drm, title, track):
-                    raise APIError(APIErrorCode.DRM_ERROR, f"The service has no get_{drm.plugin_id}_license")
+    pending = [d for d in track.drm or [] if isinstance(d, CustomDRM)]
+    try:
+        while pending:
+            drm = pending[0]
+            if drm.vaulted and drm.kids and (hit := check_vaults(drm.kids, service_name, shared=shared)):
+                found_keys, found = hit
+                served = session.served_keys
+                sources.update({k: name for k, name in found.items() if served.get(k) != (found_keys[k], "cdm")})
             else:
-                cdm = once(
-                    {} if shared is None else shared,
-                    ("plugin device", drm.plugin_id),
-                    partial(plugin_device, service.ctx.obj.cdm_for, drm.plugin_id),
-                )
-                if cdm is None:
-                    raise APIError(APIErrorCode.DRM_ERROR, f"The server has no {drm.label} device for this service")
-                drm.license(cdm)
-            found_keys = {kid.hex: key for kid, key in drm.content_keys.items() if not is_null_key(key)}
-            if not found_keys:
-                raise APIError(APIErrorCode.NO_CONTENT, f"The {drm.label} licence returned no content keys")
-            if not drm.vaulted:
-                ivs.update(dict.fromkeys(found_keys, drm.data.get("iv")))
-        for kid_hex, key in found_keys.items():
-            if keys.setdefault(kid_hex, key) != key:
-                raise APIError(
-                    APIErrorCode.DRM_ERROR,
-                    f"The {drm.label} key tags give two keys for KID {kid_hex}",
-                )
+                by_service = drm.plugin.licensing == "service"
+                if refusal := live_licence_refusal(session, track, drm.plugin if by_service else None):
+                    if by_service:
+                        refusal.details["drm_type"] = drm.label
+                    raise refusal
+                if by_service:
+                    title = title or find_title_for_track(str(track.id), session)
+                    if not carry_plugin_licence(service, drm, title, track):
+                        raise APIError(APIErrorCode.DRM_ERROR, f"The service has no get_{drm.plugin_id}_license")
+                else:
+                    cdm = once(
+                        shared,
+                        ("plugin device", drm.plugin_id),
+                        partial(plugin_device, service.ctx.obj.cdm_for, drm.plugin_id),
+                    )
+                    if cdm is None:
+                        raise APIError(APIErrorCode.DRM_ERROR, f"The server has no {drm.label} device for this service")
+                    drm.license(cdm)
+                found_keys = {kid.hex: key for kid, key in drm.content_keys.items() if not is_null_key(key)}
+                if not found_keys:
+                    raise APIError(APIErrorCode.NO_CONTENT, f"The {drm.label} licence returned no content keys")
+                if drm.vaulted:
+                    licensed.update(found_keys)
+                else:
+                    ivs.update(dict.fromkeys(found_keys, drm.data.get("iv")))
+            for kid_hex, key in found_keys.items():
+                if keys.setdefault(kid_hex, key) != key:
+                    raise APIError(
+                        APIErrorCode.DRM_ERROR,
+                        f"The {drm.label} key tags give two keys for KID {kid_hex}",
+                    )
+            pending.pop(0)
+    finally:
+        unsettled = PLACEHOLDER_KIDS.union(*((*drm.kids, *drm.content_keys) for drm in pending))
+        settled = {kid: key for kid, key in licensed.items() if uuid.UUID(hex=kid) not in unsettled}
+        cache_to_vaults(settled, service_name, shared=shared, authority=False)
     note_served_keys(session, {kid: key for kid, key in keys.items() if kid not in ivs}, sources)
     return keys
 

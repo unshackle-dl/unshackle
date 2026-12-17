@@ -561,7 +561,8 @@ for the service certificate in place of a licence.
 
 **Server-CDM mode** (`mode: "server_cdm"`) licenses on the server with the device of the API key and
 returns the content keys. Use `track_id` for one track or `track_ids` for a batch. The server vault
-answers first. In a client-device or lent-device remote session with `server_vault`, this mode
+answers first, and the server stores each content key that it licenses in its vaults, except one with a
+stand-in KID. In a client-device or lent-device remote session with `server_vault`, this mode
 answers only from the server vault.
 
 === "Single: Response `200`"
@@ -586,7 +587,7 @@ answers only from the server vault.
 | `mode` | `proxy` (default) or `server_cdm`. |
 | `is_certificate` | `true` for a service certificate request (relay mode). |
 | `keys` (response) | KID to content key for `track_id`, or track ID to that map for `track_ids`. |
-| `vault_keys` (response) | The KIDs whose content key came from a server vault, not the CDM. The client proves such a content key with a decode before it trusts it. Absent when each content key came from the CDM. |
+| `vault_keys` (response) | The KIDs whose content key came from a server vault, not from a licence of this remote session. The client proves such a content key with a decode before it trusts it. Absent when each content key came from a licence. |
 | `capped_tracks` (response) | For a batch: the tracks above the licence cap, each with `reason` and `max_height`, and `drm_type` for a plugin DRM that only the server licenses. They get no content keys, and the client licenses them with its own device, or stops such a plugin track with one line. |
 | `failed_tracks` (response) | For a batch: each track of a plugin DRM that only the server licenses and that the server cannot license, with the one line that stops the client. Examples are an init segment that names no key ID and a failed service licence. When the `tenc` key ID of an init segment is all zeros and the playlist has exactly one key tag of the plugin, the server takes the key ID from its `pssh` boxes. |
 | `clear_tracks` (response) | The requested track IDs that carry no DRM, so they have no keys. Absent when each requested track is encrypted. |
@@ -631,8 +632,9 @@ without FFmpeg does not send it.
 
 Report a content key from `vault_keys` that did not decrypt the track (`BadKeyReport`). The server
 flags the pair in each local vault that it holds and reports it to the vault that served it, and the
-next licence for that KID reaches the CDM. When the CDM returns the same pair, the server removes the
-flag, because then the check of the client was wrong. A server with no local SQLite vault cannot store
+next licence for that KID reaches the CDM or the DRM plugin. When the CDM returns the same pair, the server
+removes the flag, because then the check of the client was wrong. A DRM plugin licence that returns the pair
+does not remove the flag, and the server stores the pair in no vault. A server with no local SQLite vault cannot store
 the flag. The server accepts a report only for a pair that it served to that remote session. The
 client never learns the server vault names.
 
@@ -642,7 +644,7 @@ client never learns the server vault names.
 
 | Status | Error code | Meaning |
 | --- | --- | --- |
-| `200` | - | `{"flagged": true}`: the pair is flagged. `{"flagged": false}`: the CDM licensed the pair, so it is not flagged. |
+| `200` | - | `{"flagged": true}`: the pair is flagged. `{"flagged": false}`: a licence of this remote session gave the pair, so it is not flagged. |
 | `400` | `INVALID_INPUT` | This remote session was not served that pair. |
 | `404` | `SESSION_NOT_FOUND` | No such remote session. |
 

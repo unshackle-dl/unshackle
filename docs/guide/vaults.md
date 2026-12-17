@@ -31,7 +31,7 @@ When unshackle recovers new keys from a licence, it pushes them to **all** confi
 - unshackle skips keys that already exist in a vault, and never overwrites them. Only a failed decode check removes a pair (see below).
 - A vault marked `no_push: true` receives lookups, but unshackle never writes to it. This is useful for read-only or shared upstream vaults you do not own.
 
-unshackle pushes keys from every source, not only a local CDM. A run against a remote server that licenses with its own CDM (`--remote`) writes the keys the server returns, and `unshackle import` writes the keys it reads from an export file.
+unshackle pushes keys from every source, not only a local CDM. A run against a remote server that licenses with its own CDM (`--remote`) writes the keys the server returns, and `unshackle import` writes the keys it reads from an export file. The server also writes each content key that it licenses, with its CDM or with a [DRM plugin](drm-and-cdm.md#drm-plugins), to the vaults of its own `key_vaults`.
 
 ### Wrong keys from a poisoned vault
 
@@ -53,7 +53,7 @@ A file this FFmpeg build cannot judge counts as a pass, never as a wrong content
 
 When the decode fails, unshackle:
 
-1. Flags the KID:KEY in the `bad_keys` table of every local SQLite vault, with the service and the name of the vault it came from. The pair also goes out of the service table, except in a vault marked `no_push`, where only the flag is written. A flagged pair cannot go back into a local vault from another vault, a later run, or `kv copy`. A licence that returns the pair clears the flag and stores it. An `API` vault that served the pair gets a report only when a different content key for that KID is accepted. When the CDM returns the same content key, that vault gets no report, and an `API` vault with `no_push` gets none. `HTTP` and `MySQL` vaults have no report route. A pair from a local vault goes to no remote vault, even when a remote vault holds the same pair.
+1. Flags the KID:KEY in the `bad_keys` table of every local SQLite vault, with the service and the name of the vault it came from. The pair also goes out of the service table, except in a vault marked `no_push`, where only the flag is written. A flagged pair cannot go back into a local vault from another vault, a later run, or `kv copy`. A licence that returns the pair clears the flag and stores it, except a DRM plugin licence that a server makes for a remote session: that pair stays flagged and goes to no vault. An `API` vault that served the pair gets a report only when a different content key for that KID is accepted. When the CDM returns the same content key, that vault gets no report, and an `API` vault with `no_push` gets none. `HTTP` and `MySQL` vaults have no report route. A pair from a local vault goes to no remote vault, even when a remote vault holds the same pair.
 2. Restores the ciphertext from a hard link it made before decryption, then asks for the content key again. Every vault lookup skips a flagged pair, so the request reaches the remaining vaults and then the CDM. A remote answer that arrived after the winning one is reused instead of queried again.
 3. Removes the flag when the CDM returns the same content key, because then the decode check was wrong, not the content key. A content key from another vault is checked in its turn, and flagged as well if it also fails.
 
@@ -61,7 +61,7 @@ The download stops with an error instead of writing noise when no ciphertext is 
 
 Per-segment decryption gives up the retry. With `decrypt_segments` on, and always with a plugin that decrypts each segment, the plaintext replaces each segment as it arrives, so no ciphertext is left. A failed decode then flags the pair and stops the download. The next run skips the flagged pair.
 
-unshackle copies a content key from one vault to the others only after this check passes, so a content key that fails the check does not spread. Without FFmpeg, a content key from a vault is not copied at all. To see or clear the flags, open the SQLite file and read or delete rows in `bad_keys`.
+unshackle copies a content key from one vault to the others only after this check passes, so a content key that fails the check does not spread. A content key from a licence goes to the vaults without this check, except one of the FairPlay bridge or of a DRM plugin. A server does not decode, so it stores a content key of a DRM plugin immediately after the licence. When a client of a later remote session gets that content key from a vault and reports it, the server removes it from its local vaults, but a shared remote vault can keep it. Set `no_push: true` on a vault that must not get these content keys. Without FFmpeg, a content key from a vault is not copied at all. To see or clear the flags, open the SQLite file and read or delete rows in `bad_keys`.
 
 !!! tip "A good two-vault setup"
     A common arrangement is a fast local **SQLite** vault plus a shared remote vault (**MySQL**, **HTTP**, or **API**). The local vault answers instantly and works offline; the remote vault lets you share keys across machines or with a group.
