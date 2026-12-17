@@ -83,7 +83,7 @@ def test_failure_reraises_and_leaves_no_temp_files(tmp_path: Path, monkeypatch: 
     segment_dir = tmp_path / "track_segments"
     segment_dir.mkdir()
     segment = segment_dir / "000.mp4"
-    segment.write_bytes(b"segment-0")
+    segment.write_bytes(b"\x00\x00\x00\x09mdat0")
 
     decrypter = SegmentDecrypter(FakeDRM(), b"init-data", tmp_path / "work", workers=1)
     decrypter.submit(segment, decrypted(segment))

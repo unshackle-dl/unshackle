@@ -51,6 +51,7 @@ from unshackle.core.manifests.segment_pipeline import (
     Engine,
     adopt_first,
     append_segment,
+    check_boxes,
     check_decrypted,
     check_merged,
     complete_track,
@@ -364,6 +365,7 @@ def merge_spans(
         """Trim, decrypt and check span `n`, then join it to the output with the track_ID and timeline of the first."""
         nonlocal head
         span = spans[n]
+        check_boxes(track, ctx, parts[n], span.drm)
         trim(parts[n], after)
         start = first_moof(parts[n])[1]
         if span.drm:
@@ -1034,6 +1036,7 @@ class DASH:
                 rebase_webvtt_files(groups, [round(t * 1000) for t in bounds])
 
             merge_downloaded(track, ctx, "DASH", store, init_data, append, rebase_periods if rebase_vtt else None)
+        check_boxes(track, ctx, save_path, None if decrypter else drm)
 
         trim(save_path)
 

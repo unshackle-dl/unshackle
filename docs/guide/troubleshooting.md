@@ -344,10 +344,15 @@ Each command reports how many files it removed and how much space it freed, then
 
     **Inspect:** unshackle adds this part when the volume of `directories.temp` has less than 1 GiB free. Make space on that volume, or set `directories.temp` to a larger volume (see [Directories](../reference/configuration/directories.md)), and run the download again. Over the REST API the job error carries the same line, and a full disk in the downloader gives `DOWNLOAD_ERROR`.
 
+!!! example "A track holds data that is not MP4"
+    **Symptom:** a DASH, HLS or ISM track stops with a line like `Video_1a2b3c4d.mp4 holds data that is not MP4 at byte 525648: b'<!DOCTYPE html>\n'`.
+
+    **Inspect:** the server sent something other than a media segment with a success status, for example an HTML error page. The line shows where the data starts in the merged file and its first bytes. With `decrypt_segments` and mp4decrypt, the line can name a segment file instead. A segment that the server cut short can give the same line. Run the download again: unshackle downloads every segment of the track again. If the error comes back, open the segment URL with the same proxy to see the answer of the server.
+
 !!! example "FFmpeg could not join the merge blocks of a track"
     **Symptom:** an HLS track stops with a line like `FFmpeg could not join the 3 merge blocks of Video_1a2b3c4d.mp4`, or a download that passes logs `FFmpeg stopped at a damaged merge block of Video_1a2b3c4d.mp4` or `FFmpeg dropped a damaged frame of Video_1a2b3c4d.mp4`.
 
-    **Inspect:** the playlist has discontinuities or more than one init segment, and the server sent damaged data for one of those parts, such as an HTML error page with status 200. After the error, run the download again: unshackle downloads every segment of the track again. After a warning, the file can have missing or broken frames at the damaged part. Operate unshackle with `-d` to see what FFmpeg printed. See [Service architecture](../dev/service-architecture.md).
+    **Inspect:** the playlist has discontinuities or more than one init segment, and the server sent damaged data for one of those parts. After the error, run the download again: unshackle downloads every segment of the track again. After a warning, the file can have missing or broken frames at the damaged part. Operate unshackle with `-d` to see what FFmpeg printed. See [Service architecture](../dev/service-architecture.md).
 
 !!! example "The wrong titles/metadata keep coming back"
     **Symptom:** a service returns outdated titles even after the source changed.

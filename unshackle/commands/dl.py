@@ -23,6 +23,7 @@ from langcodes import Language
 from pymediainfo import MediaInfo
 from rich import filesize
 from rich.console import Group
+from rich.markup import escape
 from rich.padding import Padding
 from rich.rule import Rule
 from rich.spinner import Spinner
@@ -2687,7 +2688,7 @@ class dl:
                 # Reported and swallowed (no re-raise): cli_result exits 1 on it, and the API
                 # worker reads it from the outcome rather than completing with no output.
                 self.download_error = e
-                console.print(Padding(Group(*self.failure_lines(e)), (1, 5)))
+                console.print(Padding(Group(*map(escape, self.failure_lines(e))), (1, 5)))
                 if not isinstance(e, click.ClickException) and not retries_exhausted(e):
                     console.print_exception()
 

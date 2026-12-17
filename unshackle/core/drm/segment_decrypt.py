@@ -18,7 +18,7 @@ from typing import Any
 from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
-from unshackle.core.drm import CustomDRM, real_kids
+from unshackle.core.drm import CustomDRM, own_cipher, real_kids
 from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
 from unshackle.core.drm.key_args import _hex
 from unshackle.core.drm.playready import PlayReady
@@ -26,6 +26,7 @@ from unshackle.core.drm.sample_aes import SampleAES
 from unshackle.core.drm.verify import CipherKids, kidless_track_kids
 from unshackle.core.drm.widevine import Widevine
 from unshackle.core.remote_protocol import APIErrorCode, coded
+from unshackle.core.tracks.track import not_mp4
 from unshackle.core.utils.subprocess import ToolFailed
 
 SEGMENT_DRM_T = Widevine | PlayReady | ClearKeyCENC
@@ -61,6 +62,7 @@ def can_use(drm: Any, decryption: str, init: bytes | None = None, engine: bool =
 class SegmentPool:
     """Decrypts segments on a thread pool as they arrive; a subclass decrypts one segment file into another."""
 
+    drm: Any
     track_keys: list[str]
     """The KID:KEY pairs that decrypt the segments: a resume reuses a decrypted segment only with the same pairs."""
 
@@ -81,13 +83,18 @@ class SegmentPool:
         """Decrypt segment to output, then remove segment.
 
         The output appears only once it is complete, so a segment file and its output never hold the same
-        bytes in two states. A segment file that Windows still locks stays; the segment store removes it.
+        bytes in two states. A segment file that Windows still locks stays; the segment store removes it. A segment
+        that fails to decrypt because it is not MP4, as an HTML page, raises NotMP4.
         """
         partial = output.with_name(output.name + ".!dev")
         partial.unlink(missing_ok=True)
         try:
             self.write(segment, partial)
             os.replace(partial, output)
+        except Exception as e:
+            if not own_cipher(self.drm) and (error := not_mp4(segment, segment.name)):
+                raise error from e
+            raise
         finally:
             with contextlib.suppress(OSError):
                 partial.unlink(missing_ok=True)

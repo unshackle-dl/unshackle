@@ -81,6 +81,7 @@ from unshackle.core.manifests.segment_pipeline import (
     Engine,
     adopt_first,
     append_segment,
+    check_boxes,
     check_decrypted,
     check_merged,
     check_segments,
@@ -1028,6 +1029,7 @@ class HLS:
 
         if merger:
             check_merged(merger, total_segments, track, ctx, "HLS")
+            check_boxes(track, ctx, save_path)
             store.complete()
             log_event(
                 "manifest_hls_download_complete",
@@ -1099,6 +1101,7 @@ class HLS:
             if decrypts_spans(drm):
                 licence = ctx.span_licence(track, plan.span_drms(drm))
                 merge(merged, [(path, keep) for path in paths], init)
+                check_boxes(track, ctx, merged, drm)
                 if isinstance(drm, CustomDRM):
                     decrypt_track(drm, merged, licence, track=track)
                 else:
@@ -1171,6 +1174,7 @@ class HLS:
                     progress(advance=run.end - run.start)
                 merged_blocks.append(save_dir / f"{str(number).zfill(name_len)}{parts[-1][0].suffix}")
                 merge(merged_blocks[-1], parts, head)
+                check_boxes(track, ctx, merged_blocks[-1])
         finally:
             if sample_pool:
                 sample_pool.close()

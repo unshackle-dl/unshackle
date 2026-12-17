@@ -40,11 +40,11 @@ from tests.core.test_claimed_key_tag import (  # noqa: F401
     playlist,
     serve_two_tags,
     server,
+    xor,
     zero_ffprobe,
 )
 from tests.core.test_hls_service_drm_keys import CLEAR_INIT, KID, OTHER_KID
 from tests.core.test_rolling_merge_hls_ism import base, make_ctx
-from tests.drm_plugins import xor
 from tests.remote.key_source import MemoryKeySource, one_title, remote_keys
 from tests.remote.sessions import session_entry
 from unshackle.core import plugins

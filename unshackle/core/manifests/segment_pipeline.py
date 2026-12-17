@@ -38,14 +38,20 @@ from unshackle.core.drm import (
     verify,
 )
 from unshackle.core.drm.segment_decrypt import SegmentPool
-from unshackle.core.drm.verify import CipherKids, decrypt_track, has_encrypted_sample_entry, kidless_track_kids
+from unshackle.core.drm.verify import (
+    CipherKids,
+    decrypt_track,
+    has_encrypted_sample_entry,
+    kidless_track_kids,
+    read_top_level_box,
+)
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
 from unshackle.core.temp import low_free_space
-from unshackle.core.tracks import DownloadContext, Track
+from unshackle.core.tracks import DownloadContext, Subtitle, Track
 from unshackle.core.tracks.segment_store import SegmentStore, decrypted, resumes, segment_index
-from unshackle.core.tracks.track import assert_fragments_decrypted
+from unshackle.core.tracks.track import assert_fragments_decrypted, not_mp4
 from unshackle.core.utilities import log_event, try_ensure_utf8
 
 log = logging.getLogger("download")
@@ -643,6 +649,19 @@ def check_merged(
     raise FileNotFoundError(error_msg)
 
 
+def check_boxes(track: AnyTrack, ctx: DownloadContext, path: Path, drm: DRM_T | None = None) -> None:
+    """Raise ClickException when `path`, a file of merged segments, has a moov box and holds data that is not MP4.
+
+    `drm` is the DRM that still has to decrypt `path`: a cipher that is not CENC hides its boxes until then. A text
+    subtitle can have an init segment too, and passes.
+    """
+    boxed = not isinstance(track, Subtitle) or track.codec in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
+    if own_cipher(drm) or not boxed or not read_top_level_box(path, b"moov"):
+        return
+    if error := not_mp4(path, ctx.save_path.name):
+        raise error
+
+
 def merge_downloaded(
     track: AnyTrack,
     ctx: DownloadContext,
@@ -794,6 +813,7 @@ __all__ = (
     "EngineMerge",
     "RollingMerge",
     "append_segment",
+    "check_boxes",
     "check_decrypted",
     "check_merged",
     "check_segments",

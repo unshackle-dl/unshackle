@@ -28,6 +28,7 @@ from unshackle.core.tracks.segment_store import decrypted
 
 KEY = "b5df2ae3f63b8dda9049d6e41422e075"
 OTHER_KEY = "11" * 16
+BOXED = box(b"mdat", b"segment-0")
 POSIX_STUBS = pytest.mark.skipif(sys.platform == "win32", reason="the decrypter stubs are shell scripts")
 
 
@@ -151,7 +152,7 @@ def test_a_failed_segment_decrypt_keeps_the_segment(
     segment_dir = tmp_path / "segments-429"
     segment_dir.mkdir()
     segment = segment_dir / "000.mp4"
-    segment.write_bytes(b"segment-0")
+    segment.write_bytes(BOXED)
     (segment_dir / "000.clear.!dev").write_bytes(b"stale")
 
     decrypter = SegmentDecrypter(drm, movie(encv(A)), tmp_path / "work", workers=1)
@@ -159,7 +160,7 @@ def test_a_failed_segment_decrypt_keeps_the_segment(
     with pytest.raises(raises) as caught:
         decrypter.finish()
 
-    assert segment.read_bytes() == b"segment-0"
+    assert segment.read_bytes() == BOXED
     assert list(segment_dir.iterdir()) == [segment]
     assert categorize_exception(caught.value).error_code == APIErrorCode.DRM_ERROR
 

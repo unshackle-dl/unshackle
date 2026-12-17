@@ -21,7 +21,7 @@ from unshackle.core.tracks import Subtitle
 from unshackle.core.tracks.track import DownloadContext, Track
 
 INIT = b"\x00\x00\x00\x10moov\xff\xfe\x80\x00\xe9\x00\x00\x01"
-BOXED = [b"\x00\x00\x00\x1cmdat&lrm;" + bytes([0xFF, 0xC3, 0x28, 0x80 + i]) + "caf\xe9".encode() for i in range(6)]
+BOXED = [b"\x00\x00\x00\x16mdat&lrm;" + bytes([0xFF, 0xC3, 0x28, 0x80 + i]) + "caf\xe9".encode() for i in range(6)]
 
 
 def cue(i: int, start: int | None = None) -> str:

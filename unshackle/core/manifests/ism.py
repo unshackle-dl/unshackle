@@ -32,6 +32,7 @@ from unshackle.core.manifests.segment_pipeline import (
     Engine,
     adopt_first,
     append_segment,
+    check_boxes,
     check_merged,
     complete_track,
     engine_merges,
@@ -557,6 +558,7 @@ class ISM:
             check_merged(merger, len(segments), track, ctx, "ISM")
         else:
             merge_downloaded(track, ctx, "ISM", store, None, append_ism)
+        check_boxes(track, ctx, save_path, session_drm)
 
         kids = engine.kids if engine and engine.drm else None
         complete_track(track, ctx, session_drm, decrypt=not (merger and merger.decrypted), kids=kids)

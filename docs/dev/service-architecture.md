@@ -443,6 +443,11 @@ least one and no track is left.
   a join with the parameter sets in band. When FFmpeg stops inside a damaged block, unshackle joins the blocks as a
   binary copy and logs a warning. H.264 blocks with other parameter sets stop the track there, because a binary copy
   decodes them with the parameter sets of the first. Damage that FFmpeg reads past gives no warning.
+- **Data that is not MP4** in the merged segments of a DASH, HLS or ISM track with an fMP4 init segment stops the
+  track with `DOWNLOAD_ERROR`, for example an HTML error page with status 200. unshackle reads the top-level box
+  headers of the merged file: before the decrypt for CENC, after it for AES-128 and for a DRM plugin with its own
+  cipher. Zero padding and a last `mdat` box that the server cut off give no error. Text subtitles get no check,
+  and neither does a DASH or ISM track that a DRM plugin decrypts as one whole file with its own cipher.
 - **DASH** periods can each have their own content key. unshackle groups the adjacent periods
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with

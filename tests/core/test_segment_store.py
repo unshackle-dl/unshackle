@@ -14,6 +14,7 @@ import pytest
 import requests
 
 from tests.core.test_hls_kid_from_init import KEY_LINE, no_kid_pssh
+from tests.core.test_kid_windows import box
 from tests.core.test_rolling_merge_hls_ism import INIT, PARTS, hls_track, ism_track, make_ctx
 from tests.core.test_rolling_merge_hls_ism import no_cancel as no_cancel  # noqa: F401
 from tests.core.test_rolling_merge_hls_ism import no_decrypt
@@ -37,6 +38,7 @@ SEGMENTS = [
 ]
 RESUMABLE = DownloadMode()
 KID = UUID(int=1)
+KEPT = box(b"mdat", b"\xee" * 10)
 KEY_ARGS = ["--key", f"{KID.hex}:{'00' * 16}"]
 
 
@@ -282,7 +284,7 @@ def two_runs(server, ctx, parser, make, missing: str, segment: Path) -> bytes:
         parser.download_track(make(), ctx)
     assert SegmentStore(make(), ctx.save_dir).sidecar.exists()
 
-    segment.write_bytes(b"\xee" * 10)
+    segment.write_bytes(KEPT)
     server.routes[missing] = route
     DOWNLOAD_CANCELLED.clear()
     parser.download_track(make(), ctx)
@@ -297,7 +299,7 @@ def test_ism_resumes_from_the_kept_segments(server, tmp_path, one_attempt):
 
     output = two_runs(server, ctx, ISM, lambda: ism_track(server), "/x.ism/part3.m4s", ctx.save_dir / "1.mp4")
 
-    assert b"\xee" * 10 in output
+    assert KEPT in output
     assert PARTS[1] not in output
     assert output.endswith(PARTS[2] + PARTS[3] + PARTS[4])
 
@@ -317,7 +319,7 @@ def test_hls_resumes_when_the_init_turns_segment_decryption_off(server, tmp_path
 
     output = two_runs(server, ctx, HLS, make, "/part3.m4s", ctx.save_dir / "segments" / "1.m4s")
 
-    assert output == INIT + PARTS[0] + b"\xee" * 10 + b"".join(PARTS[2:])
+    assert output == INIT + PARTS[0] + KEPT + b"".join(PARTS[2:])
 
 
 class Routes(dict):
@@ -350,7 +352,7 @@ def test_hls_resumes_after_a_failure_in_the_merge(server, tmp_path, monkeypatch,
 
     output = two_runs(server, ctx, HLS, make, "/init.mp4", ctx.save_dir / "segments" / "1.m4s")
 
-    assert output == INIT + PARTS[0] + b"\xee" * 10 + b"".join(PARTS[2:])
+    assert output == INIT + PARTS[0] + KEPT + b"".join(PARTS[2:])
 
 
 def test_hls_never_reuses_segments_after_the_merge_rewrote_them(server, tmp_path, monkeypatch, one_attempt):

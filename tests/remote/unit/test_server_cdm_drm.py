@@ -15,10 +15,9 @@ from typing import Any
 import pytest
 
 from tests.core.key_resolver import MemoryVault, resolver, vaults_of
-from tests.core.test_claimed_key_tag import INITS, KEY, PLAIN, claimed, server  # noqa: F401
+from tests.core.test_claimed_key_tag import INITS, KEY, PLAIN, claimed, server, xor  # noqa: F401
 from tests.core.test_hls_service_drm_keys import KID
 from tests.drm_plugins import EXAMPLE as DEVICE_PLUGIN
-from tests.drm_plugins import xor
 from tests.remote.key_source import one_title, remote_keys
 from tests.remote.sessions import session_entry
 from tests.remote.unit.test_remote_claimed_keys import (  # noqa: F401

@@ -239,6 +239,22 @@ def test_each_period_decrypts_with_its_own_key(server, clips, tmp_path, monkeypa
     assert not path.with_name(path.name + ".span").exists()
 
 
+@pytest.mark.parametrize("period", [0, 1])
+@pytest.mark.parametrize("decryption", ["shaka", "boltcutter"])
+def test_an_html_segment_in_a_period_stops_the_track_before_the_decrypt(
+    server, clips, tmp_path, monkeypatch, decryption, period
+):
+    """shaka-packager drops what follows the page and exits 0."""
+    monkeypatch.setattr(config, "decryption", decryption)
+    track = track_of(server, clips, "video", [(A[0], A[0]), (B[0], B[0])], "html")
+    server.routes[f"/html/p{period}/s1.m4s"] = b"<!DOCTYPE html><html></html>" * 10
+    ctx = make_ctx(tmp_path, "html.mp4")
+    ctx.license_widevine = Licence(A, B)
+
+    with pytest.raises(click.ClickException, match="holds data that is not MP4.*<!DOCTYPE html>"):
+        DASH.download_track(track, ctx)
+
+
 @pytest.mark.parametrize(
     "periods",
     [[(None, None), (A[0], A[0])], [(A[0], A[0]), (None, None)]],

@@ -38,6 +38,7 @@ from unshackle.core.drm.verify import (
     walk,
 )
 from unshackle.core.events import events
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import MAX_BACKOFF, AnySession, RnetSession, unrecorded, utf8_text
 from unshackle.core.temp import low_free_space
 from unshackle.core.tracks.segment_store import SegmentStore
@@ -115,6 +116,40 @@ def iter_top_level_boxes(path: Path) -> Iterable[tuple[bytes, int, int]]:
                 return
             yield header[4:8], offset, size
             offset += size
+
+
+TOP_LEVEL_BOXES = frozenset(
+    b"ftyp styp moov moof mdat sidx ssix emsg prft free skip wide uuid meta mfra pdin udta".split()
+)
+
+
+class NotMP4(click.ClickException):
+    """Merged segments, or one segment, hold data that is not MP4. The next run downloads every segment again."""
+
+
+def not_mp4(path: Path, name: str) -> NotMP4 | None:
+    """The error for `path`, shown as `name`, when its top-level boxes do not reach its end, as after an HTML page.
+
+    This reads only box headers. Zero bytes end the walk and are no error, as padding. Neither is a last mdat, mfra,
+    free or skip box that the end cuts off.
+    """
+    boxes = list(iter_top_level_boxes(path))
+    kind, at, size = boxes[-1] if boxes else (b"", 0, 0)
+    left = path.stat().st_size - at - size
+    if not left or (left < 0 and kind in (b"mdat", b"mfra", b"free", b"skip")):
+        return None
+    with path.open("rb") as f:
+        if left > 0:
+            at += size
+            f.seek(at)
+            if not any(f.read(8)):
+                return None
+        # a page can claim less than the file holds, and then the walk ends in later bytes
+        at = next((offset for kind, offset, _ in boxes if kind not in TOP_LEVEL_BOXES), at)
+        f.seek(at)
+        data = f.read(16)
+    error = NotMP4(f"{name} holds data that is not MP4 at byte {at}: {data!r}")
+    return coded(error, APIErrorCode.DOWNLOAD_ERROR)
 
 
 def strip_duplicate_init_boxes(src: Path, dst: Path) -> int:
@@ -881,6 +916,8 @@ class Track:
         except (Exception, KeyboardInterrupt) as e:
             if not DOWNLOAD_LICENCE_ONLY.is_set():
                 low_free_space(e)
+                if isinstance(e, NotMP4):
+                    store.complete()
                 abandon()
             raise
 

@@ -194,6 +194,19 @@ def test_a_batch_that_boltcutter_cannot_run_fails_in_one_line_without_a_tracebac
     assert failed.failure_lines(failed.download_error)[1] == "   boltcutter cannot run the batch: an item passes data"
 
 
+def test_a_failure_line_with_rich_markup_prints_as_it_is(run, monkeypatch):
+    """An error can quote a server body, and a closing tag with no opening tag makes Rich raise."""
+    import unshackle.commands.dl as module
+
+    def failing(*a, **k):
+        raise click.ClickException("the body is [/b] [red]no")
+
+    monkeypatch.setattr(module, "download_tracks_in_passes", failing)
+    with module.console.capture() as printed:
+        run()
+    assert "the body is [/b] [red]no" in printed.get()
+
+
 def test_new_best_quality_downloads_instead_of_skipping(run):
     run(height=720)
     count = len(run.downloads)

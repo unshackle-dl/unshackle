@@ -32,8 +32,10 @@ from tests.core.test_hls_service_drm_keys import (
     ZERO_KID,
     encrypted_init,
 )
+from tests.core.test_kid_windows import box
 from tests.core.test_rolling_merge_hls_ism import _Handler, base, make_ctx
-from tests.drm_plugins import decrypt, xor
+from tests.drm_plugins import drm_key
+from tests.drm_plugins import xor as xor_all
 from unshackle.core import binaries, plugins
 from unshackle.core.api.server_keys import drm_preference_name
 from unshackle.core.cdm.detect import cdm_type_stub
@@ -63,6 +65,19 @@ INITS = {
     "pssh.mp4": ZERO_INIT,
 }
 STOP = "^The init segment of track vid names no Key ID for its CLAIMED key tag$"
+
+
+def xor(data: bytes, key: bytes) -> bytes:
+    """`data` with the payload of each mdat box XORed, as CENC leaves the box headers readable."""
+    out = bytearray(data)
+    for kind, body, end in verify.children(data):
+        if kind == b"mdat":
+            out[body:end] = xor_all(data[body:end], key)
+    return bytes(out)
+
+
+def decrypt(drm: CustomDRM, src: Path, dst: Path) -> None:
+    dst.write_bytes(xor(src.read_bytes(), drm_key(drm)))
 
 
 def carried(drm: CustomDRM, carry: Any) -> None:
@@ -727,7 +742,7 @@ def test_the_server_reads_a_plugin_preference_as_no_drm_system(claimed: None) ->
     assert drm_preference_name(video("claimed")) is None and drm_preference_name(video("pr")) == "playready"
 
 
-PLAIN = [b"CLAIMED clear segment %d. " % i * 8 for i in range(3)]
+PLAIN = [box(b"mdat", b"CLAIMED clear segment %d. " % i * 8) for i in range(3)]
 DECRYPTED = xor(INITS["a.mp4"] + b"".join(xor(s, bytes.fromhex(KEY)) for s in PLAIN), bytes.fromhex(KEY))
 
 
@@ -973,7 +988,7 @@ def test_each_span_over_a_placeholder_init_decrypts_with_the_key_of_its_own_tag(
     server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, served: tuple, truth: tuple
 ) -> None:
     """The decode check accepts each span only as the key of its own tag decrypts it, so one key for the whole file fails."""
-    track = serve_two_tags(server, served)
+    track = serve_two_tags(server, truth)
     plain = [xor(INITS["zero.mp4"], bytes.fromhex(key)) + PLAIN[i] for i, key in enumerate(truth)]
     monkeypatch.setattr(binaries, "FFMPEG", Path("ffmpeg"))
     monkeypatch.setattr(verify, "kid_windows", lambda path: None)

@@ -29,6 +29,7 @@ from pywidevine.pssh import PSSH
 from tests.core.key_resolver import MemoryVault, resolver, vaults_of
 from tests.core.test_hls_kid_from_init import KEY_LINE, no_kid_pssh
 from tests.core.test_ism_init import piff_fragment
+from tests.core.test_kid_windows import box
 from tests.drm_plugins import EXAMPLE, FINISHED
 from unshackle.core import constants, plugins
 from unshackle.core.config import config
@@ -47,7 +48,7 @@ from unshackle.core.tracks import track as track_module
 from unshackle.core.tracks.track import DownloadContext
 
 INIT = bytes(range(100))
-PARTS = [bytes([0xA0 + i]) * (150 + 37 * i) for i in range(5)]
+PARTS = [box(b"mdat", bytes([0xA0 + i]) * (142 + 37 * i)) for i in range(5)]
 KID = UUID(hex="11111111111111111111111111111111")
 AES_KEY = bytes(range(16))
 DECRYPTED_INIT = b"decrypted-init" * 8
