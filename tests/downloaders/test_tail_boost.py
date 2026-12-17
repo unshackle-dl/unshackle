@@ -16,8 +16,8 @@ deletes its partial. The invariants:
 
 Determinism: with ``max_workers`` < segment count <= 2*max_workers, the leading ``max_workers`` segments run first
 with no idle worker, and the trailing few start once they finish, with idle workers beside them. A whole body
-trickles, so the takeover comes early in it, while a ranged part comes at once. Module timing/size constants are
-lowered via monkeypatch; boltcutter reads them from the job that the batch sends.
+comes 0.5 s after its head and then trickles, so the takeover comes early in it, while a ranged part comes at once.
+Module timing/size constants are lowered via monkeypatch; boltcutter reads them from the job that the batch sends.
 """
 
 import importlib
@@ -76,7 +76,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(BODY)))
         self.end_headers()
         for at in range(0, len(BODY), 4096):
-            time.sleep(0.02)
+            time.sleep(0.02 if at else 0.5)
             try:
                 self.wfile.write(BODY[at : at + 4096])
             except OSError:

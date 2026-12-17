@@ -13,6 +13,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from http.server import ThreadingHTTPServer
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -598,6 +599,8 @@ def test_a_pair_that_another_track_tested_keeps_every_window(server, clips, tmp_
 
 def test_a_failed_test_raises_its_own_error_while_the_first_round_still_downloads(server, clips, tmp_path, monkeypatch):
     set_mode(monkeypatch, "engine")
+    for wait in ("HEDGE_STALL_WAIT", "HEDGE_MIN_WAIT"):
+        monkeypatch.setattr(import_module("unshackle.core.downloaders.requests"), wait, 60.0)
     DOWNLOAD_CANCELLED.clear()
     run = Run(monkeypatch, Vault(tmp_path / "v.db", {KID: WRONG_KEY}))
     tested = threading.Event()
