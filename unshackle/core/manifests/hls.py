@@ -50,10 +50,12 @@ from unshackle.core.drm.verify import (
     audio_entry_config,
     clear_header,
     decrypt_track,
+    find_child_box,
     first_entry,
     hevc_config,
     media_span,
     only_encrypted_entries,
+    read_top_boxes,
     read_top_level_box,
 )
 from unshackle.core.events import events
@@ -89,14 +91,16 @@ from unshackle.core.manifests.segment_pipeline import (
     staging,
     text_subtitle_bytes,
 )
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
+from unshackle.core.temp import low_free_space
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore, segment_index
 from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, moof_still_encrypted
 from unshackle.core.utilities import get_extension, is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
-from unshackle.core.utils.subprocess import log_tool_run
+from unshackle.core.utils.subprocess import ToolFailed, log_tool_run
 
 Append = Callable[[BinaryIO, Path], None]
 """Appends one file to an output."""
@@ -198,6 +202,45 @@ def ts_lengths(blocks: list[Path]) -> list[Fraction | None]:
         common = [this[kind][1] - first - (after[kind][0] - then) for kind in this if kind in after]
         lengths.append(max(common) if common else None)
     return [*lengths, None]
+
+
+UNOPENED = "Impossible to open"
+GAVE_UP = (UNOPENED, "Error during demuxing", "Error demuxing input file")
+"""What FFmpeg prints when it leaves out the rest of its input and exits 0; 6.0 has the last text, 6.1 the one before."""
+
+
+def run_join(args: list[str], timeout: int) -> str:
+    """Run FFmpeg and return its stderr. An exit 0 that left out the rest of the input raises ToolFailed.
+
+    With no `-y`, FFmpeg 6.1 and later keep an old output file and exit 0.
+    """
+    run = subprocess.run(  # nosec B603
+        [str(binaries.FFMPEG), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *args],
+        check=True,
+        timeout=timeout,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if any(text in run.stderr for text in GAVE_UP):
+        raise ToolFailed("FFmpeg", run.returncode, run.args, run.stdout, run.stderr)
+    return run.stderr
+
+
+def end_cut_mdat(path: Path) -> None:
+    """Set the size of an mdat box that the end of `path` cuts off to the bytes it has.
+
+    Without it, a reader of the binary join takes the header of the next block as media data and loses that block.
+    """
+    size, at = path.stat().st_size, 0
+    with suppress(ValueError, OverflowError), open(path, "r+b") as f:
+        for kind, _ in read_top_boxes(f):
+            if kind == b"mdat" and f.tell() > size:
+                f.seek(at)
+                f.write((size - at).to_bytes(4, "big"))
+                return
+            at = f.tell()
 
 
 class HLS:
@@ -1304,6 +1347,9 @@ class HLS:
         The concat demuxer starts each next file at the duration of the one before it, which FFmpeg counts from 0
         for a fragmented MP4. So when a block starts later, the script gives each block its length from its first
         to the next block's first presentation time.
+        FFmpeg exits 0 when it stops at a block. A block that it cannot open loses its frames in any join, and a binary
+        copy of blocks with other H.264 or H.265 parameter sets decodes wrong, so both raise ClickException. A block
+        that it cannot read to the end takes the binary fallback.
 
         Returns True when the join took H.265 blocks with their parameter sets in band.
         """
@@ -1343,19 +1389,17 @@ class HLS:
                 configs = [head and hevc_config(head[1]) for head in heads]
                 if None not in configs and len(set(configs)) > 1:
                     in_band = [save_path.parent / f"ffmpeg_in_band_{save_path.stem}_{i}.mp4" for i in range(len(sizes))]
+                    damaged = False
                     for segment, converted, size in zip(segments, in_band, sizes, strict=True):
-                        subprocess.run(
-                            [str(binaries.FFMPEG), *"-nostdin -hide_banner -loglevel error -y -i".split(), str(segment)]
+                        damaged |= "applying bitstream filters" in run_join(
+                            ["-i", str(segment)]
                             + "-map 0 -c copy -bsf:v hevc_mp4toannexb -tag:v hev1 -strict unofficial".split()
                             + "-copyts -avoid_negative_ts disabled -use_editlist 0 -movflags".split()
                             + ["frag_keyframe+empty_moov+default_base_moof+frag_discont+delay_moov", str(converted)],
-                            check=True,
                             timeout=300 + size // (5 * 1024 * 1024),
-                            capture_output=True,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
                         )
+                    if damaged:
+                        logging.getLogger("HLS").warning(f"FFmpeg dropped a damaged frame of {save_path.name}")
                 listed = in_band or segments
                 spans = [media_span(segment) for segment in listed]
                 lengths: list[Fraction | None] = [None] * len(listed)
@@ -1370,7 +1414,8 @@ class HLS:
                     lengths = ts_lengths(listed)
                 lines, at = [], Fraction(0)
                 for segment, length in zip(listed, lengths, strict=True):
-                    lines.append(f"file '{segment.absolute()}'")
+                    quoted = str(segment.absolute()).replace("'", r"'\''")
+                    lines.append(f"file '{quoted}'")
                     if length is not None:
                         lines.append(f"duration {round((at + length) * 1_000_000) - round(at * 1_000_000)}us")
                         at += length
@@ -1381,43 +1426,35 @@ class HLS:
                 )
 
                 concat_start = time.monotonic()
-                subprocess.run(
-                    [
-                        binaries.FFMPEG,
-                        "-nostdin",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        "-f",
-                        "concat",
-                        "-safe",
-                        "0",
-                        "-i",
-                        demuxer_file,
-                        "-map",
-                        "0",
-                        "-c",
-                        "copy",
-                        *(["-strict", "unofficial"] if b"vide" in kinds else []),
-                        save_path,
-                    ],
-                    check=True,
+                run_join(
+                    ["-f", "concat", "-safe", "0", "-i", str(demuxer_file), "-map", "0", "-c", "copy"]
+                    + (["-strict", "unofficial"] if b"vide" in kinds else [])
+                    + [str(save_path)],
                     timeout=concat_timeout,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
                 )
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
                 stderr = getattr(e, "stderr", None) or ""
                 if isinstance(stderr, bytes):
                     stderr = stderr.decode("utf-8", "replace")
                 logging.getLogger("HLS").debug(
-                    f"FFmpeg concat failed ({e}), falling back to binary concatenation"
-                    + (f": {stderr.strip()}" if stderr.strip() else "")
+                    f"FFmpeg concat failed ({e})" + (f": {stderr.strip()}" if stderr.strip() else "")
                 )
+                free = low_free_space(e)
                 with suppress(OSError):
                     save_path.unlink(missing_ok=True)
+                gave_up = isinstance(e, ToolFailed)
+                avccs = {head and find_child_box(head[1], b"avcC") for head in heads} if gave_up else set()
+                if in_band or (gave_up and UNOPENED in stderr) or len(avccs) > 1:
+                    raise coded(
+                        click.ClickException(
+                            f"FFmpeg could not join the {len(segments)} merge blocks of {save_path.name}{free}"
+                        ),
+                        APIErrorCode.DOWNLOAD_ERROR,
+                    ) from e
+                if gave_up:
+                    logging.getLogger("HLS").warning(f"FFmpeg stopped at a damaged merge block of {save_path.name}")
+                    for segment in segments:
+                        end_cut_mdat(segment)
             else:
                 if progress:
                     progress(completed=len(segments))

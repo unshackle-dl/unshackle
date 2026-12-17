@@ -438,6 +438,11 @@ least one and no track is left.
   video and the audio of each block with FFprobe. The audio starts before the video at a cut, so
   without that length each join adds about 0.07 s to both. A gap stays only where the video or the audio of a block
   is shorter than the other. Without FFprobe, unshackle joins the blocks as FFmpeg places them.
+  FFmpeg exits 0 when it stops at a block and leaves out the rest, so unshackle also reads its error output. A
+  block after the first that FFmpeg cannot open stops the track with `DOWNLOAD_ERROR`, and so does any failure of
+  a join with the parameter sets in band. When FFmpeg stops inside a damaged block, unshackle joins the blocks as a
+  binary copy and logs a warning. H.264 blocks with other parameter sets stop the track there, because a binary copy
+  decodes them with the parameter sets of the first. Damage that FFmpeg reads past gives no warning.
 - **DASH** periods can each have their own content key. unshackle groups the adjacent periods
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with

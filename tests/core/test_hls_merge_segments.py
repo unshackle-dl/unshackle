@@ -11,13 +11,19 @@ import os
 import subprocess
 import tempfile
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import click
 import pytest
+import requests
 
 from tests.core.test_hls_keys import decoded, timeline
+from tests.core.test_resume_hls_integration import server as server  # noqa: F401
 from unshackle.core import binaries
+from unshackle.core.api.errors import categorize_exception
+from unshackle.core.config import config
 from unshackle.core.drm.verify import (
     children,
     drop_hvcc_arrays,
@@ -30,6 +36,9 @@ from unshackle.core.drm.verify import (
 from unshackle.core.manifests.dash import retime
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.ism_init import build_dvcc
+from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.tracks import Video
+from unshackle.core.tracks.track import Track
 from unshackle.core.utils import dovi
 
 FFMPEG_ERROR = "[out#0/mp4 @ 0x0] Cannot map stream #0:0 - unsupported type."
@@ -647,7 +656,7 @@ def test_blocks_ffmpeg_can_join_run_todays_command_only(
     HLS.merge_segments(sources, save_path)
 
     assert [[line for line in run if not line.startswith("duration ")] for run in runs] == [
-        [str(binaries.FFMPEG), "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i",
+        [str(binaries.FFMPEG), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i",
          str(listing), "-map", "0", "-c", "copy", *flag, str(save_path), *(f"file '{source}'" for source in sources)],
     ]  # fmt: skip
     assert decoded(save_path, SCALE) == [frame for name in names for frame in decoded(clips[name], SCALE)]
@@ -661,26 +670,202 @@ def test_an_audio_join_runs_without_the_strict_flag(
     assert len(runs) == 1 and "-strict" not in runs[0]
 
 
-def test_a_failed_conversion_takes_the_binary_join_and_leaves_no_file(
-    tmp_path: Path, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+def stops(tmp_path: Path, sources: list[Path], caplog: pytest.LogCaptureFixture) -> str:
+    """The join of `sources` raises one line, which this returns, with a download error code, and leaves no
+    file outside the segment store."""
+    with caplog.at_level(logging.DEBUG), pytest.raises(click.ClickException) as error:
+        HLS.merge_segments(sources, tmp_path / "Video.mp4")
+
+    assert "Video.mp4" in error.value.message and "\n" not in error.value.message
+    assert categorize_exception(error.value).error_code is APIErrorCode.DOWNLOAD_ERROR
+    assert "binary concatenation" not in caplog.text
+    assert list(tmp_path.iterdir()) == [tmp_path / "Video_segments"]
+    return error.value.message
+
+
+@pytest.mark.parametrize("damage", [b"<html>" * 100, b""], ids=["html", "empty"])
+@pytest.mark.parametrize("at", [1, 2])
+@pytest.mark.parametrize("name", ["avc-a", "a", "tone", "ts"])
+def test_a_block_ffmpeg_cannot_open_stops_the_track(
+    tmp_path: Path, clips: dict[str, Path], caplog: pytest.LogCaptureFixture, name: str, at: int, damage: bytes
 ) -> None:
+    """FFmpeg leaves out that block and each block after it, and exits 0."""
+    sources = blocks(tmp_path, clips, [name] * 3, start=None)
+    sources[at].write_bytes(damage)
+
+    stops(tmp_path, sources, caplog)
+
+
+def bad_nal(data: bytes) -> bytes:
+    """`data` with a size past the end of the sample on the first NAL of its last mdat box."""
+    nal = data.rindex(b"mdat") + 4
+    return data[:nal] + b"\x7f\xff\xff\xff" + data[nal + 4 :]
+
+
+def warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+
+
+@pytest.mark.parametrize(
+    ("damage", "packets"),
+    [(lambda data: data[:-200], 144), (lambda data: data[: len(data) // 2], 120), (bad_nal, 144)],
+    ids=["cut off", "half", "bad NAL"],
+)
+def test_a_damaged_block_takes_a_binary_join_that_keeps_each_other_block(
+    tmp_path: Path, clips: dict[str, Path], caplog: pytest.LogCaptureFixture, damage: Any, packets: int
+) -> None:
+    """FFmpeg stops at the first damaged frame and exits 0."""
+    sources = blocks(tmp_path, clips, ("long-h264", "avc-a"))
+    sources[0].write_bytes(damage(sources[0].read_bytes()))
+    save_path = tmp_path / "Video.mp4"
+
+    assert HLS.merge_segments(sources, save_path) is False
+
+    assert list(tmp_path.iterdir()) == [save_path]
+    assert len(timeline(save_path, "v")) == packets
+    assert decoded(save_path)[-48:] == decoded(clips["avc-a"])
+    [warning] = warnings(caplog)
+    assert "Video.mp4" in warning and "\n" not in warning
+
+
+def test_a_damaged_block_among_other_h264_parameter_sets_stops_the_track(
+    tmp_path: Path, clips: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A binary join decodes each block with the parameter sets of the first."""
+    sources = blocks(tmp_path, clips, ("avc-a", "avc-b", "avc-a"))
+    sources[2].write_bytes(sources[2].read_bytes()[:-200])
+
+    stops(tmp_path, sources, caplog)
+
+
+def test_an_in_band_join_warns_of_a_damaged_frame(
+    tmp_path: Path, clips: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The remux drops that frame only, and exits 0."""
+    sources = blocks(tmp_path, clips, ("a", "b"))
+    sources[0].write_bytes(bad_nal(sources[0].read_bytes()))
+
+    assert HLS.merge_segments(sources, tmp_path / "Video.mp4") is True
+
+    assert len(timeline(tmp_path / "Video.mp4", "v")) == 95
+    [warning] = warnings(caplog)
+    assert "Video.mp4" in warning and "\n" not in warning
+
+
+def test_a_first_block_ffmpeg_cannot_open_takes_the_binary_join(
+    tmp_path: Path, clips: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    """FFmpeg then exits with an error, as for a codec it cannot mux."""
+    sources = blocks(tmp_path, clips, ("avc-a", "avc-a"))
+    sources[0].write_bytes(b"<html>")
+    joined = b"".join(source.read_bytes() for source in sources)
+
+    HLS.merge_segments(sources, tmp_path / "Video.mp4")
+
+    assert (tmp_path / "Video.mp4").read_bytes() == joined
+    assert warnings(caplog) == []
+
+
+def test_a_join_replaces_the_output_of_an_earlier_run(tmp_path: Path, clips: dict[str, Path]) -> None:
+    """With no -y, FFmpeg keeps that file and exits 0."""
+    save_path = tmp_path / "Video.mp4"
+    save_path.write_bytes(clips["avc-a"].read_bytes())
+
+    HLS.merge_segments(blocks(tmp_path, clips, ("avc-a", "avc-a")), save_path)
+
+    assert len(decoded(save_path)) == 96
+
+
+@pytest.mark.parametrize("text", ["Error demuxing input file 0: Invalid data", "Error during demuxing: Invalid data"])
+def test_each_text_of_a_read_error_takes_the_binary_join(
+    tmp_path: Path, segments: list[Path], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """FFmpeg 6.0 words it otherwise than 6.1 and later."""
+    monkeypatch.setattr("unshackle.core.manifests.hls.binaries.FFMPEG", Path("ffmpeg"))
+    monkeypatch.setattr(
+        "unshackle.core.manifests.hls.subprocess.run",
+        lambda args, **_: subprocess.CompletedProcess(args, 0, "", text),
+    )
+    save_path = tmp_path / "Audio.mp4"
+
+    HLS.merge_segments(segments, save_path)
+
+    assert save_path.read_bytes() == b"segment-0segment-1segment-2"
+
+
+@pytest.mark.parametrize("step", ["-bsf:v", "concat"])
+@pytest.mark.parametrize("failure", ["exit 1", "timeout", "read error"])
+def test_an_in_band_join_that_fails_stops_the_track(
+    tmp_path: Path,
+    clips: dict[str, Path],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    failure: str,
+) -> None:
+    """A byte copy decodes each block with the parameter sets of the first."""
     real = subprocess.run
 
     def run(args: list[Any], **kwargs: Any) -> subprocess.CompletedProcess:
-        if "-bsf:v" in args:
-            Path(args[-1]).write_bytes(b"part")
+        if step not in args:
+            return real(args, **kwargs)
+        Path(args[-1]).write_bytes(b"part")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        if failure == "exit 1":
             raise subprocess.CalledProcessError(1, args, "", "Conversion failed")
-        return real(args, **kwargs)
+        return subprocess.CompletedProcess(args, 0, "", "Error during demuxing: Invalid data")
 
     monkeypatch.setattr("unshackle.core.manifests.hls.subprocess.run", run)
-    sources = blocks(tmp_path, clips, ("a", "b"))
-    joined = b"".join(source.read_bytes() for source in sources)
-    save_path = tmp_path / "Video.mp4"
+    monkeypatch.setattr("unshackle.core.manifests.hls.low_free_space", lambda e: ", 1 MB free on temp")
 
-    HLS.merge_segments(sources, save_path)
+    assert stops(tmp_path, blocks(tmp_path, clips, ("a", "b")), caplog).endswith("Video.mp4, 1 MB free on temp")
 
-    assert save_path.read_bytes() == joined
-    assert list(tmp_path.iterdir()) == [save_path]
+
+def test_blocks_under_a_path_with_an_apostrophe_join(tmp_path: Path, clips: dict[str, Path]) -> None:
+    folder = tmp_path / "o'example"
+    folder.mkdir()
+    save_path = folder / "Video.mp4"
+
+    assert HLS.merge_segments(blocks(folder, clips, ("a", "b")), save_path) is True
+
+    assert len(decoded(save_path, SCALE)) == 96
+
+
+def test_the_run_after_a_stopped_join_downloads_each_segment_again(
+    tmp_path: Path,
+    ts_clips: dict[str, list[Path]],
+    server: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "continue_downloads", True)
+    monkeypatch.setattr(config.directories, "temp", tmp_path)
+    good = {f"/{i}.ts": clip.read_bytes() for i, clip in enumerate(ts_clips["video"])}
+    entries = "#EXT-X-DISCONTINUITY\n".join(f"#EXTINF:2,\n{i}.ts\n" for i in range(len(good)))
+    playlist = f"#EXTM3U\n#EXT-X-TARGETDURATION:2\n{entries}#EXT-X-ENDLIST\n".encode()
+
+    def download() -> Path | None:
+        track = Video(
+            url=f"http://127.0.0.1:{server.server_address[1]}/media.m3u8",
+            language="en",
+            descriptor=Track.Descriptor.HLS,
+            codec=Video.Codec.AVC,
+            id_="example",
+        )
+        track.download(requests.Session(), partial(lambda **_: None), progress=partial(lambda **_: None))
+        return track.path
+
+    server.routes = {**good, "/media.m3u8": playlist, "/1.ts": b"<html>" * 100}
+    with pytest.raises(click.ClickException, match="merge blocks"):
+        download()
+    assert list(tmp_path.iterdir()) == []
+
+    server.routes |= good
+    server.requests.clear()
+    path = download()
+
+    assert path and len(decoded(path)) == 144
+    assert good.keys() <= set(server.requests)
 
 
 @pytest.mark.parametrize(
