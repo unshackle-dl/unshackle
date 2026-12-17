@@ -298,7 +298,9 @@ segments in each boltcutter process. A segment that does not fit waits in its se
 the writer reads that file back. With [`decrypt_segments`](drm.md#decrypt_segments) also on and
 [`decryption`](drm.md#decryption) set to `boltcutter`, boltcutter decrypts each segment before
 the writer appends it, and the "Decrypting" step goes away too. When a segment holds up the
-writer while later segments wait, boltcutter also requests it on a second connection.
+writer while later segments wait, boltcutter also requests it on a second connection. On Linux,
+with the output on ext4 or XFS, up to 8 threads copy the segments into the output when the writer
+cannot keep up with the download.
 
 unshackle merges the track itself, with a cursor on the next segment it needs, when a plugin or
 service reads each segment file as it arrives, when the downloader is not the one of unshackle,
