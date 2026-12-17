@@ -357,12 +357,19 @@ def test_hls_never_reuses_segments_after_the_merge_rewrote_them(server, tmp_path
     """A failure after the first discontinuity merge leaves no sidecar, so the next run downloads every segment."""
     server.routes = Routes(server.routes)
     ctx = make_ctx(tmp_path, "hls.mp4")
-    server.routes.fail_from["/init.mp4"] = 2
-    with pytest.raises(requests.HTTPError):
+    append = hls_module.append_segment
+
+    def second_block_fails(dst, path, *args, **kwargs):
+        if path.stem == "2":
+            raise PermissionError("EXAMPLE append failed")
+        append(dst, path, *args, **kwargs)
+
+    monkeypatch.setattr(hls_module, "append_segment", second_block_fails)
+    with pytest.raises(PermissionError):
         HLS.download_track(hls_track(server, True), ctx)
     assert not SegmentStore(hls_track(server, True), ctx.save_dir).sidecar.exists()
 
-    server.routes.fail_from.clear()
+    monkeypatch.setattr(hls_module, "append_segment", append)
     server.routes.hits.clear()
     DOWNLOAD_CANCELLED.clear()
     HLS.download_track(hls_track(server, True), ctx)

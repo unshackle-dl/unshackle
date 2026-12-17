@@ -1013,6 +1013,23 @@ def test_each_span_over_a_placeholder_init_decrypts_with_the_key_of_its_own_tag(
     assert not any(kid in keys.LICENSE_KEY_CACHE for kid in STAND_INS)
 
 
+def test_a_claimed_tag_of_a_segment_plugin_leaves_the_clear_segments_as_they_are(
+    media: ThreadingHTTPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    segment = dataclasses.replace(CLAIMED, mode="segment", finish=lambda drm, path, track: True)
+    monkeypatch.setattr(plugins, "PLUGINS", {segment.id: segment})
+    monkeypatch.setattr(binaries, "FFMPEG", None)
+    media.routes["/clear.mp4"] = CLEAR_INIT  # type: ignore[attr-defined]
+    none = "#EXT-X-KEY:METHOD=NONE"
+    track = serve(media, [("clear.mp4", none), ("a.mp4", CLAIMED_KEY), ("clear.mp4", none)], ("00", KEY, "00"))
+    ctx = make_ctx(tmp_path, "claimed.mp4")
+    ctx.license_widevine = by_uri({"claimed://asset-1": KEY})
+
+    HLS.download_track(track, ctx)
+
+    assert [track.path.read_bytes().count(part) for part in PLAIN] == [1] * len(PLAIN)
+
+
 def test_a_claimed_rotation_licenses_each_tag_once_before_the_download_and_downloads(
     media: ThreadingHTTPServer, tmp_path: Path
 ) -> None:

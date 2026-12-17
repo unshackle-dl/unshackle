@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import html
 import json
 import logging
 import os
@@ -9,7 +8,6 @@ import re
 import shutil
 import subprocess
 import time
-from bisect import bisect_right
 from collections.abc import Callable
 from contextlib import suppress
 from fractions import Fraction
@@ -50,14 +48,23 @@ from unshackle.core.drm.sample_aes import SampleAES, id3_size
 from unshackle.core.drm.segment_decrypt import SampleAESDecrypter, SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import (
     audio_entry_config,
+    clear_header,
     decrypt_track,
     first_entry,
-    header_shape,
     hevc_config,
     media_span,
+    only_encrypted_entries,
+    read_top_level_box,
 )
 from unshackle.core.events import events
-from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, missing_language, rebase_webvtt_files
+from unshackle.core.manifests.dash import (
+    PeriodRebase,
+    append_span,
+    first_moof,
+    mdhd_timescale,
+    missing_language,
+    rebase_webvtt_files,
+)
 from unshackle.core.manifests.hls_keys import (
     InitAt,
     KeySpan,
@@ -67,6 +74,7 @@ from unshackle.core.manifests.hls_keys import (
     key_spans,
     keyformat,
 )
+from unshackle.core.manifests.hls_merge_plan import Keys, Run, block_starts, merge_blocks
 from unshackle.core.manifests.segment_pipeline import (
     Engine,
     adopt_first,
@@ -79,15 +87,19 @@ from unshackle.core.manifests.segment_pipeline import (
     fetch_segments,
     prove_first,
     staging,
+    text_subtitle_bytes,
 )
 from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
-from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
-from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore, segment_index
+from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, moof_still_encrypted
 from unshackle.core.utilities import get_extension, is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
 from unshackle.core.utils.subprocess import log_tool_run
+
+Append = Callable[[BinaryIO, Path], None]
+"""Appends one file to an output."""
 
 
 def leading_id3(path: Path) -> int:
@@ -100,14 +112,24 @@ def leading_id3(path: Path) -> int:
     return at
 
 
+def decrypts_spans(drm: DRM_T | None) -> bool:
+    """Whether `drm` decrypts a whole run of segments as one file behind its init segment, not segment by segment."""
+    return isinstance(drm, (Widevine, PlayReady)) or (isinstance(drm, CustomDRM) and drm.plugin.mode == "track")
+
+
+def append_from(dst: BinaryIO, path: Path, start: int) -> None:
+    """Append the bytes of `path` from `start` on."""
+    with open(path, "rb") as src:
+        src.seek(start)
+        shutil.copyfileobj(src, dst, 1024 * 1024)
+
+
 def append_packed_audio(dst: BinaryIO, segment_file: Path) -> None:
     """Append one packed-audio segment without its leading ID3 tags, so that the output is one elementary stream.
 
     mkvmerge and the FFmpeg AC-3 and E-AC-3 demuxers read an ID3 tag between frames as bad data.
     """
-    with open(segment_file, "rb") as src:
-        src.seek(leading_id3(segment_file))
-        shutil.copyfileobj(src, dst, 1024 * 1024)
+    append_from(dst, segment_file, leading_id3(segment_file))
 
 
 def ts_spans(path: Path) -> tuple[Fraction, dict[str, tuple[Fraction, Fraction]]] | None:
@@ -798,8 +820,9 @@ class HLS:
         read_init = HLS.init_reader(master, session, inits)
 
         def init_bytes(section: m3u8.model.InitializationSection) -> bytes:
-            """The bytes of an init segment: those the plan read, else a new request."""
-            return inits.get(init_at(section)) or HLS.fetch_init_section(session, section)
+            """The bytes of an init segment, which raises when its request fails; each init segment is read once."""
+            data = inits[init_at(section)] = inits.get(init_at(section)) or HLS.fetch_init_section(session, section)
+            return data
 
         plan = HlsKeyPlan.build(master, wanted_segments, track, cdm, bool(ctx.fairplay_bridge), read_init, session)
         plan.license(ctx)
@@ -813,7 +836,7 @@ class HLS:
         plan.check_keys(ctx)
 
         single_init = plan.single_init(wanted_segments)
-        splits = HLS.block_starts(wanted_segments, read_init, plan.keys, plan.first)
+        splits = block_starts(wanted_segments, plan.keys, read_init)
         merges = engine_merges(track) and not isinstance(track, Subtitle) and not packed and not splits
         cenc_engine = merges and single_init and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)))
         use_segment_decrypt = (
@@ -901,7 +924,8 @@ class HLS:
             else:
                 engine = None
         elif aes_engine:
-            engine = HLS.aes_engine(plan, ctx, map_data, len(wanted_segments), segment_iv)
+            [runs] = merge_blocks(wanted_segments, splits, plan.keys)
+            engine = HLS.aes_engine(plan, ctx, map_data, runs, segment_iv)
 
         segment_decrypter: SegmentPool | None = None
         if use_segment_decrypt:
@@ -992,250 +1016,129 @@ class HLS:
         progress(total=total_segments, completed=0, downloaded="Merging")
 
         name_len = len(str(total_segments))
-        discon_i = 0
+        files = {index: path for path in segment_save_dir.iterdir() if (index := segment_index(path)) is not None}
+        if isinstance(track, Subtitle):
+            for path in files.values():
+                original_data = path.read_bytes()
+                segment_data = (
+                    try_ensure_utf8(original_data)
+                    if track.codec in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
+                    else text_subtitle_bytes(original_data)
+                )
+                if segment_data != original_data:
+                    store.rewriting()
+                    path.write_bytes(segment_data)
+
+        keep: Append = partial(append_segment, is_text_subtitle=False)
+        plain: Append = append_packed_audio if packed else keep
         sample_pool: SampleAESDecrypter | None = None
-        encryption_data: tuple[m3u8.Key | None, DRM_T] | None = None
-        # the first segment a key decrypts: clear segments before it stay as they are for the merge
-        keyed_from = 0
-        first_key = min((at for at, key in plan.keys.items() if key), default=0)
-        if session_drm:
-            encryption_data = (plan.first, session_drm)
 
-        def merge(
-            to: Path, via: list[Path], delete: bool = False, include_map_data: bool = False, raw: bool = False
-        ) -> None:
-            """
-            Merge all files to a given path, optionally including map data.
-
-            Parameters:
-                to: The output file with all merged data.
-                via: List of files to merge, in sequence.
-                delete: Delete each source file after this function merges it.
-                include_map_data: Whether to include the init map data.
-                raw: Keep the leading ID3 tags of packed audio, because a whole-track decrypt reads
-                    the merged ciphertext next. Its output keeps the tags between segments.
-            """
+        def merge(to: Path, parts: list[tuple[Path, Append]], head: bytes = b"") -> None:
+            """Write `head` and then each part with its append to `to`, and remove the parts."""
             store.rewriting()
-            prepend = include_map_data and map_data and map_data[1]
-            strip = packed and not raw
-            append = append_packed_audio if strip else partial(append_segment, is_text_subtitle=False)
-            if len(via) == 1 and not prepend and delete and not (strip and leading_id3(via[0])):
+            path, append = parts[0]
+            if (
+                len(parts) == 1
+                and not head
+                and (append is keep or (append is append_packed_audio and not leading_id3(path)))
+            ):
                 try:
-                    os.replace(via[0], to)
+                    os.replace(path, to)
                     return
                 except OSError:
                     pass
             with open(to, "wb") as x:
-                if prepend:
-                    assert map_data is not None
-                    x.write(map_data[1])
-                for file in via:
-                    append(x, file)
+                x.write(head)
+                for path, append in parts:
+                    append(x, path)
                     x.flush()
-                    if delete:
-                        file.unlink()
+                    path.unlink()
 
-        def decrypt(include_this_segment: bool) -> None:
+        def decrypt(run: Run, drm: DRM_T, paths: list[Path], init: bytes) -> Path:
+            """Decrypt the segment files `paths` of a run into one file behind `init`, and return that file.
+
+            A whole-span decrypter reads the merged ciphertext, so packed audio keeps its ID3 tags there. Any other
+            cipher decrypts each segment before the merge, because each one can carry its own padding and IV.
             """
-            Decrypt all segments that uses the currently set DRM.
-
-            This function merges every segment of this DRM together in sequence, adds
-            the init data (if any) at the start, and then deletes the segment files. It
-            then decrypts the merged file; a segment cipher skips the clear lead before
-            `first_key`. The merged and decrypted file names state the
-            range of segments the file holds.
-
-            Parameters:
-                include_this_segment: Whether to include the current segment in the
-                    list of segments to merge and decrypt. This should be False if
-                    decrypting on EXT-X-KEY changes, or True when decrypting on the
-                    last segment.
-            """
-            nonlocal map_data, sample_pool
-            assert encryption_data is not None
-            drm = encryption_data[1]
-            first_segment_i = next(
-                (
-                    int(file.stem)
-                    for file in sorted(segment_save_dir.iterdir())
-                    if file.stem.isdigit() and int(file.stem) >= keyed_from
-                ),
-                None,
-            )
-            last_segment_i = max(0, i - int(not include_this_segment))
-            if first_segment_i is None or first_segment_i > last_segment_i:
-                return
-            range_len = (last_segment_i - first_segment_i) + 1
-
-            segment_range = f"{str(first_segment_i).zfill(name_len)}-{str(last_segment_i).zfill(name_len)}"
-            ext = get_extension(wanted_segments[last_segment_i].uri) or ""
-            merged_path = segment_save_dir / f"{segment_range}{ext}"
-            decrypted_path = segment_save_dir / f"{merged_path.stem}_decrypted{merged_path.suffix}"
-
-            files = [
-                file
-                for file in sorted(segment_save_dir.iterdir())
-                if file.stem.isdigit() and first_segment_i <= int(file.stem) <= last_segment_i
-            ]
-            keyed = [file for file in files if int(file.stem) >= first_key]
-            if not files:
-                raise ValueError(f"None of the segment files for {segment_range} exist...")
-            elif len(files) != range_len:
-                raise ValueError(f"Missing {range_len - len(files)} segment files for {segment_range}...")
-
-            if isinstance(drm, (Widevine, PlayReady)):
-                if segment_decrypter:
-                    if not map_data:
-                        raise ValueError("Segment decryption needs an EXT-X-MAP init segment.")
-                    assert decrypted_init is not None
-                    map_data = (map_data[0], decrypted_init)
-                merge(to=merged_path, via=files, delete=True, include_map_data=True, raw=True)
-                kids = segment_decrypter.kids if segment_decrypter else None
-                indexes = range(first_segment_i, last_segment_i + 1)
-                cipher_map = kids.kid_map(merged_path, indexes) if kids else None
-                decrypt_track(
-                    drm,
-                    merged_path,
-                    license_widevine,
-                    decrypt=not segment_decrypter,
-                    track=track,
-                    cipher_map=cipher_map,
-                )
-                check_decrypted(track, merged_path, drm)
-                merged_path = merged_path.rename(decrypted_path)
-            elif isinstance(drm, CustomDRM) and drm.plugin.mode == "track":
-                merge(to=merged_path, via=files, delete=True, include_map_data=True, raw=True)
-                decrypt_track(drm, merged_path, license_widevine, track=track)
-                merged_path = merged_path.rename(decrypted_path)
-            elif segment_decrypter:
-                merge(to=merged_path, via=files, delete=True, include_map_data=True)
-            elif isinstance(drm, SampleAES):
-                if keyed:
-                    sample_pool = sample_pool or SampleAESDecrypter(ctx.max_workers)
-                    store.rewriting()
-                    ivs = [segment_iv(drm, encryption_data[0], int(file.stem)) for file in keyed]
-                    sample_pool.decrypt_span(drm, keyed, ivs)
-                merge(to=merged_path, via=files, delete=True, include_map_data=True)
-            else:
-                # AES segments must be decrypted individually before merging: each segment
-                # likely carries its own 16-byte padding
-                store.rewriting()
-                for file in keyed:
-                    if isinstance(drm, ClearKey):
-                        drm.iv = segment_iv(drm, encryption_data[0], int(file.stem))
-                    drm.decrypt(file)
-                merge(to=merged_path, via=files, delete=True, include_map_data=True)
-
-            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=merged_path)
-
-        def merge_discontinuity(include_this_segment: bool, include_map_data: bool = True) -> None:
-            """
-            Merge all segments of the discontinuity.
-
-            The caller must download every segment file of this discontinuity first.
-            The caller must also decrypt them, when they need decryption.
-
-            Parameters:
-                include_this_segment: Whether to include the current segment in the
-                    list of segments to merge and decrypt. This should be False if
-                    decrypting on EXT-X-KEY changes, or True when decrypting on the
-                    last segment.
-                include_map_data: Whether to prepend the init map data before the
-                    segment files when merging.
-            """
-            last_segment_i = max(0, i - int(not include_this_segment))
-
-            files = [
-                file
-                for file in sorted(segment_save_dir.iterdir())
-                if int(file.stem.replace("_decrypted", "").split("-")[-1]) <= last_segment_i
-            ]
-            if files:
-                to_dir = segment_save_dir.parent
-                to_path = to_dir / f"{str(discon_i).zfill(name_len)}{files[-1].suffix}"
-                merge(to=to_path, via=files, delete=True, include_map_data=include_map_data)
-
-        i = -1
-        try:
-            for real_i, segment in enumerate(master.segments):
-                is_last_segment = (real_i + 1) == len(master.segments)
-                new_span = False
-
-                if segment not in unwanted_segments:
-                    i += 1
-                    new_span = i in plan.keys
-                    key = plan.keys.get(i)
-                    key_changed = bool(new_span and i and encryption_data and encryption_data[0] != key)
-
-                    if isinstance(track, Subtitle):
-                        segment_file_ext = get_extension(segment.uri) or ""
-                        segment_file_path = segment_save_dir / f"{str(i).zfill(name_len)}{segment_file_ext}"
-                        original_data = segment_file_path.read_bytes()
-                        segment_data = try_ensure_utf8(original_data)
-                        if track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML):
-                            segment_data = (
-                                segment_data.decode("utf8")
-                                .replace("&lrm;", html.unescape("&lrm;"))
-                                .replace("&rlm;", html.unescape("&rlm;"))
-                                .encode("utf8")
-                            )
-                        if segment_data != original_data:
-                            store.rewriting()
-                            segment_file_path.write_bytes(segment_data)
-
-                    if i in splits:
-                        if encryption_data:
-                            decrypt(include_this_segment=False)
-                        merge_discontinuity(
-                            include_this_segment=False, include_map_data=not encryption_data or not encryption_data[1]
-                        )
-
-                        discon_i += 1
-                        map_data = None
-
-                    if key_changed:
-                        decrypt(include_this_segment=False)
-
-                    if segment.init_section and (not map_data or segment.init_section != map_data[0]):
-                        map_data = (segment.init_section, init_bytes(segment.init_section))
-
-                if new_span:
-                    if key is None:
-                        encryption_data = (None, session_drm) if isinstance(session_drm, CustomDRM) else None
-                    elif not encryption_data or encryption_data[0] != key:
-                        if not encryption_data and i > first_key:
-                            keyed_from = i
-                        previous = encryption_data[1] if encryption_data else None
-                        encryption_data = (key, plan.switch(ctx, key, previous, map_data))
-
-                if is_last_segment:
-                    # required as it won't end with EXT-X-DISCONTINUITY nor a new key
-                    if encryption_data:
-                        decrypt(include_this_segment=True)
-                    merge_discontinuity(
-                        include_this_segment=True, include_map_data=not encryption_data or not encryption_data[1]
+            nonlocal sample_pool
+            name = f"{str(run.start).zfill(name_len)}-{str(run.end - 1).zfill(name_len)}"
+            merged = segment_save_dir / f"{name}{get_extension(wanted_segments[run.end - 1].uri) or ''}"
+            if decrypts_spans(drm):
+                merge(merged, [(path, keep) for path in paths], init)
+                if isinstance(drm, CustomDRM):
+                    decrypt_track(drm, merged, license_widevine, track=track)
+                else:
+                    kids = segment_decrypter.kids if segment_decrypter else None
+                    cipher_map = kids.kid_map(merged, range(run.start, run.end)) if kids else None
+                    decrypt_track(
+                        drm,
+                        merged,
+                        license_widevine,
+                        decrypt=not segment_decrypter,
+                        track=track,
+                        cipher_map=cipher_map,
                     )
+                    check_decrypted(track, merged, drm)
+            else:
+                if not segment_decrypter:
+                    store.rewriting()
+                    if isinstance(drm, SampleAES):
+                        sample_pool = sample_pool or SampleAESDecrypter(ctx.max_workers)
+                        ivs = [segment_iv(drm, run.key, i) for i in range(run.start, run.end)]
+                        sample_pool.decrypt_span(drm, paths, ivs)
+                    else:
+                        for i, path in enumerate(paths, run.start):
+                            if isinstance(drm, ClearKey):
+                                drm.iv = segment_iv(drm, run.key, i)
+                            drm.decrypt(path)
+                merge(merged, [(path, plain) for path in paths], init)
+            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=merged)
+            return merged
 
-                progress(advance=1)
+        blocks = merge_blocks(
+            wanted_segments,
+            splits,
+            plan.keys,
+            lead=HLS.decrypts_lead(session_drm, plan.keys, wanted_segments, files, init_bytes),
+            own=isinstance(session_drm, CustomDRM) and (plan.first is None or decrypts_spans(session_drm)),
+        )
+        merged_blocks: list[Path] = []
+        tag, in_force = plan.first, session_drm
+        try:
+            for number, block in enumerate(blocks):
+                head = b""
+                parts: list[tuple[Path, Append]] = []
+                for run in block:
+                    init = init_bytes(run.init) if run.init else b""
+                    paths = [files[i] for i in range(run.start, run.end) if i in files]
+                    if missing := run.end - run.start - len(paths):
+                        raise ValueError(f"Missing {missing} of the segment files {run.start}-{run.end - 1}")
+                    if run.clear:
+                        in_force = None
+                    elif run.key is None:
+                        in_force = session_drm
+                    elif run.key != tag:
+                        map_data = (run.key_init, init_bytes(run.key_init)) if run.key_init else None
+                        in_force = plan.switch(ctx, run.key, in_force, map_data)
+                    tag = run.key
+                    if in_force is None:
+                        head = head or (clear_header(init) if run.clear else init)
+                        parts += [(path, plain) for path in paths]
+                    elif len(block) == 1:
+                        parts.append((decrypt(run, in_force, paths, decrypted_init or init), plain))
+                    else:
+                        source = first_moof(paths[0])
+                        merged = decrypt(run, in_force, paths, init)
+                        append = HLS.append_run(merged, in_force, init, source)
+                        if append:
+                            head = head or clear_header(init)
+                        parts.append((merged, append or plain))
+                    progress(advance=run.end - run.start)
+                merged_blocks.append(save_dir / f"{str(number).zfill(name_len)}{parts[-1][0].suffix}")
+                merge(merged_blocks[-1], parts, head)
         finally:
             if sample_pool:
                 sample_pool.close()
-
-        def find_segments_recursively(directory: Path) -> list[Path]:
-            """Find all segment files recursively in any directory structure created by downloaders."""
-            segments = []
-
-            if directory.exists():
-                segments.extend([x for x in directory.iterdir() if x.is_file()])
-
-                if not segments:
-                    for subdir in directory.iterdir():
-                        if subdir.is_dir():
-                            segments.extend(find_segments_recursively(subdir))
-
-            return sorted(segments)
-
-        segments_to_merge = find_segments_recursively(save_dir)
 
         log_event(
             "manifest_hls_download_complete",
@@ -1246,13 +1149,13 @@ class HLS:
                 "track_type": track.__class__.__name__,
                 "save_dir": str(save_dir),
                 "save_dir_exists": save_dir.exists(),
-                "segments_found": len(segments_to_merge),
-                "segment_files": [f.name for f in segments_to_merge[:10]],
+                "segments_found": len(merged_blocks),
+                "segment_files": [f.name for f in merged_blocks[:10]],
                 "downloader": "requests",
             },
         )
 
-        if not segments_to_merge:
+        if not merged_blocks:
             error_msg = f"No segment files found in output directory: {save_dir}"
             all_contents = list(save_dir.iterdir()) if save_dir.exists() else []
             log_event(
@@ -1270,18 +1173,18 @@ class HLS:
             )
             raise FileNotFoundError(error_msg)
 
-        if len(segments_to_merge) == 1:
-            shutil.move(segments_to_merge[0], save_path)
+        if len(merged_blocks) == 1:
+            shutil.move(merged_blocks[0], save_path)
         else:
-            progress(downloaded="Merging", completed=0, total=len(segments_to_merge))
+            progress(downloaded="Merging", completed=0, total=len(merged_blocks))
             if isinstance(track, (Video, Audio)):
-                in_band = HLS.merge_segments(segments=segments_to_merge, save_path=save_path, progress=progress)
+                in_band = HLS.merge_segments(segments=merged_blocks, save_path=save_path, progress=progress)
                 if isinstance(track, Video):
                     track.in_band_join = in_band
             else:
-                append = HLS.discontinuity_append(track, wanted_segments, segments_to_merge, splits)
+                append = HLS.discontinuity_append(track, wanted_segments, merged_blocks, splits)
                 with open(save_path, "wb") as f:
-                    for discontinuity_file in segments_to_merge:
+                    for discontinuity_file in merged_blocks:
                         append(f, discontinuity_file)
                         f.flush()
                         os.fsync(f.fileno())
@@ -1297,81 +1200,67 @@ class HLS:
         complete_track(track, ctx, None)
 
     @staticmethod
+    def decrypts_lead(
+        drm: DRM_T | None,
+        keys: Keys,
+        wanted_segments: list[Any],
+        files: dict[int, Path],
+        init_bytes: Callable[[m3u8.model.InitializationSection], bytes],
+    ) -> bool:
+        """Whether the decrypter of the first EXT-X-KEY tag also reads the segments before that tag.
+
+        A segment cipher does not. A whole-span decrypter passes clear samples on, but shaka-packager refuses a clear
+        fragment under an init segment with no clear sample entry. The last segment before the tag shows its kind.
+        """
+        if not decrypts_spans(drm):
+            return False
+        last = next((at for at, key in keys.items() if key), 0) - 1
+        section = wanted_segments[last].init_section if last in files else None
+        if section is None or not only_encrypted_entries(init_bytes(section)):
+            return True
+        return moof_still_encrypted(read_top_level_box(files[last], b"moof") or b"")
+
+    @staticmethod
+    def append_run(path: Path, drm: DRM_T, init: bytes, source: tuple[int | None, int | None]) -> Append | None:
+        """The append that puts the decrypted run `path` behind the head of its block, without the init segment of the run.
+
+        `source` is the `first_moof` of the run before its decryption: shaka-packager can renumber the track and move
+        its timeline, and the clear segments of the block keep both. None for a file with no init segment to leave out.
+        """
+        if not decrypts_spans(drm):
+            return partial(append_from, start=len(init)) if init else None
+        track_id, start = first_moof(path)
+        if track_id is None or not init:
+            return None
+        return partial(
+            append_span,
+            track_id=None if track_id == source[0] else source[0],
+            shift=(source[1] or 0) - (start or 0),
+        )
+
+    @staticmethod
     def aes_engine(
         plan: Any,
         ctx: DownloadContext,
         map_data: tuple[m3u8.model.InitializationSection, bytes] | None,
-        count: int,
+        runs: list[Run],
         segment_iv: Callable[[ClearKey, m3u8.Key | None, int], bytes],
     ) -> Engine | None:
-        """The engine that decrypts each AES-128 segment with the content key of its span, which this fetches now.
+        """The engine that decrypts each AES-128 segment with the content key of its run, which this fetches now.
 
         None when a content key is no 16-byte AES-128 ClearKey: the segments then go to the decrypt after the download.
         """
-        starts = sorted(plan.keys)
-        drms = {start: plan.switch(ctx, plan.keys[start], None, map_data) for start in starts}
-        if any(type(drm) is not ClearKey or len(drm.key) != 16 for drm in drms.values()):
+        drms = [plan.switch(ctx, run.key, None, map_data) for run in runs]
+        if any(type(drm) is not ClearKey or len(drm.key) != 16 for drm in drms):
             return None
-        aes: list[tuple[ClearKey, bytes]] = []
-        for i in range(count):
-            start = starts[bisect_right(starts, i) - 1]
-            drm = cast(ClearKey, drms[start])
-            iv = segment_iv(drm, plan.keys[start], i)
-            if len(iv) != 16:
-                return None
-            aes.append((drm, iv))
+        aes = [
+            (drm, segment_iv(drm, run.key, i))
+            for run, drm in zip(runs, drms, strict=True)
+            for i in range(run.start, run.end)
+        ]
+        if any(len(iv) != 16 for _, iv in aes):
+            return None
         return Engine(map_data[1] if map_data else None, aes=aes)
-
-    @staticmethod
-    def block_starts(
-        wanted_segments: list[Any],
-        read_init: ReadInit,
-        keys: dict[int, m3u8.model.Key | None],
-        first: m3u8.model.Key | None,
-    ) -> list[int]:
-        """The index of each wanted segment that starts a merge block: at an EXT-X-DISCONTINUITY, or where the EXT-X-MAP
-        changes to an init segment that needs a header of its own, because one header reads every fragment of a block
-        (`HLS.new_header`).
-
-        `keys` and `first` are those of the EXT-X-KEY plan: the merge decrypts up to each change of the tag in force,
-        which starts as `first`.
-        """
-        starts: list[int] = []
-        tag = keys.get(0, first)
-        for i, (before, segment) in enumerate(pairwise(wanted_segments), 1):
-            rekeyed = i in keys and keys[i] != tag
-            tag = keys.get(i, tag)
-            if segment.discontinuity or HLS.new_header(before.init_section, segment.init_section, read_init, rekeyed):
-                starts.append(i)
-        return starts
-
-    @staticmethod
-    def new_header(
-        before: m3u8.model.InitializationSection | None,
-        after: m3u8.model.InitializationSection | None,
-        read_init: ReadInit,
-        rekeyed: bool,
-    ) -> bool:
-        """Whether the segments of init segment `after` cannot be read with the header of `before`.
-
-        Inits compare by their bytes, so the same init at another URL needs none. Two that differ only in their
-        encryption (`header_shape`) share a header, except where one is clear and the other encrypted: a decrypter
-        would read the clear segments under the encrypted header. An encrypted init before a clear one shares it when
-        the EXT-X-KEY tag changes there (`rekeyed`), because the merge decrypts the encrypted span alone. An init
-        that cannot be read or parsed needs its own.
-        """
-        if before == after:
-            return False
-        first, later = (read_init(section) if section else None for section in (before, after))
-        if first is None or later is None:
-            return True
-        if first == later:
-            return False
-        shape = header_shape(first)
-        if shape is None or shape != header_shape(later):
-            return True
-        clear = is_clear_init(first)
-        return clear != is_clear_init(later) and (clear or not rekeyed)
 
     @staticmethod
     def discontinuity_starts(wanted_segments: list[Any], starts: list[int]) -> list[float]:
@@ -1382,7 +1271,7 @@ class HLS:
     @staticmethod
     def discontinuity_append(
         track: AnyTrack, wanted_segments: list[Any], blocks: list[Path], starts: list[int]
-    ) -> Callable[[BinaryIO, Path], None]:
+    ) -> Append:
         """The append for merging subtitle blocks, each discontinuity placed at its playlist start when it restarts.
 
         A block that starts at an init change continues the timeline of the block before it, so it keeps that shift.

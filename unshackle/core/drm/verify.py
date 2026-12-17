@@ -207,6 +207,37 @@ def clear_entry(data: bytes, kind: bytes, entry: int, end: int) -> bytes:
     return kind + data[entry:end]
 
 
+def clear_header(init: bytes) -> bytes:
+    """An init segment with each encrypted sample entry as a clear one, so that it reads clear samples: the entry takes
+    the format in its frma box and its sinf boxes become free boxes. Every box keeps its place."""
+    out = bytearray(init)
+    for kind, body, end in walk(init):
+        if kind != b"stsd":
+            continue
+        for entry_kind, entry, entry_end in children(init, body + 8, end):
+            for fields in ENTRY_FIELDS.get(entry_kind, ()):
+                sinfs = [box for box in children(init, entry + fields, entry_end) if box[0] == b"sinf"]
+                if sinfs:
+                    out[entry - 4 : entry] = clear_entry(init, entry_kind, entry, entry_end)[:4]
+                    for _, sinf, _ in sinfs:
+                        out[sinf - 4 : sinf] = b"free"
+                    break
+    return bytes(out)
+
+
+def encrypted_entries(data: bytes) -> Iterator[bool]:
+    """Whether each sample entry of an init segment or moov box is of an encrypted type (`enc*` or `drm*`)."""
+    for kind, body, end in walk(data):
+        if kind == b"stsd":
+            yield from (entry[:3] in ENCRYPTED_ENTRY for entry, _, _ in children(data, body + 8, end))
+
+
+def only_encrypted_entries(init: bytes) -> bool:
+    """True if an init segment holds encrypted sample entries and no clear one for its clear samples."""
+    entries = list(encrypted_entries(init))
+    return bool(entries) and all(entries)
+
+
 def header_shape(init: bytes) -> tuple[bytes, ...] | None:
     """What a reader takes from an init segment to read its fragments: the track ID and timescale of each track, its
     trex defaults and each sample entry as `clear_entry` gives it. None when the init holds no stsd it can read."""
@@ -298,13 +329,14 @@ def drop_hvcc_arrays(path: Path) -> None:
 
 def audio_entry_config(entry: bytes) -> bytes:
     """The format, the `channelcount` and `samplerate` fields and the child boxes of an audio sample entry from
-    `clear_entry`, without the bitrates: no btrt box, and an esds box gives only its DecoderSpecificInfo."""
+    `clear_entry`, without the bitrates and the free boxes of `clear_header`: no btrt box, and an esds box gives only
+    its DecoderSpecificInfo."""
     fields = ENTRY_FIELDS[b"enca"][min(int.from_bytes(entry[12:14], "big"), 2)]
     config = entry[:4] + entry[20:22] + entry[28:32]
     for kind, body, end in children(entry, 4 + fields):
         if kind == b"esds":
             config += kind + decoder_info(entry[body + 4 : end])
-        elif kind != b"btrt":
+        elif kind not in (b"btrt", b"free"):
             config += entry[body - 8 : end]
     return config
 
@@ -333,10 +365,7 @@ def decoder_info(esds: bytes) -> bytes:
 
 def has_encrypted_entry(moov: bytes) -> bool:
     """True if a moov box holds a sample entry of an encrypted type (``enc*`` or ``drm*``)."""
-    return any(
-        kind == b"stsd" and any(entry[:3] in ENCRYPTED_ENTRY for entry, _, _ in children(moov, body + 8, end))
-        for kind, body, end in walk(moov)
-    )
+    return any(encrypted_entries(moov))
 
 
 def read_top_level_box(path: Path, box_type: bytes) -> bytes | None:

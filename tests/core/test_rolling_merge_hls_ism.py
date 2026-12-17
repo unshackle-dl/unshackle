@@ -410,7 +410,7 @@ def test_hls_licence_failure_cancels_the_other_tracks(server, tmp_path, example_
 
 
 @pytest.mark.parametrize("mode", ["segment", "track"])
-@pytest.mark.parametrize("playlist", ["plain", "discontinuity", "init", "method-none"])
+@pytest.mark.parametrize("playlist", ["plain", "discontinuity", "init", "method-none", "method-none-discontinuity"])
 @pytest.mark.parametrize("hooked", [False, True])
 def test_hls_plugin_decrypts_every_segment_once(server, tmp_path, monkeypatch, example_plugins, mode, playlist, hooked):
     """A segment plugin decrypts each segment, then finishes the merged file; a track plugin decrypts each merged block.
@@ -439,13 +439,13 @@ def test_hls_plugin_decrypts_every_segment_once(server, tmp_path, monkeypatch, e
     for i, part in enumerate(parts):
         server.routes[f"/part{i}.m4s"] = part
     lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:4"]
-    if playlist == "method-none":
+    if playlist.startswith("method-none"):
         lines.append("#EXT-X-KEY:METHOD=NONE")
     server.routes["/init.mp4"] = b"INIT"
     if playlist == "init":
         lines.append('#EXT-X-MAP:URI="init.mp4"')
     for i in range(len(parts)):
-        if playlist == "discontinuity" and i == 2:
+        if playlist.endswith("discontinuity") and i == 2:
             lines.append("#EXT-X-DISCONTINUITY")
         lines += ["#EXTINF:4.0,", f"part{i}.m4s"]
     server.routes["/v.m3u8"] = "\n".join([*lines, "#EXT-X-ENDLIST"]).encode()
@@ -459,7 +459,7 @@ def test_hls_plugin_decrypts_every_segment_once(server, tmp_path, monkeypatch, e
     init = b"INIT" if playlist == "init" else b""
     plain = b"".join(parts).swapcase()
     assert ctx.save_path.read_bytes() == (init.swapcase() if mode == "track" else init) + plain
-    assert len(runs) == (len(parts) if mode == "segment" else 2 if playlist == "discontinuity" else 1)
+    assert len(runs) == (len(parts) if mode == "segment" else 2 if playlist.endswith("discontinuity") else 1)
     assert len(FINISHED) == (mode == "segment")
 
 
