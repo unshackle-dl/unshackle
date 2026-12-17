@@ -112,6 +112,32 @@ async def test_a_second_request_of_one_session_waits_for_the_first() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_tracks_reply_reads_the_drm_of_its_tracks_under_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A licence request swaps ``track.drm`` for its callback, so a read outside the lock could serve the swapped DRM."""
+    service = BlockingService()
+    service.handshake.resume.set()
+    session = await open_session("lock-test-reply", service)
+    held: dict[str, bool] = {}
+
+    def watch(owner: Any, name: str) -> None:
+        call = getattr(owner, name)
+
+        def watched(*args: Any) -> Any:
+            held[name] = session.lock.locked()
+            return call(*args)
+
+        monkeypatch.setattr(owner, name, watched)
+
+    watch(handlers.server_keys, "server_drm_candidates")
+    watch(handlers, "serialize_tracks_reply")
+
+    [body] = await finish([request_tracks(session, TITLE_IDS[0])], session)
+
+    assert "error" not in body, body
+    assert held == {"server_drm_candidates": True, "serialize_tracks_reply": True}
+
+
+@pytest.mark.asyncio
 async def test_a_request_of_another_session_runs_while_the_first_is_held() -> None:
     first, second = BlockingService(), BlockingService()
     sessions = await open_session("lock-test-a", first), await open_session("lock-test-b", second)

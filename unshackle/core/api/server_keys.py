@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import partial
+from itertools import chain
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import click
@@ -19,12 +21,23 @@ from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.cdm.choice import SYSTEM_NAMES, SYSTEMS, choose_cdm, reported_client
 from unshackle.core.cdm.detect import cdm_system, plugin_device
 from unshackle.core.cdm.loader import device_system
-from unshackle.core.drm import CustomDRM, custom_drm, held_key, is_null_key, plugin_licensed, whole_file_cipher
+from unshackle.core.drm import (
+    CustomDRM,
+    custom_drm,
+    held_key,
+    is_null_key,
+    plugin_licensed,
+    real_kids,
+    whole_file_cipher,
+)
 from unshackle.core.drm.discovery import drm_from_init_segment, ensure_track_drm, fetch_init_segment, track_pssh
 from unshackle.core.manifests import DASH
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.title_source import carried_keyformats, carry_plugin_licence, service_licence
+from unshackle.core.tracks.track import Track
+from unshackle.core.utilities import call_licence
 from unshackle.core.utils.redact import redact_all
+from unshackle.core.wire import pssh_drm
 
 if TYPE_CHECKING:
     from unshackle.core.api.session_store import SessionEntry
@@ -190,16 +203,35 @@ def licence_candidates(
     return candidates
 
 
-def pick_server_pssh(track: Any, candidates: list[str]) -> tuple[str, str] | None:
+@contextmanager
+def only_drm(track: Any, drms: list[Any]) -> Iterator[None]:
+    """Give ``track`` only ``drms`` for the block, then its own DRM again."""
+    held, track.drm = track.drm, drms
+    try:
+        yield
+    finally:
+        track.drm = held
+
+
+def pick_server_pssh(track: Any, candidates: list[str], asked: Set[uuid.UUID] = frozenset()) -> tuple[str, str] | None:
     """`(drm_type, pssh)` for the first candidate the track carries a header for; None when it has none.
 
+    Of that system, a header that names a KID in ``asked`` goes before the first one, also one of a later DASH period.
     A track with only a PlayReady header still licenses under the Widevine device: the
     Widevine DRM class converts the PlayReady PSSH on construction.
     """
+
+    def header(system: str) -> str | None:
+        first = track_pssh(track, system)
+        if not first or not asked:
+            return first
+        named = (d for d in chain(track.drm, DASH.period_drm(track)) if not asked.isdisjoint(real_kids(d)))
+        return next(filter(None, (track_pssh(None, system, d) for d in named)), first)
+
     for candidate in candidates:
-        pssh_str = track_pssh(track, candidate)
+        pssh_str = header(candidate)
         if not pssh_str and candidate == "widevine":
-            pssh_str = track_pssh(track, "playready")
+            pssh_str = header("playready")
             if pssh_str:
                 log.info(
                     f"Track {track_log_label(track)} has only a PlayReady PSSH, licensing it with the Widevine device"
@@ -301,22 +333,91 @@ def track_injected_keys(track: Any, drm_class: str) -> dict[str, str]:
     """
     keys: dict[str, str] = {}
     for drm in getattr(track, "drm", None) or []:
-        if drm.__class__.__name__ != drm_class:
+        if drm.__class__.__name__.lower() != drm_class.lower():
             continue
         for kid, key in (getattr(drm, "content_keys", None) or {}).items():
             keys[kid.hex if hasattr(kid, "hex") else str(kid).replace("-", "")] = key
     return keys
 
 
-def license_with_track_fallback(drm: Any, track: Any, **kwargs: Any) -> dict[str, str]:
-    """Run `drm.get_content_keys`, merge in the keys the service put on the track itself, and drop the null keys."""
+def header_drms(track: Any, drm_type: str, pssh_b64: str) -> list[Any]:
+    """The DRM objects of ``track`` for the ``drm_type`` header ``pssh_b64``, for a track whose content key can change.
+
+    First the DRM that holds the header, else the one with the fewest KIDs that names each of its KIDs, on the track or
+    in a later DASH period, else a new one from the PSSH. Then each DRM of the other system that names one of its KIDs.
+    A FairPlay bridge stub stands alone, and a header with no KID that is on no DRM leaves the DRM of the track.
+    """
+    asked = None
+    with suppress(Exception):
+        asked = pssh_drm(drm_type, pssh_b64, None)
+
+    def holds(drm: Any) -> bool:
+        if drm_type == "widevine":
+            return bool(drm.pssh.dumps() == pssh_b64)
+        return pssh_b64 == drm.pssh_b64 or pssh_b64 in map(drm.pro_b64_for, drm.distinct_headers())
+
+    held: list[Any] = track.drm or []
+    for drms in map(list, (held, DASH.period_drm(track))):
+        same = [d for d in drms if d.__class__.__name__.lower() == drm_type]
+        named = [d for d in same if asked and set(asked.kids) <= set(d.kids)]
+        own = next(filter(holds, same), None) or min(named, key=lambda d: len(d.kids), default=None)
+        if own:
+            break
+    else:
+        if asked is None:
+            return list(held)
+        own, drms = asked, held
+    if own.bridged:
+        return [own]
+    kids = set(real_kids(asked) or real_kids(own))
+    return [own, *(d for d in drms if type(d) is not type(own) and kids.intersection(real_kids(d)))]
+
+
+def header_licence(
+    service: Any,
+    drm_type: str,
+    *,
+    challenge: Any,
+    title: Any,
+    track: Any,
+    injected: dict[str, str] | None = None,
+    **extras: Any,
+) -> Any:
+    """Call the licence callback of ``service`` while ``track.drm`` is the DRM of the header the challenge is for.
+
+    The header is the ``pssh`` or ``pssh_b64`` in ``extras``. Without one the track keeps its DRM, and so does a track
+    that is not HLS and has one DASH period or none, as on a local run. ``injected`` gets the content keys that the
+    callback wrote on the DRM of the header. A retry of ``call_licence`` without the PSSH keeps that DRM.
+    """
+    licence = partial(service_licence, service, drm_type, title=title, track=track)
+    header = extras.get("pssh") or extras.get("pssh_b64")
+    if not header or not (
+        getattr(track, "descriptor", None) is Track.Descriptor.HLS or len(DASH.period_protections(track)) > 1
+    ):
+        return call_licence(licence, challenge, **extras)
+    drms = header_drms(track, drm_type, header if isinstance(header, str) else header.dumps())
+    with only_drm(track, drms):
+        try:
+            return call_licence(licence, challenge, **extras)
+        finally:
+            if injected is not None:
+                injected.update(track_injected_keys(track, drm_type))
+
+
+def license_with_track_fallback(drm: Any, track: Any, licence: Callable[..., Any], **kwargs: Any) -> dict[str, str]:
+    """Run `drm.get_content_keys`, merge in the keys the service put on the track itself, and drop the null keys.
+
+    ``licence`` is a ``header_licence``, which puts the keys of a swapped DRM in ``injected``.
+    """
+    injected: dict[str, str] = {}
     try:
-        drm.get_content_keys(**kwargs)
+        drm.get_content_keys(licence=partial(licence, injected=injected), **kwargs)
     except Exception:
-        if not track_injected_keys(track, drm.__class__.__name__):
+        if not injected and not track_injected_keys(track, drm.__class__.__name__):
             raise
     keys = {
         **track_injected_keys(track, drm.__class__.__name__),
+        **injected,
         **{kid.hex: key for kid, key in drm.content_keys.items()},
     }
     return {kid: key for kid, key in keys.items() if not is_null_key(key)}
@@ -341,15 +442,7 @@ def track_kids(track: Any) -> set[uuid.UUID]:
 
 def pssh_kids(pssh_b64: str, drm_type: str) -> set:
     """The KIDs a base64 PSSH names, for either DRM system."""
-    if drm_type == "playready":
-        from unshackle.core.drm import PlayReady
-
-        return set(PlayReady.from_pssh_b64(pssh_b64).kids)
-    from pywidevine.pssh import PSSH as WvPSSH
-
-    from unshackle.core.drm import Widevine
-
-    return set(Widevine(pssh=WvPSSH(pssh_b64)).kids)
+    return set(pssh_drm(drm_type, pssh_b64, None).kids)
 
 
 def require_track_pssh(track: Any, pssh_b64: str, drm_type: str) -> None:
@@ -420,7 +513,7 @@ def handle_single_server_cdm(
             return vault_keys
         raise refusal or APIError(APIErrorCode.NO_CONTENT, "The server vault holds no content key for this track")
 
-    licence = partial(service_licence, service, drm_type, title=title, track=track)
+    licence = partial(header_licence, service, drm_type, title=title, track=track)
     if drm_type == "playready":
         from unshackle.core.drm import PlayReady
 
@@ -534,7 +627,9 @@ def plugin_keys(
                 raise refusal
             if by_service:
                 title = title or find_title_for_track(str(track.id), session)
-                if not carry_plugin_licence(service, drm, title, track):
+                with only_drm(track, [drm]):
+                    carried = carry_plugin_licence(service, drm, title, track)
+                if not carried:
                     raise APIError(APIErrorCode.DRM_ERROR, f"The service has no get_{drm.plugin_id}_license")
             else:
                 cdm = once(

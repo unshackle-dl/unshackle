@@ -498,6 +498,9 @@ A licence callback can also declare optional keyword arguments. `get_widevine_li
 When a `--remote` client licenses with its own CDM, the callback on the server gets `pssh` or
 `pssh_b64` for the header that the client licenses, but no `session_id`.
 
+During a licence call for a track whose content key changes part-way, `track.drm` holds only the DRM
+objects of the content key that the challenge is for, on a local run and on the server.
+
 You do not open CDM sessions or operate shaka-packager yourself. The `Widevine`/`PlayReady`
 classes drive the CDM handshake and call the decryption backend. Your callback is only the
 "send this challenge, give me back the licence" step.

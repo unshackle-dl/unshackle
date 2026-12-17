@@ -504,4 +504,4 @@ def test_the_server_licence_drops_a_null_key():
         def get_content_keys(self, **kwargs):
             self.content_keys = {kid: "ab" * 16, null: "0" * 32}
 
-    assert server_keys.license_with_track_fallback(Licensed(), SimpleNamespace(drm=None)) == {kid.hex: "ab" * 16}
+    assert server_keys.license_with_track_fallback(Licensed(), SimpleNamespace(drm=None), print) == {kid.hex: "ab" * 16}

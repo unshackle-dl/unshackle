@@ -10,7 +10,7 @@ import re
 import shutil
 import struct
 from bisect import bisect_right
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
@@ -1898,29 +1898,43 @@ class DASH:
                 return None
 
     @staticmethod
-    def period_kids(track: Any) -> set[UUID]:
-        """The KIDs that the ContentProtection of the track names in each content period, as each can have its own licence.
-
-        A PSSH it cannot parse adds no KID, so one bad period does not refuse the KIDs of the others.
-        """
+    def period_protections(track: Any) -> list[list[Element]]:
+        """The ContentProtection elements of the track in each content period."""
         dash = (getattr(track, "data", None) or {}).get("dash") or {}
         manifest, adaptation_set, representation = (
             dash.get(k) for k in ("manifest", "adaptation_set", "representation")
         )
         if manifest is None or adaptation_set is None or representation is None:
-            return set()
+            return []
         rep_id = dash.get("representation_id") or representation.get("id")
         filtered = set(dash.get("filtered_period_ids", []))
-        kids: set[UUID] = set()
+        found: list[list[Element]] = []
         for period in manifest.findall("Period"):
             matched = DASH.is_content_period(period, filtered) and DASH.resolve_representation(
                 period, rep_id, adaptation_set
             )
             if matched:
-                protections = matched[1].findall("ContentProtection") + matched[0].findall("ContentProtection")
-                kids |= set(filter(None, map(DASH.default_kid, protections)))
-                with suppress(Exception):
-                    kids |= {kid for drm in DASH.get_drm(protections) for kid in real_kids(drm)}
+                found.append(DASH.find_elements("ContentProtection", *matched, both=True))
+        return found
+
+    @staticmethod
+    def period_drm(track: Any) -> Iterator[DRM_T]:
+        """The DRM of the track in each content period, in period order; a period whose PSSH it cannot parse gives none."""
+        for protections in DASH.period_protections(track):
+            with suppress(Exception):
+                yield from DASH.get_drm(protections)
+
+    @staticmethod
+    def period_kids(track: Any) -> set[UUID]:
+        """The KIDs that the ContentProtection of the track names in each content period, as each can have its own licence.
+
+        A PSSH it cannot parse adds no KID, so one bad period does not refuse the KIDs of the others.
+        """
+        kids: set[UUID] = set()
+        for protections in DASH.period_protections(track):
+            kids |= set(filter(None, map(DASH.default_kid, protections)))
+            with suppress(Exception):
+                kids |= {kid for drm in DASH.get_drm(protections) for kid in real_kids(drm)}
         return kids - PLACEHOLDER_KIDS
 
     @staticmethod

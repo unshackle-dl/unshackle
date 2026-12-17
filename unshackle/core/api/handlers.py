@@ -87,7 +87,7 @@ from unshackle.core.remote_protocol import (
 from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
 from unshackle.core.services import Services
 from unshackle.core.session import RnetSession
-from unshackle.core.title_source import carried_keyformats, service_licence
+from unshackle.core.title_source import carried_keyformats
 from unshackle.core.titles import Episode, Song
 from unshackle.core.tracks import Tracks
 from unshackle.core.tunnel import (
@@ -98,7 +98,7 @@ from unshackle.core.tunnel import (
     Tunnel,
     tunnel_proxy,
 )
-from unshackle.core.utilities import call_licence, declared_kwargs
+from unshackle.core.utilities import declared_kwargs
 from unshackle.core.utils.click_types import SEASON_RANGE, ContextData
 from unshackle.core.utils.hdr10plus import probed_tracks
 from unshackle.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_secrets, redact_text
@@ -3413,39 +3413,39 @@ async def session_tracks_handler(
 
             session_headers, session_cookies = client_session_auth(session)
 
-        policy = session_policy(session, request)
-        kind = reported_client(service_instance)
-        candidates = await asyncio.to_thread(
-            server_keys.server_drm_candidates,
-            session.service_tag,
-            policy,
-            "",
-            [*tracks.videos, *tracks.audio],
-            server_keys.loaded_cdm_system(session),
-            kind,
-        )
-        server_cdm_type = candidates[0] if candidates else "playready"
+            policy = session_policy(session, request)
+            kind = reported_client(service_instance)
+            candidates = await asyncio.to_thread(
+                server_keys.server_drm_candidates,
+                session.service_tag,
+                policy,
+                "",
+                [*tracks.videos, *tracks.audio],
+                server_keys.loaded_cdm_system(session),
+                kind,
+            )
+            server_cdm_type = candidates[0] if candidates else "playready"
 
-        session_fields = TracksReply(
-            session_headers=session_headers,
-            session_cookies=cookie_values(session_cookies),
-            session_cookie_jar=session_cookies,
-            server_cdm_type=server_cdm_type,
-            fairplay_bridge=service_instance.fairplay_bridge() is not None,
-            carried_keyformats=sorted(carried_keyformats(service_instance)) if session.licensing.server_cdm else [],
-            license_first=service_instance.LICENSE_FIRST,
-        )
-        if kind:
-            session_fields["cdm_client"] = kind
+            session_fields = TracksReply(
+                session_headers=session_headers,
+                session_cookies=cookie_values(session_cookies),
+                session_cookie_jar=session_cookies,
+                server_cdm_type=server_cdm_type,
+                fairplay_bridge=service_instance.fairplay_bridge() is not None,
+                carried_keyformats=sorted(carried_keyformats(service_instance)) if session.licensing.server_cdm else [],
+                license_first=service_instance.LICENSE_FIRST,
+            )
+            if kind:
+                session_fields["cdm_client"] = kind
 
-        reply = await asyncio.to_thread(
-            serialize_tracks_reply,
-            title,
-            tracks,
-            session.chapters_by_title.get(str(title_id), []),
-            service_instance,
-            lambda data: scrub_track_data(data, session),
-        )
+            reply = await asyncio.to_thread(
+                serialize_tracks_reply,
+                title,
+                tracks,
+                session.chapters_by_title.get(str(title_id), []),
+                service_instance,
+                lambda data: scrub_track_data(data, session),
+            )
         return web.json_response({**reply, **snapshot, **session_fields})
 
     except APIError:
@@ -3663,8 +3663,9 @@ def handle_proxy_license(
             else:
                 challenge = challenge_bytes.decode("utf-8", errors="replace")
                 relayed = {"pssh_b64": pssh_b64} if pssh_b64 else {}
-            licence = partial(service_licence, service, drm_type, title=title, track=track)
-            license_blob = call_licence(licence, challenge, **relayed)
+            license_blob = server_keys.header_licence(
+                service, drm_type, challenge=challenge, title=title, track=track, **relayed
+            )
     except APIError:
         raise
     except (Exception, SystemExit) as exc:
@@ -3837,14 +3838,18 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             # The client only knows its own local device, which the server never uses here.
             policy = session_policy(session, request)
             candidates = server_keys.licence_candidates(session, policy, drm_type, track)
-            picked = server_keys.pick_server_pssh(track, candidates)
+            asked_kid = server_keys.client_track_kid(data.get("kid"), track)
+            asked = {asked_kid} if asked_kid else set()
+            if pssh_b64 and not asked:
+                with suppress(Exception):
+                    asked = server_keys.pssh_kids(pssh_b64, drm_type)
+            picked = server_keys.pick_server_pssh(track, candidates, asked)
             if not picked:
                 raise APIError(
                     APIErrorCode.INVALID_INPUT,
                     f"No PSSH on track {track_log_label(track)} for {', '.join(candidates) or 'any CDM'}",
                 )
             server_drm_type, server_pssh = picked
-            asked_kid = server_keys.client_track_kid(data.get("kid"), track)
             if pssh_b64 and server_drm_type != drm_type:
                 log.info(
                     f"Client asked for {sanitize_log(drm_type)} on track {track_log_label(track)}, "
