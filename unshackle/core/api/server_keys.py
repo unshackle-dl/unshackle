@@ -22,6 +22,7 @@ from unshackle.core.cdm.choice import SYSTEM_NAMES, SYSTEMS, choose_cdm, reporte
 from unshackle.core.cdm.detect import cdm_system, plugin_device
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.drm import (
+    ClearKeyCTR,
     CustomDRM,
     custom_drm,
     held_key,
@@ -679,6 +680,46 @@ def plugin_keys(
     return keys
 
 
+def license_by_service(session: Any, drm: CustomDRM, track: Any, title: Any = None) -> Any:
+    """License the plugin DRM ``drm`` through the service callback, under the licence cap; return the title."""
+    if refusal := live_licence_refusal(session, track, drm.plugin):
+        refusal.details["drm_type"] = drm.label
+        raise refusal
+    title = title or find_title_for_track(str(track.id), session)
+    if not carry_plugin_licence(session.service_instance, drm, title, track):
+        raise APIError(APIErrorCode.DRM_ERROR, f"The service has no get_{drm.plugin_id}_license")
+    return title
+
+
+def file_cipher(track: Any) -> ClearKeyCTR | None:
+    """The whole-file cipher of ``track``: its ClearKeyCTR, or the clear cipher of its plugin DRM, or None."""
+    custom = custom_drm(track)
+    return (custom.clear_cipher() if custom is not None else None) or whole_file_cipher(track)
+
+
+def file_key(session: Any, track: Any, title: Any = None) -> str | None:
+    """The content key, as hex, of the whole-file cipher of ``track``, licensed on first use; None for a track with none.
+
+    A plugin DRM with a clear cipher licenses through the service callback (``license_by_service``). A vault-only
+    remote session gets only a content key the cipher already holds.
+    """
+    cipher = file_cipher(track)
+    if cipher is None or cipher.key is not None:
+        return None if cipher is None else cipher.content_key().hex()
+    if session.licensing.vault_only:
+        raise APIError(APIErrorCode.FORBIDDEN, "Server licensing is not enabled for this session on this service")
+    if (custom := custom_drm(track)) is not None and custom.plugin.clear_cipher is not None:
+        license_by_service(session, custom, track, title)
+        cipher = file_cipher(track) or cipher
+    return cipher.content_key().hex()
+
+
+def licence_failure(track: Any, error: BaseException) -> str:
+    """The line that says a licence of ``track`` failed and why."""
+    why = "the service exited" if isinstance(error, SystemExit) else redact_all(str(error))
+    return f"Failed to license track {track_log_label(track)}: {why}"
+
+
 def pssh_set(track: Any) -> tuple:
     """Every PSSH and KID the track carries, as the rest of the cache key.
 
@@ -827,8 +868,8 @@ class BatchKeys:
 def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy: KeyPolicy) -> BatchKeys:
     """The server keys of each track in ``track_ids`` the remote session holds, with the client's ``drm_type``.
 
-    A whole-file cipher track gets its file key; a track of a plugin DRM that a device or the service licenses gets
-    its keys from ``plugin_keys``, its DRM type in ``drm_types`` and the licence IV of each stand-in KID in ``key_ivs``. The result lists a track without a licensed DRM, or
+    A track with a whole-file cipher or a clear cipher gets its file key (``file_key``). A track of a plugin DRM that a
+    device or the service licenses gets its keys from ``plugin_keys``, its DRM type in ``drm_types`` and the licence IV of each stand-in KID in ``key_ivs``. The result lists a track without a licensed DRM, or
     with a plugin DRM that holds its content key, as clear, and a track the server must not license live as capped
     with its refusal details. It lists a track of a DRM only the server licenses that fails as failed, with the line
     that stops it on the client. ``drm_type`` of the result is the CDM system of the last keyed track.
@@ -857,14 +898,27 @@ def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy:
                 batch.failed_tracks[tid] = e.message
                 continue
         custom = custom_drm(track)
+        try:
+            key = file_key(session, track)
+        except (Exception, SystemExit) as e:
+            if isinstance(e, APIError) and e.error_code in (APIErrorCode.FORBIDDEN, APIErrorCode.SERVER_CDM_CAPPED):
+                continue
+            if custom is None:
+                resolver.warn(licence_failure(track, e))
+            else:
+                log.warning(failure := licence_failure(track, e))
+                batch.failed_tracks[tid] = failure
+            continue
+        if key is not None:
+            batch.file_keys[tid] = key
+            continue
         if plugin_licensed(custom):
             sources: dict[str, str] = {}
             ivs: dict[str, str | None] = {}
             try:
                 keys = plugin_keys(session, track, sources, resolver.shared, ivs=ivs)
             except (Exception, SystemExit) as e:
-                why = "the service exited" if isinstance(e, SystemExit) else redact_all(str(e))
-                failure = f"Failed to license track {track_log_label(track)}: {why}"
+                failure = licence_failure(track, e)
                 if isinstance(e, APIError) and e.error_code is APIErrorCode.SERVER_CDM_CAPPED:
                     batch.capped_tracks[tid] = e.details
                 elif custom.plugin.licensing == "service":
@@ -880,14 +934,6 @@ def resolve_batch(session: Any, track_ids: Iterable[str], drm_type: str, policy:
                 batch.key_ivs[tid] = ivs
             continue
 
-        cipher = whole_file_cipher(track)
-        if cipher is not None:
-            if not session.licensing.vault_only:
-                try:
-                    batch.file_keys[tid] = cipher.content_key().hex()
-                except (Exception, SystemExit) as e:
-                    resolver.warn(f"Failed to license track {track_log_label(track)}: {redact_all(str(e))}")
-            continue
         if not track.drm or held_key(custom):
             log.info(f"Track {track_log_label(track)} needs no licence, so it has no keys to resolve")
             batch.clear_tracks.append(tid)

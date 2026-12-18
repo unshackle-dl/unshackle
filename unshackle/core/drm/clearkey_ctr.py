@@ -63,6 +63,12 @@ class ClearKeyCTR:
             raise ValueError("ClearKeyCTR holds no content key: none was licensed")
         return self.take_key(self.licence())
 
+    def to_dict(self) -> dict[str, Any]:
+        """This cipher in the export form, with its content key; see ``wire.drm_to_dict``."""
+        from unshackle.core.wire import drm_to_dict
+
+        return drm_to_dict(self)
+
     def decrypt(self, path: Path) -> None:
         """Decrypt the file to a new file that then replaces it.
 

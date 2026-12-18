@@ -55,7 +55,7 @@ ATTACHMENT_INLINE_LIMIT = 20 * 1024 * 1024
 PSSHLESS_DRM_TYPES = ("clearkeyctr",)
 # the client rebuilds no clearkey or clearkeycenc entry: it parses the manifest again
 KNOWN_DRM_TYPES = ("widevine", "playready", "clearkey", "clearkeycenc", *PSSHLESS_DRM_TYPES)
-EXPORT_SYSTEMS = ("Widevine", "PlayReady", "ClearKeyCENC")
+EXPORT_SYSTEMS = ("Widevine", "PlayReady", "ClearKeyCENC", "ClearKeyCTR")
 
 
 def enum_name(value: Any) -> str:
@@ -373,16 +373,15 @@ def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
     result = []
     for drm in drm_list:
         if isinstance(drm, CustomDRM):
-            shown = drm.keys_only()
-            result.append({"type": shown.plugin_id, **custom_fields(shown)})
-            continue
+            drm = drm.keys_only()
+            if isinstance(drm, CustomDRM):
+                result.append({"type": drm.plugin_id, **custom_fields(drm)})
+                continue
         drm_info = {}
         drm_class = drm.__class__.__name__
         drm_info["type"] = drm_class.lower()
         if isinstance(drm, ClearKeyCTR):
-            if drm.key is not None:
-                drm_info["key"] = drm.key.hex()
-            drm_info.update(iv=drm.iv.hex(), magic=drm.magic.hex(), skip=drm.skip)
+            drm_info.update(ctr_fields(drm))
 
         # pywidevine exposes dumps(); pyplayready's PSSH does not, so PlayReady falls back
         # to the base64 it was built from. Without it the client drops every PlayReady
@@ -446,11 +445,7 @@ def reconstruct_drm(drm_list: list | None) -> list:
             continue
         try:
             if drm_type == "clearkeyctr":
-                result.append(
-                    ClearKeyCTR(
-                        None, drm_info["iv"], drm_info["magic"], drm_info.get("skip", 0), key=drm_info.get("key")
-                    )
-                )
+                result.append(ctr_from_dict(drm_info))
             elif drm_type in ("widevine", "playready"):
                 result.append(pssh_drm(drm_type, pssh_str, drm_info.get("kids")))
         # a dropped entry can leave the track with no DRM, so never skip silently
@@ -469,6 +464,19 @@ def pssh_drm(system: str, pssh_b64: str, kids: list[str] | None) -> Widevine | P
         return PlayReady.from_pssh_b64(pssh_b64)
     wv_pssh = WidevinePSSH(pssh_b64)
     return Widevine(pssh=wv_pssh, kid=kids[0] if kids and not wv_pssh.key_ids else None)
+
+
+def ctr_fields(drm: ClearKeyCTR) -> dict[str, Any]:
+    """The fields of a whole-file cipher that the wire and the export carry: its content key only when it holds one."""
+    fields: dict[str, Any] = {"iv": drm.iv.hex(), "magic": drm.magic.hex(), "skip": drm.skip}
+    if drm.key is not None:
+        fields["key"] = drm.key.hex()
+    return fields
+
+
+def ctr_from_dict(data: dict[str, Any]) -> ClearKeyCTR:
+    """A whole-file cipher from its wire or export form; it licenses nothing itself."""
+    return ClearKeyCTR(None, data["iv"], data["magic"], data.get("skip", 0), key=data.get("key"))
 
 
 def custom_fields(drm: CustomDRM) -> dict[str, Any]:
@@ -501,14 +509,20 @@ def custom_from_dict(plugin_id: str, data: dict[str, Any]) -> CustomDRM:
     return drm
 
 
-def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC | CustomDRM) -> dict[str, Any]:
+def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC | ClearKeyCTR | CustomDRM) -> dict[str, Any]:
     """A DRM in the export form: its system, PSSH, KIDs and the FairPlay bridged mark.
 
     The export keeps the content keys once at title level, not here. A plugin DRM entry holds what it holds on the wire;
-    a keys-only entry names its DRM type as the system, when it has one.
+    a keys-only entry names its DRM type as the system, when it has one. A whole-file cipher, and a plugin DRM with a
+    clear cipher, holds its content key here: it has no KID to go in the title keys.
     """
+    if isinstance(drm, CustomDRM) and (cipher := drm.clear_cipher()) is not None:
+        drm = cipher
+    if isinstance(drm, ClearKeyCTR):
+        return {"system": "ClearKeyCTR", **ctr_fields(drm)}
     if isinstance(drm, CustomDRM):
         shown = drm.keys_only()
+        assert isinstance(shown, CustomDRM)
         system = shown.drm_type if shown.plugin is PEER_KEYS and shown.drm_type else shown.plugin_id
         return {"system": system, **custom_fields(shown)}
     if isinstance(drm, ClearKeyCENC):
@@ -529,14 +543,16 @@ def drm_to_dict(drm: Widevine | PlayReady | ClearKeyCENC | CustomDRM) -> dict[st
     return data
 
 
-def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC | CustomDRM:
-    """Reconstruct a Widevine/PlayReady/ClearKeyCENC/plugin DRM instance from its export form.
+def drm_from_dict(data: dict[str, Any]) -> Widevine | PlayReady | ClearKeyCENC | ClearKeyCTR | CustomDRM:
+    """Reconstruct a Widevine/PlayReady/ClearKeyCENC/whole-file/plugin DRM instance from its export form.
 
     Rebuilds the PSSH from the stored base64 (KIDs for ClearKey and a plugin DRM, which have no PSSH, and for
     a bridged stub, whose PlayReady PSSH names only its first KID) and re-injects any saved
     content keys so the resulting object can decrypt without contacting a license server.
     """
     system = export_system(data.get("system"))
+    if system == "ClearKeyCTR":
+        return ctr_from_dict(data)
     pssh_b64 = data.get("pssh_b64")
     kids = data.get("kids") or []
     content_keys = data.get("content_keys") or {}

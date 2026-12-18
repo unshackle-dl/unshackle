@@ -28,6 +28,14 @@ def stand_in_items(entry: mediaexport.Entry | None) -> dict[str, Any]:
     return ((entry.extensions.get("x-unshackle") or {}).get("stand_in_keys") or {}) if entry else {}
 
 
+def cipher_keys(entry: mediaexport.Entry) -> int:
+    """The number of whole-file cipher content keys that the tracks of ``entry`` hold under ``x-unshackle``."""
+    tracks = (entry.extensions.get("x-unshackle") or {}).get("tracks") or {}
+    return sum(
+        1 for t in tracks.values() for d in t.get("drm") or [] if d.get("system") == "ClearKeyCTR" and d.get("key")
+    )
+
+
 class ExportWriter:
     """Writes the titles, tracks, DRM and keys of one run into its export file, and names the file after them.
 
@@ -118,8 +126,9 @@ class ExportWriter:
             if drm is not None:
                 if hasattr(drm, "to_dict"):
                     d = drm.to_dict()
-                    own = entry.ext("unshackle").setdefault("drm", [])
-                    if d not in own:
+                    if d.get("system") == "ClearKeyCTR":
+                        track_dict["drm"] = [d]
+                    elif d not in (own := entry.ext("unshackle").setdefault("drm", [])):
                         own.append(d)
                     system = str(d.get("system", "")).lower().replace("cenc", "")
                     pssh = str(d.get("pssh_b64") or "")
@@ -185,7 +194,7 @@ class ExportWriter:
         selected = [r.get("type") for r in entry.tracks if r.get("selected")]
         self.log.info(
             f"Exported {title_label(title)}: {selected.count('video')} video, {selected.count('audio')} audio, "
-            f"{plural(selected.count('subtitle'), 'subtitle')}, {plural(len(entry.keys) + len(stand_in_items(entry)), 'key')}"
+            f"{plural(selected.count('subtitle'), 'subtitle')}, {plural(len(entry.keys) + len(stand_in_items(entry)) + cipher_keys(entry), 'key')}"
         )
 
     def log_summary(self) -> None:
@@ -198,7 +207,7 @@ class ExportWriter:
         except (mediaexport.ExportError, OSError) as e:
             self.log.warning(f"Could not read export {self.namer.path}: {e}")
             return
-        keys = len(doc.key_pool()) + sum(len(stand_in_items(entry)) for entry in doc.titles)
+        keys = len(doc.key_pool()) + sum(len(stand_in_items(entry)) + cipher_keys(entry) for entry in doc.titles)
         self.log.info(
             f"Saved the export to {self.namer.path}: {plural(len(doc.titles), 'title')}, {plural(keys, 'key')}"
         )

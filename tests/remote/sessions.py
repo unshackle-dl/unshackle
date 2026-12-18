@@ -35,6 +35,16 @@ def session_entry(**fields: Any) -> SessionEntry:
     return entry
 
 
+def stub_validated_session(monkeypatch: pytest.MonkeyPatch, entry: SessionEntry) -> None:
+    """Make every session handler take *entry* as its validated and authenticated session."""
+
+    async def validated(session_id: str, request: Any) -> SessionEntry:
+        return entry
+
+    monkeypatch.setattr(handlers, "get_validated_session", validated)
+    monkeypatch.setattr(handlers, "require_authenticated", lambda session: None)
+
+
 def session_launch(licensor: Licensor = Licensor.NO_DEVICE, **fields: Any) -> SessionLaunch:
     """The session purpose of ``launch_served``: no device and no server account, unless *fields* set another value."""
     return SessionLaunch(

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from importlib.resources.abc import Traversable
     from uuid import UUID
 
+    from unshackle.core.drm.clearkey_ctr import ClearKeyCTR
     from unshackle.core.drm.custom import CustomDRM
 
 log = logging.getLogger("plugins")
@@ -50,6 +51,11 @@ class DrmPlugin:
     cipher that is not CENC: no KID to probe and no fragment to check. ``mode`` "segment" decrypts each
     segment as it lands, several at once, then calls ``finish`` on the merged file; "track" decrypts the merged file once.
     ``decrypt`` writes only its destination path, whatever its name.
+    ``clear_cipher``, for a plugin whose cipher is AES-128-CTR over the whole file of a URL track (media "own", licensing
+    "service", mode "track"; one 128-bit big-endian counter from the IV, from byte 0), takes the place of ``decrypt``: it returns the core ``ClearKeyCTR`` equal to the DRM, with the content
+    key that the licence left on the DRM, or with no content key before the licence. A remote client gets that cipher
+    with no content key and the server sends the content key as a whole-file key; an export holds the cipher with its
+    content key. Neither needs the plugin.
     ``wire_data`` names the keys of ``CustomDRM.data`` that a peer and an export may carry: licence data, never a
     server secret. ``kids`` reads the KIDs from that data before any licence, so a vault can answer first, and may
     set the ``display_id`` of the DRM; ``licence`` runs at the licence step of a download with a device of this
@@ -69,7 +75,7 @@ class DrmPlugin:
     licensing: Literal["held", "local", "service"]
     media: Literal["cenc", "own"]
     mode: Literal["segment", "track"]
-    decrypt: Callable[[CustomDRM, Path, Path], None]
+    decrypt: Callable[[CustomDRM, Path, Path], None] | None = None
     wire_data: tuple[str, ...] = ()
     device_suffix: str | None = None
     load_device: Callable[[Traversable], Any] | None = None
@@ -82,6 +88,7 @@ class DrmPlugin:
     device_facts: tuple[str, ...] = ()
     keyformats: tuple[str, ...] = ()
     drm_type: str | None = None
+    clear_cipher: Callable[[CustomDRM], ClearKeyCTR] | None = None
 
     def __post_init__(self) -> None:
         if not ID.fullmatch(self.id):
@@ -102,6 +109,12 @@ class DrmPlugin:
             raise ValueError(f"Bad key formats of DRM plugin {self.id!r}")
         if self.drm_type is not None and (self.drm_type not in DRM_TYPES or not self.keyformats):
             raise ValueError(f"Bad DRM type of DRM plugin {self.id!r}")
+        if (self.decrypt is None) == (self.clear_cipher is None):
+            raise ValueError(f"DRM plugin {self.id!r} needs one of decrypt and clear_cipher")
+        if self.clear_cipher is not None and (self.licensing, self.media, self.mode) != ("service", "own", "track"):
+            raise ValueError(
+                f"DRM plugin {self.id!r} has a clear_cipher but not service licensing of its own track cipher"
+            )
 
 
 PLUGINS: dict[str, DrmPlugin] | None = None

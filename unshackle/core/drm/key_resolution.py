@@ -236,7 +236,7 @@ class ContentKeyResolver:
         uses it, or when the file cannot be mapped, because ``_prepare_drm`` licensed only for the track's KID.
         """
         keys: Any = getattr(drm, "content_keys", None)
-        if keys is None:
+        if keys is None or (isinstance(drm, CustomDRM) and drm.plugin.clear_cipher is not None):
             if decrypt:
                 drm.decrypt(path)
             return
@@ -1141,7 +1141,8 @@ class ContentKeyResolver:
     ) -> None:
         """
         Prepare the DRM by getting decryption data like KIDs, Keys, and such.
-        The DRM object should be ready for decryption once this function ends.
+        The DRM object should be ready for decryption once this function ends. A plugin DRM with a clear cipher
+        licenses as a whole-file cipher does: once, with no KID, vault or key tree line.
         ``force`` skips the content keys of earlier tracks in this run. The CDM then licenses
         again for each KID the DRM holds no content key for.
         """
@@ -1154,6 +1155,23 @@ class ContentKeyResolver:
                         drm.content_key()
                     else:
                         drm.take_key(self.source.license_file(track))
+            if self.export:
+                self.export(title, track, drm)
+            return
+        if isinstance(drm, CustomDRM) and (cipher := drm.clear_cipher()) is not None:
+            if cipher.key is None:
+                with self.LICENCE_LOCK:
+                    if DOWNLOAD_CANCELLED.is_set():
+                        raise DownloadCancelled()
+                    if (cipher := drm.clear_cipher() or cipher).key is None:
+                        self._plugin_licence(drm, track, title)
+                        cipher = drm.clear_cipher() or cipher
+                if cipher.key is None:
+                    raise drm.Exceptions.EmptyLicense(
+                        f"The {drm.label} licence gave no content key for track {track.id}"
+                    )
+            if self.export:
+                self.export(title, track, drm)
             return
         if not drm:
             return
