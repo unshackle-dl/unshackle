@@ -607,6 +607,8 @@ answers only from the server vault.
 | `404` | `NO_CONTENT` | The server CDM returned no content keys. |
 | `422` | `SERVICE_ERROR` | The service failed during licensing. |
 | `422` | `DRM_ERROR` | The server could not license the track. |
+| `424` | `NETWORK_ERROR`, `SERVICE_UNAVAILABLE` | The service could not reach its licence server, or the licence server answered `503`. Retryable. |
+| `429` | `RATE_LIMITED` | The licence server of the service answered `429`. Retryable. |
 
 ### `POST /api/session/{session_id}/keys`
 
