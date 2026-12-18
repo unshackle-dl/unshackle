@@ -56,7 +56,7 @@ from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub
 from unshackle.core.cdm.loader import default_device, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
-from unshackle.core.drm import custom_drm, plugin_licensed, real_kids, vaulted_drms, whole_file_cipher
+from unshackle.core.drm import custom_drm, plugin_licensed, real_kids, vaulted_drms
 from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.launch import LaunchKeys, served_context
 from unshackle.core.manifests.snapshot import capture
@@ -3813,24 +3813,22 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
                 raise APIError(APIErrorCode.DRM_ERROR, e.message) from None
 
         custom = custom_drm(track)
-        if plugin_licensed(custom) and mode == "server_cdm":
-            plugin_sources: dict[str, str] = {}
-            keys = server_keys.plugin_keys(session, track, plugin_sources, title=title)
-            return web.json_response(LicenseReply(keys=keys, vault_keys=list(plugin_sources), drm_type=custom.label))
-
-        cipher = whole_file_cipher(track)
+        cipher = server_keys.file_cipher(track)
         if cipher is not None and (mode == "server_cdm" or cipher.key is not None):
-            if vault_only and cipher.key is None:
-                raise APIError(
-                    APIErrorCode.FORBIDDEN, "Server licensing is not enabled for this session on this service"
-                )
             try:
-                key = cipher.content_key().hex()
+                key = server_keys.file_key(session, track, title)
+            except APIError:
+                raise
             except Exception as e:
                 raise APIError(
                     APIErrorCode.SERVICE_ERROR, redact_all(str(e)) or "Could not license the track"
                 ) from None
-            return web.json_response(LicenseReply(file_keys={track_id: key}))
+            return web.json_response(LicenseReply(file_keys={track_id: str(key)}))
+
+        if plugin_licensed(custom) and mode == "server_cdm":
+            plugin_sources: dict[str, str] = {}
+            keys = server_keys.plugin_keys(session, track, plugin_sources, title=title)
+            return web.json_response(LicenseReply(keys=keys, vault_keys=list(plugin_sources), drm_type=custom.label))
 
         if mode == "server_cdm":
             # The server's config.cdm mapping decides the DRM system, as in the batch path.

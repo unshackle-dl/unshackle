@@ -733,12 +733,16 @@ class ImportService(TitleSource):
         so the track gets a stub that names every exported KID instead of a guess, bridged when
         any entry is. A rebuilt PSSH holds only the keys for the KIDs it names.
 
+        A whole-file cipher is the track's own entry, with its key: it has no KID to match.
+
         A track that declares no content key, DRM or KID of its own is clear if it is a subtitle,
         or if the export lists the KIDs of its other tracks. Only a video or audio track in an
         export with no KID lists takes the title keys, because that export cannot tell.
         """
         own_keys = track_dict.get("keys")
         own_drm = track_dict.get("drm")
+        if own_drm and export_system(own_drm[0].get("system")) == "ClearKeyCTR":
+            return [drm_from_dict(own_drm[0])]
         row_kids = None if own_keys else self.exported_kids(title_id, str(track_dict.get("id", "")))
         if not (own_keys or own_drm or row_kids) and (
             track_dict.get("type") not in ("Video", "Audio") or self.lists_track_kids(title_id)
@@ -755,7 +759,7 @@ class ImportService(TitleSource):
             return None
         systems = [export_system(d.get("system")) for d in drm_dicts]
 
-        drm_obj = None
+        drm_obj: Any = None
         if drm_dicts and (own_drm or len(drm_dicts) == 1):
             try:
                 drm_obj = drm_from_dict(drm_dicts[0])
@@ -790,7 +794,7 @@ class ImportService(TitleSource):
         raise self.missing_key(track)
 
     def license_file(self, track: AnyTrack) -> str:
-        """Raise the error that names the track: an export holds no content key of a whole-file cipher."""
+        """Raise the error that names the track: the export holds no content key of its whole-file cipher."""
         raise self.missing_key(track)
 
     @property

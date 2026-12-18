@@ -579,6 +579,10 @@ an `.m4a` file that keeps the coder delay.
 The client must know this cipher as well as the server: a client without it drops the DRM entry without a
 log and saves the encrypted file.
 
+An export holds the content key of the cipher on the entry of its track, with the IV, the signature and the
+length of the header, because the cipher has no key ID for the shared `keys` pool. An import decrypts the file
+with that content key and sends no challenge. An export from an older unshackle holds no such entry.
+
 ## Widevine and PlayReady on the same title
 
 A single manifest can advertise both Widevine and PlayReady. unshackle picks the CDM
@@ -736,6 +740,12 @@ merged file once. The README of each plugin gives its device files, its tools an
   `keys` pool, because other tools match that pool by the key ID of the media. An import reads the media
   playlist again and gives the content key and the IV to each track with a key tag of that URI. It then decrypts
   with no licence and no plugin. A stand-in content key that no key tag names is not used.
+- **Whole-file cipher:** a plugin whose cipher is AES-128-CTR over the whole file of a track can declare
+  that unshackle decrypts it as a [whole-file cipher](#clearkey-over-a-whole-file-aes-ctr). The service licenses
+  it once, at the licence step. The track has no key ID, so no vault and no run cache gets its content key.
+  Over `--remote` the track list carries the cipher with no content key, the server licenses it through the
+  service under the licence cap, and a client with no plugin decrypts the file. An export holds the cipher with
+  its content key, so an import needs no plugin either.
 - **Decode check:** FFmpeg checks the content key of a plugin DRM that a plugin device or the service
   licenses after the merge, as for a vault key. A content key that does not decode stops the track (see
   [Vaults](vaults.md#wrong-keys-from-a-poisoned-vault)).

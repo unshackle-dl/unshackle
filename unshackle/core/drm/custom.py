@@ -11,6 +11,7 @@ from uuid import UUID
 import click
 
 from unshackle.core import plugins
+from unshackle.core.drm.clearkey_ctr import ClearKeyCTR
 from unshackle.core.plugins import DrmPlugin
 from unshackle.core.remote_protocol import APIErrorCode, coded
 
@@ -78,14 +79,26 @@ class CustomDRM:
             raise coded(click.ClickException(f"The {self.label} plugin has no licence"), APIErrorCode.DRM_ERROR)
         self.plugin.licence(self, cdm)
 
+    def clear_cipher(self) -> ClearKeyCTR | None:
+        """The core whole-file cipher equal to this DRM, with the content key it holds; None for a plugin without one."""
+        return self.plugin.clear_cipher(self) if self.plugin.clear_cipher is not None else None
+
     @property
     def served_only(self) -> bool:
-        """Whether only the peer that runs the service licenses this CENC DRM, so another peer gets its keys only."""
-        return self.plugin.licensing == "service" and self.plugin.media == "cenc" and self.plugin is not PEER_KEYS
+        """Whether only the peer that runs the service licenses this DRM, so another peer needs no plugin for it."""
+        plugin = self.plugin
+        return (
+            plugin is not PEER_KEYS
+            and plugin.licensing == "service"
+            and (plugin.media == "cenc" or plugin.clear_cipher is not None)
+        )
 
-    def keys_only(self) -> CustomDRM:
+    def keys_only(self) -> CustomDRM | ClearKeyCTR:
         """This DRM as a peer that does not run the service gets it: a CENC DRM that the service licenses becomes a
-        keys-only DRM with its KIDs, label and DRM type; any other stays as it is."""
+        keys-only DRM with its KIDs, label and DRM type, and a DRM with a clear cipher becomes that cipher with no content key;
+        any other stays as it is."""
+        if (cipher := self.clear_cipher()) is not None:
+            return ClearKeyCTR(None, cipher.iv, cipher.magic, cipher.skip)
         if not self.served_only:
             return self
         return CustomDRM(
@@ -103,6 +116,9 @@ class CustomDRM:
 
     def decrypt(self, path: Path) -> None:
         """Decrypt ``path`` with the plugin into a new file that then replaces it; a failure keeps ``path``."""
+        if (cipher := self.clear_cipher()) is not None:
+            cipher.decrypt(path)
+            return
         if not path.exists():
             raise ValueError(f"Target file does not exist: {path}")
         output = path.with_name(f"{path.stem}.decrypted{path.suffix}")
@@ -115,6 +131,7 @@ class CustomDRM:
 
     def decrypt_to(self, path: Path, output: Path) -> None:
         """Decrypt ``path`` with the plugin into ``output``."""
+        assert self.plugin.decrypt is not None
         self.plugin.decrypt(self, path, output)
         if not output.is_file():
             raise ValueError(f"The {self.label} decrypter wrote no output for {path.name}")
