@@ -2276,6 +2276,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.drm.ClearKeyCTR.to_dict" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;to_dict
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.drm.ClearKeyCTR.decrypt" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2341,6 +2352,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;license
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.drm.CustomDRM.clear_cipher" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;clear_cipher
       
     </span>
   </a>
@@ -3100,6 +3122,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.drm.ClearKeyCTR.to_dict" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;to_dict
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.drm.ClearKeyCTR.decrypt" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3165,6 +3198,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;license
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.drm.CustomDRM.clear_cipher" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;clear_cipher
       
     </span>
   </a>
@@ -4331,6 +4375,26 @@ A cipher built with <code>key</code> holds its content key from the start.
 <div class="doc doc-object doc-function">
 
 
+<h3 id="unshackle.core.drm.ClearKeyCTR.to_dict" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">to_dict</span>
+
+
+<a href="#unshackle.core.drm.ClearKeyCTR.to_dict" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">to_dict</span><span class="p">()</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>This cipher in the export form, with its content key; see <code>wire.drm_to_dict</code>.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="unshackle.core.drm.ClearKeyCTR.decrypt" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">decrypt</span>
 
@@ -4473,7 +4537,7 @@ and an import get for a DRM that only the service licenses; <code>drm_type</code
 
     <div class="doc doc-contents ">
 
-        <p>Whether only the peer that runs the service licenses this CENC DRM, so another peer gets its keys only.</p>
+        <p>Whether only the peer that runs the service licenses this DRM, so another peer needs no plugin for it.</p>
 
     </div>
 
@@ -4505,6 +4569,26 @@ and an import get for a DRM that only the service licenses; <code>drm_type</code
 <div class="doc doc-object doc-function">
 
 
+<h3 id="unshackle.core.drm.CustomDRM.clear_cipher" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">clear_cipher</span>
+
+
+<a href="#unshackle.core.drm.CustomDRM.clear_cipher" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">clear_cipher</span><span class="p">()</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The core whole-file cipher equal to this DRM, with the content key it holds; None for a plugin without one.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="unshackle.core.drm.CustomDRM.keys_only" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">keys_only</span>
 
@@ -4516,7 +4600,8 @@ and an import get for a DRM that only the service licenses; <code>drm_type</code
     <div class="doc doc-contents ">
 
         <p>This DRM as a peer that does not run the service gets it: a CENC DRM that the service licenses becomes a
-keys-only DRM with its KIDs, label and DRM type; any other stays as it is.</p>
+keys-only DRM with its KIDs, label and DRM type, and a DRM with a clear cipher becomes that cipher with no content key;
+any other stays as it is.</p>
 
 
     </div>

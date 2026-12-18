@@ -3315,7 +3315,7 @@ service to talk to the platform's licence server. unshackle recognises six DRM c
 <tr>
 <td><code>CustomDRM</code></td>
 <td>a system that a DRM plugin adds</td>
-<td><code>CustomDRM("&lt;plugin id&gt;", kids=..., data=...)</code>. For a plugin that holds its key, put the key in <code>data</code>. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. For an HLS key tag that a plugin licenses, unshackle builds the <code>CustomDRM</code> itself (see <a href="#an-ext-x-key-tag-that-a-drm-plugin-licenses">An EXT-X-KEY tag that a DRM plugin licenses</a>). The plugin decrypts. Its README names the <code>data</code> it reads</td>
+<td><code>CustomDRM("&lt;plugin id&gt;", kids=..., data=...)</code>. For a plugin that holds its key, put the key in <code>data</code>. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. For an HLS key tag that a plugin licenses, unshackle builds the <code>CustomDRM</code> itself (see <a href="#an-ext-x-key-tag-that-a-drm-plugin-licenses">An EXT-X-KEY tag that a DRM plugin licenses</a>). For a plugin with a whole-file AES-CTR cipher, put the IV and the data the plugin reads: unshackle licenses it through <code>get_&lt;plugin id&gt;_license</code> at the licence step and decrypts it as a <code>ClearKeyCTR</code>. Any other plugin decrypts. Its README names the <code>data</code> it reads</td>
 </tr>
 <tr>
 <td><code>ClearKeyCTR</code></td>
