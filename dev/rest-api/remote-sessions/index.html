@@ -3821,6 +3821,16 @@ answers only from the server vault.</p>
 <td><code>DRM_ERROR</code></td>
 <td>The server could not license the track.</td>
 </tr>
+<tr>
+<td><code>424</code></td>
+<td><code>NETWORK_ERROR</code>, <code>SERVICE_UNAVAILABLE</code></td>
+<td>The service could not reach its licence server, or the licence server answered <code>503</code>. Retryable.</td>
+</tr>
+<tr>
+<td><code>429</code></td>
+<td><code>RATE_LIMITED</code></td>
+<td>The licence server of the service answered <code>429</code>. Retryable.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="post-apisessionsession_idkeys"><code>POST /api/session/{session_id}/keys</code><a class="headerlink" href="#post-apisessionsession_idkeys" title="Permanent link">&para;</a></h3>
