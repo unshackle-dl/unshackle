@@ -161,6 +161,7 @@ def license_drm(
     ctx: DownloadContext,
     kid: UUID | None = None,
     probe: Callable[[], UUID | None] | None = None,
+    span_drms: list[DRM_T] | None = None,
 ) -> None:
     """The licence step: get the content keys of `drm` for `track` through ctx.license_widevine, with progress.
 
@@ -168,7 +169,8 @@ def license_drm(
     what `probe` reads from the init. An HLS or ISM DRM comes from the track's own key tag or protection
     header, so its first KID stands in when the init names none. A cipher that is not CENC (``own_cipher``) gets
     no KID: there is none in its media. A failed `probe` fails only this track; a failed licence cancels the run.
-    ctx.license_widevine licenses every DRM system; dl and services pass it by keyword.
+    ctx.license_widevine licenses every DRM system; dl and services pass it by keyword. A track with more than one
+    content key span gives the DRM objects of the span in `span_drms`.
     """
     if not isinstance(drm, LICENSABLE[track.descriptor]) or held_key(drm):
         return
@@ -178,13 +180,13 @@ def license_drm(
         if not track_kid and track.descriptor in (Track.Descriptor.HLS, Track.Descriptor.ISM):
             track_kid = getattr(drm, "kid", None)
     with licensing(ctx):
-        if not ctx.license_widevine:
+        if not (licence := ctx.span_licence(track, span_drms)):
             raise coded(
                 ValueError(f"No licence callback for the {drm_type_name(drm)} DRM of track {track.id}"),
                 APIErrorCode.DRM_ERROR,
             )
         ctx.progress(downloaded="LICENSING")
-        ctx.license_widevine(drm, track_kid=track_kid)
+        licence(drm, track_kid=track_kid)
         ctx.progress(downloaded="[yellow]LICENSED")
 
 

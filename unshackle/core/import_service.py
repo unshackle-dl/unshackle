@@ -880,10 +880,11 @@ class ImportService(TitleSource):
         probes the init segment with `session`. An HLS track with no DRM gets its KIDs from the
         EXT-X-KEY tags of its media playlist, because a master playlist can name no KID.
         """
-        if track.drm:
-            return {kid for drm in track.drm for kid in real_kids(drm)}
         data = getattr(track, "data", None) or {}
         dash = data.get("dash")
+        if track.drm:
+            drm_kids = {kid for drm in track.drm for kid in real_kids(drm)}
+            return drm_kids | DASH.period_kids(track)
         if dash:
             protections = [
                 cp
@@ -901,7 +902,7 @@ class ImportService(TitleSource):
                         kid = None
                     if kid and kid.int:
                         kids.add(kid)
-                return kids
+                return kids | DASH.period_kids(track)
             init_drm = drm_from_init_segment(track, session)
             if init_drm:
                 return {kid for drm in init_drm for kid in real_kids(drm)}

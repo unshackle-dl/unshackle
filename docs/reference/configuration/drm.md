@@ -294,7 +294,9 @@ segment goes away. The output file is the same either way.
 This works with `mp4decrypt` only. Set [`decryption`](#decryption) to `mp4decrypt` for the
 service (or as the default); with `shaka` the option has no effect, because shaka-packager
 cannot decrypt a segment without its init segment. It applies to DASH tracks and to HLS
-tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`. Every other
+tracks that use one init segment, one `EXT-X-KEY` and no `EXT-X-DISCONTINUITY`.
+A multi-period DASH track whose content key changes at a period keeps the whole-file decryption for each
+run of periods with one content key. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.
 

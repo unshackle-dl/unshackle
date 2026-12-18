@@ -224,6 +224,9 @@ ranges must all match the previous download, or the download silently restarts c
     - A multi-period DASH track whose periods restart their timeline does not resume with
       `merge_segments`: the merge moves the decode times of each period, and the next
       download cannot continue that from the middle.
+    - A multi-period DASH track whose content key changes at a period keeps its segments
+      encrypted until the merge. The next download reuses them only when the periods of each
+      content key are the same, and else starts again.
     - A service that puts a session token in the path of its segment URLs, or in the URL
       of an HLS variant playlist, gives the track new URLs on each run. Its downloads always
       restart.

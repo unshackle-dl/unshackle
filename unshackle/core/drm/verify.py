@@ -17,6 +17,7 @@ PIFF_TENC = bytes.fromhex("8974dbce7be74c5184f97148f9882554")
 PIFF_TFXD = bytes.fromhex("6d1d9b0542d544e680e2141daff757b2")
 PIFF_SENC = bytes.fromhex("a2394f525a9b4f14a2446c427c648df4")
 TENC = {b"tenc", b"uuid" + PIFF_TENC}
+PROTECTION = {b"schm", *TENC}
 ENCRYPTED_ENTRY = (b"enc", b"drm")
 SENC = {b"senc", b"uuid" + PIFF_SENC}
 # the fixed sample entry fields before the child boxes: visual; sound v0 (and ISO v1), QuickTime sound v1 and v2
@@ -139,6 +140,27 @@ def sample_entries(data: bytes, body: int, end: int) -> tuple[list[UUID | None],
     found = list(children(data, body + 8, end))
     kids = [entry_kid(data, kind, entry, entry_end) for kind, entry, entry_end in found]
     return kids, any(kind[:3] in ENCRYPTED_ENTRY for kind, _, _ in found)
+
+
+def protection_boxes(init: bytes) -> tuple[bytes, ...]:
+    """The schm and tenc boxes of each encrypted sample entry of an init segment: its scheme, KID, IV size and constant IV.
+
+    Empty for a clear init. An init this reader cannot parse gives itself, so only the same bytes match it.
+    """
+    found: list[bytes] = []
+    try:
+        for kind, body, end in walk(init):
+            if kind != b"stsd":
+                continue
+            for entry_kind, entry, entry_end in children(init, body + 8, end):
+                for fields in ENTRY_FIELDS.get(entry_kind, ()):
+                    boxes = [k + init[b:e] for k, b, e in walk(init, entry + fields, entry_end) if k in PROTECTION]
+                    if boxes:
+                        found += boxes
+                        break
+    except (struct.error, IndexError, ValueError, RecursionError):
+        return (init,)
+    return tuple(found)
 
 
 def has_encrypted_entry(moov: bytes) -> bool:
