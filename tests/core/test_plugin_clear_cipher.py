@@ -19,11 +19,11 @@ from tests.core.test_export import import_ctx, make_title, make_writer, written
 from tests.remote.sessions import session_entry, stub_validated_session
 from unshackle.core import plugins
 from unshackle.core.api import handlers, server_keys
-from unshackle.core.api.errors import APIError
+from unshackle.core.api.errors import APIError, APIErrorCode
 from unshackle.core.drm import ClearKeyCTR, CustomDRM, key_resolution
 from unshackle.core.import_service import ImportService
 from unshackle.core.plugins import DrmPlugin
-from unshackle.core.remote_protocol import LicensingMode, Licensor
+from unshackle.core.remote_protocol import LicensingMode, Licensor, coded
 from unshackle.core.tracks import Audio, Tracks
 from unshackle.core.wire import drm_to_dict, reconstruct_drm, serialize_drm
 
@@ -240,6 +240,39 @@ async def test_a_failed_service_licence_fails_the_track_in_the_batch_without_a_s
 
     assert batch == {"keys": {}, "failed_tracks": {"a1": "Failed to license track audio en (a1): no entitlement"}}
     assert service.asked == [b"challenge"]
+
+
+def raised_from(cause: Exception) -> Exception:
+    error = RuntimeError("The licence request failed")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (CustomDRM.Exceptions.EmptyLicense("The EXAMPLE licence holds no content key"), APIErrorCode.DRM_ERROR),
+        (coded(RuntimeError("The licence server answered 429"), APIErrorCode.RATE_LIMITED), APIErrorCode.RATE_LIMITED),
+        (raised_from(CustomDRM.Exceptions.EmptyLicense("no key")), APIErrorCode.DRM_ERROR),
+        (ValueError("no entitlement"), APIErrorCode.SERVICE_ERROR),
+    ],
+    ids=["coded_class", "coded_instance", "coded_cause", "uncoded"],
+)
+async def test_a_failed_file_key_licence_keeps_the_code_its_error_names(
+    loaded: None, monkeypatch: pytest.MonkeyPatch, error: Exception, code: APIErrorCode
+) -> None:
+    service, track = Service(), audio(clear_drm())
+
+    def refuse(challenge: bytes, title: Any, track: Any) -> str:
+        raise error
+
+    service.get_example_license = refuse
+
+    with pytest.raises(APIError) as refused:
+        await licence_answer(monkeypatch, service, track, ONE)
+
+    assert refused.value.error_code == code and refused.value.message == str(error)
+    assert refused.value.retryable is (code == APIErrorCode.RATE_LIMITED)
 
 
 async def test_the_licence_cap_refuses_a_clear_cipher_above_it(loaded: None, monkeypatch: pytest.MonkeyPatch) -> None:
