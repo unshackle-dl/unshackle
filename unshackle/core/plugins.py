@@ -7,8 +7,13 @@ never from a peer or a URL.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import importlib.util
+import json
 import logging
+import os
+import platform
 import re
 import sys
 import threading
@@ -16,6 +21,7 @@ import types
 import zipimport
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -32,6 +38,15 @@ PACKAGE = "unshackle_drm_plugins"
 BUILT_IN = ("widevine", "playready", "clearkey", "clearkeycenc", "clearkeyctr", "cenckeys")
 DRM_TYPES = ("FairPlay",)
 ID = re.compile(r"[a-z][a-z0-9_]*")
+BUNDLE_PLATFORMS = {
+    ("linux", "x86_64"): "linux-x86_64",
+    ("linux", "aarch64"): "linux-aarch64",
+    ("linux", "arm64"): "linux-aarch64",
+    ("darwin", "arm64"): "macos-arm64",
+    ("win32", "amd64"): "windows-x86_64",
+    ("win32", "x86_64"): "windows-x86_64",
+}
+BUNDLE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -202,4 +217,66 @@ def load_plugin(path: Path) -> DrmPlugin:
     return plugin
 
 
-__all__ = ("DRM_TYPES", "DrmPlugin", "claiming", "get", "load_folder", "load_plugin", "plugins")
+def bundle_platform() -> str | None:
+    """The ``bin/`` folder of a plugin for this OS and CPU, or None when no plugin bundles a binary for it."""
+    return BUNDLE_PLATFORMS.get((sys.platform, platform.machine().lower()))
+
+
+@functools.cache
+def bundled_tool(package: str, name: str) -> Path | None:
+    """The binary ``name`` that the plugin package ``package`` holds for this machine, looked up once in a process.
+
+    The member is ``bin/<platform>/<name>`` and ``binaries.json`` pins its SHA-256. A folder plugin runs it in place, a
+    zip plugin extracts it to the cache folder, again when the cached copy differs. A binary that does not match its pin
+    never runs: the result is None.
+    """
+    plat = bundle_platform()
+    exe = f"{name}.exe" if plat and plat.startswith("windows") else name
+    with BUNDLE_LOCK:
+        try:
+            root = resources.files(package)
+            member = root / "bin" / str(plat) / exe
+            if plat is None or not member.is_file():
+                log.debug(f"No bundled {name} for {sys.platform} {platform.machine()}")
+                return None
+            pin: str = json.loads((root / "binaries.json").read_text(encoding="utf-8"))["platforms"][plat]["sha256"]
+            data = member.read_bytes()
+            if hashlib.sha256(data).hexdigest() != pin:
+                log.warning(f"Bundled {name} {member} does not match its SHA-256, skipped")
+                return None
+            if isinstance(member, Path):
+                path = member
+            else:
+                from unshackle.core.config import config
+
+                path = config.directories.cache / package.rpartition(".")[2] / pin[:16] / exe
+                if not (path.is_file() and path.read_bytes() == data):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    part = path.with_name(f"{exe}.{os.getpid()}.part")
+                    part.write_bytes(data)
+                    try:
+                        part.replace(path)
+                    except OSError:
+                        # Windows refuses to replace a file that another process runs: use the copy that process wrote
+                        part.unlink(missing_ok=True)
+                        if not (path.is_file() and path.read_bytes() == data):
+                            raise
+            if not os.access(path, os.X_OK):
+                path.chmod(path.stat().st_mode | 0o111)
+        except (OSError, ValueError, KeyError) as e:
+            log.debug(f"Cannot use the bundled {name}: {e!r}")
+            return None
+    return path
+
+
+__all__ = (
+    "DRM_TYPES",
+    "DrmPlugin",
+    "bundle_platform",
+    "bundled_tool",
+    "claiming",
+    "get",
+    "load_folder",
+    "load_plugin",
+    "plugins",
+)

@@ -666,6 +666,12 @@ merged file once. The README of each plugin gives its device files, its tools an
   its [`cdm`](#selecting-which-device-to-use-the-cdm-config) entry names no device of that system.
   To use another device, name it under the plugin id in the `cdm` mapping, as you name a device
   under `widevine`.
+- **Binaries:** a plugin can carry a binary for each OS and CPU, as `bin/<platform>/<name>`, with the
+  SHA-256 of each binary in its `binaries.json`. The plugin gets it from
+  `unshackle.core.plugins.bundled_tool(__name__, "<name>")`, which gives None when there is no binary
+  for this machine. A plugin folder runs the binary in place. A zip cannot run a member, so unshackle
+  extracts it once to `<directories.cache>/<plugin id>/<first 16 characters of the SHA-256>/`.
+  A binary that does not match its SHA-256 does not run: unshackle logs one warning.
 - **`--remote`:** the server and each client must load the same plugin, except a plugin that licenses through
   the service (see **Service licence**). When a client opens a
   remote session, it sends the id and the version of each plugin it loads. For a plugin device, it also sends
