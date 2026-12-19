@@ -2972,6 +2972,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.DownloadContext.span_licence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;span_licence
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.DownloadContext.ensure_session" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4848,6 +4859,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;fairplay_bridge
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.DownloadContext.span_licence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;span_licence
       
     </span>
   </a>
@@ -8913,6 +8935,29 @@ when pysubs2 cannot read or write its format.</p>
 
 
 
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.tracks.DownloadContext.span_licence" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">span_licence</span>
+
+
+<a href="#unshackle.core.tracks.DownloadContext.span_licence" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">span_licence</span><span class="p">(</span><span class="n">track</span><span class="p">,</span> <span class="n">span_drms</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The licence callback for one content key span of <code>track</code>; None keeps the DRM of the track.</p>
+<p>For each call <code>track.drm</code> is <code>span_drms</code>, the DRM objects that are alternatives for the span, because
+content-key resolution, the server request, the challenge relay and the service callback all read it there.
+Not for two threads that license the same track at the same time.</p>
+
+
+    </div>
+
+</div>
 
 <div class="doc doc-object doc-function">
 

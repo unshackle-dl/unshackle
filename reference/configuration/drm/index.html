@@ -2581,7 +2581,9 @@ segment goes away. The output file is the same either way.</p>
 <p>This works with <code>mp4decrypt</code> only. Set <a href="#decryption"><code>decryption</code></a> to <code>mp4decrypt</code> for the
 service (or as the default); with <code>shaka</code> the option has no effect, because shaka-packager
 cannot decrypt a segment without its init segment. It applies to DASH tracks and to HLS
-tracks that use one init segment, one <code>EXT-X-KEY</code> and no <code>EXT-X-DISCONTINUITY</code>. Every other
+tracks that use one init segment, one <code>EXT-X-KEY</code> and no <code>EXT-X-DISCONTINUITY</code>.
+A multi-period DASH track whose content key changes at a period keeps the whole-file decryption for each
+run of periods with one content key. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.</p>
 <p>SAMPLE-AES over HLS (<a href="../../../guide/drm-and-cdm/#sample-aes-over-hls">MPEG-TS and packed audio</a>) also decrypts
