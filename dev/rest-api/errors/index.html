@@ -2795,6 +2795,9 @@ exception that is not an <code>APIError</code> bubbles up, the server gives it a
 <p>Categorised errors include a <code>reason</code> tag inside <code>details</code> (such as
 <code>"network_connectivity"</code> or <code>"drm_failure"</code>) so a client can react without parsing
 the message text.</p>
+<p><strong>Licence and download worker failures.</strong> The licence route of a remote session and a failed
+download worker use step 1 only. A failure that names no code gets <code>SERVICE_ERROR</code> on the
+licence route and <code>WORKER_ERROR</code> in a download job, whatever its message says.</p>
 <p><strong>Invalid JSON bodies.</strong> If a <code>POST</code> endpoint receives a body that is not valid JSON,
 the server returns <code>INVALID_INPUT</code> (400) with the parse error in
 <code>details.error</code>:</p>

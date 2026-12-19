@@ -3833,6 +3833,8 @@ answers only from the server vault.</p>
 </tr>
 </tbody>
 </table>
+<p>A failed service licence keeps the error code that the failure names, with the status of that code.
+A service failure that names no code is <code>SERVICE_ERROR</code>: the server does not take a code from the words of the message.</p>
 <h3 id="post-apisessionsession_idkeys"><code>POST /api/session/{session_id}/keys</code><a class="headerlink" href="#post-apisessionsession_idkeys" title="Permanent link">&para;</a></h3>
 <p>Store the content keys that the client proved on a track and that the server did not serve to this
 remote session (<code>TrackKeys</code>). The server stores a content key only for a KID that a track of the
