@@ -18,7 +18,7 @@ directories:
 |-----|------|---------|:-----------:|---------|
 | `downloads` | path | `<repo>/downloads` | Yes | Default output directory for finished files. |
 | `temp` | path | `<repo>/temp` | Yes | Temporary working files during download/decrypt/mux. |
-| `cache` | path | `<data>/cache` | Yes | Generic cache, title cache, and the update-check store. |
+| `cache` | path | `<data>/cache` | Yes | Generic cache, title cache, the update-check store, and the binaries that a zip DRM plugin extracts. |
 | `cookies` | path | `<data>/cookies` | Yes | Per-service cookie files (and VPN cookie files). |
 | `logs` | path | `<data>/logs` | Yes | Log files. |
 | `exports` | path | `<data>/exports` | Yes | Export JSON files. |
