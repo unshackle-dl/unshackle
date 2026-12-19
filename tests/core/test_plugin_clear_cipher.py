@@ -242,21 +242,13 @@ async def test_a_failed_service_licence_fails_the_track_in_the_batch_without_a_s
     assert service.asked == [b"challenge"]
 
 
-def raised_from(cause: Exception) -> Exception:
-    error = RuntimeError("The licence request failed")
-    error.__cause__ = cause
-    return error
-
-
 @pytest.mark.parametrize(
     ("error", "code"),
     [
-        (CustomDRM.Exceptions.EmptyLicense("The EXAMPLE licence holds no content key"), APIErrorCode.DRM_ERROR),
         (coded(RuntimeError("The licence server answered 429"), APIErrorCode.RATE_LIMITED), APIErrorCode.RATE_LIMITED),
-        (raised_from(CustomDRM.Exceptions.EmptyLicense("no key")), APIErrorCode.DRM_ERROR),
-        (ValueError("no entitlement"), APIErrorCode.SERVICE_ERROR),
+        (RuntimeError("The licence server answered 429"), APIErrorCode.SERVICE_ERROR),
     ],
-    ids=["coded_class", "coded_instance", "coded_cause", "uncoded"],
+    ids=["coded", "uncoded"],
 )
 async def test_a_failed_file_key_licence_keeps_the_code_its_error_names(
     loaded: None, monkeypatch: pytest.MonkeyPatch, error: Exception, code: APIErrorCode
@@ -271,8 +263,8 @@ async def test_a_failed_file_key_licence_keeps_the_code_its_error_names(
     with pytest.raises(APIError) as refused:
         await licence_answer(monkeypatch, service, track, ONE)
 
-    assert refused.value.error_code == code and refused.value.message == str(error)
-    assert refused.value.retryable is (code == APIErrorCode.RATE_LIMITED)
+    assert refused.value.error_code == code and refused.value.retryable is (code == APIErrorCode.RATE_LIMITED)
+    assert refused.value.message == "The licence server answered 429" and refused.value.__cause__ is None
 
 
 async def test_the_licence_cap_refuses_a_clear_cipher_above_it(loaded: None, monkeypatch: pytest.MonkeyPatch) -> None:

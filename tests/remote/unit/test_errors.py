@@ -11,7 +11,14 @@ import pytest
 import rnet
 from rnet.exceptions import BodyError
 
-from unshackle.core.api.errors import APIError, build_error_response, categorize_exception, handle_api_exception
+from unshackle.core.api.errors import (
+    APIError,
+    build_error_response,
+    categorize_exception,
+    handle_api_exception,
+    named_code,
+)
+from unshackle.core.drm import CustomDRM
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import MaxRetriesError
 
@@ -287,7 +294,42 @@ def test_the_wrapper_code_wins_over_the_cause_code() -> None:
         except ValueError as e:
             raise coded(RuntimeError("outer"), APIErrorCode.DRM_ERROR) from e
     except RuntimeError as wrapper:
-        assert categorize_exception(wrapper).error_code == APIErrorCode.DRM_ERROR
+        err = categorize_exception(wrapper)
+    assert err.error_code == APIErrorCode.DRM_ERROR and err.message.endswith("outer")
+
+
+def caused(error: Exception, cause: Exception) -> Exception:
+    error.__cause__ = cause
+    return error
+
+
+def numbered(error: Exception) -> Exception:
+    error.error_code = 104  # type: ignore[attr-defined]
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (CustomDRM.Exceptions.EmptyLicense("The EXAMPLE licence holds no content key"), APIErrorCode.DRM_ERROR),
+        (coded(RuntimeError("The licence server answered 429"), APIErrorCode.RATE_LIMITED), APIErrorCode.RATE_LIMITED),
+        (caused(RuntimeError("failed"), CustomDRM.Exceptions.EmptyLicense("no key")), APIErrorCode.DRM_ERROR),
+        (
+            caused(
+                coded(RuntimeError("outer"), APIErrorCode.NETWORK_ERROR),
+                coded(ValueError("inner"), APIErrorCode.DRM_ERROR),
+            ),
+            APIErrorCode.NETWORK_ERROR,
+        ),
+        (RuntimeError("The licence server answered 429"), APIErrorCode.SERVICE_ERROR),
+        (numbered(RuntimeError("Connection refused")), APIErrorCode.SERVICE_ERROR),
+    ],
+    ids=["coded_class", "coded_instance", "coded_cause", "wrapper_wins", "uncoded_no_keyword_guess", "not_an_api_code"],
+)
+def test_named_code_reads_the_code_of_a_failure_or_its_cause_else_the_default(
+    error: Exception, code: APIErrorCode
+) -> None:
+    assert named_code(error, APIErrorCode.SERVICE_ERROR) is code
 
 
 def test_an_error_code_that_is_no_api_code_falls_back_to_the_keywords() -> None:

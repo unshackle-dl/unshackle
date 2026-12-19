@@ -21,8 +21,10 @@ import unshackle.core.cdm as cdm_mod
 import unshackle.core.cdm.detect as detect_mod
 import unshackle.core.drm as drm_mod
 from unshackle.core.api import handlers, server_keys
+from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.drm import PlayReady, Widevine
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.service import Service
 from unshackle.core.title_source import TitleSource
 
@@ -394,9 +396,22 @@ def test_proxy_license_session_service_sees_its_own_default(drm_type: str) -> No
     assert service.calls[0]["session_id"] is None
 
 
-def test_proxy_license_rejects_an_unknown_drm_type() -> None:
-    from unshackle.core.api.errors import APIError
+def test_proxy_license_keeps_the_code_a_failed_licence_names() -> None:
+    service = ClassicService()
 
+    def refuse(**kw: Any) -> bytes:
+        raise coded(RuntimeError("The licence server answered 429"), APIErrorCode.RATE_LIMITED)
+
+    service.get_widevine_license = refuse  # type: ignore[method-assign]
+    with pytest.raises(APIError) as refused:
+        _proxy(service, "widevine")
+
+    assert refused.value.error_code == APIErrorCode.RATE_LIMITED and refused.value.retryable
+    assert refused.value.http_status == 429 and refused.value.__cause__ is None
+    assert refused.value.message == "Licence request failed: The licence server answered 429"
+
+
+def test_proxy_license_rejects_an_unknown_drm_type() -> None:
     with pytest.raises(APIError):
         _proxy(ClassicService(), "example")
 

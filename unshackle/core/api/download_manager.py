@@ -372,7 +372,7 @@ def perform_download(
     import click
 
     from unshackle.commands.dl import dl
-    from unshackle.core.api.errors import APIError
+    from unshackle.core.api.errors import APIError, named_code
     from unshackle.core.config import config
     from unshackle.core.remote_protocol import APIErrorCode
     from unshackle.core.services import Services
@@ -463,9 +463,7 @@ def perform_download(
     if outcome.error is not None:
         # segment URLs carry signed CDN tokens (hmac, session IDs) that redact_text does not match
         detail = redact_all(dl_instance.failure_lines(outcome.error)[1].strip())
-        named = (getattr(e, "error_code", None) for e in (outcome.error, outcome.error.__cause__))
-        code = next((c for c in named if isinstance(c, APIErrorCode)), APIErrorCode.WORKER_ERROR)
-        raise APIError(code, f"download worker failed: {detail}")
+        raise APIError(named_code(outcome.error, APIErrorCode.WORKER_ERROR), f"download worker failed: {detail}")
 
     if progress_callback and outcome.skipped_subtitles:
         progress_callback({"skipped_subtitles": outcome.skipped_subtitles})

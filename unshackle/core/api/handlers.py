@@ -27,7 +27,7 @@ from unshackle.core import login, plugins
 from unshackle.core.api import api_proxy, licence_cap, server_keys
 from unshackle.core.api.client_presence import ClientState
 from unshackle.core.api.compression import InflateLimitError, safe_inflate
-from unshackle.core.api.errors import RETRYABLE, APIError, categorize_exception, handle_api_exception
+from unshackle.core.api.errors import RETRYABLE, APIError, categorize_exception, handle_api_exception, named_code
 from unshackle.core.api.input_bridge import InputBridge, NoUserBridge
 from unshackle.core.api.key_policy import KeyPolicy, api_keys, named_services
 from unshackle.core.api.licence_cap import is_whole_number
@@ -3669,7 +3669,8 @@ def handle_proxy_license(
         raise
     except (Exception, SystemExit) as exc:
         log.exception(f"{sanitize_log(drm_type)} licence request failed for the proxied challenge")
-        raise APIError(APIErrorCode.SERVICE_ERROR, f"Licence request failed: {exc}") from None
+        code = named_code(exc, APIErrorCode.SERVICE_ERROR)
+        raise APIError(code, f"Licence request failed: {exc}", retryable=code in RETRYABLE) from None
 
     if license_blob is None:
         return web.json_response(LicenseReply(license=None))
@@ -3820,8 +3821,7 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             except APIError:
                 raise
             except Exception as e:
-                named = (getattr(c, "error_code", None) for c in (e, e.__cause__))
-                code = next((c for c in named if isinstance(c, APIErrorCode)), APIErrorCode.SERVICE_ERROR)
+                code = named_code(e, APIErrorCode.SERVICE_ERROR)
                 message = redact_all(str(e)) or "Could not license the track"
                 raise APIError(code, message, retryable=code in RETRYABLE) from None
             return web.json_response(LicenseReply(file_keys={track_id: str(key)}))

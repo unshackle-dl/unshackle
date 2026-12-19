@@ -610,6 +610,9 @@ answers only from the server vault.
 | `424` | `NETWORK_ERROR`, `SERVICE_UNAVAILABLE` | The service could not reach its licence server, or the licence server answered `503`. Retryable. |
 | `429` | `RATE_LIMITED` | The licence server of the service answered `429`. Retryable. |
 
+A failed service licence keeps the error code that the failure names, with the status of that code.
+A service failure that names no code is `SERVICE_ERROR`: the server does not take a code from the words of the message.
+
 ### `POST /api/session/{session_id}/keys`
 
 Store the content keys that the client proved on a track and that the server did not serve to this

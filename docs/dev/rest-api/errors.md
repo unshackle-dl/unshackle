@@ -198,6 +198,10 @@ Categorised errors include a `reason` tag inside `details` (such as
 `"network_connectivity"` or `"drm_failure"`) so a client can react without parsing
 the message text.
 
+**Licence and download worker failures.** The licence route of a remote session and a failed
+download worker use step 1 only. A failure that names no code gets `SERVICE_ERROR` on the
+licence route and `WORKER_ERROR` in a download job, whatever its message says.
+
 **Invalid JSON bodies.** If a `POST` endpoint receives a body that is not valid JSON,
 the server returns `INVALID_INPUT` (400) with the parse error in
 `details.error`:
