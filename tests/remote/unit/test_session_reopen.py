@@ -16,6 +16,7 @@ import responses
 from langcodes import Language
 
 from tests.remote.sessions import hold_session, in_thread
+from tests.remote.unit.test_tunnel import wait_until
 from unshackle.core.constants import DownloadCancelled, RunCancel
 from unshackle.core.remote_protocol import LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteClient, RemoteError, RemoteService, quiet, recovering
@@ -48,7 +49,7 @@ def make_service() -> RemoteService:
     service.credential = None
     service.service_tag = service.title_id = "TEST"
     hold_session(service, "s1")
-    service._reopen_lock = Lock()
+    service.lifetime.reopen_lock = WatchedLock()  # type: ignore[assignment]
     service._segment_filters = {}
     service._tracks_by_title = {}
     service._titles = None
@@ -57,6 +58,15 @@ def make_service() -> RemoteService:
     service._current_title = None
     service.licensing = LicensingMode(Licensor.CLIENT_DEVICE)
     return service
+
+
+def on_episode(service: RemoteService) -> Audio:
+    """Put the service on episode 3, with one held track whose client id is a-old."""
+    held = audio("a-old")
+    title = build_title({"type": "episode", "id": "ep3-aaaa", "season": 1, "number": 3}, "TEST", "x")
+    service._titles, service._current_title = [title], title
+    service._tracks_by_title["ep3-aaaa"] = [held]
+    return held
 
 
 def license_call(service: RemoteService, track: Track) -> dict:
@@ -303,7 +313,6 @@ def test_a_call_on_an_ended_owner_sends_nothing():
 def reopen_in_progress(monkeypatch, login: Callable[[RemoteService], None]) -> tuple[RemoteService, Event, Callable]:
     """Lose s1; the first call then reopens and stops in its login until the Event is set. The last item waits for it."""
     service = make_service()
-    service._reopen_lock = WatchedLock()  # type: ignore[assignment]
     in_login, go_on = Event(), Event()
 
     def authenticate(credential=None):
@@ -317,7 +326,7 @@ def reopen_in_progress(monkeypatch, login: Callable[[RemoteService], None]) -> t
     responses.add(responses.POST, f"{SERVER}/api/session/s2/license", json={"license": "AA=="})
     first = in_thread(lambda: license_call(service, audio("a1")))
     assert in_login.wait(10)
-    assert service._session_id is None and service._reopen_lock.locked()
+    assert service._session_id is None and service.lifetime.reopen_lock.locked()
     return service, go_on, first
 
 
@@ -325,7 +334,7 @@ def second_call_waits(reopen: tuple[RemoteService, Event, Callable], call: Calla
     """Start *call* during the reopen, check it sends nothing while it waits, let both calls end and return its result."""
     service, go_on, first = reopen
     second = in_thread(call)
-    assert service._reopen_lock.contended.wait(10)  # type: ignore[attr-defined]
+    assert service.lifetime.reopen_lock.contended.wait(10)  # type: ignore[attr-defined]
     health = f"{SERVER}/api/health"
     assert sent_urls() == [f"{SERVER}/api/session/s1/license", health, f"{SERVER}/api/session/s1", health]
     go_on.set()
@@ -343,6 +352,90 @@ def test_a_call_during_a_reopen_waits_and_runs_once_on_the_new_session(monkeypat
     replays = [json.loads(c.request.body) for c in responses.calls if c.request.url.endswith("/s2/license")]
     assert sorted(r["track_id"] for r in replays) == ["a1", "a2"]
     assert not [u for u in sent_urls() if "/None/" in u]
+
+
+@responses.activate
+def test_a_call_after_the_new_session_opens_waits_for_the_new_track_ids(monkeypatch):
+    """The reopen opens the new session before it maps the old track ids to the new ones."""
+    service = make_service()
+    held = on_episode(service)
+    in_tracks, go_on = Event(), Event()
+
+    def tracks(title: Any) -> list[Audio]:
+        in_tracks.set()
+        assert go_on.wait(10)
+        return [audio("a-new")]
+
+    monkeypatch.setattr(service, "authenticate", lambda credential=None: service.lifetime.adopt("s2"))
+    monkeypatch.setattr(service, "get_tracks", tracks)
+    lose_s1()
+    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": []})
+    responses.add(responses.POST, f"{SERVER}/api/session/s2/license", json={"license": "AA=="})
+
+    def sent_track_ids() -> list[str]:
+        return [
+            json.loads(c.request.body)["track_id"] for c in responses.calls if c.request.url.endswith("/s2/license")
+        ]
+
+    first = in_thread(lambda: license_call(service, held))
+    assert in_tracks.wait(10)
+    assert service._session_id == "s2"
+    second = in_thread(lambda: license_call(service, held))
+    assert wait_until(lambda: service.lifetime.reopen_lock.contended.is_set() or bool(sent_track_ids()), 10)  # type: ignore[attr-defined]
+    assert sent_track_ids() == []
+    go_on.set()
+
+    assert first() == second() == {"license": "AA=="}
+    assert sent_track_ids() == ["a-new", "a-new"]
+
+
+@responses.activate
+def test_a_reopen_whose_tracks_step_fails_keeps_its_session_for_the_next_title(monkeypatch):
+    service = make_service()
+    service._chapters_by_title = {}
+    service.session = requests.Session()  # type: ignore[assignment]
+    held = on_episode(service)
+    load_tracks = RemoteService.get_tracks
+
+    def tracks(title: Any) -> Any:
+        if str(title.id) == "ep3-aaaa":
+            raise RemoteError("EXAMPLE server is down", "CONNECT")
+        return load_tracks(service, title)
+
+    monkeypatch.setattr(service, "authenticate", lambda credential=None: service.lifetime.adopt("s2"))
+    monkeypatch.setattr(service, "get_tracks", tracks)
+    lose_s1()
+    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": []})
+    loaded = responses.add(
+        responses.POST, f"{SERVER}/api/session/s2/tracks", json={"video": [], "audio": [], "subtitles": []}
+    )
+
+    with quiet(), pytest.raises(RemoteError):
+        license_call(service, held)
+    service.get_tracks(build_title({"type": "episode", "id": "ep4-aaaa", "season": 1, "number": 4}, "TEST", "x"))
+
+    assert json.loads(loaded.calls[0].request.body)["title_id"] == "ep4-aaaa"
+
+
+@responses.activate
+def test_a_second_reopen_maps_the_track_ids_again(monkeypatch):
+    service = make_service()
+    held = on_episode(service)
+    sessions, fresh = iter(["s2", "s3"]), iter([[audio("a-new")], [audio("a-old")]])
+    monkeypatch.setattr(service, "authenticate", lambda credential=None: service.lifetime.adopt(next(sessions)))
+    monkeypatch.setattr(service, "get_tracks", lambda title: next(fresh))
+    lose_s1()
+    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": []})
+    responses.add(responses.POST, f"{SERVER}/api/session/s2/license", json={"license": "AA=="})
+    responses.add(responses.POST, f"{SERVER}/api/session/s2/license", json=GONE, status=404)
+    responses.add(responses.GET, f"{SERVER}/api/session/s2", json=GONE, status=404)
+    responses.add(responses.GET, f"{SERVER}/api/session/s3/titles", json={"titles": []})
+    replay = responses.add(responses.POST, f"{SERVER}/api/session/s3/license", json={"license": "AA=="})
+
+    license_call(service, held)
+    license_call(service, held)
+
+    assert json.loads(replay.calls[0].request.body) == {"track_id": "a-old"}
 
 
 @responses.activate

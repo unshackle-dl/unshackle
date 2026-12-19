@@ -1010,7 +1010,6 @@ class RemoteService(TitleSource):
         # what a login waiting on the user (a pair code, an approval link) last showed; None otherwise
         self.auth_notice: str | None = None
         self.auth_qr: str | None = None
-        self._reopen_lock = Lock()
         self._current_title: Title_T | None = None
         # client title and track id -> the id a reopened session gave the same title or track
         self._title_alias: dict[str, str] = {}
@@ -1361,7 +1360,7 @@ class RemoteService(TitleSource):
     def session_call(self, call: Callable[[str | None], T]) -> T:
         """Run ``call`` with the session id, and once more on a new session when the server lost the old one.
 
-        A nested call never waits for a reopen: it can come from the reopen, which holds ``_reopen_lock``.
+        A nested call never waits for a reopen: it can come from the reopen, which holds the lifetime's ``reopen_lock``.
         """
         if _mute.recovering:
             return call(self._session_id or self.lifetime.require_session())
@@ -1381,10 +1380,15 @@ class RemoteService(TitleSource):
         return call(self.live_session_id())
 
     def live_session_id(self) -> str:
-        """The id of the open remote session; with none, wait for a reopen in progress and raise when it leaves none."""
-        if (session_id := self._session_id) is not None:
+        """The id of the open remote session; with none or during a reopen, wait for the reopen and raise when it leaves none.
+
+        A reopen opens its remote session before it maps the old track ids, so a set id alone does not show its end.
+        The id is read before ``locked()``: read after it, the id can be of a new remote session with no track ids mapped.
+        """
+        session_id = self._session_id
+        if session_id is not None and not self.lifetime.reopen_lock.locked():
             return session_id
-        with self._reopen_lock:
+        with self.lifetime.reopen_lock:
             session_id = self.lifetime.require_session()
         require_run()
         return session_id
@@ -1404,7 +1408,7 @@ class RemoteService(TitleSource):
         The same session takes the call again only after a connect error, an answer cut off after its headers
         included, as a timed-out call may have run.
         """
-        with self._reopen_lock:
+        with self.lifetime.reopen_lock:
             if self._session_id != session_id:  # another thread already reopened it
                 return self._session_id is not None
             if session_id is None or not self.wait_for_server(accepting=False):
@@ -1459,6 +1463,8 @@ class RemoteService(TitleSource):
         """
         grants = self.licence_path()
         self._segment_filters.clear()
+        self._title_alias.clear()
+        self._track_alias.clear()
         if not self.wait_for_server(accepting=True):
             return False
         try:
@@ -1498,7 +1504,7 @@ class RemoteService(TitleSource):
 
     def reopen_after_drain(self) -> None:
         """Release the remote session before the server's announced restart, so its drain can end, then open a new one."""
-        with self._reopen_lock:
+        with self.lifetime.reopen_lock:
             self.log.info("The remote server restarts for an update, reopening the session after it")
             self.lifetime.release()
             self._current_title = None
@@ -1543,7 +1549,7 @@ class RemoteService(TitleSource):
     def get_tracks(self, title: Title_T) -> Tracks:
         """Load the tracks of a title; a new title on a draining server reopens first.
 
-        Not inside a reopen, which holds ``_reopen_lock`` and loads its title on the draining server.
+        Not inside a reopen, which holds the lifetime's ``reopen_lock`` and loads its title on the draining server.
         """
         title_id = str(title.id)
         if title_id not in self._tracks_by_title and not _mute.recovering and self.server_draining():

@@ -784,7 +784,7 @@ def end_reopening(stop: RelayStop) -> None:
     """
     services = [entry.instance for entry in list(_remote_logins.values())]
     services += [lease.service for lease in _remote_pool.values() if lease.service]
-    stop.end(*(s for s in services if s._reopen_lock.locked() and not s.lifetime.ended))
+    stop.end(*(s for s in services if s.lifetime.reopen_lock.locked() and not s.lifetime.ended))
     asyncio.get_running_loop().call_later(LOGIN_WAIT, end_reopening, stop)
 
 
