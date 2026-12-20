@@ -141,9 +141,9 @@ class BitReader:
         return (value + 1) >> 1 if value & 1 else -(value >> 1)
 
 
-def read_hevc_sps_to_bit_depth(r: BitReader) -> tuple[int, int, int, int]:
-    """Advance reader through bit_depth_chroma_minus8. Returns
-    (chroma_format_idc, bit_depth_luma, bit_depth_chroma, max_sub_layers_minus1)."""
+def read_hevc_sps_size(r: BitReader) -> tuple[int, int, int, int]:
+    """Advance reader through the conformance window. Returns
+    (chroma_format_idc, width, height, max_sub_layers_minus1), with the size cropped to the window."""
     r.read_bits(16)  # NAL unit header
     r.read_bits(4)  # sps_video_parameter_set_id
     max_sub_layers_minus1 = r.read_bits(3)
@@ -165,11 +165,19 @@ def read_hevc_sps_to_bit_depth(r: BitReader) -> tuple[int, int, int, int]:
     chroma_format_idc = r.read_ue()
     if chroma_format_idc == 3:
         r.read_bits(1)  # separate_colour_plane_flag
-    r.read_ue()  # pic_width_in_luma_samples
-    r.read_ue()  # pic_height_in_luma_samples
+    width = r.read_ue()
+    height = r.read_ue()
     if r.read_bits(1):  # conformance_window_flag
-        for _ in range(4):
-            r.read_ue()
+        left, right, top, bottom = (r.read_ue() for _ in range(4))
+        width -= (left + right) * (2 if chroma_format_idc in (1, 2) else 1)
+        height -= (top + bottom) * (2 if chroma_format_idc == 1 else 1)
+    return chroma_format_idc, width, height, max_sub_layers_minus1
+
+
+def read_hevc_sps_to_bit_depth(r: BitReader) -> tuple[int, int, int, int]:
+    """Advance reader through bit_depth_chroma_minus8. Returns
+    (chroma_format_idc, bit_depth_luma, bit_depth_chroma, max_sub_layers_minus1)."""
+    chroma_format_idc, _, _, max_sub_layers_minus1 = read_hevc_sps_size(r)
     bit_depth_luma_minus8 = r.read_ue()
     bit_depth_chroma_minus8 = r.read_ue()
     return chroma_format_idc, bit_depth_luma_minus8, bit_depth_chroma_minus8, max_sub_layers_minus1
