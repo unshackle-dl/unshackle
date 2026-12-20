@@ -821,7 +821,7 @@ By default, `mkvmerge` muxes the tracks of a movie or an episode into a single M
 metadata substituted into `{variable}` placeholders. It is repeatable, and it replaces the
 `post_scripts` config for that run. No `success` post-script operates under `--no-mux`, because
 that run writes no muxed output; a song is the exception, because `--no-mux` does not apply to it.
-A `failure` post-script still operates if the download fails.
+A `failure` post-script still operates if the download or a later step fails.
 
 ```shell title="Hand each finished file to an uploader"
 unshackle dl --postscript "python /opt/upload.py {filepath} --service={service}" EXAMPLE 81234567

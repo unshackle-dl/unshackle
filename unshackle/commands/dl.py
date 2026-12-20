@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import random
@@ -15,7 +16,7 @@ from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Lock
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, TypedDict
 
 import click
 from click.core import ParameterSource
@@ -139,6 +140,9 @@ if TYPE_CHECKING:
 
     from unshackle.core.api.job_channel import ProgressSink
     from unshackle.core.title_source import ServerKeySource
+
+
+P = ParamSpec("P")
 
 
 class SkippedTitle(TypedDict):
@@ -333,6 +337,25 @@ def post_script_group(candidate: Any) -> Any:
         artist = getattr(candidate, "album_artist", None) or getattr(candidate, "artist", "")
         return ("album", artist, getattr(candidate, "album", ""))
     return ("title", id(candidate))
+
+
+def with_title_failure(fn: Callable[Concatenate[dl, P], RunOutcome]) -> Callable[Concatenate[dl, P], RunOutcome]:
+    """Give an error that leaves ``fn`` to ``dl.title_failure``, then raise it unchanged.
+
+    ``fn`` sets ``title_failure`` from the end of the downloads of a title until its files are in their final place.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self: dl, /, *args: P.args, **kwargs: P.kwargs) -> RunOutcome:
+        self.title_failure = None
+        try:
+            return fn(self, *args, **kwargs)
+        except (Exception, RunStopped) as e:
+            if self.title_failure:
+                self.title_failure(e)
+            raise
+
+    return wrapper
 
 
 def remux_music_tracks(title: Any, log: logging.Logger, sample: tuple[int, int] | None = None) -> None:
@@ -1422,6 +1445,7 @@ class dl:
         # re-raising, so later code can tell the title did not complete: cli_result exits 1
         # on it, and the API worker reads it from the outcome.
         self.download_error: BaseException | None = None
+        self.title_failure: Callable[[BaseException], None] | None
 
         if not config.output_template:
             raise click.ClickException("No 'output_template' in your unshackle.yaml")
@@ -1686,6 +1710,7 @@ class dl:
         """What the run gave back so far, for an embedding caller such as the API job."""
         return RunOutcome(list(self.completed_files), list(self.skipped_subtitles), self.download_error)
 
+    @with_title_failure
     @with_task_temp
     def result(
         self,
@@ -2193,6 +2218,21 @@ class dl:
                 for folder, context in post_script_last.get(group_key, {}).items():
                     dispatch("success", "season", season_context(context, folder), postscript)
 
+        def dispatch_failure(title: Title_T, e: BaseException) -> None:
+            """Send the failure event of a title, unless a closed terminal stops the run. A fault never replaces ``e``."""
+            if process_exit.hung_up(e):
+                return
+            try:
+                context = build_context(
+                    title,
+                    service=self.service,
+                    ids=metadata.post_script_ids(),
+                    error=f"{type(e).__name__}: {e.reason if isinstance(e, RunStopped) else e}",
+                )
+                dispatch("failure", "file", context, postscript)
+            except Exception as fault:  # noqa: BLE001
+                self.log.warning(f"Failure post-script of {title} did not run: {type(fault).__name__}: {fault}")
+
         def skip_title(title: Any, reason: str, kind_only: bool = False) -> None:
             """Skip a title that has no track the selection asks for, and report it to the API job.
 
@@ -2625,17 +2665,7 @@ class dl:
                         },
                     )
 
-                dispatch(
-                    "failure",
-                    "file",
-                    build_context(
-                        title,
-                        service=self.service,
-                        ids=metadata.post_script_ids(),
-                        error=f"{type(e).__name__}: {e}",
-                    ),
-                    postscript,
-                )
+                dispatch_failure(title, e)
                 self.keys.wait_vault_writes()
                 if self.export:
                     self.export.log_summary()
@@ -2648,6 +2678,7 @@ class dl:
             if skip_dl:
                 console.log("Skipped downloads as --skip-dl was used...")
             else:
+                self.title_failure = partial(dispatch_failure, title)
                 dl_time = time_elapsed_since(dl_start_time)
                 console.print(Padding(f"Track downloads finished in [progress.elapsed]{dl_time}[/]", (0, 5)))
 
@@ -2947,6 +2978,7 @@ class dl:
                             post_script_folders.append(final_path.parent)
                     settle_post_script_group(title)
 
+                self.title_failure = None
                 if archive and receipt_entries and not skip_mux and outputs:
                     archive.record(receipt_entries)
 
