@@ -32,14 +32,15 @@ def video(id_: str = "v", language: str = "en", **kwargs: Any) -> Video:
 
 
 def audio(id_: str = "a", language: str = "en", **kwargs: Any) -> Audio:
-    return Audio(id_=id_, url=f"https://cdn.example/{id_}", language=language, codec=Audio.Codec.AAC, **kwargs)
+    kwargs.setdefault("codec", Audio.Codec.AAC)
+    return Audio(id_=id_, url=f"https://cdn.example/{id_}", language=language, **kwargs)
 
 
 def subtitle(id_: str = "s", language: str = "en", **kwargs: Any) -> Subtitle:
     return Subtitle(id_=id_, url=f"https://cdn.example/{id_}", language=language, codec=Subtitle.Codec.WebVTT, **kwargs)
 
 
-def episode(*tracks: Any, language: str = "en") -> Episode:
+def episode(*tracks: Any, language: str | None = "en") -> Episode:
     title = Episode(id_="show-s01-e001", service=EXAMPLE, title="Show", season=1, number=1, language=language)
     title.tracks = Tracks(list(tracks))
     return title
@@ -165,3 +166,162 @@ def test_the_selection_can_run_on_every_title_of_a_run() -> None:
 
 def test_a_service_without_subtitles_drops_them_and_their_requirement() -> None:
     assert kept(selection(require_subs=["ko"]).select(standard(), True)) == {"video": ["v"], "audio": ["a"], "subs": []}
+
+
+def check(outcome: Kept | Skip, kind: str, expected: list[str] | str) -> None:
+    """Expect the ids kept of one track kind, or a Skip whose reason names the given fact."""
+    if isinstance(expected, str):
+        assert isinstance(outcome, Skip) and not outcome.kind_only, outcome
+        assert expected in outcome.reason
+    else:
+        assert kept(outcome)[kind] == expected
+
+
+def short_id(value: dict[str, Any] | list[str] | str) -> str:
+    return value if isinstance(value, str) else "-".join(value)
+
+
+def test_no_video_keeps_the_other_types_and_ignores_every_video_filter() -> None:
+    sel = selection(
+        no_video=True,
+        vcodec=[Video.Codec.HEVC],
+        range_=[Video.Range.HLG],
+        quality=[2160],
+        vbitrate=1,
+        vbitrate_min=1,
+        vbitrate_max=2,
+        video_excl=["en"],
+        v_lang=["ko"],
+    )
+    assert kept(sel.select(standard(), False)) == {"video": [], "audio": ["a"], "subs": ["s"]}
+
+
+def test_a_video_codec_that_is_absent_warns_and_skips_only_when_none_is_left(caplog: pytest.LogCaptureFixture) -> None:
+    outcome = selection(vcodec=[Video.Codec.HEVC, Video.Codec.AVC]).select(standard(), False)
+    assert kept(outcome)["video"] == ["v"]
+    assert "HEVC" in caplog.text and "AVC" not in caplog.text
+    check(selection(vcodec=[Video.Codec.HEVC]).select(standard(), False), "video", "HEVC")
+
+
+def test_a_range_that_is_absent_skips_when_none_is_left() -> None:
+    check(selection(range_=[Video.Range.HLG]).select(standard(), False), "video", "HLG")
+
+
+@pytest.mark.parametrize("hdr10plus", [True, False])
+def test_a_missing_hdr10p_range_hints_at_a_dv_track_that_carries_it(
+    hdr10plus: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    title = episode(video(), video("dv", range_=Video.Range.DV, hdr10plus=hdr10plus))
+    outcome = selection(range_=[Video.Range.SDR, Video.Range.HDR10P]).select(title, False)
+    assert kept(outcome)["video"] == ["v"]
+    assert "HDR10P" in caplog.text
+    assert ("-r HYBRID" in caplog.text) is hdr10plus
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"vbitrate": 5000}, ["mid"]),
+        ({"vbitrate": 4999}, "4999"),
+        ({"vbitrate_min": 3000, "vbitrate_max": 5000}, ["mid"]),
+        ({"vbitrate_min": 5000, "vbitrate_max": 8000, "worst": True}, ["mid"]),
+        ({"vbitrate_min": 6000, "vbitrate_max": 7000}, "6000-7000"),
+    ],
+    ids=short_id,
+)
+def test_a_video_bitrate_matches_in_whole_kbps(flags: dict[str, Any], expected: list[str] | str) -> None:
+    rates = {"low": 3_000_000, "mid": 5_000_999, "high": 8_000_000, "unknown": None}
+    title = episode(*(video(id_, bitrate=rate) for id_, rate in rates.items()))
+    check(selection(**flags).select(title, False), "video", expected)
+
+
+@pytest.mark.parametrize(("vbitrate", "expected"), [(5000, ["base", "dv"]), (1000, "1000")])
+def test_a_video_bitrate_keeps_the_dv_track_of_a_hybrid(vbitrate: int, expected: list[str] | str) -> None:
+    hevc: dict[str, Any] = {"codec": Video.Codec.HEVC, "height": 1080}
+    title = episode(
+        video("top", range_=Video.Range.HDR10, bitrate=8_000_000, **hevc),
+        video("base", range_=Video.Range.HDR10, bitrate=5_000_000, **hevc),
+        video("dv", range_=Video.Range.DV, bitrate=1_000_000, **hevc),
+    )
+    outcome = selection(range_=[Video.Range.HYBRID], vbitrate=vbitrate).select(title, False)
+    check(outcome, "video", expected)
+
+
+@pytest.mark.parametrize(
+    ("flags", "kind", "expected"),
+    [
+        ({"lang": ["all"], "video_excl": ["es"]}, "video", ["v-en"]),
+        ({"video_excl": ["es", "en"]}, "video", "es"),
+        ({"audio_excl": ["es"]}, "audio", ["a-en"]),
+        ({"audio_excl": ["es", "en"]}, "audio", "es"),
+        ({"s_lang_excl": ["es"], "forced_subs": True}, "subs", ["s-en"]),
+        ({"lang": ["all"], "video_excl": ["orig", "es"], "exact_lang": True}, "video", ["v-es-419"]),
+        ({"audio_excl": ["orig", "es"], "exact_lang": True}, "audio", ["a-es-419"]),
+        ({"s_lang_excl": ["orig", "es"], "exact_lang": True, "forced_subs": True}, "subs", ["s-es-419"]),
+    ],
+    ids=short_id,
+)
+def test_an_excluded_language_drops_every_variant_unless_exact_lang(
+    flags: dict[str, Any], kind: str, expected: list[str] | str
+) -> None:
+    tags = ("en", "es-ES", "es-419")
+    title = episode(
+        *(video(f"v-{tag}", tag) for tag in tags),
+        *(audio(f"a-{tag}", tag) for tag in tags),
+        *(subtitle(f"s-{tag}", tag) for tag in tags),
+        subtitle("forced", "es-ES", forced=True),
+    )
+    check(selection(**flags).select(title, False), kind, expected)
+
+
+@pytest.mark.parametrize(("flag", "kind", "kept_id"), [("v_lang", "video", "v-en"), ("a_lang", "audio", "a-en")])
+def test_orig_is_left_out_with_a_warning_when_the_title_has_no_language(
+    flag: str, kind: str, kept_id: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    def outcome(*languages: str) -> Kept | Skip:
+        title = episode(
+            video("v-ja", "ja"), video("v-en"), audio("a-ja", "ja"), audio("a-en"), subtitle(), language=None
+        )
+        return selection(**{flag: list(languages)}).select(title, False)
+
+    check(outcome("orig", "en"), kind, [kept_id])
+    assert "'orig'" in caplog.text
+    check(outcome("orig"), kind, "orig")
+
+
+@pytest.mark.parametrize(("flag", "kind"), [("v_lang", "video"), ("a_lang", "audio")])
+def test_best_available_skips_when_no_requested_language_is_left(flag: str, kind: str) -> None:
+    outcome = selection(best_available=True, **{flag: ["ko", "fr"]}).select(standard(), False)
+    check(outcome, kind, "ko, fr")
+
+
+def test_a_title_with_only_descriptive_audio_skips_without_its_flag() -> None:
+    title = episode(video(), audio("ad", descriptive=True))
+    check(selection().select(title, False), "audio", "--audio-description")
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"acodec": [Audio.Codec.OPUS]}, "OPUS"),
+        ({"channels": 5.1}, ["surround", "atmos"]),
+        ({"channels": 6.0}, ["surround", "atmos"]),
+        ({"channels": 7.1}, "7.1"),
+        ({"no_atmos": True}, ["stereo", "surround", "unknown"]),
+        ({"acodec": [Audio.Codec.EC3], "no_atmos": True}, "Atmos"),
+        ({"abitrate": 128}, ["stereo"]),
+        ({"abitrate": 127}, "127"),
+        ({"abitrate_min": 128, "abitrate_max": 256}, ["stereo", "surround"]),
+        ({"abitrate_min": 300, "abitrate_max": 400}, "300-400"),
+    ],
+    ids=short_id,
+)
+def test_an_audio_filter_keeps_every_match_or_skips(flags: dict[str, Any], expected: list[str] | str) -> None:
+    title = episode(
+        video(),
+        audio("stereo", channels="2.0", bitrate=128_999),
+        audio("surround", channels="5.1", bitrate=256_000),
+        audio("atmos", channels="5.1", bitrate=768_000, codec=Audio.Codec.EC3, joc=16),
+        audio("unknown"),
+    )
+    check(selection(**flags).select(title, False), "audio", expected)
