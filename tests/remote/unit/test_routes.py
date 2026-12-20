@@ -150,7 +150,7 @@ async def test_error_is_counted_by_service_and_logged_with_its_ref(
 async def test_the_error_log_line_cuts_a_long_message_and_the_reply_keeps_it(
     aiohttp_client, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from unshackle.core.api.stats import ERROR_MESSAGE_LIMIT, stats_middleware
+    from unshackle.core.api.stats import stats_middleware
 
     message = "refused: \x1b" + "9" * 100_000
 
@@ -168,7 +168,7 @@ async def test_the_error_log_line_cuts_a_long_message_and_the_reply_keeps_it(
     [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Error ref ")]
     head, logged = line.split(" user=anonymous: ")
     assert head == f"Error ref {body['ref']}: INVALID_PARAMETERS 400 POST /fail service=-"
-    assert logged == message.replace("\x1b", "")[:ERROR_MESSAGE_LIMIT]
+    assert logged == message.replace("\x1b", "")[:2000]
 
 
 async def test_cors_preflight_returns_headers(make_app, aiohttp_client) -> None:

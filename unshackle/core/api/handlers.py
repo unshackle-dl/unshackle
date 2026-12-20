@@ -333,11 +333,12 @@ def write_client_cache(cache_data: Any, cache_tag: str, text: bool = False) -> N
     if len(cache_data) > MAX_SESSION_CACHE_KEYS:
         raise APIError(APIErrorCode.INVALID_INPUT, f"{field} must hold at most {MAX_SESSION_CACHE_KEYS} entries")
     files: dict[str, str] = {}
+    skipped: list[str] = []
     budget = MAX_SESSION_CACHE_BYTES
     for key, content in cache_data.items():
         safe_name = safe_cache_key(key)
         if not safe_name:
-            log.warning(f"Rejecting unsafe session cache key: {sanitize_log(key)}")
+            skipped.append(f"unsafe key {key}")
             continue
         if not isinstance(content, str):
             raise APIError(APIErrorCode.INVALID_INPUT, f"{field} values must be strings")
@@ -356,7 +357,7 @@ def write_client_cache(cache_data: Any, cache_tag: str, text: bool = False) -> N
             kind = "text" if text else "compressed text"
             raise APIError(APIErrorCode.INVALID_INPUT, f"cache value {sanitize_log(key)} is not {kind}") from None
         if not safe_cache_payload(decompressed):
-            log.warning(f"Rejecting session cache file {sanitize_log(key)}: it holds a type a peer may not send")
+            skipped.append(f"a type a peer may not send in {key}")
             continue
         files[safe_name] = decompressed
     cache_dir = config.directories.cache / cache_tag
@@ -369,7 +370,11 @@ def write_client_cache(cache_data: Any, cache_tag: str, text: bool = False) -> N
             target.write_text(decompressed, encoding="utf-8")
             digests[safe_name] = hashlib.sha256(target.read_bytes()).hexdigest()
         except OSError as e:
-            log.warning(f"Skipping session cache key {sanitize_log(safe_name)}: {e}")
+            skipped.append(str(e))
+    if skipped:
+        log.warning(
+            f"Skipped {len(skipped)} of {len(cache_data)} session cache files: {sanitize_log('; '.join(skipped))}"
+        )
     with suppress(OSError):
         (cache_dir / CLIENT_DIGESTS).write_text(json.dumps(digests), encoding="utf-8")
 
@@ -1709,27 +1714,13 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
 
             if wanted:
                 # Filter titles based on wanted episodes, similar to how dl.py does it
-                matching_titles: list[Any] = []
                 wanted_keys = WantedKeys(wanted)
                 log.debug(f"Filtering {len(titles_list)} titles with {len(wanted)} wanted episodes")
-                for title in titles_list:
-                    if isinstance(title, Episode):
-                        episode_key = f"{title.season}x{title.number}{part_key_suffix(title.part)}"
-                        if title.matches_wanted(wanted_keys):
-                            log.debug(f"Episode {episode_key} matches wanted list")
-                            matching_titles.append(title)
-                        else:
-                            log.debug(f"Episode {episode_key} not in wanted list")
-                    elif isinstance(title, Song):
-                        song_key = "{}x{}".format(*title.listing_number)
-                        if title.matches_wanted(wanted_keys):
-                            log.debug(f"Song {song_key} matches wanted list")
-                            matching_titles.append(title)
-                        else:
-                            log.debug(f"Song {song_key} not in wanted list")
-                    else:
-                        matching_titles.append(title)
-
+                matching_titles = [
+                    title
+                    for title in titles_list
+                    if not isinstance(title, (Episode, Song)) or title.matches_wanted(wanted_keys)
+                ]
                 log.debug(f"Found {len(matching_titles)} matching titles")
 
                 if not matching_titles:
@@ -1765,7 +1756,7 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
                             continue
                         except Exception as e:
                             failed_episodes.append(f"S{title.season}E{title.number:02d}{part_key_suffix(title.part)}")
-                            log.debug(f"Error getting tracks for {title.season}x{title.number}: {e}")
+                            log.debug(f"Error getting tracks for {title.season}x{title.number}: {sanitize_log(e)}")
                             continue
 
                     if episodes_data:
@@ -2955,12 +2946,12 @@ def client_config_overlay(
             )
     identity = any(key in allowed and scalar(value) for key, value in supplied.items())
     merged = {k: v for k, v in service_config.items() if not identity or k not in allowed or isinstance(v, dict)}
+    if ignored := ", ".join(key for key in supplied if key not in allowed and key != "preferences"):
+        log.warning(f"Ignoring service_config.{sanitize_log(ignored)}: the service does not take it from a client")
     for key, value in supplied.items():
-        if key == "preferences":
-            continue
         if key not in allowed:
-            log.warning(f"Ignoring service_config.{sanitize_log(str(key))}: the service does not take it from a client")
-        elif isinstance(value, dict):
+            continue
+        if isinstance(value, dict):
             existing = merged.get(key)
             base = existing if isinstance(existing, dict) else {}
             # JSON makes every client key a string, so a server key it spells the same way gives way
@@ -3409,7 +3400,7 @@ async def session_tracks_handler(
                 chapters = await asyncio.to_thread(service_instance.get_chapters, title)
                 session.chapters_by_title[str(title_id)] = chapters if chapters else []
             except (Exception, SystemExit) as e:
-                log.debug("get_chapters failed for title %s: %s", title_id, e)
+                log.debug("get_chapters failed for title %s: %s", title_id, sanitize_log(e))
                 session.chapters_by_title[str(title_id)] = []
 
             snapshot = await asyncio.to_thread(capture, tracks, config.serve.get("compression_level", 1))

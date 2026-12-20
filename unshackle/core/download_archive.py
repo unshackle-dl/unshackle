@@ -142,11 +142,11 @@ class DownloadArchive:
         The service matches without regard to case, and the ID as ``archive list`` prints it. A line that is not a
         valid receipt stays as it is.
         """
-        from unshackle.core.api.sanitize import sanitize_log
+        from unshackle.core.api.sanitize import strip_controls
 
         if not self.path.exists():
             return 0
-        wanted = (service.casefold(), sanitize_log(title_id))
+        wanted = (service.casefold(), strip_controls(title_id))
         with self.lock:
             with self.path.open("rb") as handle:
                 lines = handle.readlines()
@@ -154,7 +154,7 @@ class DownloadArchive:
                 line
                 for line in lines
                 if not (entry := parse_receipt(line))
-                or (entry.service.casefold(), sanitize_log(entry.title_id)) != wanted
+                or (entry.service.casefold(), strip_controls(entry.title_id)) != wanted
             ]
             if len(kept) < len(lines):
                 target = self.path.resolve()

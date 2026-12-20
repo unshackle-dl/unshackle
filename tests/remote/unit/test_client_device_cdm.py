@@ -126,6 +126,13 @@ def test_the_overlay_keeps_the_server_identity_when_the_client_sends_none() -> N
     assert merged == {"esn": "SERVER", "Kph": "k", "esn_map": {7000: "t", "1": "c"}, "other": 1}
 
 
+def test_the_overlay_names_the_ignored_keys_in_one_short_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    keys = [f"k{n}" for n in range(1000)]
+    handlers.client_config_overlay({}, ("esn",), {"esn": "CLIENT", "preferences": {}, **dict.fromkeys(keys, "")})
+    [line] = caplog.messages
+    assert line == f"Ignoring service_config.{', '.join(keys)[:2000]}: the service does not take it from a client"
+
+
 @pytest.mark.parametrize("supplied", [["esn"], {"esn": ["a"]}, {"esn": {"k": {"nested": 1}}}, {"esn": "x" * 20000}])
 def test_the_overlay_rejects_ill_formed_client_config(supplied: Any) -> None:
     with pytest.raises(APIError):

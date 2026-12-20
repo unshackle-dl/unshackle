@@ -15,6 +15,7 @@ import pytest
 from langcodes import Language
 
 from unshackle.core.api import handlers
+from unshackle.core.api.errors import APIError
 from unshackle.core.titles.episode import Episode
 from unshackle.core.titles.movie import Movie
 from unshackle.core.titles.music import Song
@@ -151,6 +152,24 @@ def test_list_tracks_selects_a_playlist_song_by_position(monkeypatch: pytest.Mon
 
     title = json.loads(response.body)["title"]
     assert (title["id"], title["position"], title["track"]) == ("song-B", 2, 6)
+
+
+def test_a_long_service_error_is_cut_in_the_log_line_of_its_episode(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Failing(_FakeService):
+        def get_tracks(self, title: Episode) -> Tracks:
+            raise ValueError("no tracks for\n" + "9" * 900_000)
+
+    monkeypatch.setattr(handlers, "validate_service", lambda tag, request=None: "FAKE")
+    monkeypatch.setattr(
+        handlers, "launch_served", lambda *a, **kw: handlers.Launched(Failing([ep(), ep(number=2)]), None, None)
+    )
+    with caplog.at_level("DEBUG", logger="api"), pytest.raises(APIError, match="No available episodes found"):
+        asyncio.run(handlers.list_tracks_handler({"service": "FAKE", "title_id": "t1", "wanted": "S01"}))
+    errors = [line for line in caplog.messages if line.startswith("Error getting tracks for 1x")]
+    assert len(errors) == 2
+    assert all("no tracks for999" in line and len(line) < 2100 for line in errors)
 
 
 def round_trip(episode: Episode, stamp: Any | None = None) -> Episode:

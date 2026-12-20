@@ -22,6 +22,7 @@ from unshackle.core.api.job_channel import (
     decode_answer,
     write_result,
 )
+from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.console import set_notice_handler, set_prompt_handler
 from unshackle.core.downloaders import format_speed
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -92,7 +93,7 @@ def main(argv: list[str]) -> int:
         if payload.speed_limit:
             log.info(f"Job speed limit: {format_speed(payload.speed_limit)} (share of the global speed limit)")
 
-        log.info(f"Worker starting job {payload.job_id} ({payload.service}:{payload.title_id})")
+        log.info(f"Worker starting job {payload.job_id} ({payload.service}:{sanitize_log(payload.title_id)})")
 
         relay_prompts(progress)
         remote = payload.parameters.get("remote")
@@ -114,7 +115,7 @@ def main(argv: list[str]) -> int:
 
         exit_code = 1
         tb = traceback.format_exc()
-        log.error(f"Worker failed with error: {exc}")
+        log.error(f"Worker failed with error: {sanitize_log(exc)}")
 
         api_error = categorize_exception(
             exc,

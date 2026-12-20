@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import click
 from rich.text import Text
 
-from unshackle.core.api.sanitize import sanitize_log
+from unshackle.core.api.sanitize import sanitize_log, strip_controls
 from unshackle.core.config import config
 from unshackle.core.console import console, print_listing
 from unshackle.core.constants import context_settings
@@ -47,7 +47,7 @@ def list_(service: str | None) -> None:
         entries = [entry for entry in entries if entry.service.casefold() == service.casefold()]
     titles: dict[tuple[str, str], list[ArchiveEntry]] = {}
     for entry in entries:
-        titles.setdefault((sanitize_log(entry.service), sanitize_log(entry.title_id)), []).append(entry)
+        titles.setdefault((sanitize_log(entry.service), strip_controls(entry.title_id)), []).append(entry)
     if not titles:
         scope = f" of {sanitize_log(service)}" if service else ""
         print_listing(Text(f"No receipts{scope} in the completion archive", "text2"))

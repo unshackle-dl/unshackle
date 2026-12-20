@@ -143,6 +143,15 @@ def test_remove_matches_an_integer_id_and_an_id_with_a_leading_dash(cache: Path)
     assert DownloadArchive(cache).entries() == []
 
 
+def test_list_and_remove_tell_two_ids_with_a_long_common_start_apart(cache: Path) -> None:
+    first, second = (ArchiveEntry("OTHER", "a" * 2000 + end, 720, "SDR", "H.264") for end in "bc")
+    DownloadArchive(cache).record([first, second])
+    output = run(archive, "list").output
+    assert f"OTHER {first.title_id}\n" in output and f"OTHER {second.title_id}\n" in output
+    assert run(archive, "remove", "OTHER", str(first.title_id)).exit_code == 0
+    assert DownloadArchive(cache).entries() == [second]
+
+
 def test_remove_without_a_match_fails_and_writes_nothing(cache: Path) -> None:
     receipts = DownloadArchive(cache)
     receipts.record([NAMED])

@@ -9,15 +9,20 @@ from pathlib import PureWindowsPath
 MAX_CACHE_KEY_DEPTH = 8
 MAX_SESSION_CACHE_KEYS = 256
 MAX_SESSION_CACHE_BYTES = 16 * 1024 * 1024
-
+LOG_VALUE_LIMIT = 2000
 
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 CONTROL_CHARS_BUT_LF = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 
 
+def strip_controls(value: object) -> str:
+    """Remove control characters, and so ANSI escapes and newlines, from a value of any length."""
+    return CONTROL_CHARS.sub("", str(value))
+
+
 def sanitize_log(value: object, keep_lines: bool = False) -> str:
-    """Remove control characters, and so ANSI escapes, from a value; newlines too unless ``keep_lines``."""
-    return (CONTROL_CHARS_BUT_LF if keep_lines else CONTROL_CHARS).sub("", str(value))
+    """``strip_controls`` cut at ``LOG_VALUE_LIMIT``; with ``keep_lines`` a whole text that keeps its newlines."""
+    return CONTROL_CHARS_BUT_LF.sub("", str(value)) if keep_lines else strip_controls(value)[:LOG_VALUE_LIMIT]
 
 
 def safe_cache_key(key: object) -> str | None:

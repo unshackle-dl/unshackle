@@ -736,5 +736,6 @@ The API key and owner check is in [Conventions](#conventions), the tunnel rules 
 - **A tunnel proxy needs its own credentials.** The SOCKS5 proxy of a tunnel listens on loopback
   only, and needs a username and password for that tunnel, so a raw `socks5h://127.0.0.1:<port>`
   proxy from a client fails.
-- **One log line for each record.** The server strips control characters from each user value
-  before it logs it, so a client cannot forge a log record.
+- **Short user values in the log.** The server strips control characters from each user value in a
+  log message and cuts the value at 2000 characters, so a client cannot forge a log record. A
+  traceback stays whole.

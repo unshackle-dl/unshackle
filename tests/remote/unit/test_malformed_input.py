@@ -47,6 +47,21 @@ def test_a_cache_value_that_is_not_compressed_is_invalid_input(tmp_path: Any, mo
     assert e.value.error_code == APIErrorCode.INVALID_INPUT
 
 
+def test_a_cache_map_with_refused_files_is_one_short_log_line(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(handlers.config.directories, "cache", tmp_path)
+    long_key = "9" * 900_000
+    handlers.write_client_cache({"../a": "{}", "b": '{"py/function": "x"}', "c": "{}", long_key: "{}"}, "tag", True)
+    handlers.write_client_cache({f"../{long_key}{n}": "{}" for n in range(200)}, "tag", True)
+    first, second = caplog.messages
+    assert first.startswith(
+        "Skipped 3 of 4 session cache files: unsafe key ../a; a type a peer may not send in b; [Errno"
+    )
+    assert second.startswith("Skipped 200 of 200 session cache files: unsafe key ../999")
+    assert max(len(first), len(second)) < 2100
+
+
 def test_a_challenge_that_is_not_base64_is_invalid_input() -> None:
     with pytest.raises(APIError) as e:
         handlers.handle_proxy_license(None, None, None, "!!notb64", "widevine")

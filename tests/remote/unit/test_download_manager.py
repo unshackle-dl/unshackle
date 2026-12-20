@@ -467,6 +467,37 @@ def test_a_stopped_run_names_its_reason_in_the_job_error(tmp_path: Path, monkeyp
         download_manager.perform_download("job-1", "EXAMPLE1", "t1", {})
 
 
+def test_a_long_error_is_cut_in_each_log_line_of_the_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import unshackle.commands.dl as dl_module
+    from unshackle.core.api import download_worker, handlers
+    from unshackle.core.api.job_channel import write_json
+    from unshackle.core.services import Services
+
+    title_id = "9" * 900_000
+
+    class FakeDl:
+        cli = dl_module.dl.cli
+
+        def __init__(self, ctx: Any, **kwargs: object) -> None:
+            pass
+
+        def result(self, **kwargs: object) -> None:
+            raise ValueError(f"no title {title_id}")
+
+    monkeypatch.setattr(dl_module, "dl", FakeDl)
+    monkeypatch.setattr(Services, "get_path", staticmethod(lambda s: tmp_path))
+    monkeypatch.setattr(Services, "load", staticmethod(lambda s: type("S", (), {"cli": lambda title: object()})))
+    monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
+    monkeypatch.setattr(download_worker, "relay_prompts", lambda progress: None)
+    write_json(tmp_path / "payload.json", {"job_id": "job-1", "service": "EXAMPLE1", "title_id": title_id})
+    with caplog.at_level("INFO"):
+        assert download_worker.main(["worker", str(tmp_path / "payload.json"), str(tmp_path / "result.json")]) == 1
+    assert len([line for line in caplog.messages if title_id[:1000] in line]) == 3
+    assert max(map(len, caplog.messages)) < 2200
+
+
 def test_job_history_keeps_the_skipped_titles(tmp_path: Path, manager: DownloadQueueManager) -> None:
     import json
 
@@ -653,6 +684,24 @@ async def test_the_end_of_a_worker_reaches_the_event_stream_and_the_history(
     await asyncio.wait({worker}, timeout=10)
     assert seen == ["status", status]
     assert [entry["status"] for entry in read_job_history()] == [status]
+
+
+async def test_a_long_title_id_is_cut_in_each_log_line_of_its_job(
+    manager: DownloadQueueManager, exited_worker: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    title_id = "9" * 900_000
+    caplog.set_level("DEBUG", logger="download_manager")
+    exited_worker(1, WorkerResult("error", message=f"no title {title_id}"))
+    job = manager.create_job("EXAMPLE", title_id)
+    events = manager.subscribe(job.job_id)
+    worker = asyncio.create_task(manager.download_worker("w"))
+    while await asyncio.wait_for(events.get(), timeout=10) is not None:
+        pass
+    worker.cancel()
+    await asyncio.wait({worker}, timeout=10)
+    assert len([line for line in caplog.messages if title_id[:1000] in line]) == 3
+    assert max(map(len, caplog.messages)) < 5000
+    assert job.error_message == f"Worker exited with code 1: no title {title_id}"
 
 
 async def test_the_worker_stderr_is_capped_on_the_job_and_redacted_in_the_log(

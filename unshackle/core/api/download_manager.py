@@ -447,14 +447,14 @@ def perform_download(
 
     except SystemExit as exc:
         if exc.code != 0:
-            log.error(f"Download exited with code {exc.code}")
+            log.error(f"Download exited with code {sanitize_log(exc.code)}")
             log.debug("Stdout: %s", stdout_capture.getvalue())
             log.debug("Stderr: %s", stderr_capture.getvalue())
             raise APIError(APIErrorCode.DOWNLOAD_ERROR, f"Download failed with exit code {exc.code}") from exc
         outcome = dl_instance.outcome()
 
     except Exception as exc:  # noqa: BLE001 - propagate to caller
-        log.error(f"Download execution failed: {exc}")
+        log.error(f"Download execution failed: {sanitize_log(exc)}")
         log.debug("Stdout: %s", stdout_capture.getvalue())
         log.debug("Stderr: %s", stderr_capture.getvalue())
         raise
@@ -756,7 +756,8 @@ class DownloadQueueManager:
                     job.status = JobStatus.FAILED
                     job.error_message = str(e)
                     log.error(
-                        f"Job {job.job_id} failed: {_redact_text(job.error_message, job.parameters, job.service)}"
+                        f"Job {job.job_id} failed: "
+                        f"{sanitize_log(_redact_text(job.error_message, job.parameters, job.service))}"
                     )
                 finally:
                     job.completed_time = datetime.now()
@@ -799,7 +800,10 @@ class DownloadQueueManager:
             job.error_code = job.error_code or api_error.error_code.value
             job.error_traceback = job.error_traceback or traceback.format_exc()
 
-            log.error(f"Download failed for job {job.job_id}: {_redact_text(str(e), job.parameters, job.service)}")
+            log.error(
+                f"Download failed for job {job.job_id}: "
+                f"{sanitize_log(_redact_text(str(e), job.parameters, job.service))}"
+            )
             raise
 
     def worker_speed_limit(self) -> float | None:
