@@ -19,7 +19,6 @@ class SQLite(Vault):
     def __init__(self, name: str, path: str | Path, no_push: bool = False) -> None:
         super().__init__(name, no_push)
         self.path = Path(path).expanduser()
-        # TODO: Use a DictCursor or such to get fetches as dict?
         self.conn_factory = ConnectionFactory(self.path)
 
     def get_key(self, kid: UUID | str, service: str) -> str | None:

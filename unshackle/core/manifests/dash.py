@@ -533,7 +533,6 @@ class DASH:
                     try:
                         if mime_type == "application/mp4" or content_type == "application":
                             # likely mp4-boxed subtitles
-                            # TODO: It may not actually be subtitles
                             real_codec = Subtitle.Codec.from_mime(codecs or "")
                             content_type = "text"
                             mime_type = f"application/mp4; codecs='{real_codec.value.lower()}'"
@@ -873,7 +872,6 @@ class DASH:
         if config.sample and not segment_durations and not isinstance(track, Subtitle):
             raise click.ClickException("--sample cannot cut this track: the server sent no segment index for it.")
 
-        # TODO: Should we floor/ceil/round, or is int() ok?
         track.data["dash"]["timescale"] = int(segment_timescale)
         track.data["dash"]["segment_durations"] = segment_durations
 
@@ -1447,7 +1445,6 @@ class DASH:
                             None,
                         )
                     )
-                    # TODO: Should we floor/ceil/round, or is int() ok?
                     segment_durations.append(int(segment_duration))
         elif segment_list is not None:
             segment_timescale = float(segment_list.get("timescale") or 1)

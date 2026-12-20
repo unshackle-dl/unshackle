@@ -34,8 +34,12 @@ def add(paths: list[Path]) -> None:
         elif dst_path.exists():
             log.error(f"WVD named '{path.stem}' already exists...")
         else:
-            # TODO: Check for and log errors
-            _ = Device.load(path)  # test if WVD is valid
+            try:
+                Device.load(path)
+            except Exception as e:
+                reason = str(e).partition("\n")[0] or type(e).__name__
+                log.error(f"Could not load WVD file {path}: {reason}")
+                continue
             dst_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(path, dst_path)
             log.info(f"Added {path.stem}")

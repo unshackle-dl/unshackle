@@ -66,3 +66,35 @@ def test_wvd_dump_names_a_missing_device_path(tmp_path: Path, monkeypatch: pytes
     assert isinstance(result.exception, click.UsageError)
     assert str(tmp_path / "WVDs" / "missing.wvd") in result.exception.message
     assert calls == []
+
+
+def test_wvd_add_names_a_file_that_is_not_a_wvd_and_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    wvds = tmp_path / "WVDs"
+    monkeypatch.setattr(config.directories, "wvds", wvds)
+    bad = tmp_path / "bad.wvd"
+    bad.write_bytes(b"not a wvd file")
+    missing = tmp_path / "missing.wvd"
+
+    result = CliRunner().invoke(wvd_module.wvd, ["add", str(bad), str(missing)])
+
+    assert result.exception is None
+    assert bad.exists()
+    assert not (wvds / bad.name).exists()
+    assert f"Could not load WVD file {bad}: expected b'WVD'" in caplog.text
+    assert f"The WVD path '{missing}' does not exist" in caplog.text
+
+
+def test_wvd_add_moves_a_file_that_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wvds = tmp_path / "WVDs"
+    monkeypatch.setattr(config.directories, "wvds", wvds)
+    monkeypatch.setattr(wvd_module.Device, "load", lambda path: None)
+    good = tmp_path / "good.wvd"
+    good.write_bytes(b"device")
+
+    result = CliRunner().invoke(wvd_module.wvd, ["add", str(good)])
+
+    assert result.exception is None
+    assert not good.exists()
+    assert (wvds / good.name).read_bytes() == b"device"

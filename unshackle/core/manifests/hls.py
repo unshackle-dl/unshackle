@@ -282,7 +282,6 @@ class HLS:
             audio_codec: Audio.Codec | None = None
             primary_track_type: type[Audio] | type[Video]
             try:
-                # TODO: Any better way to figure out the primary track type?
                 if playlist.stream_info.codecs:
                     video_codec = Video.Codec.from_codecs(playlist.stream_info.codecs)
             except ValueError:
@@ -318,7 +317,7 @@ class HLS:
                     url=urljoin(playlist.base_uri, playlist.uri),
                     codec=cast(Any, video_codec or audio_codec),
                     language=language,  # HLS manifests do not seem to have language info
-                    is_original_lang=True,  # TODO: All we can do is assume Yes
+                    is_original_lang=True,
                     bitrate=playlist.stream_info.average_bandwidth or playlist.stream_info.bandwidth,
                     descriptor=Video.Descriptor.HLS,
                     drm=session_drm,
@@ -398,7 +397,7 @@ class HLS:
                     data={"hls": {"media": media}},
                     **(
                         dict(
-                            bitrate=0,  # TODO: M3U doesn't seem to state bitrate?
+                            bitrate=0,  # EXT-X-MEDIA has no BANDWIDTH attribute
                             channels=media.channels,
                             joc=joc,
                             extra={"atmos": True} if atmos else None,

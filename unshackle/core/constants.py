@@ -68,5 +68,4 @@ TrackT = TypeVar("TrackT", bound="Track")
 
 # For general use in lists that can contain mixed types of tracks.
 # list[Track] won't work because list is invariant.
-# TODO: Add Chapter?
 AnyTrack = Union["Video", "Audio", "Subtitle"]
