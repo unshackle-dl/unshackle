@@ -53,6 +53,12 @@ def test_open_goes_through_upstream_session_without_probe(make: Any, base: type,
 
 
 @pytest.mark.parametrize("make", [widevine, playready])
+def test_host_with_a_trailing_slash_gives_a_single_slash_path(make: Any, sent: list) -> None:
+    make(host=f"{HOST}/").open()
+    assert sent == [(f"{HOST}/dev/open", "s3cret")]
+
+
+@pytest.mark.parametrize("make", [widevine, playready])
 @pytest.mark.parametrize("field", ["host", "secret", "device_name"])
 def test_missing_connection_field_raises(make: Any, field: str) -> None:
     with pytest.raises(ValueError):

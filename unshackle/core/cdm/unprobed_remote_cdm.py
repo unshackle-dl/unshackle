@@ -25,7 +25,7 @@ def _connect(cdm: Any, drm: str, host: str | None, secret: str | None, device_na
     """Set what upstream `__init__` sets after the probe, on the name-mangled upstream session."""
     if not (host and secret and device_name):
         raise ValueError(f"A {drm} remote CDM needs host, secret and device_name")
-    cdm.host = host
+    cdm.host = host.rstrip("/")
     cdm.device_name = device_name
     cdm._RemoteCdm__session = SecretSession()
     cdm._RemoteCdm__session.headers["X-Secret-Key"] = secret
