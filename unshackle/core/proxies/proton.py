@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import random
 import re
 import sys
@@ -14,7 +13,7 @@ import requests
 
 from unshackle.core.config import config
 from unshackle.core.console import prompt_user
-from unshackle.core.proxies.proxy import Proxy, cached_catalogue
+from unshackle.core.proxies.proxy import Proxy, cached_catalogue, write_private
 
 log = logging.getLogger("proxies.proton")
 
@@ -453,20 +452,3 @@ def server_no(server: dict) -> int | None:
     """Proton's server number from the logical name, e.g. "US#231" -> 231, "US-CO#21" -> 21."""
     match = re.search(r"#(\d+)", str(server.get("Name") or ""))
     return int(match.group(1)) if match else None
-
-
-def write_private(path: Path, content: str) -> None:
-    """Write text to path. The new file has owner-only (0600) permissions."""
-    if hasattr(os, "fchmod"):
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            os.write(fd, content.encode("utf-8"))
-        finally:
-            os.close(fd)
-    else:
-        path.write_text(content, encoding="utf-8")
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass

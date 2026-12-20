@@ -174,10 +174,7 @@ def claim_path(path: Path, held: Path | None = None) -> Path:
 
 def is_close_match(language: str | Language, languages: Sequence[str | Language | None]) -> bool:
     """Examine whether a language closely matches any of the given languages."""
-    languages = [x for x in languages if x]
-    if not languages:
-        return False
-    return closest_match(language, list(map(str, languages)))[1] <= LANGUAGE_MAX_DISTANCE
+    return _match_within(language, languages, LANGUAGE_MAX_DISTANCE)
 
 
 def valid_language(language: Any) -> str | None:
@@ -270,10 +267,15 @@ def language_name(language: Language) -> str | None:
 
 def is_exact_match(language: str | Language, languages: Sequence[str | Language | None]) -> bool:
     """Examine whether a language exactly matches any of the given languages."""
+    return _match_within(language, languages, LANGUAGE_EXACT_DISTANCE)
+
+
+def _match_within(language: str | Language, languages: Sequence[str | Language | None], distance: int) -> bool:
+    """Examine whether the closest of the given languages is at most ``distance`` from a language."""
     languages = [x for x in languages if x]
     if not languages:
         return False
-    return closest_match(language, list(map(str, languages)))[1] <= LANGUAGE_EXACT_DISTANCE
+    return closest_match(language, list(map(str, languages)))[1] <= distance
 
 
 def partition_exclusions(tokens: Sequence[str] | None) -> tuple[list[str], list[str]]:
