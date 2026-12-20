@@ -100,6 +100,11 @@ run, and the `serve` health check reports the vault as failed. In `json` mode, H
 lookup means that the vault has no entry. In `decrypt_labs` mode, an error status other than
 429 is a miss.
 
+`host` can be an address that redirects to another host. The password, token or API key then goes to
+the new host too. In `json` and `decrypt_labs` mode, the redirect must be an HTTP 307 or 308: a 301 or
+302 changes the `POST` to a `GET` with no body. In `query` mode, the redirect must keep the query
+parameters.
+
 ### `API` { #api }
 
 | Field | Required | Description |

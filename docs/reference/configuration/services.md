@@ -161,6 +161,11 @@ run stops with one line: `Remote server <url> rejected the API key (HTTP 401)`. 
 does not answer, `dl --remote` keeps a service command with no service options, so `--help` still
 works.
 
+The API key goes only to the host in `url`. When the server redirects to a different host, port or
+scheme, the new host gets no API key, and unshackle refuses a redirect that would send a login
+again. A redirect from `http` to `https` on the default ports keeps the API key. Set `url` to the
+final address.
+
 `timeout` is the time in seconds that the client waits for data from the server. The
 default is `120`. The server sends a heartbeat every 30 seconds while it gets titles, tracks
 or licences, so a slow service does not cause a timeout. Give a number of seconds. With a

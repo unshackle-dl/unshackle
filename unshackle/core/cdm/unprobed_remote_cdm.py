@@ -11,7 +11,6 @@ from __future__ import annotations
 import functools
 from typing import Any
 
-import requests
 from Crypto.PublicKey import RSA
 from pyplayready.cdm import Cdm as PlayReadyCdm
 from pyplayready.remote.remotecdm import RemoteCdm as PlayReadyRemoteCdm
@@ -19,14 +18,7 @@ from pywidevine.cdm import Cdm as WidevineCdm
 from pywidevine.license_protocol_pb2 import ClientIdentification
 from pywidevine.remotecdm import RemoteCdm as WidevineRemoteCdm
 
-
-class SecretSession(requests.Session):
-    """Drop the serve API secret on a redirect where requests would drop `Authorization`."""
-
-    def rebuild_auth(self, prepared_request: requests.PreparedRequest, response: requests.Response) -> None:
-        super().rebuild_auth(prepared_request, response)
-        if self.should_strip_auth(response.request.url, prepared_request.url):
-            prepared_request.headers.pop("X-Secret-Key", None)
+from unshackle.core.secret_session import SecretSession
 
 
 def _connect(cdm: Any, drm: str, host: str | None, secret: str | None, device_name: str | None) -> None:

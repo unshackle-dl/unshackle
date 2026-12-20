@@ -92,6 +92,7 @@ from unshackle.core.remote_protocol import (
 )
 from unshackle.core.run_plan import session_request
 from unshackle.core.search_result import SearchResult
+from unshackle.core.secret_session import RedirectRefused, SecretSession, changed_host, origin
 from unshackle.core.session import MAX_BACKOFF, record_requests
 from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch, TitleSource
 from unshackle.core.titles import Title_T, Titles_T, remap_titles
@@ -339,7 +340,7 @@ class RemoteClient:
         if self._session is None:
             from unshackle.core import __version__
 
-            self._session = requests.Session()
+            self._session = SecretSession()
             record_requests(self._session)
             self._session.headers["User-Agent"] = f"unshackle/{__version__}"
             if self.api_key:
@@ -385,8 +386,9 @@ class RemoteClient:
                 f"The remote server's answer to {endpoint} was cut off", ClientErrorKind.CONNECT
             ) from None
         except requests.RequestException as e:
+            reason = e if isinstance(e, RedirectRefused) else type(e).__name__
             raise RemoteError(
-                f"Request to remote server failed on {endpoint}: {type(e).__name__}", ClientErrorKind.UNKNOWN
+                f"Request to remote server failed on {endpoint}: {reason}", ClientErrorKind.UNKNOWN
             ) from None
         try:
             detail = resp.json()
@@ -404,9 +406,13 @@ class RemoteClient:
         if resp.status_code >= 400 or late_error:
             if "error_code" not in detail and (resp.status_code == 401 or (resp.status_code == 403 and detail)):
                 server_url = safe_display_url(self.server_url)
+                reason = (
+                    f"redirects to {origin(resp.url)}, which gets no API key"
+                    if changed_host(resp)
+                    else "rejected the API key"
+                )
                 raise RemoteError(
-                    f"Remote server {server_url} rejected the API key (HTTP {resp.status_code})",
-                    APIErrorCode.AUTH_FAILED,
+                    f"Remote server {server_url} {reason} (HTTP {resp.status_code})", APIErrorCode.AUTH_FAILED
                 )
             page_title = re.search(r"<title>(.*?)</title>", resp.text, re.S) if not detail else None
             fallback = f"HTTP {resp.status_code}: {page_title.group(1).strip()}" if page_title else resp.text
@@ -457,7 +463,7 @@ class RemoteClient:
         while True:
             resp = getattr(self.session, method)(url, timeout=timeout, **kwargs)
             # servers differ on which header carries the key, so retry the rest before giving up
-            if resp.status_code == 401 and self.next_auth_header():
+            if resp.status_code == 401 and not changed_host(resp) and self.next_auth_header():
                 continue
             if (
                 not background

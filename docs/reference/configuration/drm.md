@@ -183,8 +183,13 @@ styles: `Device Type`/`device_type`, `System ID`/`system_id`, `Security Level`/`
     unshackle does not send upstream's `HEAD` request or examine the `Server` response
     header, so the server can operate behind a reverse proxy or a CDN that removes or
     changes that header. Thus a `host` that is not a serve API fails at the first licence
-    request, not when unshackle loads the CDM. On a redirect to a different host or port,
-    unshackle removes the `secret` from the request.
+    request, not when unshackle loads the CDM.
+
+!!! note "Redirects to another host"
+    For each remote CDM type, unshackle sends no API key or `secret` on a redirect to a
+    different host, port or scheme, except from `http` to `https` on the default ports. It refuses
+    an HTTP 307 or 308 to such a host when the request has a body, as a challenge does.
+    Set `host` to the final address.
 
 !!! warning "PlayReady `host` needs a `/playready` suffix"
     pyplayready's `RemoteCdm` treats `host` as a base URL and appends its own endpoint paths,

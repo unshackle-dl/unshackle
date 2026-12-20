@@ -366,6 +366,12 @@ job that uses a remote server sends the end request for at most 4s, then its wor
     The server does not know the `api_key` of the `remote_services` entry. Ask the operator for a
     valid API key, or set `auth_headers` when a gateway in front of the server reads another header.
 
+!!! example "`Remote server <url> redirects to <new url>, which gets no API key (HTTP 401)`"
+    The server moved, or a gateway sends its requests to another host. unshackle never sends the
+    API key or a login to another host. If you trust the new host, set it as the `url` of the
+    `remote_services` entry. The line `Refused a redirect to another host, from <url> to <new url>`
+    has the same cause.
+
 !!! example "`403 FORBIDDEN` during a download"
     The request came from a different IP address than the one that created the remote session.
     Remote sessions are bound to that address. Do not move between networks (or NAT egress

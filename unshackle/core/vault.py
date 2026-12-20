@@ -66,6 +66,8 @@ def vault_session(timeout: float) -> Session:
 
     A 429 means the request was not processed, so a POST is safe to send again. A connect or read
     failure is not retried: a lookup waits on every remote vault, so a retry multiplies the timeout.
+
+    Not a SecretSession: a vault can be behind an address that forwards to another host.
     """
     retry = Retry(
         total=RATE_LIMIT_RETRIES,
