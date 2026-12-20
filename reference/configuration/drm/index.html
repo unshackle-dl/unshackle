@@ -2413,8 +2413,14 @@ styles: <code>Device Type</code>/<code>device_type</code>, <code>System ID</code
 <p>unshackle does not send upstream's <code>HEAD</code> request or examine the <code>Server</code> response
 header, so the server can operate behind a reverse proxy or a CDN that removes or
 changes that header. Thus a <code>host</code> that is not a serve API fails at the first licence
-request, not when unshackle loads the CDM. On a redirect to a different host or port,
-unshackle removes the <code>secret</code> from the request.</p>
+request, not when unshackle loads the CDM.</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Redirects to another host</p>
+<p>For each remote CDM type, unshackle sends no API key or <code>secret</code> on a redirect to a
+different host, port or scheme, except from <code>http</code> to <code>https</code> on the default ports. It refuses
+an HTTP 307 or 308 to such a host when the request has a body, as a challenge does.
+Set <code>host</code> to the final address.</p>
 </div>
 <div class="admonition warning">
 <p class="admonition-title">PlayReady <code>host</code> needs a <code>/playready</code> suffix</p>

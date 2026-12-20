@@ -2637,7 +2637,7 @@ default. In other words, config only fills in options you did not set on the com
 <td><code>slow</code></td>
 <td>str</td>
 <td><em>(unset)</em></td>
-<td>Inter-title delay, e.g. <code>"20-40"</code>.</td>
+<td>Inter-title delay in seconds, e.g. <code>"20-40"</code>. At most <code>3600</code>.</td>
 </tr>
 <tr>
 <td><code>best_available</code></td>
@@ -2723,7 +2723,8 @@ to set server-wide download defaults for every request it handles. The API ignor
 config keys it does not know there, <code>speed_limit</code> for example. <code>serve</code> has its own
 <code>global_speed_limit</code>. A <code>serve</code> or <code>services.&lt;TAG&gt;.dl</code> value that the API refuses in a
 request body, <code>workers: 0</code> for example, makes each job that uses it fail at submit with
-<code>400 INVALID_PARAMETERS</code>.</p>
+<code>400 INVALID_PARAMETERS</code>. The API maximum of <code>workers</code>, <code>downloads</code> and <code>download_processes</code>
+does not apply to these values.</p>
 </div>
 <h3 id="service-option-defaults">Service option defaults<a class="headerlink" href="#service-option-defaults" title="Permanent link">&para;</a></h3>
 <p>A service can have its own options, which <code>unshackle dl &lt;TAG&gt; --help</code> lists. To give one a
@@ -2754,11 +2755,13 @@ options, and it ignores a service option with an <code>Ignoring unknown dl optio
 A setting from the service's own <code>config.yaml</code> is not an option: it goes in the service's block
 in <a href="../services/#services"><code>services</code></a>.</p>
 <h3 id="completion-archive">Completion archive<a class="headerlink" href="#completion-archive" title="Permanent link">&para;</a></h3>
-<p><code>dl.skip_existing: true</code> opts CLI downloads into an append-only completion archive under
+<p><code>dl.skip_existing: true</code> opts CLI downloads into a completion archive under
 <code>directories.cache/download-archive/cli.jsonl</code>. <code>--skip-existing</code> enables it for one run;
 <code>--force</code> bypasses its check and still records successful full outputs when the archive is enabled.</p>
 <p>A receipt holds the canonical service tag, title ID (string or integer), and the resolved video
-quality, range and codec. Selection runs normally before checking the archive: a best-available
+quality, range and codec. It also holds the title name for
+<a href="../../../guide/cli-reference/#archive"><code>unshackle archive list</code></a>; the name takes no part in a match.
+Selection runs normally before checking the archive: a best-available
 720p result can match 720p again, but a later 1080p selection downloads. A different quality,
 range or codec does not match. All selected variants must have receipts to skip the title.
 A higher resolution does not satisfy an explicitly lower request.</p>
@@ -2773,8 +2776,10 @@ that the archive skips does not count. A mode above that does not update the arc
 receipt, so each run downloads the same first N titles again.</p>
 <p>This is a completion log, not a media inventory: deleting or moving an output does not remove
 its receipt. It does not compare audio or subtitle choices or inspect existing files. Use
-<code>--force</code> when an archived variant needs to be downloaded again. It does not import job history,
-and history trimming or deletion does not affect it. Clearing the cache removes these receipts.
+<code>--force</code> to download an archived variant again in one run, or
+<a href="../../../guide/cli-reference/#archive"><code>unshackle archive remove</code></a> to delete the receipts of a title.
+It does not import job history, and history trimming or deletion does not affect it. A clear of the
+cache directory keeps these receipts. To start again with an empty archive, delete its file.
 Concurrent writers lock only local archive I/O; simultaneous downloads may both proceed.</p>
 <p>API jobs use separate files named <code>api-&lt;SHA-256 of caller key&gt;.jsonl</code> in the same directory.
 They never consult the CLI archive or another caller's archive. Enable this with the request's

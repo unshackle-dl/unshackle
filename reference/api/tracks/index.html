@@ -3033,6 +3033,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Track.file_id" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;file_id
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.Track.drm_preference" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4920,6 +4931,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;data
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Track.file_id" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;file_id
       
     </span>
   </a>
@@ -7913,7 +7935,7 @@ every cue by it during conversion.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Fix invalid timestamps in WebVTT files, particularly negative timestamps.</p>
+        <p>Set each negative time of a timing line to 00:00:00.000. Cue text stays as it is.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -8284,6 +8306,8 @@ which indicates multi-line subtitles split into separate cues.</p>
 slightly different start times (1ms apart) and different line: positions.
 This merges them into single cues with proper line ordering based on the
 line: position (lower percentage = higher on screen = first line).</p>
+<p>A line of white space is cue text. A line between it and the next timing line is the
+identifier of the next cue.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -8362,8 +8386,8 @@ line: position (lower percentage = higher on screen = first line).</p>
     <div class="doc doc-contents ">
 
         <p>More thorough sanitization of WebVTT files that corrects multiple potential issues.</p>
-<p>This is lossy, so use it only as a fallback once normal parsing has failed. This method discards
-everything before the WEBVTT header line and reduces the header itself to a bare "WEBVTT" line.
+<p>This is lossy, so use it only as a fallback once normal parsing has failed. This method reduces
+the header line to a bare "WEBVTT" line, and adds one when the text has none.
 Negative timestamps become 00:00:00.000, and it pads timestamps that have no hours field to
 HH:MM:SS.mmm.</p>
 
@@ -8631,6 +8655,9 @@ Default when the file has none, and a bold weight keeps both bold values.</p>
 <p>Segmented VTT when merged may have the WEBVTT headers part of the next caption
 as they were not separated far enough from the previous caption and ended up
 as caption text rather than the header for the next segment.</p>
+<p>A header starts a line or touches the text before it, and white space follows it. This stays
+ambiguous: cue text such as "(WEBVTT format)" reads as a header, and a header after a segment
+that ends in a space reads as cue text.</p>
 
 
     </div>
@@ -9112,6 +9139,31 @@ nested saving and safer exists-checks.</p>
 <p>You should not add, change, or remove any data within reserved keys.
 You may use their data, but note that these values can change or be removed
 at any point.</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h3 id="unshackle.core.tracks.Track.file_id" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">file_id</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+<a href="#unshackle.core.tracks.Track.file_id" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">file_id</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>The id as a part of a file name: a short id of plain characters as it is, another one as a hash.</p>
+<p>A service or a remote server chooses the id, so a path never takes <code>id</code> itself.</p>
 
     </div>
 
@@ -10252,7 +10304,9 @@ track twice.</p>
   </span>
 
 <a href="#unshackle.core.tracks.Tracks.partition_hybrid_videos" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">partition_hybrid_videos</span><span class="p">(</span><span class="n">videos</span><span class="p">,</span> <span class="n">non_hybrid_ranges</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">partition_hybrid_videos</span><span class="p">(</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    <span class="n">videos</span><span class="p">,</span> <span class="n">non_hybrid_ranges</span><span class="p">,</span> <span class="n">rpu_only</span><span class="o">=</span><span class="p">()</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -10262,6 +10316,7 @@ track twice.</p>
 pool when the user explicitly requested their range alongside HYBRID, so for
 example <code>-r HYBRID</code> muxes only the hybrid while <code>-r HYBRID,HDR10P</code> also delivers
 HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
+A track in <code>rpu_only</code> never enters the standalone pool.
 A VIVID track to build on must be HEVC, PQ and of the frame rate of a DV track, with no HEVC
 HDR10 or HDR10+ track in the title: those always have the PQ base that the hybrid needs. Call it
 before a filter by height, or a VIVID track that another height rules out counts as a base.</p>
@@ -10309,8 +10364,12 @@ A <code>native_hybrid</code> track is the hybrid itself, so it stays unflagged t
 
 <a href="#unshackle.core.tracks.Tracks.select_hybrid" class="headerlink" title="Permanent link">&para;</a></h3>
 <div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">select_hybrid</span><span class="p">(</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    <span class="n">tracks</span><span class="p">,</span> <span class="n">quality</span><span class="p">,</span> <span class="n">worst</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">generate_dv</span><span class="o">=</span><span class="kc">False</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="p">)</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    <span class="n">tracks</span><span class="p">,</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">quality</span><span class="p">,</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    <span class="n">worst</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    <span class="n">generate_dv</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="n">rpu_only</span><span class="o">=</span><span class="p">(),</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -10319,7 +10378,8 @@ A <code>native_hybrid</code> track is the hybrid itself, so it stays unflagged t
 <p>A track that already carries DV and a PQ base (DV+HDR10P, HDR10+DV, HDR10P+DV, VIVID+DV) is a finished
 hybrid, so its resolution takes that track and no base. One that carries HDR10+ comes first. The other
 resolutions get a base only when a DV track can give it an RPU, or with <code>generate_dv</code>. Each pick follows
-<code>pick_video</code>, and the DV track is the lowest one, the best of that height.</p>
+<code>pick_video</code>, and the DV track is the lowest one, the best of that height. One with the frame rate of a base
+comes first, and <code>generate_dv</code> takes no other one. A track in <code>rpu_only</code> is never the hybrid of its resolution.</p>
 
 
     </div>

@@ -3104,7 +3104,7 @@
 <td>string</td>
 <td>no</td>
 <td><code>null</code></td>
-<td>Full proxy URI on a public host, a Control D resolver as <code>controld://&lt;resolver&gt;@dns.controld.com</code>, or a country code when the API key has <code>server_proxy</code>.</td>
+<td>Full proxy URI on a public host, a Control D resolver as <code>controld://&lt;resolver&gt;@dns.controld.com</code>, or a country code when the API key has <code>server_proxy</code>. At most 2048 characters.</td>
 </tr>
 <tr>
 <td><code>no_proxy</code></td>
@@ -3171,6 +3171,11 @@
 </tr>
 <tr>
 <td><code>400</code></td>
+<td><code>INVALID_INPUT</code></td>
+<td>A <code>proxy</code> that is not a string of at most 2048 characters.</td>
+</tr>
+<tr>
+<td><code>400</code></td>
 <td><code>INVALID_PARAMETERS</code></td>
 <td>Missing <code>query</code>.</td>
 </tr>
@@ -3228,7 +3233,7 @@ A service that sets <code>ANONYMOUS_LIST_TITLES</code> lists its titles with no 
 <td><code>proxy</code></td>
 <td>string</td>
 <td>no</td>
-<td>Full proxy URI on a public host, a Control D resolver as <code>controld://&lt;resolver&gt;@dns.controld.com</code>, or a country code when the API key has <code>server_proxy</code>.</td>
+<td>Full proxy URI on a public host, a Control D resolver as <code>controld://&lt;resolver&gt;@dns.controld.com</code>, or a country code when the API key has <code>server_proxy</code>. At most 2048 characters.</td>
 </tr>
 <tr>
 <td><code>no_proxy</code></td>
@@ -3398,7 +3403,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <tr>
 <td><code>400</code></td>
 <td><code>INVALID_INPUT</code></td>
-<td>Missing <code>service</code> or <code>title_id</code>.</td>
+<td>Missing <code>service</code> or <code>title_id</code>, or a <code>proxy</code> that is not a string of at most 2048 characters.</td>
 </tr>
 <tr>
 <td><code>400</code></td>
@@ -3460,7 +3465,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>wanted</code></td>
 <td>string / string[]</td>
 <td>no</td>
-<td>Episode/season range (e.g. <code>"S01E01-S01E03"</code>), or a song by its number in the track list (e.g. <code>"1-5"</code>, <code>"1,3,7"</code>, or <code>"2x3"</code> for disc 2 track 3). A list of selectors is accepted too.</td>
+<td>Episode/season range (e.g. <code>"S01E01-S01E03"</code>), or a song by its number in the track list (e.g. <code>"1-5"</code>, <code>"1,3,7"</code>, or <code>"2x3"</code> for disc 2 track 3). A list of selectors is accepted too. The selectors can name at most <a href="../../../guide/downloading/#wanted-ranges">10000 entries</a> in total.</td>
 </tr>
 <tr>
 <td><code>season</code></td>
@@ -3574,7 +3579,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <tr>
 <td><code>400</code></td>
 <td><code>INVALID_INPUT</code></td>
-<td>Missing <code>service</code> or <code>title_id</code>.</td>
+<td>Missing <code>service</code> or <code>title_id</code>, or a <code>proxy</code> that is not a string of at most 2048 characters.</td>
 </tr>
 <tr>
 <td><code>400</code></td>
@@ -3721,7 +3726,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>wanted</code></td>
 <td>string / string[]</td>
 <td><code>[]</code></td>
-<td>Episodes or seasons to download, as a list or as one comma-separated string, such as <code>["S01E01", "S01E02"]</code>. Takes the part form <code>"S01E01.2"</code> and the air-date forms <code>"2026-08-11"</code> and <code>"2026-08-01:2026-08-31"</code>. For a music release, a selector is a number in the track list, <code>"1-5"</code> or <code>"1,3,7"</code>, or <code>"{disc}x{track}"</code> such as <code>"2x3"</code>. An empty list downloads all titles.</td>
+<td>Episodes or seasons to download, as a list or as one comma-separated string, such as <code>["S01E01", "S01E02"]</code>. Takes the part form <code>"S01E01.2"</code> and the air-date forms <code>"2026-08-11"</code> and <code>"2026-08-01:2026-08-31"</code>. For a music release, a selector is a number in the track list, <code>"1-5"</code> or <code>"1,3,7"</code>, or <code>"{disc}x{track}"</code> such as <code>"2x3"</code>. The ranges can name at most 10000 entries in total, the excluded ones too. An empty list downloads all titles.</td>
 </tr>
 <tr>
 <td><code>latest_episode</code></td>
@@ -3913,7 +3918,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>slow</code></td>
 <td>boolean / string / integer[]</td>
 <td><code>null</code></td>
-<td>Add a random delay between title downloads. <code>true</code> is 60-120 seconds. <code>"MIN-MAX"</code> or <code>[MIN, MAX]</code> sets the window in seconds, such as <code>"20-40"</code>. MIN must be 5 or more and not more than MAX.</td>
+<td>Add a random delay between title downloads. <code>true</code> is 60-120 seconds. <code>"MIN-MAX"</code> or <code>[MIN, MAX]</code> sets the window in seconds, such as <code>"20-40"</code>. MIN must be 5 or more and not more than MAX, and MAX at most 3600.</td>
 </tr>
 <tr>
 <td><code>split_audio</code></td>
@@ -3955,7 +3960,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>proxy</code></td>
 <td>string</td>
 <td><code>null</code></td>
-<td>Proxy for all requests. Without <code>server_proxy</code> on the API key, it must be a full proxy URI on a public host. With <code>server_proxy</code>, it can also be a country code, which the proxy providers of the server resolve. A Control D resolver, <code>controld://&lt;resolver&gt;@dns.controld.com</code>, is a full proxy URI: the server runs a forwarder for it.</td>
+<td>Proxy for all requests. Without <code>server_proxy</code> on the API key, it must be a full proxy URI on a public host. With <code>server_proxy</code>, it can also be a country code, which the proxy providers of the server resolve. A Control D resolver, <code>controld://&lt;resolver&gt;@dns.controld.com</code>, is a full proxy URI: the server runs a forwarder for it. At most 2048 characters.</td>
 </tr>
 <tr>
 <td><code>no_proxy</code></td>
@@ -3973,7 +3978,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>proxy_download</code></td>
 <td>string</td>
 <td><code>null</code></td>
-<td>Proxy for the downloads only, in the same form as <code>proxy</code>. Manifest, licence and authentication requests use <code>proxy</code>.</td>
+<td>Proxy for the downloads only, in the same form and length as <code>proxy</code>. Manifest, licence and authentication requests use <code>proxy</code>.</td>
 </tr>
 <tr>
 <td><code>no_folder</code></td>
@@ -4007,7 +4012,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 </tr>
 <tr>
 <td><code>workers</code></td>
-<td>integer ≥ 1</td>
+<td>integer ≥ 1 ≤ 64</td>
 <td><code>null</code></td>
 <td>Maximum threads for each track download.</td>
 </tr>
@@ -4019,7 +4024,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 </tr>
 <tr>
 <td><code>download_processes</code></td>
-<td>integer ≥ 1</td>
+<td>integer ≥ 1 ≤ 8</td>
 <td><code>1</code></td>
 <td>Split the segments of a track across this number of processes. Only a large batch uses them.</td>
 </tr>
@@ -4031,7 +4036,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 </tr>
 <tr>
 <td><code>downloads</code></td>
-<td>integer ≥ 1</td>
+<td>integer ≥ 1 ≤ 16</td>
 <td><code>1</code></td>
 <td>Number of tracks to download at the same time.</td>
 </tr>
@@ -4194,7 +4199,7 @@ an HTTP caller would be remote code execution. You configure post-scripts only i
 <li><code>credential</code> (<code>"user:pass"</code>) and <code>credentials</code> (a map): allowed only if <code>serve.allow_job_credentials</code> is truthy (off by default).</li>
 </ul>
 <p>On the server, unshackle merges the effective parameters in this order: defaults → <code>serve:</code> config overrides → service-specific defaults → your request body.</p>
-<p>The server checks each <code>serve:</code> and <code>services.&lt;TAG&gt;.dl</code> value that a job uses with the rules of a request body. A bad value refuses the job with <code>400 INVALID_PARAMETERS</code>, and the message starts with the config block, for example <code>serve: workers must be a positive integer</code>. A value that your request body replaces is not checked.</p>
+<p>The server checks each <code>serve:</code> and <code>services.&lt;TAG&gt;.dl</code> value that a job uses with the rules of a request body. A bad value refuses the job with <code>400 INVALID_PARAMETERS</code>, and the message starts with the config block, for example <code>serve: workers must be a positive integer</code>. A value that your request body replaces is not checked. The maximum of <code>workers</code>, <code>downloads</code> and <code>download_processes</code> applies to a request body only, not to these config values.</p>
 </div>
 <table>
 <thead>
@@ -4213,7 +4218,7 @@ an HTTP caller would be remote code execution. You configure post-scripts only i
 <tr>
 <td><code>400</code></td>
 <td><code>INVALID_INPUT</code></td>
-<td>Missing <code>service</code>/<code>title_id</code> or malformed JSON.</td>
+<td>Missing <code>service</code>/<code>title_id</code>, malformed JSON, an invalid <code>wanted</code>, or a <code>proxy</code> or <code>proxy_download</code> that is not a string of at most 2048 characters.</td>
 </tr>
 <tr>
 <td><code>400</code></td>
@@ -4822,11 +4827,11 @@ The archive is independent of history retention, isolated per API key, and has n
 </tbody>
 </table>
 <h3 id="post-apimaintenanceclear-cache-and-post-apimaintenanceclear-temp"><code>POST /api/maintenance/clear-cache</code> and <code>POST /api/maintenance/clear-temp</code><a class="headerlink" href="#post-apimaintenanceclear-cache-and-post-apimaintenanceclear-temp" title="Permanent link">&para;</a></h3>
-<p>Delete and recreate the cache or temp directory. Both, and refresh-services, need <code>admin: true</code> on the API key or the <code>api_secret</code> itself; any other key gets <code>403 FORBIDDEN</code>. Neither takes a request body. The server blocks both with <code>409 CONFLICT</code> if any job is currently <code>downloading</code> (the <code>details</code> include the offending <code>active_jobs</code>).</p>
+<p>Delete the contents of the cache or temp directory. clear-cache keeps the <a href="../../../reference/configuration/download/#completion-archive">completion archives</a> of <code>skip_existing</code>, and <code>freed_bytes</code> does not count them. Both, and refresh-services, need <code>admin: true</code> on the API key or the <code>api_secret</code> itself; any other key gets <code>403 FORBIDDEN</code>. Neither takes a request body. The server blocks both with <code>409 CONFLICT</code> if any job is currently <code>downloading</code> (the <code>details</code> include the offending <code>active_jobs</code>).</p>
 <p>The <code>409</code> guard is about active file I/O, not an arbitrary lock. An in-flight job may still be <em>reading</em> cached title data under the cache directory, and active download workers are <em>writing</em> segment files under temp. The removal of either directory mid-download would corrupt those jobs, so the endpoints refuse while a download is in progress.</p>
 <div class="admonition warning">
 <p class="admonition-title">clear-cache also wipes download history</p>
-<p>The persistent history read by <a href="#get-apihistory"><code>GET /api/history</code></a> lives in <code>api_history.jsonl</code> <strong>inside the cache directory</strong>. Because clear-cache deletes and recreates that whole directory, calling it also erases your entire download history, not only cached title data. If you want to keep history, do not clear the cache. Remove individual entries with <a href="#delete-apihistoryjob_id"><code>DELETE /api/history/{job_id}</code></a> instead.</p>
+<p>The persistent history read by <a href="#get-apihistory"><code>GET /api/history</code></a> lives in <code>api_history.jsonl</code> <strong>inside the cache directory</strong>. Because clear-cache deletes everything in that directory except the completion archives, which hold title names and IDs, calling it also erases your entire download history, not only cached title data. If you want to keep history, do not clear the cache. Remove individual entries with <a href="#delete-apihistoryjob_id"><code>DELETE /api/history/{job_id}</code></a> instead.</p>
 </div>
 <div class="tabbed-set tabbed-alternate" data-tabs="17:1"><input checked="checked" id="__tabbed_17_1" name="__tabbed_17" type="radio" /><div class="tabbed-labels"><label for="__tabbed_17_1">Response <code>200</code></label></div>
 <div class="tabbed-content">

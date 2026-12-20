@@ -3227,7 +3227,8 @@ ignores the <code>decryption</code> setting entirely. You do not need to configu
 fetches the content key directly (from the given URI or an inline <code>data:</code> URL) and
 decrypts each segment in-process with AES-CBC. There is no device, no CDM, and no
 licence challenge, so you do not set anything up. unshackle decrypts such tracks
-automatically during download.</p>
+automatically during download. Segments before the first <code>EXT-X-KEY</code> tag are clear, and unshackle
+keeps them as they are.</p>
 <p>The <code>EXT-X-KEY</code> URI must return a content key of exactly 16 bytes, or the download stops with an error.
 If a decrypted segment has no valid PKCS7 padding, unshackle keeps the output and
 logs one warning for the track, because the content key is possibly wrong.</p>

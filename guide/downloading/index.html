@@ -3350,7 +3350,7 @@ the first continues with the best resolution that is available, and the second p
 lowest-bitrate video.</p>
 <p>A <code>quality</code> in the config counts as a requested resolution. When <code>--best-available</code> finds none of the
 requested resolutions, <code>--worst</code> also picks from the lowest resolution. In hybrid mode, that is the
-lowest resolution that has an HDR10, HDR10+ or HDR Vivid base.</p>
+lowest resolution that has an HDR10, HDR10+ or HDR Vivid base, or a track that is already a hybrid.</p>
 <div class="language-shell highlight"><span class="filename">Never fail on a missing resolution</span><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>-q<span class="w"> </span><span class="m">2160</span><span class="w"> </span>--best-available<span class="w"> </span>EXAMPLE<span class="w"> </span>0ABC123
 </span></code></pre></div>
 <h2 id="video-codec-and-colour-range">Video codec and colour range<a class="headerlink" href="#video-codec-and-colour-range" title="Permanent link">&para;</a></h2>
@@ -3420,9 +3420,10 @@ and goes on with the other resolutions of the title. When no hybrid file at all 
 the title fails.</p>
 <p>A track that is <code>DV+HDR10P</code>, <code>HDR10+DV</code>, <code>HDR10P+DV</code> or <code>VIVID+DV</code> in <code>--list</code> already carries Dolby Vision and
 an HDR10, HDR10+ or PQ HDR Vivid base, so it is already a hybrid. At a resolution that has one, <code>-r HYBRID</code> selects it
-and muxes it as it is, with no base track and no dovi_tool step. A track that carries HDR10+
+(when it also matches <code>-vb</code> or <code>-vb-range</code>) and muxes it as it is, with no base track and no dovi_tool step. A track that carries HDR10+
 comes first, then the highest bitrate (the lowest with <code>--worst</code>). The other resolutions get a
-hybrid that unshackle makes.</p>
+hybrid that unshackle makes. With no <code>-q</code>, the tallest HEVC base or finished hybrid sets the
+resolution, also when the title has a taller Dolby Vision track.</p>
 <p>To keep an HDR10+ deliverable <em>alongside</em> the hybrid, request both ranges:
 <code>-r HYBRID,HDR10P</code>. <code>-r HYBRID</code> on its own muxes only the merged hybrid.</p>
 </div>
@@ -3504,7 +3505,9 @@ resolution/codec/range/language combination. One requested video language is one
 language here, also when it matches more than one regional tag (<code>en</code> can match
 <code>en-AU</code> and <code>en-GB</code>). To pick a different bitrate, give an exact bitrate (<code>-vb</code>, <code>-ab</code>)
 or a bitrate range (<code>-vb-range</code>, <code>-ab-range</code>); the
-<a href="../cli-reference/#quality-codec-bitrate-range">CLI reference</a> describes each.</p>
+<a href="../cli-reference/#quality-codec-bitrate-range">CLI reference</a> describes each. With
+<code>-r HYBRID</code>, the video bitrate selects the base. A Dolby Vision track with a different
+bitrate only gives metadata to the base, and unshackle does not save it as its own file.</p>
 <h3 id="real-bitrate-probing">Real bitrate probing<a class="headerlink" href="#real-bitrate-probing" title="Permanent link">&para;</a></h3>
 <p>Manifest-declared bitrates are sometimes rounded or wrong. Services often advertise a
 <strong>peak</strong> or <strong>nominal</strong> bandwidth that is far from the track's real average. This matters
@@ -3725,6 +3728,8 @@ select the tracks of a music release. By default, unshackle downloads <strong>al
 <p><code>-w</code> / <code>--wanted</code> accepts season and episode ranges, comma-separated. Prefix a token
 with <code>-</code> to exclude it. For a music release, the same option takes track numbers. Read
 <a href="#songs">songs</a> below.</p>
+<p>The ranges can name at most 10000 entries in total. An entry is one episode, part, track or date, or
+one full season. The tokens that exclude count too.</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="1:5"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><input id="__tabbed_1_4" name="__tabbed_1" type="radio" /><input id="__tabbed_1_5" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">Whole seasons</label><label for="__tabbed_1_2">Specific episodes</label><label for="__tabbed_1_3">Exclusions</label><label for="__tabbed_1_4">Split episodes</label><label for="__tabbed_1_5">Air dates</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
@@ -3971,7 +3976,7 @@ Read <a href="../output-and-naming/#music-output-files">Music output files</a>.<
 metadata substituted into <code>{variable}</code> placeholders. It is repeatable, and it replaces the
 <code>post_scripts</code> config for that run. No <code>success</code> post-script operates under <code>--no-mux</code>, because
 that run writes no muxed output; a song is the exception, because <code>--no-mux</code> does not apply to it.
-A <code>failure</code> post-script still operates if the download fails.</p>
+A <code>failure</code> post-script still operates if the download or a later step fails.</p>
 <div class="language-shell highlight"><span class="filename">Hand each finished file to an uploader</span><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--postscript<span class="w"> </span><span class="s2">"python /opt/upload.py {filepath} --service={service}"</span><span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
 </span></code></pre></div>
 <p><code>--no-postscript</code> operates the run with no post-script at all. It silences the <code>post_scripts</code>

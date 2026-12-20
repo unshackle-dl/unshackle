@@ -3038,7 +3038,7 @@ the background, and answers at once with the login state <code>authenticating</c
 </tr>
 <tr>
 <td><code>proxy</code></td>
-<td>A full proxy URI, <code>tunnel:&lt;id&gt;</code> for a <code>--local-proxy</code> tunnel, or, with <code>server_proxy</code>, a country code or <code>provider:country</code>.</td>
+<td>A full proxy URI, <code>tunnel:&lt;id&gt;</code> for a <code>--local-proxy</code> tunnel, or, with <code>server_proxy</code>, a country code or <code>provider:country</code>. At most 2048 characters.</td>
 </tr>
 <tr>
 <td><code>no_proxy</code></td>
@@ -3166,7 +3166,7 @@ keys from track data, and keeps the cache on the server.</p>
 <tr>
 <td><code>400</code></td>
 <td><code>INVALID_INPUT</code></td>
-<td>No <code>service</code> or <code>title_id</code>, a <code>session_id</code> that is not the canonical text of a version 4 UUID, a bad <code>cache</code>, <code>plugins</code>, <code>cdm_clients</code> or <code>preferences</code> value, or a <code>proxy_region</code> that is not a country code.</td>
+<td>No <code>service</code> or <code>title_id</code>, a <code>session_id</code> that is not the canonical text of a version 4 UUID, a bad <code>cache</code>, <code>plugins</code>, <code>cdm_clients</code> or <code>preferences</code> value, a <code>proxy</code> that is not a string of at most 2048 characters, or a <code>proxy_region</code> that is not a country code.</td>
 </tr>
 <tr>
 <td><code>400</code></td>
@@ -3727,7 +3727,7 @@ answers only from the server vault.</p>
 </tr>
 <tr>
 <td><code>is_certificate</code></td>
-<td><code>true</code> for a service certificate request (relay mode).</td>
+<td><code>true</code> for a service certificate request (relay mode). A lent-device remote session relays only such a request, with <code>drm_type</code> <code>widevine</code> and the Widevine service certificate request as the <code>challenge</code>. It refuses each other challenge with <code>SERVER_CDM_CAPPED</code>.</td>
 </tr>
 <tr>
 <td><code>keys</code> (response)</td>
@@ -3799,7 +3799,7 @@ answers only from the server vault.</p>
 <tr>
 <td><code>403</code></td>
 <td><code>SERVER_CDM_CAPPED</code></td>
-<td>A single track that the server does not license live. <code>details.reason</code> is <code>server_cdm_max_height</code> (above the licence cap, with <code>max_height</code>), <code>client_device</code> (a client-device remote session), or <code>server_device</code> (a lent-device remote session, for a track that no vault holds).</td>
+<td>A single track that the server does not license live. <code>details.reason</code> is <code>server_cdm_max_height</code> (above the licence cap, with <code>max_height</code>), <code>client_device</code> (a client-device remote session), or <code>server_device</code> (a lent-device remote session, for a track that no vault holds or for a relayed licence challenge).</td>
 </tr>
 <tr>
 <td><code>404</code></td>
@@ -4013,8 +4013,9 @@ and never takes them from one.</p>
 <li><strong>A tunnel proxy needs its own credentials.</strong> The SOCKS5 proxy of a tunnel listens on loopback
   only, and needs a username and password for that tunnel, so a raw <code>socks5h://127.0.0.1:&lt;port&gt;</code>
   proxy from a client fails.</li>
-<li><strong>One log line for each record.</strong> The server strips control characters from each user value
-  before it logs it, so a client cannot forge a log record.</li>
+<li><strong>Short user values in the log.</strong> The server strips control characters from each user value in a
+  log message and cuts the value at 2000 characters, so a client cannot forge a log record. A
+  traceback stays whole.</li>
 </ul>
 
 

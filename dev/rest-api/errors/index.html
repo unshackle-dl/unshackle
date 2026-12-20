@@ -2512,6 +2512,7 @@ stable across releases.</p>
 <p>For each error response, the server logs one <code>WARNING</code> line on the <code>api</code> logger:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>Error ref 7f3a2c: SERVICE_ERROR 422 POST /api/session/&lt;id&gt;/license service=EXAMPLE user=alice: Licence request failed: ...
 </span></code></pre></div>
+<p>The line holds the first 2000 characters of the message. The reply holds the full message.</p>
 <p>On an API key with <code>shared: true</code>, <code>user</code> also gives the <code>X-Client-Id</code> value and the UTC time the request
 arrived: <code>user=tier1 member=&lt;id&gt; at=2026-12-16T17:00:00Z</code>.</p>
 <p>Search the server log for <code>Error ref &lt;ref&gt;</code>. The handler's traceback, when there is one,

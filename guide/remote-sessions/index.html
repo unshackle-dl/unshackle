@@ -2683,14 +2683,22 @@ in two ways:</p>
 <li><strong>A drain.</strong> The operator can announce a restart. The client then finishes the current title,
   ends its remote session so that the refreshed cache comes back, waits until the server is back,
   opens a new remote session and continues with the next title.</li>
-<li><strong>A lost remote session.</strong> After a connection error, an answer cut off after its headers, a timeout,
+<li>
+<p><strong>A lost remote session.</strong> After a connection error, an answer cut off after its headers, a timeout,
   a closed tunnel or a gateway error page, the client waits for the server and checks the old remote
   session. A live remote session takes the call again only after a connection error, because a call
   that timed out can already have run. A cut-off answer counts as a connection error, so the server
   can run that call twice. The client replaces a lost remote session: it opens a new one, gets the
   titles and the tracks of the current title again, and sends the failed call again. It matches a
-  title by season and episode number, and a track by its attributes, so a new ID on the server
-  changes nothing for the run.</li>
+  track by its attributes, as the server first listed them. When no track matches, the client sends the
+  old ID and the server refuses it with an error.</p>
+<p>A title keeps its ID when the server still lists it. For a title with a new ID, the client compares
+the season and episode number, the name and year of a movie, or the artist, album, name, disc and
+track of a song. It compares them as the server first listed them, so <code>title_map</code>,
+<code>--continuous-episodes</code>, <code>--tvdb-order</code> and <code>--enrich</code> change nothing for the match. A song with a
+playlist position matches by its ID only. When no title or more than one title matches, the client
+sends the old ID and the server refuses it with an error.</p>
+</li>
 </ul>
 <p>The client waits up to 30 minutes for the server, which covers the drain of a deploy. A Ctrl+C ends
 this wait. The client stops with an error when the new remote session licenses differently from the
@@ -2751,6 +2759,13 @@ or reverse proxy allows the connection.</p>
 <p class="admonition-title"><code>Remote server &lt;url&gt; rejected the API key (HTTP 401)</code></p>
 <p>The server does not know the <code>api_key</code> of the <code>remote_services</code> entry. Ask the operator for a
 valid API key, or set <code>auth_headers</code> when a gateway in front of the server reads another header.</p>
+</div>
+<div class="admonition example">
+<p class="admonition-title"><code>Remote server &lt;url&gt; redirects to &lt;new url&gt;, which gets no API key (HTTP 401)</code></p>
+<p>The server moved, or a gateway sends its requests to another host. unshackle never sends the
+API key or a login to another host. If you trust the new host, set it as the <code>url</code> of the
+<code>remote_services</code> entry. The line <code>Refused a redirect to another host, from &lt;url&gt; to &lt;new url&gt;</code>
+has the same cause.</p>
 </div>
 <div class="admonition example">
 <p class="admonition-title"><code>403 FORBIDDEN</code> during a download</p>

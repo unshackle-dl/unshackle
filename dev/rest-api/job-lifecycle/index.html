@@ -2864,7 +2864,9 @@ context. When you start the server with <code>--debug-api</code>, <code>error_tr
 <p class="admonition-title">Secrets are scrubbed from error text</p>
 <p>A service can echo a credential or a proxy URL into its output. The server masks
 any known secret values out of <code>error_message</code>, <code>error_details</code>, <code>error_traceback</code>,
-and <code>worker_stderr</code> before returning them, so it is safe to log these fields.</p>
+and <code>worker_stderr</code> before returning them, so it is safe to log these fields. It also
+masks the content keys in the command of a failed decrypt tool and in each <code>KID:KEY</code> pair,
+and keeps each KID.</p>
 </div>
 <p>The error-code catalogue and how each maps to an HTTP status is on the
 <a href="../errors/">Error Responses</a> page.</p>
@@ -3067,8 +3069,8 @@ history file), it masks the sensitive keys (<code>credential</code>, <code>crede
 <code>token</code>, <code>api_key</code>) and strips userinfo from proxy URLs. The manager also scrubs
 free-text fields that a service might have leaked a secret into (<code>error_message</code>,
 <code>error_details</code>, <code>error_traceback</code>, <code>worker_stderr</code>, and job worker stdout/stderr in the
-logs). It removes the job's known secret values, longest-match first, before it returns
-or logs them.</p>
+logs). It removes the content key of a failed decrypt command and of each <code>KID:KEY</code> pair, then
+the job's known secret values, longest-match first, before it returns or logs them.</p>
 <h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../endpoints/">Endpoints</a>: the full request/response reference for every job endpoint.</li>

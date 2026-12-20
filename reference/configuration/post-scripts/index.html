@@ -2489,7 +2489,7 @@ is the same as <code>{command: "...", event: success, mode: file}</code>.</p>
 <tr>
 <td><code>event</code></td>
 <td><code>success</code></td>
-<td><code>success</code> when a file was written, <code>failure</code> when the download failed</td>
+<td><code>success</code> when a file was written, <code>failure</code> when the download of a title or a later step of it failed</td>
 </tr>
 <tr>
 <td><code>mode</code></td>
@@ -2630,7 +2630,7 @@ values.</p>
 </tr>
 <tr>
 <td><code>{error}</code></td>
-<td>Failure message. Empty on success</td>
+<td>Failure message, with the content key of a decrypt command and of each <code>KID:KEY</code> pair masked as <code>***</code>. Empty on success</td>
 </tr>
 </tbody>
 </table>
@@ -2650,9 +2650,8 @@ string as absent. Write your script to accept an empty value for every variable.
   file, because SDR is the absence of an HDR tag in a filename rather than a tag that
   reads <code>SDR</code>. <code>{edition}</code>, <code>{atmos}</code>, <code>{multi}</code>, <code>{dual}</code>, <code>{hfr}</code> and <code>{3d}</code> behave the same
   way. If your script needs the word <code>SDR</code>, derive it from an empty <code>{hdr}</code> yourself.</li>
-<li>The post-script is a <code>failure</code> one. A failed download has no output file to read metadata
-  from, so everything that comes from the output file is empty. See
-  <a href="#events">Events</a>.</li>
+<li>The post-script is a <code>failure</code> one. It describes the title and no output file, so everything
+  that comes from the output file is empty. See <a href="#events">Events</a>.</li>
 </ul>
 <p>There is no <code>{variable?}</code> conditional here, unlike <code>output_template</code>. The token is
 always passed, so the argument list your script receives keeps the same shape on every
@@ -2727,8 +2726,8 @@ not the default. A music download writes no sidecars at all.</p>
 <p>Paths are absolute and separated by a newline, because a newline is the only character that
 cannot appear in a filename on any supported OS. The whole list arrives as a single
 argument, so your template needs no quoting.</p>
-<p>When one download writes several outputs (<code>-q 1080,720</code>), each output's folder gets its own
-copy of the sidecar files, and each invocation lists the copies sitting beside its own
+<p>When one download writes several outputs (<code>-q 1080,720</code>), each output gets its own copy of the
+sidecar files, named after it, and each invocation lists the copies sitting beside its own
 <code>{filepath}</code>.</p>
 <div class="language-python highlight"><span class="filename">Reading {sidecars} in Python</span><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">subs</span> <span class="o">=</span> <span class="p">[</span><span class="n">p</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">removeprefix</span><span class="p">(</span><span class="s2">"--subs="</span><span class="p">)</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span> <span class="k">if</span> <span class="n">p</span><span class="p">]</span>
 </span></code></pre></div>
@@ -2772,9 +2771,9 @@ the post-script for that season as soon as the episode lands.</p>
 <p>A title that track selection skips (<code>--skip-missing</code>, <code>-ado</code>, or <code>-fso</code> with <code>-S</code>) counts as done. The
 <code>season</code> post-script still fires for the episodes that landed, so the folder can be missing
 the skipped episodes. A run that skips every title fails, and then no <code>season</code> post-script fires.</p>
-<p>A title that fails stops the whole run. unshackle dispatches the <code>failure</code> post-script for
-that title and then returns. It downloads no further title, and no <code>season</code> or <code>run</code>
-post-script fires after that point. This applies to every title type. If one episode of S01
+<p>A title that fails stops the whole run. unshackle downloads no further title, and no <code>season</code> or
+<code>run</code> post-script fires after that point. See <a href="#events">Events</a> for the <code>failure</code> post-script of
+that title. This applies to every title type. If one episode of S01
 fails, the S01 post-script does not fire at all.</p>
 </div>
 <p>unshackle attaches the post-script to the folder, not to the season, so one season landing in
@@ -2817,15 +2816,19 @@ A one-track download fires the album post-script as soon as that track lands. If
 the run stops there, so the album post-script never fires, in the same way as an episode and its
 season.</p>
 <h2 id="events">Events<a class="headerlink" href="#events" title="Permanent link">&para;</a></h2>
-<p><code>success</code> runs after the file has moved to its final path. <code>failure</code> runs when the download
-fails, with <code>{filepath}</code> empty and <code>{error}</code> set. Each track of an album is its own title.
-A music <code>failure</code> post-script therefore describes the track that failed, not the release.</p>
+<p><code>success</code> runs after the file has moved to its final path. <code>failure</code> runs when the download of a
+title fails, or a later step of it, such as the decryption, the mux or the move to the final path.
+<code>{filepath}</code> is then empty, also when a file is already at its final path, and <code>{error}</code> is set. Each track of an album is its own
+title. A music <code>failure</code> post-script therefore describes the track that failed, not the release.</p>
+<p><code>failure</code> runs once for a title. When a title has several output files and a later one fails, <code>success</code>
+has already run for each file before it. <code>failure</code> does not run for a title that fails before its
+download starts, for example in the track selection, or when you stop the run.</p>
 <div class="admonition warning">
 <p class="admonition-title"><code>failure</code> only fires in <code>file</code> mode</p>
 <p>A <code>failure</code> entry with <code>mode: season</code> or <code>mode: run</code> never runs. Leave <code>mode</code> at its
 default on a failure entry.</p>
 </div>
-<p>A <code>failure</code> post-script has no output file to read metadata from, so it carries only what the
+<p>A <code>failure</code> post-script reads no output file, so it carries only what the
 title object already knew: <code>{title}</code>, <code>{title_raw}</code>, <code>{title_id}</code>, <code>{year}</code>, <code>{season}</code>,
 <code>{episode}</code>, <code>{part}</code>, <code>{season_episode}</code>, <code>{absolute}</code>, <code>{date}</code>, <code>{episode_name}</code>, the music
 release fields such as <code>{artist}</code> and <code>{album}</code>, <code>{service}</code>, the tagging IDs and <code>{error}</code>.
@@ -2876,7 +2879,8 @@ environment variable inside your script rather than putting it in the <code>comm
 <ul>
 <li>No <code>success</code> post-script operates under <code>--no-mux</code> or <code>--skip-dl</code>, because neither writes a
   muxed output. A song is the exception: <code>--no-mux</code> does not apply to it, so its post-scripts
-  operate. A <code>failure</code> post-script still runs under <code>--no-mux</code> if the download itself fails.</li>
+  operate. A <code>failure</code> post-script still runs under <code>--no-mux</code> if the download or a
+  later step fails.</li>
 <li><code>failure</code> post-scripts only operate in <code>file</code> mode.</li>
 <li>There is no webhook sender. Call <code>curl</code> from a script instead.</li>
 <li>Script output is not captured. Redirect it inside your own script if you want a log.</li>

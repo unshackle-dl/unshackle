@@ -2484,6 +2484,10 @@ login page, is unreachable: unshackle logs one warning and skips the vault for t
 run, and the <code>serve</code> health check reports the vault as failed. In <code>json</code> mode, HTTP 404 to a
 lookup means that the vault has no entry. In <code>decrypt_labs</code> mode, an error status other than
 429 is a miss.</p>
+<p><code>host</code> can be an address that redirects to another host. The password, token or API key then goes to
+the new host too. In <code>json</code> and <code>decrypt_labs</code> mode, the redirect must be an HTTP 307 or 308: a 301 or
+302 changes the <code>POST</code> to a <code>GET</code> with no body. In <code>query</code> mode, the redirect must keep the query
+parameters.</p>
 <h3 id="api"><code>API</code><a class="headerlink" href="#api" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
