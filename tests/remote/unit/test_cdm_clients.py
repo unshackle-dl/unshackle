@@ -194,6 +194,7 @@ def client_kind(reply: dict) -> Any:
     remote.server_draining = lambda: False
     remote.session = requests.Session()
     remote._tracks_by_title, remote._chapters_by_title, remote._title_alias = {}, {}, {}
+    remote._first_tracks = {}
     remote.get_tracks(SimpleNamespace(id="t1"))
     return remote.cdm_client
 

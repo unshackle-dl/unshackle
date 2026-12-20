@@ -20,6 +20,7 @@ import sys
 import time
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from copy import copy
 from dataclasses import replace
 from functools import partial
 from http.cookiejar import CookieJar
@@ -103,7 +104,7 @@ from unshackle.core.tracks import Chapters, Tracks
 from unshackle.core.tracks.track import Track
 from unshackle.core.tunnel import PROXY_PORTS, TunnelClient, parse_retry_after
 from unshackle.core.utils import run_proxy
-from unshackle.core.utils.collections import ci_get
+from unshackle.core.utils.collections import ci_get, flatten
 from unshackle.core.utils.redact import redact_path, redact_text, safe_display_url
 from unshackle.core.utils.service_params import service_options
 from unshackle.core.wire import apply_tracks_reply, build_chapters, build_music, build_title
@@ -530,13 +531,22 @@ def segment_uri_filter(uris: Iterable[Any]) -> Callable[[Any], bool]:
 def title_key(title: Title_T) -> tuple:
     """What tells a title apart from the others in one listing, other than its id: a service may vary the id per listing.
 
+    A movie and a song have their name in it, so a title with another name does not match on its year or track number.
     A song with a position has only its id: an edited playlist gives that number to another song.
     """
     if isinstance(title, Episode):
         return (title.season, title.number, title.part)
     if isinstance(title, Song):
-        return (title.id,) if title.position else (title.disc, title.track)
-    return (getattr(title, "year", None),)
+        return (title.id,) if title.position else (title.artist, title.album, title.name, title.disc, title.track)
+    return (title.name, title.year)
+
+
+def ids_by_key(titles: Iterable[Title_T]) -> dict[tuple, list[str]]:
+    """The ids of the titles under each ``title_key``."""
+    ids: dict[tuple, list[str]] = {}
+    for title in titles:
+        ids.setdefault(title_key(title), []).append(str(title.id))
+    return ids
 
 
 def resolve_auth_headers(svc: dict, server_name: str) -> list[str]:
@@ -1004,7 +1014,9 @@ class RemoteService(TitleSource):
         self._service_params = service_params or {}
         self.log = logging.getLogger(service_tag)
         self._titles: Titles_T | None = None
+        self._first_ids: dict[tuple, list[str]] = {}
         self._tracks_by_title: dict[str, Tracks] = {}
+        self._first_tracks: dict[str, list[AnyTrack]] = {}
         self._chapters_by_title: dict[str, list] = {}
         self.lifetime = RemoteSessionLifetime(self.client, self.save_session_cache)
         self.client_licensed: set[str] = set()  # track ids this machine's device licenses by challenge relay
@@ -1019,6 +1031,7 @@ class RemoteService(TitleSource):
         self._current_title: Title_T | None = None
         # client title and track id -> the id a reopened session gave the same title or track
         self._title_alias: dict[str, str] = {}
+        self._moved_ids: set[str] = set()
         self._track_alias: dict[str, str] = {}
 
         self.session = requests.Session()
@@ -1465,7 +1478,9 @@ class RemoteService(TitleSource):
     def reopen(self) -> bool:
         """Open a new remote session after the release of the last one, and load the current title's tracks on it again.
 
-        A track the new remote session gives another id keeps its old one here, and calls translate it.
+        A title or track the new remote session gives another id keeps its old one here, and calls translate it.
+        Titles match by their keys in the first listing, and tracks by their copies from it, as dl changes the title
+        and track objects in place. A title or track with no match keeps its id, which the server then refuses.
         """
         grants = self.licence_path()
         self._segment_filters.clear()
@@ -1480,21 +1495,26 @@ class RemoteService(TitleSource):
                     "titles", []
                 )
                 with malformed_answer("titles"):
-                    fresh_titles = [build_title(t, self.service_tag, self.title_id) for t in listing]
-                for old in self._titles or []:
-                    same = [t for t in fresh_titles if title_key(t) == title_key(old)]
-                    if len(same) == 1 and str(same[0].id) != str(old.id):
-                        self._title_alias[str(old.id)] = str(same[0].id)
+                    fresh_ids = ids_by_key(build_title(info, self.service_tag, self.title_id) for info in listing)
+                kept = set(flatten(self._first_ids.values())) & set(flatten(fresh_ids.values()))
+                for key, old in self._first_ids.items():
+                    new = fresh_ids.get(key, [])
+                    if len(old) == len(new) == 1 and kept.isdisjoint(old + new):
+                        self._moved_ids.add(old[0])
+                        self._title_alias[old[0]] = new[0]
                 title = self._current_title
                 require_run()
                 if title is not None:
-                    held = self._tracks_by_title.pop(str(title.id), None)
+                    tracks_by_title, first_tracks = self._tracks_by_title, self._first_tracks
+                    held = tracks_by_title.pop(str(title.id), None)
+                    first = first_tracks.get(str(title.id), [])
                     try:
                         fresh = list(self.get_tracks(title))
                     finally:  # dl holds the old track objects, so the cache keeps them
                         if held is not None:
-                            self._tracks_by_title[str(title.id)] = held
-                    for track in held or []:
+                            tracks_by_title[str(title.id)] = held
+                            first_tracks[str(title.id)] = first
+                    for track in first:
                         match = match_track(track, fresh)
                         if match is not None and str(match.id) != str(track.id):
                             self._track_alias[str(track.id)] = str(match.id)
@@ -1533,6 +1553,8 @@ class RemoteService(TitleSource):
         result = cast(TitlesReply, self.session_call(lambda sid: self.client.get(TITLES_ROUTE.format(session_id=sid))))
         with malformed_answer("titles"):
             titles_list = [build_title(t, self.service_tag, self.title_id) for t in result.get("titles") or []]
+            self._first_ids = ids_by_key(titles_list)
+        self.drop_aliases(set(flatten(self._first_ids.values())))
         first = titles_list[0] if titles_list else None
         if isinstance(first, Episode):
             self._titles = Series(titles_list)
@@ -1542,6 +1564,27 @@ class RemoteService(TitleSource):
         else:
             self._titles = Movies(titles_list)
         return self._titles
+
+    def drop_aliases(self, listed: set[str]) -> None:
+        """Drop the alias of each ``listed`` id, and the tracks and chapters of each that had one since its last listing.
+
+        The alias goes before this replaces the caches, and :meth:`get_tracks` takes the caches before it reads the
+        alias, so a call that still runs under the alias stores its tracks in the old ones. A reopen does the same.
+        """
+        back = self._moved_ids & listed
+        if not back:
+            return
+        tracks, first_tracks = self._tracks_by_title.copy(), self._first_tracks.copy()
+        chapters = self._chapters_by_title.copy()
+        for title_id in back:
+            self._title_alias.pop(title_id, None)
+            tracks.pop(title_id, None)
+            chapters.pop(title_id, None)
+            for track in first_tracks.pop(title_id, []):
+                self._track_alias.pop(str(track.id), None)
+                self._segment_filters.pop(str(track.id), None)
+        self._tracks_by_title, self._first_tracks, self._chapters_by_title = tracks, first_tracks, chapters
+        self._moved_ids -= back
 
     def get_titles_cached(self, title_id: str | None = None) -> Titles_T:
         """Apply the client's local title_map to titles fetched from the remote server.
@@ -1561,8 +1604,9 @@ class RemoteService(TitleSource):
         if title_id not in self._tracks_by_title and not _mute.recovering and self.server_draining():
             self.reopen_after_drain()
         self._current_title = title
-        if title_id in self._tracks_by_title:
-            return self._tracks_by_title[title_id]
+        tracks_by_title, first_tracks, chapters = self._tracks_by_title, self._first_tracks, self._chapters_by_title
+        if title_id in tracks_by_title:
+            return tracks_by_title[title_id]
         result = self.session_call(
             lambda sid: self.client.post(
                 TRACKS_ROUTE.format(session_id=sid),
@@ -1585,8 +1629,9 @@ class RemoteService(TitleSource):
             if not track.url:
                 track.resolve_url = partial(self.track_url, track)
 
-        self._tracks_by_title[title_id] = tracks
-        self._chapters_by_title[title_id] = result.get("chapters", [])
+        tracks_by_title[title_id] = tracks
+        first_tracks[title_id] = [copy(track) for track in tracks]
+        chapters[title_id] = result.get("chapters", [])
 
         return tracks
 

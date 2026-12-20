@@ -295,8 +295,15 @@ in two ways:
   that timed out can already have run. A cut-off answer counts as a connection error, so the server
   can run that call twice. The client replaces a lost remote session: it opens a new one, gets the
   titles and the tracks of the current title again, and sends the failed call again. It matches a
-  title by season and episode number, and a track by its attributes, so a new ID on the server
-  changes nothing for the run.
+  track by its attributes, as the server first listed them. When no track matches, the client sends the
+  old ID and the server refuses it with an error.
+
+    A title keeps its ID when the server still lists it. For a title with a new ID, the client compares
+    the season and episode number, the name and year of a movie, or the artist, album, name, disc and
+    track of a song. It compares them as the server first listed them, so `title_map`,
+    `--continuous-episodes`, `--tvdb-order` and `--enrich` change nothing for the match. A song with a
+    playlist position matches by its ID only. When no title or more than one title matches, the client
+    sends the old ID and the server refuses it with an error.
 
 The client waits up to 30 minutes for the server, which covers the drain of a deploy. A Ctrl+C ends
 this wait. The client stops with an error when the new remote session licenses differently from the

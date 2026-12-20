@@ -133,9 +133,7 @@ def test_malformed_titles_from_the_server_are_one_remote_error(answer: dict[str,
 def test_malformed_tracks_from_the_server_are_one_remote_error(answer: dict[str, Any]) -> None:
     from unshackle.core.titles import Movie
 
-    service = RemoteService.__new__(RemoteService)
-    service._tracks_by_title = {}
-    service._title_alias = {}
+    service = make_service()
     service.server_draining = lambda: False  # type: ignore[method-assign]
     service.session_call = lambda call: answer  # type: ignore[method-assign]
     with pytest.raises(RemoteError):

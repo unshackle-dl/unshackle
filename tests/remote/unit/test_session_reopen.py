@@ -2,27 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable
 from threading import Event, Lock
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import click
 import pytest
 import requests
 import responses
+from aiohttp import web
 from langcodes import Language
 
 from tests.remote.sessions import hold_session, in_thread
+from tests.remote.unit.test_remote_loopback import KEY, StubService, forget, server  # noqa: F401
 from tests.remote.unit.test_tunnel import wait_until
+from unshackle.commands.dl import replace_sdh_tracks
+from unshackle.core import remote_service
+from unshackle.core.api import handlers
+from unshackle.core.api.routes import setup_routes
+from unshackle.core.api.stats import stats
+from unshackle.core.config import config
 from unshackle.core.constants import DownloadCancelled, RunCancel
 from unshackle.core.remote_protocol import LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteClient, RemoteError, RemoteService, quiet, recovering
-from unshackle.core.tracks import Audio
+from unshackle.core.title_metadata import TitleMetadata, apply_enrich
+from unshackle.core.titles import Episode, Series, Titles_T
+from unshackle.core.tracks import Audio, Subtitle, Tracks
 from unshackle.core.tracks.track import Track
-from unshackle.core.wire import build_title
+from unshackle.core.utils import bitrate
+from unshackle.core.wire import build_title, serialize_tracks
 
 pytestmark = pytest.mark.unit
 
@@ -52,8 +65,12 @@ def make_service() -> RemoteService:
     service.lifetime.reopen_lock = WatchedLock()  # type: ignore[assignment]
     service._segment_filters = {}
     service._tracks_by_title = {}
+    service._first_tracks = {}
+    service._chapters_by_title = {}
     service._titles = None
+    service._first_ids = {}
     service._title_alias = {}
+    service._moved_ids = set()
     service._track_alias = {}
     service._current_title = None
     service.licensing = LicensingMode(Licensor.CLIENT_DEVICE)
@@ -63,10 +80,15 @@ def make_service() -> RemoteService:
 def on_episode(service: RemoteService) -> Audio:
     """Put the service on episode 3, with one held track whose client id is a-old."""
     held = audio("a-old")
-    title = build_title({"type": "episode", "id": "ep3-aaaa", "season": 1, "number": 3}, "TEST", "x")
-    service._titles, service._current_title = [title], title
-    service._tracks_by_title["ep3-aaaa"] = [held]
+    service._current_title = build_title(rest_episode("ep3-aaaa", 3), "TEST", "x")
+    service._tracks_by_title["ep3-aaaa"] = service._first_tracks["ep3-aaaa"] = [held]
     return held
+
+
+def first_listing(service: RemoteService, titles: list[dict]) -> Titles_T:
+    """Let the service load *titles* as the listing of its first remote session, s1."""
+    responses.add(responses.GET, f"{SERVER}/api/session/s1/titles", json={"titles": titles})
+    return service.get_titles()
 
 
 def license_call(service: RemoteService, track: Track) -> dict:
@@ -78,11 +100,8 @@ def license_call(service: RemoteService, track: Track) -> dict:
 @responses.activate
 def test_a_lost_session_reopens_and_replays_the_call_under_the_new_ids(monkeypatch):
     service = make_service()
-    held = audio("a-old")
-    title = build_title({"type": "episode", "id": "ep3-aaaa", "season": 1, "number": 3}, "TEST", "x")
-    service._titles = [title]
-    service._current_title = title
-    service._tracks_by_title["ep3-aaaa"] = [held]
+    held = on_episode(service)
+    first_listing(service, [rest_episode("ep3-aaaa", 3)])
 
     def authenticate(credential=None):
         service.lifetime.session_id = "s2"
@@ -92,8 +111,7 @@ def test_a_lost_session_reopens_and_replays_the_call_under_the_new_ids(monkeypat
     responses.add(responses.POST, f"{SERVER}/api/session/s1/license", json=GONE, status=404)
     responses.add(responses.GET, f"{SERVER}/api/health", json={"status": "ok", "draining": False})
     responses.add(responses.GET, f"{SERVER}/api/session/s1", json=GONE, status=404)
-    renamed = {"type": "episode", "id": "ep3-bbbb", "season": 1, "number": 3}
-    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": [renamed]})
+    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": [rest_episode("ep3-bbbb", 3)]})
     replay = responses.add(responses.POST, f"{SERVER}/api/session/s2/license", json={"license": "AA=="})
 
     assert license_call(service, held) == {"license": "AA=="}
@@ -102,8 +120,38 @@ def test_a_lost_session_reopens_and_replays_the_call_under_the_new_ids(monkeypat
     assert service._title_alias == {"ep3-aaaa": "ep3-bbbb"}
 
 
-def rest_song(id_: str, album: str, position: Any = None, track: int = 1) -> dict:
-    return {"type": "song", "id": id_, "name": "N", "artist": "A", "album": album, "track": track, "position": position}
+def rest_song(id_: str, album: str, position: Any = None, track: int = 1, name: str = "N") -> dict:
+    return {
+        "type": "song",
+        "id": id_,
+        "name": name,
+        "artist": "A",
+        "album": album,
+        "track": track,
+        "position": position,
+    }
+
+
+def rest_episode(id_: Any, number: int, season: int = 1) -> dict:
+    return {"type": "episode", "id": id_, "season": season, "number": number}
+
+
+def rest_movie(id_: str, year: int, name: str = "N") -> dict:
+    return {"type": "movie", "id": id_, "name": name, "year": year}
+
+
+def two_seasons(prefix: str) -> list[dict]:
+    """Three episodes of season 1 and six of season 2, so a season 2 moved by three lands on numbers it also had."""
+    return [rest_episode(f"{prefix}-s{s}e{n}", n, s) for s, last in ((1, 3), (2, 6)) for n in range(1, last + 1)]
+
+
+def reopens_with(
+    monkeypatch: pytest.MonkeyPatch, service: RemoteService, titles: list[dict], session_id: str = "s2"
+) -> None:
+    """Let the service open the remote session *session_id*, whose listing is *titles*."""
+    monkeypatch.setattr(service, "authenticate", lambda credential=None: hold_session(service, session_id))
+    responses.add(responses.GET, f"{SERVER}/api/health", json={"status": "ok", "draining": False})
+    responses.add(responses.GET, f"{SERVER}/api/session/{session_id}/titles", json={"titles": titles})
 
 
 @pytest.mark.parametrize(
@@ -138,22 +186,393 @@ def rest_song(id_: str, album: str, position: Any = None, track: int = 1) -> dic
 @responses.activate
 def test_a_reopened_session_never_takes_another_song_for_a_playlist_song(monkeypatch, before, after, alias):
     service = make_service()
-    service._titles = [build_title(info, "TEST", "x") for info in before]
-    monkeypatch.setattr(service, "authenticate", lambda credential=None: hold_session(service, "s2"))
-    responses.add(responses.GET, f"{SERVER}/api/health", json={"status": "ok", "draining": False})
-    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": after})
+    first_listing(service, before)
+    reopens_with(monkeypatch, service, after)
 
     assert service.reopen()
     assert service._title_alias == alias
 
 
+def set_year_of_the_first(titles: Titles_T) -> None:
+    titles[0].year = 2021
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "change", "alias"),
+    [
+        pytest.param(two_seasons("a"), two_seasons("a"), TitleMetadata().apply_continuous_episodes, {}, id="same-ids"),
+        pytest.param(
+            two_seasons("a"),
+            two_seasons("b"),
+            TitleMetadata().apply_continuous_episodes,
+            {old["id"]: new["id"] for old, new in zip(two_seasons("a"), two_seasons("b"), strict=True)},
+            id="new-ids",
+        ),
+        pytest.param(
+            [rest_movie("movie-a", 2020), rest_movie("movie-b", 2021)],
+            [rest_movie("movie-a", 2020), rest_movie("movie-b", 2021)],
+            set_year_of_the_first,
+            {},
+            id="movie-year",
+        ),
+        pytest.param(
+            [rest_movie("movie-a", 2020), rest_movie("movie-b", 2021)],
+            [rest_movie("movie-c", 2020), rest_movie("movie-d", 2021)],
+            set_year_of_the_first,
+            {"movie-a": "movie-c", "movie-b": "movie-d"},
+            id="movie-year-new-ids",
+        ),
+    ],
+)
+@responses.activate
+def test_a_reopen_matches_the_titles_as_the_server_first_listed_them(monkeypatch, before, after, change, alias):
+    """dl changes the title objects in place after the listing."""
+    service = make_service()
+    change(first_listing(service, before))
+    reopens_with(monkeypatch, service, after)
+
+    assert service.reopen()
+    assert service._title_alias == alias
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(
+            [rest_movie("movie-a", 2020), rest_movie("movie-b", 2020)],
+            [rest_movie("movie-b", 2020)],
+            id="movie-of-the-same-year",
+        ),
+        pytest.param(
+            [rest_movie("movie-a", 2020), rest_movie("movie-b", 2020)],
+            [rest_movie("movie-c", 2020)],
+            id="two-old-movies-of-one-year",
+        ),
+        pytest.param(
+            [rest_movie("movie-a", 2020, "A"), rest_movie("movie-b", 2021, "B")],
+            [rest_movie("movie-c", 2020, "C"), rest_movie("movie-b", 2021, "B")],
+            id="another-movie-of-the-year",
+        ),
+        pytest.param(
+            [rest_song("song-a", "X", name="A"), rest_song("song-b", "X", track=2, name="B")],
+            [rest_song("song-c", "X", name="C"), rest_song("song-b", "X", track=2, name="B")],
+            id="another-song-on-the-track",
+        ),
+        pytest.param(
+            [rest_song("song-a", "X"), rest_song("song-b", "Y", name="B")],
+            [rest_song("song-c", "Z"), rest_song("song-b", "Y", name="B")],
+            id="same-song-name-on-another-album",
+        ),
+        pytest.param(
+            [rest_song("song-a", "X")],
+            [{**rest_song("song-c", "X"), "artist": "B"}],
+            id="same-song-name-by-another-artist",
+        ),
+        pytest.param(
+            [rest_song("song-a", "X")],
+            [{**rest_song("song-c", "X"), "disc": 2}],
+            id="same-song-name-on-another-disc",
+        ),
+        pytest.param(
+            [rest_episode("ep-a", 1), rest_episode("ep-b", 2)],
+            [rest_episode("ep-b", 1), rest_episode("ep-c", 2)],
+            id="numbers-moved-up",
+        ),
+    ],
+)
+@responses.activate
+def test_a_title_that_is_gone_on_reopen_never_becomes_another_one(monkeypatch, before, after):
+    service = make_service()
+    first_listing(service, before)
+    reopens_with(monkeypatch, service, after)
+
+    assert service.reopen()
+    assert service._title_alias == {}
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(rest_movie("old-id", 2020), rest_movie("new-id", 2020), id="movie"),
+        pytest.param(rest_song("old-id", "X"), rest_song("new-id", "X"), id="song"),
+    ],
+)
+@responses.activate
+def test_a_reopen_matches_the_name_the_server_listed(monkeypatch, before, after):
+    """title_map and --enrich rename the title on the client only."""
+    service = make_service()
+    monkeypatch.setattr(config, "services", {"TEST": {"title_map": {"N": "Mapped"}}})
+    responses.add(responses.GET, f"{SERVER}/api/session/s1/titles", json={"titles": [before]})
+    title = service.get_titles_cached()[0]
+    assert title.name == "Mapped"
+    apply_enrich(title, "Enriched", 1999, None)
+    reopens_with(monkeypatch, service, [after])
+
+    assert service.reopen()
+    assert service._title_alias == {"old-id": "new-id"}
+
+
+@responses.activate
+def test_a_second_reopen_matches_the_first_listing_again(monkeypatch):
+    service = make_service()
+    TitleMetadata().apply_continuous_episodes(first_listing(service, two_seasons("a")))
+    reopens_with(monkeypatch, service, two_seasons("b"))
+    assert service.reopen()
+    responses.replace(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": two_seasons("c")[:4]})
+
+    assert service.reopen()
+    assert service._title_alias == {f"a-{title}": f"c-{title}" for title in ("s1e1", "s1e2", "s1e3", "s2e1")}
+
+
+@responses.activate
+def test_a_reopen_after_a_relist_matches_the_new_listing(monkeypatch):
+    """A relay drops the titles of a pooled remote session to list them again."""
+    service = make_service()
+    first_listing(service, [rest_episode("ep-a", 1)])
+    relist(service, "s1", [rest_episode("ep-b", 1)])
+    reopens_with(monkeypatch, service, [rest_episode("ep-c", 1)])
+
+    assert service.reopen()
+    assert service._title_alias == {"ep-b": "ep-c"}
+
+
+def answer_tracks(session_id: str, sent: list[str], hold: Callable[[str], None] = lambda title_id: None) -> None:
+    """Let remote session *session_id* give each title one track and one chapter, both with the title id in them.
+
+    *sent* gets the title id of each tracks call, and *hold* runs before its answer.
+    """
+
+    def answer(request: Any) -> tuple[int, dict, str]:
+        title_id = json.loads(request.body)["title_id"]
+        sent.append(title_id)
+        hold(title_id)
+        reply: dict[str, Any] = dict(serialize_tracks(Tracks([audio(f"{title_id}-audio")]), None, include_url=True))
+        return 200, {}, json.dumps({**reply, "chapters": [{"timestamp": "00:00:01.000", "name": title_id}]})
+
+    responses.add_callback(responses.POST, f"{SERVER}/api/session/{session_id}/tracks", callback=answer)
+
+
+def relist(service: RemoteService, session_id: str, titles: list[dict]) -> Titles_T:
+    """List the titles again on the open remote session, as a relay does for a pooled one."""
+    service._titles = None
+    responses.upsert(responses.GET, f"{SERVER}/api/session/{session_id}/titles", json={"titles": titles})
+    return service.get_titles()
+
+
+def find_title(titles: Titles_T, title_id: str) -> Any:
+    return next(title for title in titles if title.id == title_id)
+
+
+def moved_title(monkeypatch: pytest.MonkeyPatch, sent: list[str], load: str = "") -> RemoteService:
+    """A service on s2 that sends ep-b for ep-a, with the tracks of ep-a loaded *load* that reopen.
+
+    The tracks of ep-c, which keeps its id, are loaded on s1.
+    """
+    service = make_service()
+    service.session = requests.Session()  # type: ignore[assignment]
+    answer_tracks("s1", sent)
+    answer_tracks("s2", sent)
+    old, kept = first_listing(service, [rest_episode("ep-a", 1), rest_episode("ep-c", 3)])
+    service.get_tracks(kept)
+    if load == "before":
+        service.get_tracks(old)
+    reopens_with(monkeypatch, service, [rest_episode("ep-b", 1), rest_episode("ep-c", 3)])
+    assert service.reopen()
+    if load == "after":
+        service.get_tracks(old)
+    assert service._title_alias == {"ep-a": "ep-b"}
+    sent.clear()
+    return service
+
+
+@pytest.mark.parametrize("load", ["before", "after", ""], ids=["loaded-before", "loaded-after", "not-loaded"])
+@responses.activate
+def test_a_relisted_id_loses_its_alias_and_what_was_loaded_for_it(monkeypatch, load):
+    sent: list[str] = []
+    service = moved_title(monkeypatch, sent, load)
+    kept = service._tracks_by_title["ep-c"]
+    for track in service._first_tracks.get("ep-a", []):
+        service._segment_filters[str(track.id)] = lambda segment: True
+
+    listed = relist(service, "s2", [rest_episode("ep-a", 2), rest_episode("ep-b", 5), rest_episode("ep-c", 3)])
+    chapters = list(service.get_chapters(find_title(listed, "ep-a")))
+    tracks = {str(title.id): [track.id for track in service.get_tracks(title)] for title in listed}
+
+    assert chapters[-1].name == "ep-a"
+    assert tracks == {title_id: [f"{title_id}-audio"] for title_id in ("ep-a", "ep-b", "ep-c")}
+    assert sorted(sent) == ["ep-a", "ep-b"]
+    assert service.server_track_id("ep-a-audio") == "ep-a-audio"
+    assert not service._segment_filters and not service._moved_ids
+    assert service._tracks_by_title["ep-c"] is kept
+
+
+@responses.activate
+def test_a_relist_without_the_old_id_keeps_its_alias(monkeypatch):
+    sent: list[str] = []
+    service = moved_title(monkeypatch, sent)
+
+    relist(service, "s2", [rest_episode("ep-b", 1)])
+    service.get_tracks(build_title(rest_episode("ep-a", 1), "TEST", "x"))
+
+    assert sent == ["ep-b"]
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        pytest.param([rest_episode("ep-d", 1)], id="another-alias"),
+        pytest.param([rest_episode("ep-a", 2), rest_episode("ep-b", 1)], id="the-old-id-is-back"),
+    ],
+)
+@responses.activate
+def test_a_relist_that_reopens_the_session_drops_the_aliases_of_its_own_listing(monkeypatch, found):
+    """The reopen reads *found*, and the repeated listing call then has ep-a for another title."""
+    sent: list[str] = []
+    service = moved_title(monkeypatch, sent, "after")
+    responses.replace(responses.GET, f"{SERVER}/api/session/s2/titles", json=GONE, status=404)
+    responses.add(responses.GET, f"{SERVER}/api/session/s2", json=GONE, status=404)
+    reopens_with(monkeypatch, service, found, "s3")
+    listing = [rest_episode("ep-a", 2), rest_episode("ep-b", 1)]
+    responses.add(responses.GET, f"{SERVER}/api/session/s3/titles", json={"titles": listing})
+    answer_tracks("s3", sent)
+
+    service._titles = None
+    listed = service.get_titles()
+    sent.clear()
+
+    assert [track.id for track in service.get_tracks(find_title(listed, "ep-a"))] == ["ep-a-audio"]
+    assert sent == ["ep-a"]
+
+
+@responses.activate
+def test_a_tracks_call_that_ends_after_a_relist_does_not_store_its_tracks_for_the_relisted_id(monkeypatch):
+    sent: list[str] = []
+    service = moved_title(monkeypatch, sent)
+    listed: list[Any] = []
+
+    def relist_once(title_id: str) -> None:
+        if not listed:
+            listed.extend(relist(service, "s2", [rest_episode("ep-a", 2)]))
+
+    responses.remove(responses.POST, f"{SERVER}/api/session/s2/tracks")
+    answer_tracks("s2", sent, relist_once)
+
+    assert [track.id for track in service.get_tracks(build_title(rest_episode("ep-a", 1), "TEST", "x"))] == [
+        "ep-b-audio"
+    ]
+    assert "ep-a" not in service._first_tracks
+    assert list(service.get_chapters(listed[0]))[-1].name == "ep-a"
+    assert [track.id for track in service.get_tracks(listed[0])] == ["ep-a-audio"]
+    assert sent == ["ep-b", "ep-a"]
+
+
+@responses.activate
+def test_a_reopen_that_ends_after_a_relist_does_not_put_back_the_tracks_of_the_relisted_id(monkeypatch):
+    service = moved_title(monkeypatch, [], "after")
+    reopens_with(monkeypatch, service, [rest_episode("ep-d", 1)], "s3")
+    listed: list[Any] = []
+
+    def relist_once(title_id: str) -> None:
+        if not listed:
+            listed.extend(relist(service, "s3", [rest_episode("ep-a", 2)]))
+
+    answer_tracks("s3", [], relist_once)
+
+    assert service.reopen()
+    assert "ep-a" not in service._first_tracks
+    assert [track.id for track in service.get_tracks(listed[0])] == ["ep-a-audio"]
+
+
+@pytest.mark.parametrize("loaded", [True, False], ids=["tracks-loaded", "tracks-not-loaded"])
+async def test_a_relay_gives_the_tracks_of_a_title_id_that_its_server_lists_again(
+    server: SimpleNamespace,  # noqa: F811
+    aiohttp_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    loaded: bool,
+) -> None:
+    """The real routes of a server that relays to a second one, which forgets the remote session and changes its ids."""
+    listing: list[tuple[str, int]] = [("example-a", 1)]
+    monkeypatch.setattr(StubService, "authenticate", lambda self, cookies, credential: None)
+    monkeypatch.setattr(
+        StubService,
+        "get_titles",
+        lambda self: Series([Episode(i, StubService, "Example", 1, number) for i, number in listing]),
+    )
+    monkeypatch.setattr(stats, "mode", "full")
+    monkeypatch.setattr(config, "serve", {"session_ttl": 60})
+    monkeypatch.setattr(config, "remote_services", {"srv": {"url": server.url, "api_key": KEY}})
+    monkeypatch.setattr(remote_service, "remote_service_list", lambda name, lean=False: [{"tag": "EXAMPLE"}])
+    monkeypatch.setattr(handlers, "_remote_pool", {})
+    app = web.Application()
+    setup_routes(app)
+    relay = await aiohttp_client(app)
+
+    async def ask(route: str, **body: Any) -> dict[str, Any]:
+        data = {"service": "EXAMPLE", "title_id": "example", "remote": "srv", "no_proxy": True, **body}
+        reply = await relay.post(f"/api/{route}", json=data)
+        assert reply.status == 200, await reply.text()
+        return await reply.json()
+
+    await ask("list-titles")
+    if loaded:
+        await ask("list-tracks", wanted="s1e1")
+    (lease,) = handlers._remote_pool.values()
+    await asyncio.to_thread(forget, server, lease.service._session_id)
+    listing[:] = [("example-b", 1)]
+    await ask("list-titles")
+    assert lease.service._title_alias == {"example-a": "example-b"}
+
+    listing[:] = [("example-a", 1), ("example-b", 2)]
+    assert [title["id"] for title in (await ask("list-titles"))["titles"]] == ["example-a", "example-b"]
+    for number, title_id in enumerate(("example-a", "example-b"), 1):
+        tracks = await ask("list-tracks", wanted=f"s1e{number}")
+        assert (tracks["title"]["id"], tracks["audio"][0]["id"]) == (title_id, f"{title_id}-login2")
+
+
+@responses.activate
+def test_a_reopen_reads_each_title_key_once(monkeypatch):
+    """Episode 1 is gone, episode 2 is there twice and episode 3 keeps its id, so only episode 4 gets an alias.
+
+    The new listing sends each id as a number, and an alias is always text.
+    """
+    service = make_service()
+    before = [rest_episode("1001", 1), rest_episode("1002", 2), rest_episode("1003", 3), rest_episode("1004", 4)]
+    after = [rest_episode(2002, 2), rest_episode(3002, 2), rest_episode(1003, 3), rest_episode(2004, 4)]
+    key = Mock(wraps=remote_service.title_key)
+    monkeypatch.setattr(remote_service, "title_key", key)
+    first_listing(service, before)
+    reopens_with(monkeypatch, service, after)
+
+    assert service.reopen()
+    assert service._title_alias == {"1004": "2004"}
+    assert key.call_count == len(before) + len(after)
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"type": "movie", "id": "movie-a", "name": "N", "year": [2020]},
+        {**rest_song("song-a", "A"), "disc": []},
+        {**rest_song("song-a", "A", 1), "id": ["a", "b", "c", "d"]},
+    ],
+    ids=["movie-year", "song-disc", "playlist-song-id"],
+)
+@pytest.mark.parametrize("reopened", [False, True], ids=["first-listing", "reopen"])
+@responses.activate
+def test_a_title_key_that_does_not_hash_is_one_error_line(monkeypatch, malformed, reopened):
+    service = make_service()
+    if reopened:
+        first_listing(service, [rest_episode("ep-1", 1)])
+        reopens_with(monkeypatch, service, [malformed])
+
+    with pytest.raises(RemoteError, match="The remote server sent malformed titles: "):
+        service.reopen() if reopened else first_listing(service, [malformed])
+
+
 @responses.activate
 def test_a_malformed_song_position_on_reopen_is_one_error_line(monkeypatch):
     service = make_service()
-    monkeypatch.setattr(service, "authenticate", lambda credential=None: hold_session(service, "s2"))
-    responses.add(responses.GET, f"{SERVER}/api/health", json={"status": "ok", "draining": False})
-    listing = {"titles": [rest_song("song-z", "Z", "x")]}
-    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json=listing)
+    reopens_with(monkeypatch, service, [rest_song("song-z", "Z", "x")])
 
     with pytest.raises(RemoteError, match="The remote server sent malformed titles: Expected position"):
         service.reopen()
@@ -392,7 +811,6 @@ def test_a_call_after_the_new_session_opens_waits_for_the_new_track_ids(monkeypa
 @responses.activate
 def test_a_reopen_whose_tracks_step_fails_keeps_its_session_for_the_next_title(monkeypatch):
     service = make_service()
-    service._chapters_by_title = {}
     service.session = requests.Session()  # type: ignore[assignment]
     held = on_episode(service)
     load_tracks = RemoteService.get_tracks
@@ -436,6 +854,46 @@ def test_a_second_reopen_maps_the_track_ids_again(monkeypatch):
     license_call(service, held)
 
     assert json.loads(replay.calls[0].request.body) == {"track_id": "a-old"}
+
+
+def serve_tracks(session_id: str) -> None:
+    """Let remote session *session_id* list two audio tracks and an SDH subtitle, with ids of its own."""
+    high, low = audio(f"high-{session_id}"), audio(f"low-{session_id}")
+    high.bitrate = 256_000
+    sdh = Subtitle(
+        url="https://cdn.example/s.vtt",
+        language=Language.get("en"),
+        codec=Subtitle.Codec.WebVTT,
+        sdh=True,
+        id_=f"sdh-{session_id}",
+    )
+    reply = serialize_tracks(Tracks([high, low, sdh]), None, include_url=True)
+    responses.add(responses.POST, f"{SERVER}/api/session/{session_id}/tracks", json=reply)
+
+
+@pytest.mark.parametrize("measured", [128_200, 190_000], ids=["bitrate-of-the-other-track", "bitrate-of-no-track"])
+@responses.activate
+def test_each_reopen_matches_the_tracks_as_the_server_first_listed_them(monkeypatch, measured):
+    """--real-audio-bitrate and subtitle.strip_sdh: replace change the held track objects in place."""
+    service = make_service()
+    service.session = requests.Session()  # type: ignore[assignment]
+    title = build_title(rest_episode("ep3-aaaa", 3), "TEST", "x")
+    serve_tracks("s1")
+    held = service.get_tracks(title)
+    monkeypatch.setattr(bitrate, "measure_real_bitrate", lambda t, s, **_: measured if t.id == "high-s1" else 127_900)
+    bitrate.apply_real_bitrates(held.audio, service.session, log=service.log, group_key=lambda t: t.codec)
+    assert replace_sdh_tracks(held, held.subtitles) == held.subtitles
+
+    for session_id in ("s2", "s3"):
+        reopens_with(monkeypatch, service, [], session_id)
+        serve_tracks(session_id)
+
+        assert service.reopen()
+        assert {t.id: service.server_track_id(t.id) for t in held} == {
+            f"{name}-s1": f"{name}-{session_id}" for name in ("high", "low", "sdh")
+        }
+        assert service.get_tracks(title) is held
+    assert held.audio[0].bitrate == measured
 
 
 @responses.activate
@@ -502,12 +960,8 @@ def test_a_call_inside_a_reopen_whose_session_is_gone_sends_nothing():
 @responses.activate
 def test_a_drain_that_starts_during_a_reopen_waits_for_the_next_title(monkeypatch):
     service = make_service()
-    service._chapters_by_title = {}
     service.session = requests.Session()  # type: ignore[assignment]
-    episode = {"type": "episode", "id": "ep3-aaaa", "season": 1, "number": 3}
-    title = build_title(episode, "TEST", "x")
-    service._titles, service._current_title = [title], title
-    service._tracks_by_title["ep3-aaaa"] = [audio("a1")]
+    on_episode(service)
     logins = []
 
     def authenticate(credential=None):
@@ -517,7 +971,7 @@ def test_a_drain_that_starts_during_a_reopen_waits_for_the_next_title(monkeypatc
 
     monkeypatch.setattr(service, "authenticate", authenticate)
     lose_s1()
-    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": [episode]})
+    responses.add(responses.GET, f"{SERVER}/api/session/s2/titles", json={"titles": [rest_episode("ep3-aaaa", 3)]})
     no_tracks = {"video": [], "audio": [], "subtitles": []}
     responses.add(responses.POST, f"{SERVER}/api/session/s2/tracks", json=no_tracks)
     responses.add(responses.POST, f"{SERVER}/api/session/s2/license", json={"license": "AA=="})
