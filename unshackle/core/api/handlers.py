@@ -1892,7 +1892,7 @@ async def list_download_jobs_handler(data: dict[str, Any], request: web.Request 
 
         def get_sort_key(job: Any) -> Any:
             """Get the value to sort on, and give a None value a default."""
-            value = getattr(job, sort_by, None)
+            value = job.status.value if sort_by == "status" else getattr(job, sort_by, None)
             if value is None:
                 if sort_by in ["created_time", "started_time", "completed_time"]:
                     from datetime import datetime

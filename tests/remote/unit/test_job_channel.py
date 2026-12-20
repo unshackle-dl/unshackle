@@ -139,6 +139,35 @@ def test_the_parent_reads_the_worker_result(
     assert "Failed to parse" not in caplog.text
 
 
+@pytest.mark.parametrize("content", [None, '{"status": "succ'], ids=["missing", "cut-off"])
+def test_a_result_file_that_cannot_be_read_gives_no_result(tmp_path: Path, content: str | None) -> None:
+    path = tmp_path / "result.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    worker = WorkerProcess("j", SimpleNamespace(), {"result": str(path)})  # type: ignore[arg-type]
+    assert asyncio.run(worker.result()) is None
+
+
+def test_the_parent_reads_a_denied_result_file_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows denies the read while the worker replaces the file."""
+    from unshackle.core.api import job_channel
+
+    path = tmp_path / "result.json"
+    write_result(path, WorkerResult("success"))
+    attempts = []
+
+    def denied_once(*args: Any, **kwargs: Any) -> Any:
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise PermissionError(13, "Permission denied", str(path))
+        return open(*args, **kwargs)
+
+    monkeypatch.setattr(job_channel, "open", denied_once, raising=False)
+    worker = WorkerProcess("j", SimpleNamespace(), {"result": str(path)})  # type: ignore[arg-type]
+    assert asyncio.run(worker.result()) == WorkerResult("success")
+    assert len(attempts) == 2
+
+
 def test_write_result_round_trips(tmp_path: Path) -> None:
     path = tmp_path / "result.json"
     result = WorkerResult("error", message="m", error_details="d", error_code="WORKER_ERROR", traceback="tb")
