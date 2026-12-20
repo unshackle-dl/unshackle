@@ -101,6 +101,7 @@ def main(ctx: click.Context, version: bool, debug: bool) -> None:
     if debug_logging_enabled:
         init_debug_logger(enabled=True)
 
+    logging.getLogger("filelock").setLevel(logging.WARNING)
     if debug and not config.debug_requests:
         for noisy in HTTP_LOGGERS:
             logging.getLogger(noisy).setLevel(logging.WARNING)

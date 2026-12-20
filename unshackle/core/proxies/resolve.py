@@ -117,8 +117,6 @@ def load_proxy_providers(exclude: tuple[str, ...] = (), raise_errors: bool = Fal
             provider = build(cls)
             if provider is None:
                 continue
-            if not quiet:
-                log.info(f"Loaded {name}")
         except Exception as e:
             if raise_errors:
                 raise
@@ -126,6 +124,9 @@ def load_proxy_providers(exclude: tuple[str, ...] = (), raise_errors: bool = Fal
             provider = Unavailable(name, e)
         proxy_providers.append(provider)
 
+    loaded = [type(p).__name__ for p in proxy_providers if not isinstance(p, Unavailable)]
+    if loaded and not quiet:
+        log.info(f"Loaded proxy providers: {', '.join(loaded)}")
     return proxy_providers
 
 
@@ -134,7 +135,7 @@ def initialize_proxy_providers(raise_errors: bool = False, quiet: bool = False) 
     Load the proxy providers for the REST API and the remote service client.
 
     Gluetun is not offered on this path, because it starts a local Docker container. *quiet* drops the
-    per-provider summary lines.
+    summary line.
     """
     proxy_providers = load_proxy_providers(("gluetun",), raise_errors, quiet)
     if not quiet and not proxy_providers:

@@ -511,6 +511,4 @@ def load_config_vaults(
                 raise
             failed[name] = e
             log.debug(f"Failed to load vault: {name} ({type_}): {e!r}")
-        else:
-            log.debug(f"Successfully loaded vault: {name} ({type_})")
     return vaults, failed

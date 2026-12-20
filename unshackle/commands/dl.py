@@ -1621,14 +1621,8 @@ class dl:
                 loaded_count = len(self.vaults)
                 if failed_vaults:
                     self.log.warning(f"Failed to load {len(failed_vaults)} vault(s): {', '.join(failed_vaults)}")
-                self.log.info(f"Loaded {loaded_count}/{total_vaults} Vaults")
-
-                # Debug: Show detailed vault status
-                if loaded_count > 0:
-                    vault_names = [vault.name for vault in self.vaults]
-                    self.log.debug(f"Active vaults: {', '.join(vault_names)}")
-                else:
-                    self.log.debug("No vaults are currently active")
+                names = f": {', '.join(vault.name for vault in self.vaults)}" if loaded_count else ""
+                self.log.info(f"Loaded {loaded_count}/{total_vaults} Vaults{names}")
 
         with console.status("Loading DRM CDM...", spinner="dots"):
             self.cdm = self.load_run_cdm()
@@ -3179,7 +3173,7 @@ class dl:
         if quality and cdm_system(cdm) != system:
             cdm = self.get_cdm(self.service, self.profile, drm=system)
         if cdm_system(cdm) != system and (name := default_device(system)):
-            self.log.debug(f"Using the default {system} device {name}")
+            log_event("default_device", service=self.service, context={"system": system, "device": name})
             cdm = self.load_named_cdm(self.service, self.profile, name)
         return cdm
 

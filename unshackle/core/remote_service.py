@@ -103,6 +103,7 @@ from unshackle.core.titles.music import Song
 from unshackle.core.tracks import Chapters, Tracks
 from unshackle.core.tracks.track import Track
 from unshackle.core.tunnel import PROXY_PORTS, TunnelClient, parse_retry_after
+from unshackle.core.utilities import log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.collections import ci_get, flatten
 from unshackle.core.utils.redact import redact_path, redact_text, safe_display_url
@@ -2161,25 +2162,29 @@ class RemoteService(TitleSource):
 
         relevant = cache_key_filter(self.service_tag, profile)
         files: dict[str, str] = {}
+        withheld: dict[str, str] = {}
         size = 0
         for f in sorted(cache_dir.rglob("*.json")):
             key = f.relative_to(cache_dir).as_posix()[: -len(".json")]
             if f.stem.startswith("titles_") or not safe_cache_key(key):
                 continue
             if not relevant(key):
-                self.log.debug(f"Withholding cache file from the remote server: {key}")
+                withheld[key] = "other profile"
                 continue
             content = f.read_bytes()
             try:
                 text = content.decode("utf-8")
             except UnicodeDecodeError:
-                self.log.debug(f"Withholding cache file that is not UTF-8 text from the remote server: {key}")
+                withheld[key] = "not UTF-8 text"
                 continue
             if safe_cache_payload(text):
                 files[key] = text
                 size += len(content)
             else:
-                self.log.debug(f"Withholding cache file the remote server refuses: {key}")
+                withheld[key] = "refused by the server"
+        if withheld:
+            self.log.debug(f"Withheld {len(withheld)} cache file(s) from the remote server")
+            log_event("remote_cache_withheld", service=self.service_tag, context={"files": withheld})
         if size > MAX_SESSION_CACHE_BYTES:
             self.log.warning(
                 f"The {self.service_tag} cache has {size} bytes to send and a remote server takes "
