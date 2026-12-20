@@ -123,6 +123,40 @@ def test_download_cleans_a_webvtt_track(tmp_path, monkeypatch, subtitle_config, 
 
 
 @pytest.mark.parametrize(
+    "timing, kept",
+    [
+        pytest.param(" 00:05.000 --> 00:06.000 line:10%", ["00:05.000 --> 00:06.000 line:10%"], id="leading-space"),
+        pytest.param("\ufeff\u200e\t00:05.000 --> 00:06.000", ["00:05.000 --> 00:06.000"], id="leading-marks-and-tab"),
+        pytest.param("-00:01.000 --> 00:06.000", ["00:00:00.000 --> 00:06.000"], id="negative-without-hours"),
+        pytest.param("00:00:-1.000 --> 00:06.000", ["00:00:00.000 --> 00:06.000"], id="negative-seconds"),
+        pytest.param("00:05.000 --> x", [], id="no-readable-end"),
+    ],
+)
+def test_download_keeps_each_readable_cue_next_to_a_merged_pair(tmp_path, monkeypatch, timing, kept):
+    pair = [("00:01.000 --> 00:02.000 line:80%", "a"), ("00:01.001 --> 00:02.000 line:90%", "b")]
+    text = "lap 5-10:30.5, 5-00:10:30.5"
+    written = downloaded_text(tmp_path, monkeypatch, vtt(*pair, (timing, text)), {})
+    assert written == vtt(("00:01.000 --> 00:02.000", "a\nb"), *((line, text) for line in kept))
+
+
+def test_a_merge_keeps_the_text_after_a_line_of_white_space():
+    pair = vtt(("00:01.000 --> 00:02.000", "a"), ("00:01.001 --> 00:02.000", "b"))
+    text = pair + "\n00:05.000 --> 00:06.000\n \nc\n \nd\n \n4\n00:07.000 --> 00:08.000\ne\n"
+    assert Subtitle.merge_overlapping_webvtt_cues(text) == vtt(
+        ("00:01.000 --> 00:02.000", "a\nb"),
+        ("00:05.000 --> 00:06.000", " \nc\n \nd"),
+        ("00:07.000 --> 00:08.000", "e"),
+    )
+
+
+def test_download_repairs_a_negative_time_of_a_segmented_track(tmp_path, monkeypatch):
+    text = vtt(("-00:01.000 --> 00:00:01.000", "a")) + "\n" + vtt(("00:00:02.000 --> 00:00:03.000", "b"))
+    data = {"hls": {"segment_durations": [2, 2]}}
+    written = downloaded_text(tmp_path, monkeypatch, text, {}, Track.Descriptor.HLS, data)
+    assert written == vtt(("00:00:00.000 --> 00:00:01.000", "a"), ("00:00:02.000 --> 00:00:03.000", "b"))
+
+
+@pytest.mark.parametrize(
     "descriptor, data, offset",
     [
         pytest.param(Track.Descriptor.HLS, {"hls": {"segment_durations": [2, 2]}}, 0, id="hls"),
@@ -163,6 +197,11 @@ def test_download_joins_a_cue_that_two_segments_carry(tmp_path, monkeypatch, des
             vtt(("00:00:01.000 --> 00:00:02.000", "a"), ("00:03.000 --> broken", "b")),
             id="syntax-error",
         ),
+        pytest.param(
+            " WEBVTT\n\n00:01.000 --> 00:02.000\na\n\n00:03.000 --> broken\nb\n",
+            vtt(("00:00:01.000 --> 00:00:02.000", "a"), ("00:03.000 --> broken", "b")),
+            id="syntax-error-and-an-indented-header",
+        ),
     ],
 )
 def test_download_keeps_a_text_that_pycaption_cannot_read(tmp_path, monkeypatch, text, written):
@@ -197,6 +236,21 @@ def test_parse_drops_a_cue_with_a_broken_timing_line(timing):
     assert parsed(text) == [(1000, 2000, "a"), (6000, 7000, "b")]
 
 
-def test_parse_keeps_a_segment_header_out_of_the_cue_before_it():
-    text = vtt(("00:01.000 --> 00:02.000", "a")) + vtt(("00:03.000 --> 00:04.000", "b"))
+@pytest.mark.parametrize(
+    "joint",
+    [
+        pytest.param("\nWEBVTT\n\n", id="own-line"),
+        pytest.param("\n WEBVTT - title\n\n", id="indented-with-a-title"),
+        pytest.param("WEBVTT\n\n", id="no-final-newline"),
+        pytest.param("\nWEBVTTWEBVTT\n\n", id="after-a-segment-with-only-a-header"),
+        pytest.param("\n\ufeffWEBVTT\ufeffWEBVTT\n\n", id="byte-order-marks"),
+    ],
+)
+def test_parse_keeps_a_segment_header_out_of_the_cue_before_it(joint):
+    text = f"WEBVTT\n\n00:01.000 --> 00:02.000\na{joint}00:03.000 --> 00:04.000\nb\n"
     assert parsed(text) == [(1000, 2000, "a"), (3000, 4000, "b")]
+
+
+@pytest.mark.parametrize("text", ["the WEBVTT format", "this is WEBVTT", "(WEBVTT)"])
+def test_parse_keeps_the_word_webvtt_in_cue_text(text):
+    assert parsed(vtt(("00:01.000 --> 00:02.000", text))) == [(1000, 2000, text)]

@@ -138,7 +138,9 @@ class Subtitle(Track):
     # WebVTT sanitization patterns (compiled once for performance)
     CUE_ID_PATTERN = re.compile(r"^[A-Za-z]+\d+$")
     TIMING_START_PATTERN = re.compile(r"^\d+:\d+[:\.]")
-    TIMING_LINE_PATTERN = re.compile(r"^((?:\d+:)?\d+:\d+[.,]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[.,]\d+)(.*)$")
+    TIMING_LINE_PATTERN = re.compile(
+        r"^[\s\ufeff\u200b\u200e\u200f]*((?:\d+:)?\d+:\d+[.,]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[.,]\d+)(.*)$"
+    )
     LINE_POS_PATTERN = re.compile(r"line:(\d+(?:\.\d+)?%?)")
 
     def __init__(
@@ -314,8 +316,9 @@ class Subtitle(Track):
         elif self.codec == Subtitle.Codec.WebVTT:
             text = self.path.read_text("utf8")
             text = Subtitle.strip_webvtt_timestamp_map(text)
+            text = rebase_webvtt(text, *self.dash_offset_ms())
+            text = Subtitle.sanitize_webvtt_timestamps(text)
             if self.descriptor == Track.Descriptor.DASH:
-                text = rebase_webvtt(text, *self.dash_offset_ms())
                 if len(self.data["dash"]["segment_durations"]) > 1:
                     text = merge_segmented_webvtt(
                         text,
@@ -330,7 +333,6 @@ class Subtitle(Track):
                         timescale=1,  # ?
                     )
 
-            text = Subtitle.sanitize_webvtt_timestamps(text)
             text = Subtitle.sanitize_webvtt_cue_identifiers(text)
             text = Subtitle.merge_overlapping_webvtt_cues(text)
             text = Subtitle.strip_webvtt_cue_classes(text)
@@ -512,7 +514,7 @@ class Subtitle(Track):
     @staticmethod
     def sanitize_webvtt_timestamps(text: str) -> str:
         """
-        Fix invalid timestamps in WebVTT files, particularly negative timestamps.
+        Set each negative time of a timing line to 00:00:00.000. Cue text stays as it is.
 
         Parameters:
             text: The WebVTT text as string
@@ -520,7 +522,14 @@ class Subtitle(Track):
         Returns:
             Sanitized WebVTT text
         """
-        return re.sub(r"(-\d+:\d+:\d+\.\d+)", "00:00:00.000", text)
+
+        def clamp(time: re.Match[str]) -> str:
+            return "00:00:00.000" if "-" in time[0] else time[0]
+
+        return "\n".join(
+            re.sub(r"(?<!\d)(?:-?\d+:){1,2}-?\d+\.\d+", clamp, line) if "-->" in line else line
+            for line in text.split("\n")
+        )
 
     @staticmethod
     def is_cue_identifier(lines: list[str], i: int) -> bool:
@@ -623,6 +632,9 @@ class Subtitle(Track):
         This merges them into single cues with proper line ordering based on the
         line: position (lower percentage = higher on screen = first line).
 
+        A line of white space is cue text. A line between it and the next timing line is the
+        identifier of the next cue.
+
         Parameters:
             text: The WebVTT text as string
 
@@ -660,9 +672,13 @@ class Subtitle(Track):
 
                 content_lines = []
                 i += 1
-                while i < len(lines) and lines[i].strip() and "-->" not in lines[i]:
+                while i < len(lines) and lines[i].strip("\r") and "-->" not in lines[i]:
                     content_lines.append(lines[i])
                     i += 1
+                if i < len(lines) and "-->" in lines[i] and content_lines[1:] and not content_lines[-2].strip():
+                    content_lines.pop()
+                while content_lines and not content_lines[-1].strip():
+                    content_lines.pop()
 
                 cues.append(
                     {
@@ -733,8 +749,8 @@ class Subtitle(Track):
         """
         More thorough sanitization of WebVTT files that corrects multiple potential issues.
 
-        This is lossy, so use it only as a fallback once normal parsing has failed. This method discards
-        everything before the WEBVTT header line and reduces the header itself to a bare "WEBVTT" line.
+        This is lossy, so use it only as a fallback once normal parsing has failed. This method reduces
+        the header line to a bare "WEBVTT" line, and adds one when the text has none.
         Negative timestamps become 00:00:00.000, and it pads timestamps that have no hours field to
         HH:MM:SS.mmm.
 
@@ -744,25 +760,14 @@ class Subtitle(Track):
         Returns:
             Sanitized WebVTT text
         """
-        # Make sure we have a proper WEBVTT header
-        if not text.strip().startswith("WEBVTT"):
+        text = Subtitle.sanitize_webvtt_timestamps(text.lstrip())
+        if not text.startswith("WEBVTT"):
             text = "WEBVTT\n\n" + text
 
-        lines = text.split("\n")
-        sanitized_lines = []
+        sanitized_lines = ["WEBVTT"]
         timestamp_pattern = re.compile(r"^((?:\d+:)?\d+:\d+\.\d+)\s+-->\s+((?:\d+:)?\d+:\d+\.\d+)")
 
-        header_done = False
-        for line in lines:
-            if not header_done:
-                if line.startswith("WEBVTT"):
-                    sanitized_lines.append("WEBVTT")
-                    header_done = True
-                continue
-
-            if "-" in line and "-->" in line:
-                line = re.sub(r"(-\d+:\d+:\d+\.\d+)", "00:00:00.000", line)
-
+        for line in text.split("\n")[1:]:
             match = timestamp_pattern.match(line)
             if match:
                 start_time = match.group(1)
@@ -1039,17 +1044,20 @@ class Subtitle(Track):
         Segmented VTT when merged may have the WEBVTT headers part of the next caption
         as they were not separated far enough from the previous caption and ended up
         as caption text rather than the header for the next segment.
+
+        A header starts a line or touches the text before it, and white space follows it. This stays
+        ambiguous: cue text such as "(WEBVTT format)" reads as a header, and a header after a segment
+        that ends in a space reads as cue text.
         """
         if isinstance(data, bytes):
             data = try_ensure_utf8(data).decode("utf8")
         elif not isinstance(data, str):
             raise ValueError(f"Expecting data to be a str, not {data!r}")
 
-        text = (
-            data.replace("WEBVTT", "\n\nWEBVTT").replace("\r", "").replace("\n\n\n", "\n \n\n").replace("\n\n<", "\n<")
+        text = re.sub(
+            r"(?m)(?:^[^\S\n]*|(?<=\S))\ufeff?WEBVTT(?=\s|\ufeff|WEBVTT|$)", "\n\nWEBVTT", data.replace("\r", "")
         )
-
-        return text
+        return text.replace("\n\n\n", "\n \n\n").replace("\n\n<", "\n<")
 
     @staticmethod
     def merge_same_cues(caption_set: pycaption.CaptionSet) -> None:
