@@ -13,6 +13,7 @@ import pytest
 
 from unshackle.core import binaries, console, plugins, process_exit
 from unshackle.core import session as http_session
+from unshackle.core.api.stats import stats
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, RunCancel
 from unshackle.core.drm import verify
@@ -57,8 +58,9 @@ def no_anime_id_map(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def client_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start as a client process, so a test that ran serve or a job worker cannot turn response bodies off."""
+    """Start as a client process, so a test that ran serve or a job worker leaves no response body or mode setting."""
     monkeypatch.setattr(http_session, "record_bodies", True)
+    monkeypatch.setattr(stats, "mode", "full")
 
 
 @pytest.fixture(autouse=True)
