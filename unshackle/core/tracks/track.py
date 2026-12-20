@@ -1192,7 +1192,7 @@ class Track:
             if not re.match(r"^\d+-\d+$", byte_range):
                 raise ValueError(f"The value of byte_range is unrecognized: '{byte_range}'")
             start, end = byte_range.split("-")
-            if start > end:
+            if int(start) > int(end):
                 raise ValueError(f"The start range cannot be greater than the end range: {start}>{end}")
         else:
             size_test = unrecorded(session, "head", url)
