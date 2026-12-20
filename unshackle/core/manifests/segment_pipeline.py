@@ -8,6 +8,8 @@ hand-off and the cleanup.
 from __future__ import annotations
 
 import html
+import io
+import re
 import shutil
 import zlib
 from collections.abc import Callable, Iterator
@@ -52,13 +54,21 @@ def text_subtitle_bytes(data: bytes) -> bytes:
     )
 
 
+WEBVTT_HEADER = re.compile(rb"(?:\xef\xbb\xbf)?WEBVTT(?:[ \t\r\n]|\Z)")
+
+
 def append_segment(dst: BinaryIO, segment_file: Path, is_text_subtitle: bool) -> None:
-    """Append one segment file to the output, with the text subtitle fixups when they apply."""
-    if is_text_subtitle:
-        dst.write(text_subtitle_bytes(segment_file.read_bytes()))
-    else:
-        with open(segment_file, "rb") as src:
-            shutil.copyfileobj(src, dst, 1024 * 1024)
+    """Append one segment file to the output, with the text subtitle fixups when they apply.
+
+    A segment that starts with a WEBVTT header gets a blank line before it when the output already holds data,
+    because the last cue of the segment before it can end with no newline.
+    """
+    with open(segment_file, "rb") as file:
+        src: BinaryIO = io.BytesIO(text_subtitle_bytes(file.read())) if is_text_subtitle else file
+        if dst.tell() and WEBVTT_HEADER.match(src.read(10)):
+            dst.write(b"\n\n")
+        src.seek(0)
+        shutil.copyfileobj(src, dst, 1024 * 1024)
 
 
 class RollingMerge:
@@ -69,7 +79,7 @@ class RollingMerge:
     decryption) appends the file that future gives, so the output never holds raw bytes. A merge that
     resumes a checkpoint starts at its cursor, with dst at the checkpoint length.
 
-    `append(dst, segment_file)` writes one segment; the default is a plain byte copy. A parser
+    `append(dst, segment_file)` writes one segment; the default is `append_segment` with no text fixups. A parser
     whose merge needs a per-segment transform, or a head that only exists once segment 0 has
     landed (ISM), passes its own.
     """
