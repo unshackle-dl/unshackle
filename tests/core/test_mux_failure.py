@@ -10,6 +10,7 @@ import click
 import pytest
 
 from tests.core.test_atmos_naming import media_info
+from tests.core.test_tool_failed import stub
 from unshackle.core import binaries, mux_step
 from unshackle.core import temp as temp_module
 from unshackle.core.config import config
@@ -66,16 +67,15 @@ def run(tmp_path: Path, *tracks: Video | Audio, **options: Any) -> Any:
     return mux_title(movie, placement, **defaults | options)
 
 
-def mux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+def mux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str, *videos: Video) -> None:
     if not Path("/bin/sh").exists():
-        pytest.skip("needs a POSIX shell for the mkvmerge stub")
+        pytest.skip("needs a POSIX shell for the muxer stub")
     monkeypatch.setattr(config.directories, "temp", tmp_path)
-    stub = tmp_path / "mkvmerge"
-    stub.write_text(f"#!/bin/sh\n{script}\n")
-    stub.chmod(0o755)
-    monkeypatch.setattr(binaries, "MKVToolNix", stub)
+    muxer = stub(tmp_path, "muxer", script)
+    monkeypatch.setattr(binaries, "MKVToolNix", muxer)
+    monkeypatch.setattr(binaries, "MP4Box", muxer)
     monkeypatch.setattr(tracks_module, "file_track_ids", lambda path: {"video": 0})
-    run(tmp_path, video("v"))
+    run(tmp_path, *(videos or [video("v")]))
 
 
 def test_a_write_error_is_the_reason_of_the_stop(
@@ -101,6 +101,47 @@ def test_a_killed_muxer_stops_the_run(tmp_path: Path, monkeypatch: pytest.Monkey
         mux(tmp_path, monkeypatch, "kill -9 $$")
 
     assert raised.value.reason == "mkvmerge failed (signal 9)"
+
+
+@pytest.mark.parametrize(
+    ("script", "stereo", "reason"),
+    [
+        ("exit 0", False, "mkvmerge failed (exit 0): wrote no file"),
+        ("echo '#GUI#warning a minor thing'\nexit 1", False, "mkvmerge failed (exit 1): wrote no file"),
+        ("echo '#GUI#error a bad thing'\nexit 0", False, "mkvmerge failed (exit 0): a bad thing"),
+        ("exit 0", True, "MP4Box failed (exit 0): wrote no file"),
+    ],
+)
+def test_a_muxer_that_writes_no_file_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str, stereo: bool, reason: str
+) -> None:
+    rpu = tmp_path / "RPU.bin"
+    rpu.write_bytes(b"rpu")
+    track = video("v")
+    track.stereo = stereo
+    with pytest.raises(RunStopped) as raised:
+        mux(tmp_path, monkeypatch, script, track)
+
+    assert raised.value.reason == reason
+    assert not rpu.exists()
+
+
+@pytest.mark.parametrize(
+    ("uhd", "fhd", "reason"),
+    [
+        (': > "${0%/*}/uhd.muxed.1.mkv"', "exit 0", "mkvmerge failed (exit 0): wrote no file"),
+        ("exit 0", "exit 2", "mkvmerge failed (exit 2)"),
+    ],
+    ids=["one-file-missing", "a-failing-exit-comes-first"],
+)
+def test_one_failed_file_of_a_title_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uhd: str, fhd: str, reason: str
+) -> None:
+    script = f'case "$*" in *uhd.muxed*) {uhd};; *) {fhd};; esac'
+    with pytest.raises(RunStopped) as raised:
+        mux(tmp_path, monkeypatch, script, video("uhd"), video("fhd", height=1080))
+
+    assert raised.value.reason == reason
 
 
 def test_the_stop_names_a_nearly_full_temp_volume_read_before_the_temp_files_go(
@@ -131,6 +172,7 @@ def muxed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[Path, list[An
 
     def record(self: Tracks, *args: Any, output_path: Path, **kwargs: Any) -> tuple[Path, int, list[str]]:
         files[output_path] = [copy(track) for track in self]
+        output_path.write_bytes(b"muxed")
         return output_path, 0, []
 
     def parse(path: Path) -> Any:
@@ -165,7 +207,7 @@ def test_a_hybrid_is_muxed_apart_from_the_file_of_its_base(
     outputs, _ = run(tmp_path, base, dv, range_=[Video.Range.HYBRID, Video.Range.HDR10])
 
     assert steps == [["base", "dv"]]
-    assert not [path for path in tmp_path.rglob("*") if path.is_file()]
+    assert {path for path in tmp_path.rglob("*") if path.is_file()} == set(muxed)
     assert [[(t.path.name, t.range, t.needs_duration_fix) for t in muxed[path]] for path, _ in outputs] == [
         [("base.mp4", Video.Range.HDR10, False)],
         [("HDR10-DV-2160p.hevc", Video.Range.DV, True)],

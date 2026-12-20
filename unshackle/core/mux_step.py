@@ -119,8 +119,9 @@ def mux_title(
 
     Each output is a muxed file and the final path that the caller moves it to. Its sidecar files are
     already in the folder of that path and have its name.
-    A failed mux stops the run with RunStopped, whose reason names the muxer, its exit, its error and the free space
-    of a nearly full temp volume, read before the temp files go.
+    A failed mux, or one that wrote no file, stops the run with RunStopped, whose reason names the muxer, its exit,
+    its error and the free space of a nearly full temp volume, read before the temp files go. A failing exit of one file
+    is the reason before the missing file of another.
     """
     outputs: list[MuxOutput] = []
     sidecars: dict[Path, list[Path]] = {}
@@ -317,13 +318,16 @@ def mux_title(
 
             mux_results = [f.result() for f in mux_futures]
             failure: str | None = None
-            for muxed_path, return_code, errors in mux_results:
-                failed = return_code >= 2 or return_code < 0
+            for muxed_path, return_code, errors in sorted(mux_results, key=lambda result: result[1] in (0, 1)):
+                bad_exit = return_code not in (0, 1)
+                failed = bad_exit or not muxed_path.exists()
                 error_lines = [e for e in errors if not e.startswith("#GUI#warning")]
                 if failed and not failure:
                     tool = "MP4Box" if muxed_path.suffix == ".mp4" else "mkvmerge"
                     exit_text = f"signal {-return_code}" if return_code < 0 else f"exit {return_code}"
                     reason = tool_reason("\n".join(e.removeprefix("#GUI#error") for e in error_lines))
+                    if not reason and not bad_exit:
+                        reason = "wrote no file"
                     failure = f"{tool} failed ({exit_text}){f': {reason}' if reason else ''}"
                 elif not failed and (return_code == 1 or errors):
                     log.warning("mkvmerge had at least one warning or error, continuing anyway...")
