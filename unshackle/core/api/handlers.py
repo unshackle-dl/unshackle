@@ -22,6 +22,7 @@ from typing import Any, Final, Literal, NamedTuple, Optional
 
 import click
 from aiohttp import web
+from pywidevine.cdm import Cdm as WidevineCdm
 
 from unshackle.core import login, plugins
 from unshackle.core.api import api_proxy, licence_cap, server_keys
@@ -3886,7 +3887,12 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
                 pssh_b64 = None
 
         certificate = data.get("is_certificate") is True
-        if licensing.server_device and not certificate:
+        certificate_request = (
+            certificate
+            and drm_type == "widevine"
+            and challenge_b64 == base64.b64encode(WidevineCdm.service_certificate_challenge).decode("ascii")
+        )
+        if licensing.server_device and not certificate_request:
             denied = server_keys.live_licence_refusal(session, track)
             if denied:
                 raise denied

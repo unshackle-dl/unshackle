@@ -2711,6 +2711,8 @@ async def session_license(request: web.Request) -> web.Response:
                 description: >-
                   True to send the challenge to the service's Widevine service certificate hook
                   instead of its licence hook. `license` is then the raw certificate, or null.
+                  A lent-device remote session refuses each challenge but the Widevine service
+                  certificate request.
     responses:
       '200':
         description: >-
