@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import brotli
 import pytest
@@ -228,6 +229,27 @@ async def test_maintenance_needs_an_admin_key(make_app, aiohttp_client, monkeypa
     assert (await user.json())["error_code"] == "FORBIDDEN"
     for key in ("admin", "boss"):
         assert (await client.post(path, headers={"X-Secret-Key": key})).status == 200, key
+
+
+async def test_clear_cache_keeps_the_completion_archives(
+    make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from unshackle.core.config import config
+    from unshackle.core.download_archive import ArchiveEntry, DownloadArchive
+
+    monkeypatch.setattr(config, "serve", {"api_secret": "admin"})
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    (tmp_path / "EXAMPLE").mkdir()
+    (tmp_path / "EXAMPLE" / "tokens.json").write_text("1234")
+    archives = [DownloadArchive(tmp_path), DownloadArchive(tmp_path, "api-" + "a" * 64)]
+    entries = [ArchiveEntry("EXAMPLE", "example-1", 1080, "SDR", "H.264")]
+    for archive in archives:
+        archive.record(entries)
+    client = await aiohttp_client(make_app())
+    response = await client.post("/api/maintenance/clear-cache", headers={"X-Secret-Key": "admin"})
+    assert await response.json() == {"cleared": True, "freed_bytes": 4}
+    assert not (tmp_path / "EXAMPLE").exists()
+    assert all(archive.contains(entries) for archive in archives)
 
 
 async def test_config_sends_directories_to_an_admin_key_only(

@@ -148,12 +148,14 @@ in [`services`](services.md#services).
 
 ### Completion archive
 
-`dl.skip_existing: true` opts CLI downloads into an append-only completion archive under
+`dl.skip_existing: true` opts CLI downloads into a completion archive under
 `directories.cache/download-archive/cli.jsonl`. `--skip-existing` enables it for one run;
 `--force` bypasses its check and still records successful full outputs when the archive is enabled.
 
 A receipt holds the canonical service tag, title ID (string or integer), and the resolved video
-quality, range and codec. Selection runs normally before checking the archive: a best-available
+quality, range and codec. It also holds the title name for
+[`unshackle archive list`](../../guide/cli-reference.md#archive); the name takes no part in a match.
+Selection runs normally before checking the archive: a best-available
 720p result can match 720p again, but a later 1080p selection downloads. A different quality,
 range or codec does not match. All selected variants must have receipts to skip the title.
 A higher resolution does not satisfy an explicitly lower request.
@@ -171,8 +173,10 @@ receipt, so each run downloads the same first N titles again.
 
 This is a completion log, not a media inventory: deleting or moving an output does not remove
 its receipt. It does not compare audio or subtitle choices or inspect existing files. Use
-`--force` when an archived variant needs to be downloaded again. It does not import job history,
-and history trimming or deletion does not affect it. Clearing the cache removes these receipts.
+`--force` to download an archived variant again in one run, or
+[`unshackle archive remove`](../../guide/cli-reference.md#archive) to delete the receipts of a title.
+It does not import job history, and history trimming or deletion does not affect it. A clear of the
+cache directory keeps these receipts. To start again with an empty archive, delete its file.
 Concurrent writers lock only local archive I/O; simultaneous downloads may both proceed.
 
 API jobs use separate files named `api-<SHA-256 of caller key>.jsonl` in the same directory.

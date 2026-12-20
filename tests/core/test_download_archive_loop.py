@@ -9,6 +9,7 @@ import pytest
 import requests
 
 from unshackle.commands.dl import dl
+from unshackle.commands.env import clear_directory
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
@@ -164,6 +165,14 @@ def test_second_run_skips_and_force_downloads(run):
     forced = run(force=True)
     assert len(run.downloads) > count
     assert forced.completed_files and not forced.already_present
+
+
+def test_a_cache_clear_keeps_the_receipt_and_a_removal_downloads_again(run):
+    run()
+    assert clear_directory(config.directories.cache) == (0, 0)
+    assert run().already_present
+    assert DownloadArchive(config.directories.cache).remove("EXAMPLE", "example-episode-1") == 1
+    assert run().completed_files
 
 
 def test_new_best_quality_downloads_instead_of_skipping(run):

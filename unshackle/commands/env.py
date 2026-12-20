@@ -16,6 +16,7 @@ from unshackle.core import binaries
 from unshackle.core.config import POSSIBLE_CONFIG_PATHS, config, config_path
 from unshackle.core.console import console, listing_table, print_wide
 from unshackle.core.constants import context_settings
+from unshackle.core.download_archive import ARCHIVE_DIR
 from unshackle.core.services import Services, load_all
 from unshackle.core.temp import TASK_PREFIX, is_stale
 
@@ -162,12 +163,14 @@ def get_dependencies() -> list[dict]:
 def clear_directory(path: Path) -> tuple[int, int]:
     """Delete a directory's contents, returning (files_removed, freed_bytes). Recreates the dir.
 
-    Skips task directories that belong to a running download.
+    Skips task directories that belong to a running download, and the completion archive in the cache root.
     """
     files_count = 0
     freed_bytes = 0
     if path.exists():
         for entry in path.iterdir():
+            if entry == config.directories.cache / ARCHIVE_DIR:
+                continue
             is_real_dir = entry.is_dir() and not entry.is_symlink()
             if is_real_dir and entry.name.startswith(TASK_PREFIX) and not is_stale(entry):
                 continue
@@ -494,7 +497,7 @@ def clear() -> None:
 @clear.command()
 @click.argument("service", type=str, required=False)
 def cache(service: str | None) -> None:
-    """Clear the environment cache directory."""
+    """Clear the environment cache directory, but keep the completion archive."""
     log = logging.getLogger("env")
     cache_dir = config.directories.cache
     if service:

@@ -289,7 +289,7 @@ unshackle env clear cache EXAMPLE    # clear just one service's cache subdirecto
 unshackle env clear temp             # clear the temp working directory
 ```
 
-Each command reports how many files it removed and how much space it freed, then recreates the empty directory.
+Each command reports how many files it removed and how much space it freed, then recreates the empty directory. `env clear cache` keeps the [completion archive](../reference/configuration/download.md#completion-archive) of `dl --skip-existing`.
 
 !!! tip "Cache-related weirdness"
     If a service keeps returning stale titles or metadata even after the source changed, clear that service's cache with `unshackle env clear cache <SERVICE>`. See [Vaults](vaults.md) for the separate, persistent key-vault store, which `env clear` does **not** touch.

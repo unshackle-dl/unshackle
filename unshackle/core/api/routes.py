@@ -2085,7 +2085,9 @@ async def maintenance_clear_cache(request: web.Request) -> web.Response:
     Clear the cache directory.
     ---
     summary: Clear cache
-    description: Delete the contents of the cache directory (recreated empty). Freed size is best effort.
+    description: >-
+      Delete the contents of the cache directory, except the completion archives of skip_existing. Freed size is best
+      effort.
     responses:
       '200':
         description: Cache cleared
