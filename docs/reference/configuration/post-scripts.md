@@ -191,8 +191,8 @@ Paths are absolute and separated by a newline, because a newline is the only cha
 cannot appear in a filename on any supported OS. The whole list arrives as a single
 argument, so your template needs no quoting.
 
-When one download writes several outputs (`-q 1080,720`), each output's folder gets its own
-copy of the sidecar files, and each invocation lists the copies sitting beside its own
+When one download writes several outputs (`-q 1080,720`), each output gets its own copy of the
+sidecar files, named after it, and each invocation lists the copies sitting beside its own
 `{filepath}`.
 
 ```python title="Reading {sidecars} in Python"

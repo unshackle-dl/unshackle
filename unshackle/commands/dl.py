@@ -2656,7 +2656,7 @@ class dl:
                 skip_subtitle_mux = subtitle_output_mode == "sidecar" and (title.tracks.videos or title.tracks.audio)
                 sidecar_output = subtitle_output_mode in ("sidecar", "both") and not no_mux
                 sidecar_original_paths: dict[str, Path] = {}
-                sidecar_files: dict[Path | None, list[Path]] = {}
+                sidecar_files: dict[Path, list[Path]] = {}
                 if sidecar_output and sidecar_format == "original":
                     config.directories.temp.mkdir(parents=True, exist_ok=True)
                     for subtitle in title.tracks.subtitles:
@@ -2884,14 +2884,16 @@ class dl:
                     for temp_path in sidecar_original_paths.values():
                         temp_path.unlink(missing_ok=True)
                 else:
-                    outputs = [(track.path, None) for track in title.tracks.audio if track.path and track.path.exists()]
+                    outputs = [
+                        (track.path, placement.output_file(track.path, MediaInfo.parse(track.path)))
+                        for track in title.tracks.audio
+                        if track.path and track.path.exists()
+                    ]
 
                 if not skip_mux:
-                    for muxed_path, audio_codec in outputs:
+                    for muxed_path, final_path in outputs:
                         media_info = MediaInfo.parse(muxed_path)
-                        final_path = placement.claim(
-                            placement.folder(media_info), placement.name(media_info), muxed_path.suffix, audio_codec
-                        )
+                        final_path.parent.mkdir(parents=True, exist_ok=True)
                         try:
                             os.replace(muxed_path, final_path)
                         except OSError:

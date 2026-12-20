@@ -447,6 +447,21 @@ Show.S01E01.1080p.WEB.en.srt
 Show.S01E01.1080p.WEB.2.en.srt
 ```
 
+When one title gives more than one output file, each file gets its own copy of the sidecar files,
+named after it. This also applies when two output files differ only in the audio codec or the
+[number](output-and-naming.md) that unshackle adds to the name:
+
+```text
+Show.S01E01.WEB.mkv
+Show.S01E01.WEB.en.srt
+Show.S01E01.WEB.FLAC.mkv
+Show.S01E01.WEB.FLAC.en.srt
+```
+
+Jellyfin and Kodi compare only the start of the name, so they also list the second sidecar file for
+`Show.S01E01.WEB.mkv`. To prevent this, put the audio codec or the quality in the
+[output template](output-and-naming.md).
+
 !!! note "Kodi and region tags"
     Kodi splits a sidecar name at each `.`, `-` and space, and reads the language from the
     end. It reads `pt-BR` as Breton, `fr-CA` as Catalan and `zh-TW` as Twi.

@@ -353,18 +353,26 @@ def test_a_failed_strip_leaves_the_subtitle_out(
     assert not (tmp_path / f"{left_out}.vtt").exists()
 
 
-def test_the_run_outcome_lists_the_sidecar_files(
+def test_each_output_goes_to_its_final_path_with_its_own_sidecar_files(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
-    sidecar = tmp_path / "Show.en.srt"
+    finals = [tmp_path / "Show.mkv", tmp_path / "Show.FLAC.mkv"]
+    subtitles = [tmp_path / "Show.en.srt", tmp_path / "Show.FLAC.en.srt"]
 
     def mux_title(*args: Any, **kwargs: Any) -> tuple:
-        muxed = tmp_path / "muxed.mkv"
-        muxed.write_bytes(b"mux")
-        sidecar.write_text("1\n00:00:01,000 --> 00:00:02,000\nline\n", "utf8")
-        return [(muxed, None)], {muxed: [sidecar]}
+        muxed = [tmp_path / "muxed.1.mkv", tmp_path / "muxed.2.mkv"]
+        for path in [*muxed, *subtitles]:
+            path.write_bytes(path.name.encode())
+        return list(zip(muxed, finals, strict=True)), {muxed[0]: subtitles[:1], muxed[1]: subtitles[1:]}
+
+    contexts: list[dict[str, str]] = []
+
+    def dispatch(event: str, mode: str, context: dict[str, str], overrides: Any = ()) -> None:
+        if mode == "file":
+            contexts.append(context)
 
     monkeypatch.setattr("unshackle.commands.dl.mux_title", mux_title)
+    monkeypatch.setattr("unshackle.commands.dl.dispatch", dispatch)
     monkeypatch.setattr(config.directories, "downloads", tmp_path / "downloads")
     monkeypatch.setitem(config.subtitle, "output_mode", "sidecar")
     progress: list[dict] = []
@@ -381,7 +389,11 @@ def test_the_run_outcome_lists_the_sidecar_files(
         lang=["ja"],
     )
     files = [e["output_files"] for e in progress if "output_files" in e][-1]
-    assert len(files) == 2 and files[0].endswith(".mkv") and files[1] == str(sidecar)
+    assert files == [str(path) for path in (finals[0], subtitles[0], finals[1], subtitles[1])]
+    assert [path.read_bytes() for path in finals] == [b"muxed.1.mkv", b"muxed.2.mkv"]
+    assert [(c["filepath"], c["sidecars"]) for c in contexts] == [
+        (str(final), str(subtitle)) for final, subtitle in zip(finals, subtitles, strict=True)
+    ]
 
 
 class Sidecars(BaseException):
@@ -486,6 +498,37 @@ def test_a_song_with_a_bad_lyrics_suffix_keeps_its_audio_and_completes(
     [saved] = [e["output_files"] for e in progress if "output_files" in e][-1]
     assert Path(saved).read_bytes() == b"audio"
     assert "'.flac' is not a lyrics suffix" in caplog.text
+
+
+def test_a_post_script_that_removes_the_folder_leaves_the_next_file_of_the_song(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """Two audio files of one song get two names, and each reaches its folder."""
+
+    def download(tracks: Tracks, *args: Any, **kwargs: Any) -> None:
+        for track in tracks.audio:
+            track.path = tmp_path / f"{track.id}.flac"
+            track.path.write_bytes(track.id.encode())
+
+    taken: dict[str, bytes] = {}
+
+    def dispatch(event: str, mode: str, context: dict[str, str], overrides: Any = ()) -> None:
+        if mode == "file":
+            path = Path(context["filepath"])
+            taken[path.name] = path.read_bytes()
+            path.unlink()
+            path.parent.rmdir()
+
+    monkeypatch.setattr("unshackle.commands.dl.remux_music_tracks", lambda *a: None)
+    monkeypatch.setattr("unshackle.commands.dl.tags.tag_file", lambda *a, **k: None)
+    monkeypatch.setattr("unshackle.commands.dl.dispatch", dispatch)
+    monkeypatch.setattr(config.directories, "downloads", tmp_path / "downloads")
+    monkeypatch.setattr(config, "output_template", {"songs": "{title}"})
+    service = SongService("en", ["en", "fr"], [])
+    harness.run(
+        monkeypatch, caplog, {1: {}}, service=service, to_end=True, download=download, lang=["en", "fr"], no_lyrics=True
+    )
+    assert taken == {"Name.flac": b"en", "Name.2.flac": b"fr"}
 
 
 def test_a_forced_track_does_not_hide_the_plain_track_a_region_means(

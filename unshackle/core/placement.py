@@ -63,8 +63,8 @@ def no_mux_extension(track: Any, path: Path, media_info: MediaInfo) -> str:
 class Placement:
     """The final paths of the files of one title.
 
-    A path this title already took gets the audio codec of a split-audio mux when the file exists,
-    then a counter, so no file of the title overwrites another.
+    In a split-audio mux, a path that is on disk or that this title holds gets the audio codec. A path
+    that this title still holds then gets a counter, so no file of the title overwrites another.
     """
 
     def __init__(self, title: Any, *, root: Path, no_folder: bool, no_source: bool, sample: bool) -> None:
@@ -100,7 +100,7 @@ class Placement:
         folder.mkdir(parents=True, exist_ok=True)
         sep = config.get_template_separator(template_type(self.title))
         path = folder / f"{stem}{suffix}"
-        if audio_codec and path.exists():
+        if audio_codec and (path in self.used or path.exists()):
             stem = f"{stem.rstrip()}{sep}{audio_codec.name}"
             path = folder / f"{stem}{suffix}"
         i = 2
@@ -109,6 +109,10 @@ class Placement:
             i += 1
         self.used.add(path)
         return path
+
+    def output_file(self, path: Path, media_info: MediaInfo, audio_codec: Audio.Codec | None = None) -> Path:
+        """The final path of a finished output file at ``path``, named after the title."""
+        return self.claim(self.folder(media_info), self.name(media_info), path.suffix, audio_codec)
 
     def track_file(self, folder: Path, track: Any, media_info: MediaInfo, stem: str | None = None) -> Path:
         """The final path of a track file saved on its own, named after ``stem`` or else the title."""

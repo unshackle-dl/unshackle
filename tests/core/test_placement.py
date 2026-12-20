@@ -74,10 +74,9 @@ def test_names_that_do_not_collide_keep_their_form(tmp_path: Path, kind: str) ->
     assert names == ["Some.Movie.2026.HEVC.mp4", "Some.Movie.2026.en.AAC.m4a", "Some.Movie.2026.en.sdh.vtt"]
 
 
-def test_a_split_audio_mux_adds_the_codec_to_a_name_on_disk(tmp_path: Path) -> None:
+def test_a_split_audio_mux_adds_the_codec_to_a_name_taken_by_the_title(tmp_path: Path) -> None:
     place = placement(tmp_path)
     first = place.claim(tmp_path, "Some.Movie.2026", ".mkv", Audio.Codec.AAC)
-    first.touch()
     second = place.claim(tmp_path, "Some.Movie.2026", ".mkv", Audio.Codec.EC3)
     assert [first.name, second.name] == ["Some.Movie.2026.mkv", "Some.Movie.2026.EC3.mkv"]
 

@@ -165,7 +165,7 @@ def test_a_hybrid_is_muxed_apart_from_the_file_of_its_base(
     outputs, _ = run(tmp_path, base, dv, range_=[Video.Range.HYBRID, Video.Range.HDR10])
 
     assert steps == [["base", "dv"]]
-    assert not list(tmp_path.iterdir())
+    assert not [path for path in tmp_path.rglob("*") if path.is_file()]
     assert [[(t.path.name, t.range, t.needs_duration_fix) for t in muxed[path]] for path, _ in outputs] == [
         [("base.mp4", Video.Range.HDR10, False)],
         [("HDR10-DV-2160p.hevc", Video.Range.DV, True)],
@@ -217,12 +217,13 @@ def test_a_native_hybrid_counts_as_made(tmp_path: Path, muxed: dict[Path, list[A
     assert [[t.id for t in muxed[path]] for path, _ in outputs] == [["native"]]
 
 
-def sidecar_writer(calls: list[tuple[str, Path]]) -> Any:
+def sidecar_writer(calls: list[tuple[str, Path]], *tails: str) -> Any:
     def write(base: str, folder: Path) -> list[Path]:
         calls.append((base, folder))
-        path = folder / f"{base}.en.srt"
-        path.write_text("cue")
-        return [path]
+        paths = [folder / f"{base}{tail}" for tail in tails or [".en.srt"]]
+        for path in paths:
+            path.write_text(f"cue{path.name.removeprefix(base)}")
+        return paths
 
     return write
 
@@ -237,24 +238,72 @@ def test_the_sidecars_of_a_split_audio_mux_are_written_once_and_copied_for_the_s
 
     outputs, sidecars = run(tmp_path, *tracks, split_audio=True, write_sidecars=sidecar_writer(calls))
 
-    assert [codec for _, codec in outputs] == [Audio.Codec.AAC, Audio.Codec.FLAC]
     out = tmp_path / "out"
+    assert [final for _, final in outputs] == [out / "AAC" / "Some.Movie.AAC.mkv", out / "FLAC" / "Some.Movie.FLAC.mkv"]
     assert calls == [("Some.Movie.AAC", out / "AAC")]
     copied = out / "FLAC" / "Some.Movie.FLAC.en.srt"
     assert sidecars == {outputs[0][0]: [out / "AAC" / "Some.Movie.AAC.en.srt"], outputs[1][0]: [copied]}
-    assert copied.read_text() == "cue"
+    assert copied.read_text() == "cue.en.srt"
 
 
-def test_two_muxed_files_of_one_name_keep_the_sidecar_of_the_first(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, muxed: dict[Path, list[Any]]
+AAC, FLAC = Audio.Codec.AAC, Audio.Codec.FLAC
+
+
+@pytest.mark.parametrize(
+    ("heights", "codecs", "on_disk", "stems"),
+    [
+        ([2160], [AAC], [], ["Some.Movie.v1.5"]),
+        ([2160], [AAC, FLAC], [], ["Some.Movie.v1.5", "Some.Movie.v1.5.FLAC"]),
+        ([2160, 1080], [], [], ["Some.Movie.v1.5", "Some.Movie.v1.5.2"]),
+        (
+            [2160, 1080],
+            [AAC, FLAC],
+            [],
+            ["Some.Movie.v1.5", "Some.Movie.v1.5.FLAC", "Some.Movie.v1.5.AAC", "Some.Movie.v1.5.FLAC.2"],
+        ),
+        ([2160], [AAC, FLAC], ["Some.Movie.v1.5.mkv"], ["Some.Movie.v1.5.AAC", "Some.Movie.v1.5.FLAC"]),
+    ],
+    ids=["one", "split-audio", "two-videos", "split-audio-two-videos", "split-audio-on-disk"],
+)
+def test_each_muxed_file_of_one_name_has_sidecars_of_its_own_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    muxed: dict[Path, list[Any]],
+    heights: list[int],
+    codecs: list[Audio.Codec],
+    on_disk: list[str],
+    stems: list[str],
 ) -> None:
-    monkeypatch.setattr(config, "output_template", {})
+    monkeypatch.setattr(config, "output_template", {"movies": "{title}.v1.5"})
     monkeypatch.setattr(config, "folder_templates", {})
     monkeypatch.setattr(config, "folder_template", "")
-    tracks = [video("v"), audio(Audio.Codec.AAC), audio(Audio.Codec.FLAC)]
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in on_disk:
+        (out / name).touch()
+    tracks = [*(video(f"v{height}", height=height) for height in heights), *map(audio, codecs)]
+    calls: list[tuple[str, Path]] = []
 
-    outputs, sidecars = run(tmp_path, *tracks, split_audio=True, write_sidecars=sidecar_writer([]))
+    outputs, sidecars = run(tmp_path, *tracks, split_audio=bool(codecs), write_sidecars=sidecar_writer(calls))
 
-    sidecar = tmp_path / "out" / "Some Movie (2024).en.srt"
-    assert len(outputs) == 2 and sidecars[outputs[0][0]] == [sidecar]
-    assert sidecar.read_text() == "cue"
+    assert [final for _, final in outputs] == [out / f"{stem}.mkv" for stem in stems]
+    assert [sidecars[path] for path, _ in outputs] == [[out / f"{stem}.en.srt"] for stem in stems]
+    assert calls == [(stems[0], out)]
+    assert {path.read_text() for path in out.glob("*.srt")} == {"cue.en.srt"}
+
+
+def test_a_sidecar_of_a_numbered_file_does_not_replace_a_numbered_sidecar_of_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, muxed: dict[Path, list[Any]]
+) -> None:
+    """The second English sidecar of Name.mkv and the first one of Name.2.mkv both want Name.2.en.srt."""
+    monkeypatch.setattr(config, "output_template", {"movies": "{title}"})
+    monkeypatch.setattr(config, "folder_templates", {})
+    monkeypatch.setattr(config, "folder_template", "")
+    write = sidecar_writer([], ".en.srt", ".2.en.srt")
+
+    outputs, sidecars = run(tmp_path, video("uhd"), video("fhd", height=1080), write_sidecars=write)
+
+    files = [sidecars[path] for path, _ in outputs]
+    assert [[path.read_text() for path in paths] for paths in files] == [["cue.en.srt", "cue.2.en.srt"]] * 2
+    assert len({path for paths in files for path in paths}) == 4
+    assert all(path.name.startswith("Some.Movie.2.") for path in files[1])
