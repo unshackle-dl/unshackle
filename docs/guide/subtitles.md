@@ -50,7 +50,8 @@ A subtitle download does more than save a file. Once the bytes are on disk, unsh
 format-appropriate clean-up to make a single, valid file:
 
 - **Encoding**: unshackle forces non-boxed subtitles to UTF-8, and unescapes stray
-  `&lrm;` / `&rlm;` bidirectional entities.
+  `&lrm;` / `&rlm;` bidirectional entities. In an HLS track, it does this for each segment, after
+  the decryption.
 - **Segment merging**: when a WebVTT or boxed subtitle arrives as many DASH/HLS
   segments, unshackle merges the segments back into one continuous document with
   correct timing. A cue that a segment boundary cuts in two comes out as one cue.

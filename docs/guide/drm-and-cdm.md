@@ -503,7 +503,8 @@ When an HLS playlist references a content key with an `EXT-X-KEY` tag, unshackle
 fetches the content key directly (from the given URI or an inline `data:` URL) and
 decrypts each segment in-process with AES-CBC. There is no device, no CDM, and no
 licence challenge, so you do not set anything up. unshackle decrypts such tracks
-automatically during download.
+automatically during download. Segments before the first `EXT-X-KEY` tag are clear, and unshackle
+keeps them as they are.
 
 The `EXT-X-KEY` URI must return a content key of exactly 16 bytes, or the download stops with an error.
 If a decrypted segment has no valid PKCS7 padding, unshackle keeps the output and

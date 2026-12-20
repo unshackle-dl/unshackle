@@ -204,6 +204,7 @@ TWO_KEYS: list[str | None] = ["k1"] * 3 + ["k2"] * 3
     "tags, keys, sample, drop, wanted, requested",
     [
         pytest.param({0: [K1]}, ONE_KEY, None, (), range(6), ["k1"], id="whole-track"),
+        pytest.param({2: [K1]}, [None, None, *ONE_KEY[2:]], None, (), range(6), ["k1"], id="clear-lead"),
         pytest.param({0: [K1]}, ONE_KEY, (12, 24), (), [2, 3], ["k1"], id="sample-past-the-tag"),
         pytest.param({0: [K1]}, ONE_KEY, None, (0,), range(1, 6), ["k1"], id="filter-drops-the-tagged-segment"),
         pytest.param({0: [K1]}, ONE_KEY, (6, 12), (0,), [2], ["k1"], id="filter-and-sample"),

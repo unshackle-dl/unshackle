@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import html
 import json
 import logging
 import os
@@ -63,7 +62,7 @@ from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_t
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
 from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track
-from unshackle.core.utilities import get_extension, is_close_match, log_event, try_ensure_utf8
+from unshackle.core.utilities import get_extension, is_close_match, log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
 from unshackle.core.utils.subprocess import log_tool_run
@@ -781,6 +780,8 @@ class HLS:
 
         name_len = len(str(total_segments))
         discon_i = 0
+        is_text = isinstance(track, Subtitle) and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
+        fixed: set[Path] = set()
         sample_pool: SampleAESDecrypter | None = None
         encryption_data: tuple[m3u8.Key | None, DRM_T] | None = None
         # the first segment a key decrypts: clear segments before it stay as they are for the merge
@@ -799,14 +800,19 @@ class HLS:
                 via: List of files to merge, in sequence.
                 delete: Delete each source file after this function merges it.
                 include_map_data: Whether to include the init map data.
-                raw: Keep the leading ID3 tags of packed audio, because a whole-track decrypt reads
-                    the merged ciphertext next. Its output keeps the tags between segments.
+                raw: Keep the leading ID3 tags of packed audio and the bytes of text subtitles, because a
+                    whole-track decrypt reads the merged ciphertext next. Its output keeps the tags between
+                    segments.
+
+            The text fixups of a subtitle go to each plaintext file that no earlier merge fixed.
             """
             store.rewriting()
             prepend = include_map_data and map_data and map_data[1]
             strip = packed and not raw
-            append = append_packed_audio if strip else partial(append_segment, is_text_subtitle=False)
-            if len(via) == 1 and not prepend and delete and not (strip and leading_id3(via[0])):
+            to_fix = set(via) - fixed if is_text and not raw else set()
+            if not raw:
+                fixed.add(to)
+            if len(via) == 1 and not prepend and delete and not to_fix and not (strip and leading_id3(via[0])):
                 try:
                     os.replace(via[0], to)
                     return
@@ -817,7 +823,10 @@ class HLS:
                     assert map_data is not None
                     x.write(map_data[1])
                 for file in via:
-                    append(x, file)
+                    if strip:
+                        append_packed_audio(x, file)
+                    else:
+                        append_segment(x, file, is_text_subtitle=file in to_fix)
                     x.flush()
                     if delete:
                         file.unlink()
@@ -892,10 +901,13 @@ class HLS:
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
             else:
                 # AES segments must be decrypted individually before merging: each segment
-                # likely carries its own 16-byte padding
+                # likely carries its own 16-byte padding. A segment before the first key tag is clear
                 store.rewriting()
+                first_keyed = next((start for start, key in plan.keys.items() if key), 0)
                 for file in files:
                     if isinstance(drm, ClearKey):
+                        if int(file.stem) < first_keyed:
+                            continue
                         drm.iv = segment_iv(drm, encryption_data[0], int(file.stem))
                     drm.decrypt(file)
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
@@ -940,22 +952,6 @@ class HLS:
                     new_span = i in plan.keys
                     key = plan.keys.get(i)
                     key_changed = bool(new_span and i and encryption_data and encryption_data[0] != key)
-
-                    if isinstance(track, Subtitle):
-                        segment_file_ext = get_extension(segment.uri) or ""
-                        segment_file_path = segment_save_dir / f"{str(i).zfill(name_len)}{segment_file_ext}"
-                        original_data = segment_file_path.read_bytes()
-                        segment_data = try_ensure_utf8(original_data)
-                        if track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML):
-                            segment_data = (
-                                segment_data.decode("utf8")
-                                .replace("&lrm;", html.unescape("&lrm;"))
-                                .replace("&rlm;", html.unescape("&rlm;"))
-                                .encode("utf8")
-                            )
-                        if segment_data != original_data:
-                            store.rewriting()
-                            segment_file_path.write_bytes(segment_data)
 
                     if segment.discontinuity and i != 0:
                         if encryption_data:
