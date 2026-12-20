@@ -134,6 +134,16 @@ def test_select_hybrid_builds_a_hybrid_only_where_no_dv_track_carries_hdr10p() -
     assert {t.id for t in chosen if t.hybrid_base_only} == {"hdr10-1080", "dv-360"}
 
 
+def test_select_hybrid_takes_the_rpu_from_a_finished_hybrid_of_the_lowest_height() -> None:
+    H = Video.Codec.HEVC
+    tracks = [
+        make_video("hdr10-1080", range_=Video.Range.HDR10, height=1080, bitrate=8_000_000, codec=H),
+        make_video("dv-540", range_=Video.Range.DV, height=540, bitrate=2_000_000, codec=H),
+        dv_hdr10p("dvp-540", 540, 1_000_000),
+    ]
+    assert ids(list(filter(Tracks().select_hybrid(tracks, [1080, 540]), tracks))) == {"hdr10-1080", "dvp-540"}
+
+
 def dv_hdr10(track_id: str, height: int, bitrate: int, range_: Video.Range = Video.Range.HDR10) -> Video:
     video = make_video(track_id, range_=range_, height=height, bitrate=bitrate, codec=Video.Codec.HEVC)
     video.dv_compatible_bitstream = True

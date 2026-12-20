@@ -119,11 +119,13 @@ class TrackSelection:
         subtitles_unsupported is the service's NO_SUBTITLES read after get_tracks, which can set it. The
         required-language gate runs first, on the tracks before any filter, so a miss there is never kind-only.
         It clears the hybrid flags of the videos first, so a second select of the same tracks starts afresh.
+        An exact video bitrate is the range from that value to itself. With HYBRID, a 2D DV track outside the
+        bitrate range stays only as an RPU source: it is no output and sets no height.
         """
         v_lang, a_lang, s_lang, range_ = self.v_lang, self.a_lang, self.s_lang, self.range_
         vbitrate_min, vbitrate_max, abitrate_min, abitrate_max = (
-            self.vbitrate_min,
-            self.vbitrate_max,
+            self.vbitrate or self.vbitrate_min,
+            self.vbitrate or self.vbitrate_max,
             self.abitrate_min,
             self.abitrate_max,
         )
@@ -238,28 +240,27 @@ class TrackSelection:
                         if not title.tracks.videos:
                             return Skip(f"There's no {', '.join(r.name for r in range_)} Video Track...")
 
-                if keep_videos and self.vbitrate:
-                    if any(r == Video.Range.HYBRID for r in range_):
-                        # In HYBRID mode, only apply bitrate filter to non-DV tracks
-                        # DV tracks are kept regardless since they're only used for RPU metadata
-                        title.tracks.select_video(
-                            lambda x: (
-                                x.range == Video.Range.DV or bool(x.bitrate and x.bitrate // 1000 == self.vbitrate)
-                            )
-                        )
-                        if not any(x.range != Video.Range.DV for x in title.tracks.videos):
-                            return Skip(f"There's no {self.vbitrate}kbps Video Track...")
-                    else:
-                        title.tracks.select_video(lambda x: bool(x.bitrate and x.bitrate // 1000 == self.vbitrate))
-                        if not title.tracks.videos:
-                            return Skip(f"There's no {self.vbitrate}kbps Video Track...")
-
+                rpu_only: list[Video] = []
                 if keep_videos and vbitrate_min is not None and vbitrate_max is not None:
-                    title.tracks.select_video(
-                        lambda x: bool(x.bitrate and vbitrate_min <= x.bitrate // 1000 <= vbitrate_max)
-                    )
-                    if not title.tracks.videos:
+                    in_bitrate = [
+                        v
+                        for v in title.tracks.videos
+                        if v.bitrate and vbitrate_min <= v.bitrate // 1000 <= vbitrate_max
+                    ]
+                    dv_sources = [
+                        v
+                        for v in title.tracks.videos
+                        if Video.Range.HYBRID in range_ and v.range == Video.Range.DV and not v.stereo
+                    ]
+                    if not in_bitrate or (
+                        Video.Range.DV not in range_
+                        and all(v in dv_sources and not v.finished_hybrid for v in in_bitrate)
+                    ):
+                        if self.vbitrate:
+                            return Skip(f"There's no {self.vbitrate}kbps Video Track...")
                         return Skip(f"No Video Track in {vbitrate_min}-{vbitrate_max}kbps range...")
+                    rpu_only = [v for v in dv_sources if v not in in_bitrate]
+                    title.tracks.select_video(lambda x: x in in_bitrate or x in rpu_only)
 
                 if keep_videos and video_excl_r:
                     drop = matched_language_tags(
@@ -296,9 +297,13 @@ class TrackSelection:
                                 return Skip(f"{missing_str} not found in video tracks and no fallback available")
                         else:
                             return Skip(missing_str + " not found in video tracks")
-                    title.tracks.videos = title.tracks.by_language(
-                        title.tracks.videos, processed_video_lang, exact_match=self.exact_lang
-                    )
+                    outputs = [v for v in title.tracks.videos if v not in rpu_only]
+                    rpu_only = [v for v in title.tracks.videos if v in rpu_only]
+                    title.tracks.videos = [
+                        v
+                        for pool in (outputs, rpu_only)
+                        for v in title.tracks.by_language(pool, processed_video_lang, exact_match=self.exact_lang)
+                    ]
                     if not title.tracks.videos:
                         # empty only when 'orig' was the sole request and did not resolve
                         return Skip(
@@ -309,14 +314,17 @@ class TrackSelection:
                 has_hybrid = any(r == Video.Range.HYBRID for r in range_)
                 non_hybrid_ranges: list[Video.Range] = [r for r in range_ if r != Video.Range.HYBRID]
                 effective_quality = self.quality
-                hybrid_pool, non_hybrid_tracks = Tracks.partition_hybrid_videos(title.tracks.videos, non_hybrid_ranges)
+                hybrid_pool, non_hybrid_tracks = Tracks.partition_hybrid_videos(
+                    title.tracks.videos, non_hybrid_ranges, rpu_only
+                )
                 if self.generated_dv_bases:
                     hybrid_pool = [v for v in hybrid_pool if v.range in self.generated_dv_bases]
                 if keep_videos and self.quality:
                     missing_resolutions = []
                     if has_hybrid:
                         # only ranges that can actually be delivered count towards "present"
-                        deliverable_pool = hybrid_pool + [v for v in non_hybrid_tracks if v.range in non_hybrid_ranges]
+                        deliverable_pool = [v for v in hybrid_pool if v not in rpu_only]
+                        deliverable_pool += [v for v in non_hybrid_tracks if v.range in non_hybrid_ranges]
                         for resolution in self.quality:
                             if any(at_resolution(v, resolution) for v in deliverable_pool):
                                 continue
@@ -328,7 +336,11 @@ class TrackSelection:
                             effective_quality = []
                         else:
                             hybrid_filter = title.tracks.select_hybrid(
-                                hybrid_pool, self.quality, worst=self.worst, generate_dv=self.generate_dv
+                                hybrid_pool,
+                                self.quality,
+                                worst=self.worst,
+                                generate_dv=self.generate_dv,
+                                rpu_only=rpu_only,
                             )
                             hybrid_selected = list(filter(hybrid_filter, hybrid_pool))
 
@@ -369,29 +381,30 @@ class TrackSelection:
                         else:
                             return Skip(f"There's no {res_list} Video Track{plural}...")
 
-                pre_hybrid_videos: list[Video] = list(title.tracks.videos) if has_hybrid else []
                 if keep_videos and has_hybrid:
                     hybrid_candidate_tracks, non_hybrid_tracks = Tracks.partition_hybrid_videos(
-                        title.tracks.videos, non_hybrid_ranges
+                        title.tracks.videos, non_hybrid_ranges, rpu_only
                     )
                     hybrid_candidate_tracks = [v for v in hybrid_candidate_tracks if v in hybrid_pool]
 
                     hybrid_quality = effective_quality
                     if not hybrid_quality:
-                        height_pool = (
-                            [
-                                *select_hybrid_bases(hybrid_candidate_tracks),
-                                *(v for v in hybrid_candidate_tracks if v.finished_hybrid),
-                            ]
-                            if self.worst
-                            else hybrid_candidate_tracks
-                        )
-                        base_heights = [v.height for v in height_pool if v.height]
+                        height_pool = [
+                            *select_hybrid_bases(hybrid_candidate_tracks),
+                            *(v for v in hybrid_candidate_tracks if v.finished_hybrid and v not in rpu_only),
+                        ]
+                        base_heights = [v.height for v in height_pool if v.height] or [
+                            v.height for v in hybrid_candidate_tracks if v.height
+                        ]
                         hybrid_quality = [(min if self.worst else max)(base_heights)] if base_heights else []
                     hybrid_selected = []
                     if hybrid_quality:
                         hybrid_filter = title.tracks.select_hybrid(
-                            hybrid_candidate_tracks, hybrid_quality, worst=self.worst, generate_dv=self.generate_dv
+                            hybrid_candidate_tracks,
+                            hybrid_quality,
+                            worst=self.worst,
+                            generate_dv=self.generate_dv,
+                            rpu_only=rpu_only,
                         )
                         hybrid_selected = list(filter(hybrid_filter, hybrid_candidate_tracks))
                         for res in hybrid_quality:
@@ -431,19 +444,13 @@ class TrackSelection:
                         log.info("No Dolby Vision track: Dolby Vision will be generated")
 
                     if gate_failure:
-                        other_ranges: list[Video.Range] = [r for r in range_ if r != Video.Range.HYBRID]
+                        other_ranges = [
+                            r for r in non_hybrid_ranges if not rpu_only or any(v.range == r for v in non_hybrid_tracks)
+                        ]
                         if self.best_available and other_ranges:
                             log.warning(f"{gate_failure}; continuing with {', '.join(r.name for r in other_ranges)}")
                             range_ = other_ranges
-                            title.tracks.videos = select_videos(
-                                pre_hybrid_videos,
-                                effective_quality,
-                                other_ranges,
-                                self.vcodec,
-                                video_requests,
-                                self.exact_lang,
-                                self.worst,
-                            )
+                            title.tracks.videos = non_hybrid_selected
                         else:
                             return Skip(gate_failure)
 

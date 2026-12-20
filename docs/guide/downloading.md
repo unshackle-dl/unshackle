@@ -107,7 +107,7 @@ lowest-bitrate video.
 
 A `quality` in the config counts as a requested resolution. When `--best-available` finds none of the
 requested resolutions, `--worst` also picks from the lowest resolution. In hybrid mode, that is the
-lowest resolution that has an HDR10, HDR10+ or HDR Vivid base.
+lowest resolution that has an HDR10, HDR10+ or HDR Vivid base, or a track that is already a hybrid.
 
 ```shell title="Never fail on a missing resolution"
 unshackle dl -q 2160 --best-available EXAMPLE 0ABC123
@@ -171,9 +171,10 @@ MP4, see [3D output](output-and-naming.md#3d-output).
 
     A track that is `DV+HDR10P`, `HDR10+DV`, `HDR10P+DV` or `VIVID+DV` in `--list` already carries Dolby Vision and
     an HDR10, HDR10+ or PQ HDR Vivid base, so it is already a hybrid. At a resolution that has one, `-r HYBRID` selects it
-    and muxes it as it is, with no base track and no dovi_tool step. A track that carries HDR10+
+    (when it also matches `-vb` or `-vb-range`) and muxes it as it is, with no base track and no dovi_tool step. A track that carries HDR10+
     comes first, then the highest bitrate (the lowest with `--worst`). The other resolutions get a
-    hybrid that unshackle makes.
+    hybrid that unshackle makes. With no `-q`, the tallest HEVC base or finished hybrid sets the
+    resolution, also when the title has a taller Dolby Vision track.
 
     To keep an HDR10+ deliverable *alongside* the hybrid, request both ranges:
     `-r HYBRID,HDR10P`. `-r HYBRID` on its own muxes only the merged hybrid.
@@ -253,7 +254,9 @@ resolution/codec/range/language combination. One requested video language is one
 language here, also when it matches more than one regional tag (`en` can match
 `en-AU` and `en-GB`). To pick a different bitrate, give an exact bitrate (`-vb`, `-ab`)
 or a bitrate range (`-vb-range`, `-ab-range`); the
-[CLI reference](cli-reference.md#quality-codec-bitrate-range) describes each.
+[CLI reference](cli-reference.md#quality-codec-bitrate-range) describes each. With
+`-r HYBRID`, the video bitrate selects the base. A Dolby Vision track with a different
+bitrate only gives metadata to the base, and unshackle does not save it as its own file.
 
 ### Real bitrate probing
 

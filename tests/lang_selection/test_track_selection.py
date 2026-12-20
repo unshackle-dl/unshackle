@@ -235,15 +235,133 @@ def test_a_video_bitrate_matches_in_whole_kbps(flags: dict[str, Any], expected: 
     check(selection(**flags).select(title, False), "video", expected)
 
 
-@pytest.mark.parametrize(("vbitrate", "expected"), [(5000, ["base", "dv"]), (1000, "1000")])
-def test_a_video_bitrate_keeps_the_dv_track_of_a_hybrid(vbitrate: int, expected: list[str] | str) -> None:
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"vbitrate": 5000}, ["base", "dv"]),
+        ({"vbitrate": 1000}, "1000"),
+        ({"vbitrate": 1000, "range_": [Video.Range.HYBRID, Video.Range.DV], "best_available": True}, ["dv"]),
+        ({"vbitrate_min": 4000, "vbitrate_max": 6000}, ["base", "dv"]),
+        ({"vbitrate_min": 5000, "vbitrate_max": 8000, "worst": True}, ["base", "dv"]),
+        ({"vbitrate_min": 500, "vbitrate_max": 2000}, "500-2000"),
+        ({"vbitrate_min": 500, "vbitrate_max": 2000, "range_": [Video.Range.DV]}, ["dv"]),
+        (
+            {
+                "vbitrate_min": 500,
+                "vbitrate_max": 2000,
+                "range_": [Video.Range.HYBRID, Video.Range.DV],
+                "best_available": True,
+            },
+            ["dv"],
+        ),
+        ({"vbitrate_min": 500, "vbitrate_max": 2000, "range_": [Video.Range.HYBRID, Video.Range.DV]}, "HYBRID needs"),
+    ],
+    ids=short_id,
+)
+def test_a_video_bitrate_keeps_the_dv_track_of_a_hybrid(flags: dict[str, Any], expected: list[str] | str) -> None:
     hevc: dict[str, Any] = {"codec": Video.Codec.HEVC, "height": 1080}
     title = episode(
         video("top", range_=Video.Range.HDR10, bitrate=8_000_000, **hevc),
         video("base", range_=Video.Range.HDR10, bitrate=5_000_000, **hevc),
         video("dv", range_=Video.Range.DV, bitrate=1_000_000, **hevc),
     )
-    outcome = selection(range_=[Video.Range.HYBRID], vbitrate=vbitrate).select(title, False)
+    outcome = selection(**{"range_": [Video.Range.HYBRID], **flags}).select(title, False)
+    check(outcome, "video", expected)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {},
+        *(
+            {**bitrate, **flags}
+            for bitrate in ({"vbitrate_min": 4000, "vbitrate_max": 6000}, {"vbitrate": 5000})
+            for flags in ({}, {"worst": True}, {"quality": [2160], "best_available": True})
+        ),
+    ],
+    ids=short_id,
+)
+@pytest.mark.parametrize("dv_rate", [5_000_000, 3_500_000])
+def test_a_hybrid_takes_its_height_from_the_bases_and_the_rpu_from_the_lowest_dv_track(
+    dv_rate: int, flags: dict[str, Any]
+) -> None:
+    hdr10: dict[str, Any] = {"codec": Video.Codec.HEVC, "range_": Video.Range.HDR10}
+    dovi: dict[str, Any] = {"codec": Video.Codec.HEVC, "range_": Video.Range.DV}
+    title = episode(
+        *([video("base-2160", bitrate=15_000_000, height=2160, **hdr10)] if flags else []),
+        video("base-1080", bitrate=5_000_000, height=1080, **hdr10),
+        video("dv-2160", bitrate=14_000_000, height=2160, **dovi),
+        video("dv-1080", bitrate=dv_rate, height=1080, **dovi),
+        video("dv-540", bitrate=1_000_000, height=540, **dovi),
+        video("dv-3d", bitrate=5_000_000, height=360, stereo=True, **dovi),
+    )
+    check(selection(range_=[Video.Range.HYBRID], **flags).select(title, False), "video", ["base-1080", "dv-540"])
+
+
+@pytest.mark.parametrize("bitrate", [{"vbitrate_min": 5000, "vbitrate_max": 5000}, {"vbitrate": 5000}], ids=short_id)
+@pytest.mark.parametrize(
+    ("dv", "flags", "expected"),
+    [
+        ({"dv-1080": (1080, 5000, 25), "dv-540": (540, 900, 50)}, {}, ["base", "dv-1080"]),
+        ({"dv-540": (540, 900, 50)}, {}, ["base", "dv-540"]),
+        ({"dv-540": (540, 900, 50)}, {"generate_dv": True}, ["base"]),
+        ({"dv-en": (1080, 4000), "dv-es": (540, 900)}, {"lang": ["en"]}, ["base", "dv-en"]),
+        ({"dv-en": (1080, 4000), "dv-es": (540, 5000)}, {"lang": ["en"]}, ["base", "dv-en"]),
+        ({"finished": (540, 1000)}, {}, ["base", "finished"]),
+        ({"finished": (540, 1000)}, {"worst": True}, ["base", "finished"]),
+        ({"finished": (540, 1000)}, {"quality": [540]}, "540p"),
+        (
+            {"dv-1080": (1080, 4000), "dv-540": (540, 900)},
+            {"range_": [Video.Range.HYBRID, Video.Range.DV]},
+            ["base", "dv-540"],
+        ),
+        (
+            {"dv-es": (540, 900)},
+            {"range_": [Video.Range.HYBRID, Video.Range.DV, Video.Range.SDR], "best_available": True, "lang": ["es"]},
+            "HYBRID needs",
+        ),
+    ],
+    ids=short_id,
+)
+def test_a_dv_track_outside_the_bitrate_only_gives_the_rpu(
+    dv: dict[str, tuple[int, ...]], flags: dict[str, Any], expected: list[str] | str, bitrate: dict[str, int]
+) -> None:
+    title = episode(
+        video(
+            "base", "en-GB", range_=Video.Range.HDR10, bitrate=5_000_000, height=1080, codec=Video.Codec.HEVC, fps=25
+        ),
+        *(
+            video(
+                id_,
+                "es" if id_ == "dv-es" else "en",
+                range_=Video.Range.DV,
+                codec=Video.Codec.HEVC,
+                height=height,
+                bitrate=rate * 1000,
+                fps=fps[0] if fps else None,
+                hdr10plus=id_ == "finished",
+            )
+            for id_, (height, rate, *fps) in dv.items()
+        ),
+    )
+    outcome = selection(**{"range_": [Video.Range.HYBRID], **bitrate, **flags}).select(title, False)
+    check(outcome, "video", expected)
+    if isinstance(outcome, Kept):
+        assert all(v.hybrid_base_only for v in outcome.tracks.videos)
+
+
+@pytest.mark.parametrize("bitrate", [{"vbitrate_min": 4000, "vbitrate_max": 6000}, {"vbitrate": 5000}], ids=short_id)
+@pytest.mark.parametrize(("native", "base", "expected"), [(5000, 8000, ["native"]), (8000, 5000, ["base", "dv"])])
+def test_a_video_bitrate_applies_to_a_dv_track_that_is_a_finished_hybrid(
+    native: int, base: int, expected: list[str], bitrate: dict[str, int]
+) -> None:
+    hevc: dict[str, Any] = {"codec": Video.Codec.HEVC, "height": 1080}
+    title = episode(
+        video("native", range_=Video.Range.DV, bitrate=native * 1000, hdr10plus=True, **hevc),
+        video("base", range_=Video.Range.HDR10, bitrate=base * 1000, **hevc),
+        video("dv", range_=Video.Range.DV, bitrate=1_000_000, **{**hevc, "height": 540}),
+    )
+    outcome = selection(range_=[Video.Range.HYBRID], **bitrate).select(title, False)
     check(outcome, "video", expected)
 
 

@@ -630,7 +630,7 @@ class Tracks:
 
     @staticmethod
     def partition_hybrid_videos(
-        videos: list[Video], non_hybrid_ranges: list[Video.Range]
+        videos: list[Video], non_hybrid_ranges: list[Video.Range], rpu_only: Sequence[Video] = ()
     ) -> tuple[list[Video], list[Video]]:
         """Split videos into hybrid-ingredient candidates and the standalone-deliverable pool.
 
@@ -638,6 +638,7 @@ class Tracks:
         pool when the user explicitly requested their range alongside HYBRID, so for
         example `-r HYBRID` muxes only the hybrid while `-r HYBRID,HDR10P` also delivers
         HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
+        A track in ``rpu_only`` never enters the standalone pool.
         A VIVID track to build on must be HEVC, PQ and of the frame rate of a DV track, with no HEVC
         HDR10 or HDR10+ track in the title: those always have the PQ base that the hybrid needs. Call it
         before a filter by height, or a VIVID track that another height rules out counts as a base.
@@ -656,7 +657,11 @@ class Tracks:
             return any(same_frame_rate(v.fps, rate) for rate in dv_rates)
 
         hybrid_candidates = [v for v in hybrid_candidates if usable(v)]
-        non_hybrid = [v for v in videos if v.range not in ingredient_ranges or v.range in non_hybrid_ranges]
+        non_hybrid = [
+            v
+            for v in videos
+            if v not in rpu_only and (v.range not in ingredient_ranges or v.range in non_hybrid_ranges)
+        ]
         return hybrid_candidates, non_hybrid
 
     @staticmethod
@@ -673,18 +678,24 @@ class Tracks:
                 video.hybrid_base_only = True
 
     def select_hybrid(
-        self, tracks: list[Video], quality: list[int], worst: bool = False, generate_dv: bool = False
+        self,
+        tracks: list[Video],
+        quality: list[int],
+        worst: bool = False,
+        generate_dv: bool = False,
+        rpu_only: Sequence[Video] = (),
     ) -> Callable[[Video], bool]:
         """A filter for the hybrid ingredients of each resolution. It sets ``native_hybrid`` on every track.
 
         A track that already carries DV and a PQ base (DV+HDR10P, HDR10+DV, HDR10P+DV, VIVID+DV) is a finished
         hybrid, so its resolution takes that track and no base. One that carries HDR10+ comes first. The other
         resolutions get a base only when a DV track can give it an RPU, or with ``generate_dv``. Each pick follows
-        ``pick_video``, and the DV track is the lowest one, the best of that height.
+        ``pick_video``, and the DV track is the lowest one, the best of that height. One with the frame rate of a base
+        comes first, and ``generate_dv`` takes no other one. A track in ``rpu_only`` is never the hybrid of its resolution.
         """
         natives = {}
         for res in quality:
-            candidates = [v for v in tracks if v.finished_hybrid and at_resolution(v, res)]
+            candidates = [v for v in tracks if v.finished_hybrid and v not in rpu_only and at_resolution(v, res)]
             if candidates:
                 with_hdr10plus = [v for v in candidates if v.carries_hdr10plus]
                 natives[res] = pick_video(with_hdr10plus or candidates, worst)
@@ -717,9 +728,13 @@ class Tracks:
                 base_selected.append(chosen)
 
         lowest_dv = None
-        if dv_tracks and (base_selected or not natives):
-            lowest_height = min(v.height or 0 for v in dv_tracks)
-            lowest_dv = pick_video([v for v in dv_tracks if (v.height or 0) == lowest_height], worst=False)
+        sources = [v for v in dv_tracks if any(same_frame_rate(v.fps, base.fps) for base in base_selected)]
+        if not sources and not (generate_dv and base_selected):
+            sources = dv_tracks
+        if sources and (base_selected or not natives):
+            lowest_height = min(v.height or 0 for v in sources)
+            lowest = [v for v in sources if (v.height or 0) == lowest_height]
+            lowest_dv = pick_video([v for v in lowest if v.native_hybrid] or lowest, worst=False)
 
         def select(x: Video) -> bool:
             if x in base_selected or x.native_hybrid:
