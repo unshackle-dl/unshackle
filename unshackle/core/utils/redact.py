@@ -22,6 +22,29 @@ SENSITIVE_QUERY_PARAM_RE = re.compile(
 )
 
 
+CONTENT_KEY_RE = re.compile(
+    r"(?i)(--key\W+(?:[\da-f]{32}|\d+):|key_id=[\da-f]{32}:key=|hex string for key: )[^\s,:;'\"\\]+"
+    r"|(?<![\da-f])([\da-f]{32}:)[\da-f]{32}(?![\da-f])"
+    r"|(?<![\da-f])[\da-f]+(?=,label=\d+:key_id=)"
+)
+
+
+@overload
+def mask_content_keys(text: str) -> str: ...
+@overload
+def mask_content_keys(text: None) -> None: ...
+def mask_content_keys(text: str | None) -> str | None:
+    """Mask the content keys of mp4decrypt and shaka-packager arguments and of each KID:KEY; the KID stays.
+
+    For text that leaves this machine: the console and the logs of a CLI run keep the content key of a decrypt error.
+    A key of any length counts in a tool argument, and so does the end of a content key before the next label, because a
+    log limit and ``tool_reason`` can cut it.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    return CONTENT_KEY_RE.sub(rf"\1\2{REDACTED}", text)
+
+
 def redact_text(text: str | None, secrets: Iterable[str] = ()) -> str | None:
     """
     Mask URL userinfo, secret-bearing query parameters, and any known secret
@@ -170,10 +193,10 @@ def redact_all(text: str | None) -> str | None:
 
 
 def redact_secrets(text: str | None) -> str | None:
-    """Redact text that goes back to the caller: secrets and local path prefixes only.
+    """Redact text that goes back to the caller: secrets, content keys and local path prefixes only.
 
     URLs stay readable. The caller supplied the URL that failed, or already holds it, so a
     collapsed URL hides nothing from them. It only removes the useful part of a message like
     ``404 Not Found: <url>``. Use ``redact_all`` for a debug log file that other people read.
     """
-    return redact_path(redact_text(text))
+    return redact_path(mask_content_keys(redact_text(text)))

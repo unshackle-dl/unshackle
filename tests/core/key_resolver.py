@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import pytest
 import requests
 from rich.table import Table
 
 from unshackle.core.cdm.detect import cdm_type_stub
+from unshackle.core.drm import key_resolution
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.vault import Vault
 from unshackle.core.vaults import Vaults
@@ -121,6 +124,21 @@ def resolver(
         cdm_for=cdm_for or (lambda system, quality=None: cdm_type_stub(system)),
     )
     return ContentKeyResolver(vaults_of() if vaults is None else vaults, cdms, stand_in_service(), tag, **flags)
+
+
+def decrypt_with_a_bad_vault_key(monkeypatch: pytest.MonkeyPatch, path: Path, kid: UUID, key: str) -> None:
+    """Decrypt ``path`` with the wrong content key of the one vault that answers; raises the ValueError of the ledger."""
+    monkeypatch.setattr(key_resolution.binaries, "FFMPEG", "ffmpeg")
+    monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda *a, **k: False)
+    path.write_bytes(b"cipher")
+    vaults = vaults_of(MemoryVault({kid: key}, local=False))
+
+    def licence(drm: Any, track_kid: UUID) -> None:
+        drm.content_keys[kid] = vaults.get_key(kid)[0]
+
+    drm: Any = SimpleNamespace(content_keys={}, decrypt=lambda path: None)
+    licence(drm, kid)
+    resolver(vaults).decrypt_verified(drm, path, licence, kid)
 
 
 def install_batch(source: Any, title: Any) -> None:

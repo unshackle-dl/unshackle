@@ -219,7 +219,9 @@ context. When you start the server with `--debug-api`, `error_traceback` and
 !!! tip "Secrets are scrubbed from error text"
     A service can echo a credential or a proxy URL into its output. The server masks
     any known secret values out of `error_message`, `error_details`, `error_traceback`,
-    and `worker_stderr` before returning them, so it is safe to log these fields.
+    and `worker_stderr` before returning them, so it is safe to log these fields. It also
+    masks the content keys in the command of a failed decrypt tool and in each `KID:KEY` pair,
+    and keeps each KID.
 
 The error-code catalogue and how each maps to an HTTP status is on the
 [Error Responses](errors.md) page.
@@ -429,8 +431,8 @@ history file), it masks the sensitive keys (`credential`, `credentials`, `passwo
 `token`, `api_key`) and strips userinfo from proxy URLs. The manager also scrubs
 free-text fields that a service might have leaked a secret into (`error_message`,
 `error_details`, `error_traceback`, `worker_stderr`, and job worker stdout/stderr in the
-logs). It removes the job's known secret values, longest-match first, before it returns
-or logs them.
+logs). It removes the content key of a failed decrypt command and of each `KID:KEY` pair, then
+the job's known secret values, longest-match first, before it returns or logs them.
 
 ## See also
 

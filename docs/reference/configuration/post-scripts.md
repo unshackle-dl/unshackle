@@ -115,7 +115,7 @@ values.
 | `{season_episode}` `{absolute}` `{date}` | As in the filename template: `{season_episode}` keeps the part suffix (`S01E05.Part.1`) while `{episode}` drops it |
 | `{quality}` `{resolution}` `{hdr}` `{hfr}` `{3d}` `{vcodec}` `{acodec}` `{edition}` `{tag}` `{lang_tag}` | As in the filename template, for this file |
 | `{tmdb}` `{imdb}` `{tvdb}` | The tagging IDs in use, otherwise empty. See [Tagging IDs](#tagging-ids) |
-| `{error}` | Failure message. Empty on success |
+| `{error}` | Failure message, with the content key of a decrypt command and of each `KID:KEY` pair masked as `***`. Empty on success |
 
 Every variable from your `output_template` is available here as well, including
 `{video}` and `{audio}`, of which `{vcodec}` and `{acodec}` are aliases.

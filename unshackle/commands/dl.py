@@ -130,7 +130,7 @@ from unshackle.core.utils.click_types import (
 from unshackle.core.utils.collections import ci_get, merge_dict
 from unshackle.core.utils.hdr10plus import probed_tracks
 from unshackle.core.utils.post_scripts import NO_POST_SCRIPTS, build_context, dispatch, season_context
-from unshackle.core.utils.redact import mask_proxy
+from unshackle.core.utils.redact import mask_content_keys, mask_proxy
 from unshackle.core.utils.selector import select_multiple
 from unshackle.core.utils.subprocess import ffprobe
 from unshackle.core.vaults import Vaults, load_config_vaults
@@ -2227,7 +2227,7 @@ class dl:
                     title,
                     service=self.service,
                     ids=metadata.post_script_ids(),
-                    error=f"{type(e).__name__}: {e.reason if isinstance(e, RunStopped) else e}",
+                    error=mask_content_keys(f"{type(e).__name__}: {e.reason if isinstance(e, RunStopped) else e}"),
                 )
                 dispatch("failure", "file", context, postscript)
             except Exception as fault:  # noqa: BLE001

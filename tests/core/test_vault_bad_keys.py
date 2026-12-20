@@ -174,7 +174,9 @@ def test_no_local_vault_raises_instead_of_reusing_the_poison(tmp_path: Path, mon
     assert not (tmp_path / "video.mp4.enc").exists()
 
 
-def test_segment_decrypted_track_flags_and_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_segment_decrypted_track_flags_and_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     local = SQLite("local", tmp_path / "local.db")
     poisoned = Remote("poisoned", tmp_path / "poisoned.db")
     poisoned.add_key("SVC", KID, BAD)
@@ -184,9 +186,10 @@ def test_segment_decrypted_track_flags_and_raises(tmp_path: Path, monkeypatch: p
     keys = make_resolver(monkeypatch, vaults)
     path = tmp_path / "video.mp4"
     path.write_bytes(b"plain:" + BAD.encode())
-    with pytest.raises(ValueError, match="run again"):
+    with caplog.at_level(logging.DEBUG, logger="download"), pytest.raises(ValueError, match="run again"):
         keys.decrypt_verified(FakeDRM({KID: BAD}), path, lambda *a, **k: None, KID, decrypt=False)
     assert local.is_bad_key(KID, BAD)
+    assert f"{KID.hex}:{BAD} from poisoned was bad" in caplog.messages
 
 
 def test_every_poisoned_vault_is_burned_then_the_cdm_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -267,8 +270,8 @@ def test_cdm_returning_the_flagged_key_clears_the_flag(
     assert not local.is_bad_key(KID, BAD)
     assert local.get_key(KID, "SVC") == BAD
     assert caplog.record_tuples == [
-        ("download", logging.WARNING, f"{BAD} from poisoned was bad, trying other vaults"),
-        ("unshackle.core.vaults", logging.WARNING, f"{BAD} from poisoned is flagged bad, skipping"),
+        ("download", logging.WARNING, f"{KID.hex}:{BAD} from poisoned was bad, trying other vaults"),
+        ("unshackle.core.vaults", logging.WARNING, f"{KID.hex}:{BAD} from poisoned is flagged bad, skipping"),
         CONFIRMED,
     ]
 
@@ -825,7 +828,12 @@ def test_api_vault_reports_the_pair_upstream(monkeypatch: pytest.MonkeyPatch, ca
     caplog.clear()
     with caplog.at_level(logging.DEBUG, logger="unshackle.core.vaults"):
         flag_and_replace(api)
-    assert [r.levelname for r in caplog.records] == ["DEBUG"]
+        monkeypatch.setattr(api.session, "delete", api.session.post)
+        vaults.unflag_bad_key(KID, BAD)
+    assert caplog.record_tuples == [
+        ("unshackle.core.vaults", logging.DEBUG, f"Could not flag {KID.hex}:{BAD} as bad in Vault 'vault': down"),
+        ("unshackle.core.vaults", logging.DEBUG, f"Could not unflag {KID.hex}:{BAD} in Vault 'vault': down"),
+    ]
 
     gone = SimpleNamespace(status_code=404, raise_for_status=lambda: (_ for _ in ()).throw(RuntimeError("404")))
     monkeypatch.setattr(api.session, "post", lambda url, **kw: gone)

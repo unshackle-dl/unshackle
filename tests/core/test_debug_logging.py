@@ -21,13 +21,14 @@ from unshackle.core.utilities import (
     timed_operation,
 )
 from unshackle.core.utils.redact import (
+    mask_content_keys,
     redact_path,
     redact_secrets,
     redact_text,
     redact_url,
     safe_display_url,
 )
-from unshackle.core.utils.subprocess import log_tool_run
+from unshackle.core.utils.subprocess import log_tool_run, tool_reason
 
 pytestmark = pytest.mark.unit
 
@@ -303,6 +304,60 @@ def test_redact_text_masks_known_secrets_longest_first():
     out = redact_text("a=foobar b=foo", secrets=["foo", "foobar"])
     assert "foobar" not in out
     assert out == "a=*** b=***"
+
+
+KID = "fedcba9876543210fedcba9876543210"
+KEY = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize("key", [KEY, KEY.upper()], ids=["lower", "upper"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mp4decrypt --key {kid}:{key} --key 12:{key} in.mp4 out.mp4",
+        "['mp4decrypt', '--key', '{kid}:{key}', '--key', '1:{key}', 'in.mp4']",
+        "packager --keys label=0:key_id={kid}:key={key},label=1:key_id={kid}:key={key} --temp_dir /tmp",
+        "Failed to parse --keys label=0:key_id={kid}:key={key}",
+        "{kid}:{key} from cache",
+    ],
+    ids=["mp4decrypt", "list", "shaka", "shaka-stderr", "pair"],
+)
+def test_mask_content_keys_masks_only_the_key(text: str, key: str):
+    assert mask_content_keys(text.format(kid=KID, key=key)) == text.format(kid=KID, key="***")
+
+
+def test_mask_content_keys_masks_a_key_that_a_log_limit_cut():
+    assert mask_content_keys(f"mp4decrypt --key {KID}:{KEY[:20]}") == f"mp4decrypt --key {KID}:***"
+
+
+def test_mask_content_keys_masks_what_tool_reason_leaves_of_the_shaka_keys():
+    keys = ",".join(f"label={n}:key_id={KID}:key={KEY}" for n in range(3))
+    reason = mask_content_keys(tool_reason(f"Failed to parse --keys {keys}"))
+    assert KEY[-8:] not in reason and KEY[:8] not in reason
+    assert reason.endswith(f",label=2:key_id={KID}:key=***")
+
+
+@pytest.mark.parametrize("key", [f"{KEY}f", f"0x{KEY}", f"zz{KEY}", f"{KEY[:8]}-{KEY[8:]}"])
+def test_mask_content_keys_masks_a_key_that_the_tool_refuses(key: str):
+    text = "Empty key or invalid hex string for key: {key}; Failed to parse --keys label=0:key_id={kid}:key={key}"
+    assert mask_content_keys(text.format(kid=KID, key=key)) == text.format(kid=KID, key="***")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"mp4decrypt failed on {KID}.mp4: exit code 1",
+        f"packager input={KEY}.mp4,stream=0,output={KID}_decrypted.mp4",
+        f"key_id={KID}",
+        f"md5 12:{KEY}",
+        f"cache key={KEY}",
+        f"{KEY}{KEY}:{KEY}",
+        f"{KID}:{KEY}{KEY}",
+        f"{KID}:12",
+    ],
+)
+def test_mask_content_keys_keeps_a_kid_a_hash_and_a_file_name(text: str):
+    assert mask_content_keys(text) == text
 
 
 def test_safe_display_url_strips_userinfo_and_query():

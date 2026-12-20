@@ -1,16 +1,20 @@
 """Exercise the real selection, publication and completion loop with an in-memory service."""
 
+import contextlib
 import errno
 import inspect
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import UUID
 
 import click
 import pytest
 import requests
 
+from tests.core.key_resolver import decrypt_with_a_bad_vault_key
 from unshackle.commands.dl import dl, with_title_failure
 from unshackle.commands.env import clear_directory
 from unshackle.core import process_exit
@@ -22,6 +26,7 @@ from unshackle.core.run_plan import RunStopped
 from unshackle.core.title_source import TitleSource
 from unshackle.core.titles import Episode, Series
 from unshackle.core.tracks import Audio, Tracks, Video
+from unshackle.core.utils.subprocess import ToolFailed, run_tool
 from unshackle.core.vaults import Vaults
 
 
@@ -395,6 +400,31 @@ def test_a_failure_after_the_download_sends_one_event_and_keeps_its_error(
         run(count=2, **flags)
     assert exc.value is error
     assert events == [("failure", f"{type(error).__name__}: {error}")]
+
+
+@pytest.mark.parametrize("target", [f"{DL}.download_tracks_in_passes", f"{DL}.Tracks.mux"], ids=["download", "mux"])
+def test_the_failure_event_masks_the_content_key_of_a_decrypt_error(monkeypatch, run, events, target):
+    kid, key = "fedcba9876543210fedcba9876543210", "0123456789abcdef0123456789abcdef"
+    command = [sys.executable, "-c", "raise SystemExit(1)", "--key", f"{kid}:{key}", "in.mp4"]
+    monkeypatch.setattr(target, lambda *a, **k: run_tool("mp4decrypt", command, "mp4decrypt"))
+    with contextlib.suppress(ToolFailed):
+        run()
+    ((event, text),) = events
+    assert event == "failure"
+    assert text.startswith("ToolFailed: mp4decrypt failed (exit 1); command: ")
+    assert text.endswith(f" --key {kid}:*** in.mp4")
+
+
+def test_the_failure_event_masks_a_bad_vault_key_and_keeps_its_kid(monkeypatch, run, events, tmp_path):
+    kid, key = UUID("fedcba98-7654-3210-fedc-ba9876543210"), "0123456789abcdef0123456789abcdef"
+    monkeypatch.setattr(
+        f"{DL}.download_tracks_in_passes",
+        lambda *a, **k: decrypt_with_a_bad_vault_key(monkeypatch, tmp_path / "video.mp4", kid, key),
+    )
+    run()
+    assert events == [
+        ("failure", f"ValueError: {kid.hex}:*** from memory was bad and no other source has the key"),
+    ]
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(143)], ids=["interrupt", "signal"])

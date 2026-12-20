@@ -7,6 +7,7 @@ and optional debug information for the unshackle REST API.
 
 from __future__ import annotations
 
+import json
 import secrets
 import traceback
 from datetime import UTC, datetime
@@ -17,7 +18,7 @@ from aiohttp import web
 
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.session import failure_reason
-from unshackle.core.utils.redact import redact_secrets
+from unshackle.core.utils.redact import mask_content_keys, redact_secrets
 
 
 class APIError(Exception):
@@ -143,7 +144,7 @@ def build_error_response(
 
         response_data["debug_info"] = debug_info
 
-    response = web.json_response(response_data, status=http_status)
+    response = web.json_response(text=mask_content_keys(json.dumps(response_data)), status=http_status)
     response["error"] = {"code": error_code, "ref": ref, "message": message}
     return response
 

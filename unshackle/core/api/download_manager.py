@@ -23,7 +23,14 @@ from unshackle.core.api.job_channel import (
 )
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.credential import Credential
-from unshackle.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_path, redact_text
+from unshackle.core.utils.redact import (
+    REDACTED,
+    URL_USERINFO_RE,
+    mask_content_keys,
+    redact_all,
+    redact_path,
+    redact_text,
+)
 
 if TYPE_CHECKING:
     from unshackle.core.title_source import TitleSource
@@ -104,9 +111,9 @@ def owner_id(api_key: str | None) -> str | None:
 
 
 def _redact_text(text: str | None, parameters: dict[str, Any], service: str | None = None) -> str | None:
-    """Mask proxy userinfo and any known parameter secrets that leaked into a free-text field
+    """Mask proxy userinfo, content keys and any known parameter secrets that leaked into a free-text field
     (error message / details / traceback / job worker stderr) before the API returns the field."""
-    return redact_text(text, secret_values(parameters, service))
+    return redact_text(mask_content_keys(text), secret_values(parameters, service))
 
 
 class JobStatus(Enum):
@@ -282,6 +289,8 @@ def read_job_history(limit: int = 100, service: str | None = None, owner: str | 
             continue
         if owner is not None and entry.get("owner") not in (None, owner):
             continue
+        if "error_message" in entry:
+            entry["error_message"] = mask_content_keys(entry["error_message"])
         entries.append(entry)
     entries.reverse()
     return entries[:limit] if limit and limit > 0 else entries
@@ -858,8 +867,8 @@ class DownloadQueueManager:
             safe_stderr = _redact_text(stderr.strip(), job.parameters, job.service)
             if stdout.strip():
                 log.debug(f"Worker stdout for job {job.job_id}: {safe_stdout}")
-            if stderr.strip():
-                job.worker_stderr = stderr.strip()[-WORKER_STDERR_LIMIT:]
+            if safe_stderr:
+                job.worker_stderr = safe_stderr[-WORKER_STDERR_LIMIT:]
                 if returncode != 0:
                     log.warning(f"Worker stderr for job {job.job_id}: {safe_stderr}")
                 else:

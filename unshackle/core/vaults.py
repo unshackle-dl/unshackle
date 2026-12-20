@@ -28,6 +28,11 @@ VAULTS = sorted(
 MODULES = {path.stem: getattr(import_module_by_path(path), path.stem) for path in VAULTS}
 
 
+def pair_text(kid: UUID | str, key: str) -> str:
+    """The ``KID:KEY`` form of a pair for a log line or an error: ``mask_content_keys`` hides a content key only after its KID."""
+    return f"{kid}:{key}".replace("-", "")
+
+
 class KeySource(Protocol):
     """Where a content key came from: a loaded vault, or the server's vaults over --remote."""
 
@@ -178,7 +183,7 @@ class Vaults:
         if found and key and self.is_flagged(kid, key):
             found = False
             if self.first((vault.name, kid, key), self.warned):
-                log.warning(f"{key} from {vault.name} is flagged bad, skipping")
+                log.warning(f"{pair_text(kid, key)} from {vault.name} is flagged bad, skipping")
         if dl:
             dl.log_vault_query(
                 vault.name,
@@ -253,7 +258,7 @@ class Vaults:
         try:
             vault.flag_bad_key(self.service, kid, key, source)
         except Exception as e:
-            log.debug(f"Could not flag {key} as bad in Vault '{vault.name}': {brief(e)}")
+            log.debug(f"Could not flag {pair_text(kid, key)} as bad in Vault '{vault.name}': {brief(e)}")
 
     def clear_licensed_flags(self, content_keys: dict[UUID, str]) -> list[UUID]:
         """Unflag each pair a licence returned, since the decode check was wrong. Returns their KIDs."""
@@ -305,7 +310,7 @@ class Vaults:
                 if new == key or not self.held_locally(kid, new):
                     self.licensed({kid: new})
             elif new == key and source is sources.get(kid):
-                raise ValueError(f"{key} from {sources[kid].name} was bad and no other source has the key")
+                raise ValueError(f"{pair_text(kid, key)} from {source.name} was bad and no other source has the key")
 
     def _write(self, write: Any) -> None:
         """Queue a vault write on the one writer thread, so a track does not wait on it and writes keep their order."""
@@ -337,7 +342,7 @@ class Vaults:
             try:
                 vault.unflag_bad_key(kid, key)
             except Exception as e:
-                log.debug(f"Could not unflag {key} in Vault '{vault.name}': {brief(e)}")
+                log.debug(f"Could not unflag {pair_text(kid, key)} in Vault '{vault.name}': {brief(e)}")
 
     def add_key(self, kid: UUID | str, key: str, excluding: KeySource | None = None) -> int:
         """Add a KID:KEY to all Vaults, optionally with an exclusion.
@@ -464,7 +469,7 @@ class Vaults:
             return True
 
 
-__all__ = ("KeySource", "Vaults", "flag_stores", "load_config_vaults")
+__all__ = ("KeySource", "Vaults", "flag_stores", "load_config_vaults", "pair_text")
 
 
 def flag_stores(configs: Iterable[dict[str, Any]]) -> list[str]:
