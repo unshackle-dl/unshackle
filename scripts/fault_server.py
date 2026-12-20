@@ -424,7 +424,7 @@ def main() -> None:
     }
     profile = resolve_profile(args.profile, overrides)
     server = FaultServer(profile, args.seg_size, args.segments, args.seed, port=args.port)
-    host, port = server.server_address[0], server.server_address[1]
+    host, port = str(server.server_address[0]), server.server_address[1]
     config = {
         "listen": f"http://{host}:{port}",
         "seed": args.seed,

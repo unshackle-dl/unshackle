@@ -20,6 +20,7 @@ import json
 import shutil
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
@@ -134,13 +135,13 @@ def run_one(label: str, parser: Any, cdn: str, url: str, workers: int, which: st
     save_path = work / "out.mp4"
     counter = Counter()
     # adaptive_workers only exists on the downloader-speed branch; skip on older checkouts
-    extra = (
+    extra: dict[str, Any] = (
         {"adaptive_workers": True} if "adaptive_workers" in getattr(DownloadContext, "__dataclass_fields__", {}) else {}
     )
     ctx = DownloadContext(
         save_path=save_path,
         save_dir=work / "segs",
-        progress=counter,
+        progress=partial(counter),
         session=session,
         proxy=None,
         max_workers=workers,

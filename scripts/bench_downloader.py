@@ -53,7 +53,7 @@ from unshackle.core.downloaders.requests import requests as download_batch
 
 # the downloaders package re-exports the requests() function, shadowing the submodule
 # attribute. import_module returns the real module so --fast-timeouts can patch its globals
-dl_mod = importlib.import_module("unshackle.core.downloaders.requests")
+dl_mod: Any = importlib.import_module("unshackle.core.downloaders.requests")
 
 MIB = 1024 * 1024
 TAIL_FRACTION = 0.25  # last quarter of segments (by completion order)
@@ -215,15 +215,22 @@ class SegmentHandler(http.server.BaseHTTPRequestHandler):
 
 def run_batch(
     urls: list[str], out_dir: Path, workers: int, session: Any | None, adaptive: bool = False, procs: int = 1
-) -> tuple[float, list[float], BaseException | None]:
+) -> tuple[float, list[float], BaseException | None, int, int, int]:
     """Download one batch through the real code path.
 
-    Returns (wall seconds, completion timestamps relative to start, error-or-None).
+    Returns (wall seconds, completion timestamps relative to start, error-or-None, strays, locked handles,
+    live pool threads).
     Clears the process-global cancel flag first so a prior failed run can't poison this one.
     """
     DOWNLOAD_CANCELLED.clear()
     completions: list[float] = []
     err: BaseException | None = None
+    # only pass when set so the script also runs against checkouts without the flag
+    extra: dict[str, Any] = {}
+    if adaptive:
+        extra["adaptive"] = True
+    if procs > 1:
+        extra["processes"] = procs
     start = time.perf_counter()
     try:
         for event in download_batch(
@@ -232,9 +239,7 @@ def run_batch(
             filename="seg_{i}.bin",
             max_workers=workers,
             session=session,
-            # only pass when set so the script also runs against checkouts without the flag
-            **({"adaptive": True} if adaptive else {}),
-            **({"processes": procs} if procs > 1 else {}),
+            **extra,
         ):
             if "file_downloaded" in event:
                 completions.append(time.perf_counter() - start)
@@ -341,7 +346,7 @@ def sweep(
     with tempfile.TemporaryDirectory(prefix="dlbench_") as root_str:
         root = Path(root_str)
         for w in workers:
-            samples: list[tuple[float, list[float], float, list[int], bool]] = []
+            samples: list[tuple[float, list[float], float, list[int], bool, int, int, int]] = []
             for _ in range(runs):
                 if server is not None:
                     server.reset()
