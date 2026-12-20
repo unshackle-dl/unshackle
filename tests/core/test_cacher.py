@@ -1,3 +1,6 @@
+import errno
+import logging
+import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -100,3 +103,38 @@ def test_entry_without_expires_at_reads_its_local_expiration(cache: Cacher) -> N
     legacy = cache.get("key")
     assert not legacy.expired
     assert abs(legacy.expiration - (datetime.now() + timedelta(seconds=300))) < CLOSE
+
+
+def test_an_interrupt_passes_through_the_refetchable_methods(cache: Cacher, monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupt(*args: object, **kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    entry = cache.get("key")
+    entry.set({"a": 1}, expiration=300)
+    monkeypatch.setattr(Path, "read_text", interrupt)
+    monkeypatch.setattr(Path, "write_text", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        cache.get_refetchable("key", logging.getLogger("EXAMPLE"))
+    with pytest.raises(KeyboardInterrupt):
+        entry.set_refetchable({"a": 2}, 300, logging.getLogger("EXAMPLE"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows writes the entry in place")
+@pytest.mark.parametrize(
+    "error", [OSError(errno.ENOSPC, "No space left on device"), KeyboardInterrupt()], ids=["full_disk", "interrupt"]
+)
+def test_a_failed_write_leaves_no_temp_file_and_keeps_the_old_entry(
+    cache: Cacher, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    def cut(path: Path, text: str) -> None:
+        path.write_bytes(text.encode()[:40])
+        raise error
+
+    entry = cache.get("key")
+    entry.set({"a": 1}, expiration=300)
+    monkeypatch.setattr(Path, "write_text", cut)
+    with pytest.raises(type(error)) as raised:
+        entry.set({"a": 2}, expiration=300)
+    assert raised.value is error
+    assert list(tmp_path.rglob("*.tmp")) == []
+    assert cache.get("key").data == {"a": 1}

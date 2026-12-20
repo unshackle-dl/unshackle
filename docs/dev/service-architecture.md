@@ -678,7 +678,8 @@ prepared, all derived from the Click context (`ctx`) that `dl` passes in.
 - **`self.title_cache`**: a `TitleCacher` that wraps `get_titles` results, keyed by title
   ID, region, and account hash. It serves fresh data within `title_cache_time`, falls back
   to stale data within `title_cache_max_retention` when an API call fails, and `--no-cache`
-  bypasses it. If you put the cookies of a different account into the same cookie file, use
+  bypasses it. A damaged or unwritable cache file gives a one-line warning, and the run
+  continues with the titles that it fetches. If you put the cookies of a different account into the same cookie file, use
   `--reset-cache` once.
 
 [Creating a Service](creating-a-service.md#minimal-service-skeleton) gives a complete minimal service.

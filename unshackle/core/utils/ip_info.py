@@ -180,9 +180,12 @@ def purge_stale_cache() -> None:
     from unshackle.core.config import config
 
     global_dir = config.directories.cache / "global"
-    for stale in global_dir.glob("ip_info_v*.json"):
-        if stale.stem != CACHE_KEY:
-            stale.unlink(missing_ok=True)
+    try:
+        for stale in global_dir.glob("ip_info_v*.json"):
+            if stale.stem != CACHE_KEY:
+                stale.unlink(missing_ok=True)
+    except OSError as e:
+        log.debug(f"Superseded IP info cache files cannot be deleted: {e.strerror}")
 
 
 def load_provider_state(cacher: Cacher) -> dict[str, Any]:
@@ -221,11 +224,11 @@ def get_ip_info(
     cache = None
     if cached:
         purge_stale_cache()
-        cache = Cacher("global").get(CACHE_KEY)
+        cache = Cacher("global").get_refetchable(CACHE_KEY, log)
         if cache and not cache.expired and cache.data:
             return cache.data
 
-    state_cache = Cacher("global").get(PROVIDER_STATE_KEY)
+    state_cache = Cacher("global").get_refetchable(PROVIDER_STATE_KEY, log)
     state = load_provider_state(state_cache)
     now = time.time()
 
@@ -245,7 +248,7 @@ def get_ip_info(
             entry = state.setdefault(name, {})
             entry["rate_limited_at"] = now
             entry["rate_limit_count"] = entry.get("rate_limit_count", 0) + 1
-            state_cache.set(state, expiration=RATE_LIMIT_COOLDOWN)
+            state_cache.set_refetchable(state, RATE_LIMIT_COOLDOWN, log)
             continue
         except Exception as e:
             log.debug(f"Provider {name} failed with exception: {e}")
@@ -261,10 +264,10 @@ def get_ip_info(
         log.debug(f"Successfully got IP info from provider: {name}")
 
         if name in state and state[name].pop("rate_limited_at", None) is not None:
-            state_cache.set(state, expiration=RATE_LIMIT_COOLDOWN)
+            state_cache.set_refetchable(state, RATE_LIMIT_COOLDOWN, log)
 
         if cache is not None:
-            cache.set({k: normalized.get(k, "") for k in GEO_CACHE_KEYS}, expiration=CACHE_TTL)
+            cache.set_refetchable({k: normalized.get(k, "") for k in GEO_CACHE_KEYS}, CACHE_TTL, log)
 
         return normalized
 
