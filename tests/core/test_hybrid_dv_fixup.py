@@ -35,6 +35,7 @@ def fake_demux(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("keep_source", [False, True])
 def test_dv_fixup_keeps_the_source_on_request(fake_demux: None, tmp_path: Path, keep_source: bool) -> None:
     video = fake_video(tmp_path, "abc", Video.Range.HDR10P)
+    video.id = "a/../../../outside"
     source = video.path
 
     kept = apply_dv_fixup(video, keep_source=keep_source)

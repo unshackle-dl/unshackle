@@ -159,7 +159,7 @@ def mux_args(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[str]]:
     class Stop(Exception):
         pass
 
-    def run(tracks: Any, ids: dict[str, int] | None = None, **kwargs: Any) -> list[str]:
+    def run(tracks: Any, ids: dict[str, int] | None = None, title: str = "Title", **kwargs: Any) -> list[str]:
         captured: list[list[str]] = []
 
         def fake_popen(args: list[str], **_: object) -> None:
@@ -170,7 +170,7 @@ def mux_args(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[str]]:
         monkeypatch.setattr("unshackle.core.tracks.tracks.file_track_ids", lambda path: ids or {"video": 0})
         monkeypatch.setattr(binaries, "MKVToolNix", Path("mkvmerge"))
         with pytest.raises(Stop):
-            tracks.mux("Title", delete=False, **kwargs)
+            tracks.mux(title, delete=False, **kwargs)
         return captured[0]
 
     return run

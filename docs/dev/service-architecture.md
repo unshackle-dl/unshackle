@@ -181,8 +181,8 @@ Each subclass adds its own required fields on top of `id_` and `service`:
     `lyrics_suffix`, and `artwork_url`. Read the class for the current list. Give `lyrics` as
     plain text: the tagger embeds it as is. With `synced_lyrics` (timed LRC, SRT or TTML) and
     `lyrics_suffix` (`".lrc"`, `".srt"`, `".ttml"`), unshackle also saves the timed lyrics beside the
-    final audio file under that suffix. To make LRC or SRT text from millisecond times, use
-    `lrc_stamp`, `cues_to_lrc`, `lrc_to_cues` and `cues_to_srt` from `unshackle.core.music`.
+    final audio file under that suffix. A `Song` refuses any other suffix. To make LRC or SRT
+    text from millisecond times, use `lrc_stamp`, `cues_to_lrc`, `lrc_to_cues` and `cues_to_srt` from `unshackle.core.music`.
     You can set these fields in `get_tracks()` too, and a remote client gets them back.
 
     For a playlist whose songs keep the tags of their own album, give `position` (a positive integer,

@@ -14,7 +14,7 @@ from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.console import console
 from unshackle.core.mux_step import hybrid_plan
-from unshackle.core.titles import Episode
+from unshackle.core.titles import Album, Episode, Song
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 
 
@@ -412,6 +412,80 @@ def test_sidecar_output_writes_the_extracted_closed_captions(
             lang=["ja"],
         )
     assert sidecars.value.args[0] == ["fr", "ccextractor-v", "ccextractor-v_stripped"]
+
+
+class UnsafeIds(CaptionedService):
+    """A CaptionedService whose track ids are paths out of the temp folder."""
+
+    def get_tracks(self, title: Episode) -> Tracks:
+        tracks = super().get_tracks(title)
+        for track in tracks:
+            track.id = f"{track.id}/../../../outside"
+        return tracks
+
+
+def test_the_run_keeps_the_subtitle_files_of_an_unsafe_id_in_temp(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    temp = tmp_path / "a" / "b" / "temp"
+    paths: list[Path] = []
+
+    def ccextractor(self: Video, out_path: Path, **_: Any) -> None:
+        paths.append(out_path)
+
+    def mux_title(*args: Any, write_sidecars: Any, **kwargs: Any) -> None:
+        paths.extend(write_sidecars.keywords["original_paths"].values())
+        raise Sidecars
+
+    def download(tracks: Tracks, *args: Any, **kwargs: Any) -> None:
+        tracks.subtitles[0].path = tmp_path / "s.vtt"
+        tracks.subtitles[0].path.write_text(SDH_VTT, "utf8")
+
+    monkeypatch.setattr(Video, "ccextractor", ccextractor)
+    monkeypatch.setattr("unshackle.commands.dl.mux_title", mux_title)
+    monkeypatch.setattr(config.directories, "temp", temp)
+    monkeypatch.setitem(config.subtitle, "output_mode", "sidecar")
+    monkeypatch.setitem(config.subtitle, "sidecar_format", "original")
+    service = UnsafeIds("en", ["ja"], [("fr", "")])
+    with pytest.raises(Sidecars):
+        harness.run(monkeypatch, caplog, {1: {}}, service=service, to_end=True, download=download, lang=["ja"])
+    assert [path.parent.parent for path in paths] == [temp, temp]
+
+
+class SongService(RegionalService):
+    """One song with timed lyrics under a suffix that a server set after the song was made."""
+
+    def get_titles_cached(self) -> Any:
+        song = Song("song-0001", harness.FakeService, "Name", "Artist", "Album", 1, synced_lyrics="[00:01.00]Line")
+        song.lyrics_suffix = ".flac"
+        return Album([song])
+
+
+def test_a_song_with_a_bad_lyrics_suffix_keeps_its_audio_and_completes(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    def download(tracks: Tracks, *args: Any, **kwargs: Any) -> None:
+        tracks.audio[0].path = tmp_path / "a.flac"
+        tracks.audio[0].path.write_bytes(b"audio")
+
+    monkeypatch.setattr("unshackle.commands.dl.remux_music_tracks", lambda *a: None)
+    monkeypatch.setattr("unshackle.commands.dl.tags.tag_file", lambda *a, **k: None)
+    monkeypatch.setattr(config.directories, "downloads", tmp_path / "downloads")
+    progress: list[dict] = []
+    service = SongService("en", ["en"], [])
+    harness.run(
+        monkeypatch,
+        caplog,
+        {1: {}},
+        service=service,
+        to_end=True,
+        download=download,
+        progress_sink=progress.append,
+        lang=["en"],
+    )
+    [saved] = [e["output_files"] for e in progress if "output_files" in e][-1]
+    assert Path(saved).read_bytes() == b"audio"
+    assert "'.flac' is not a lyrics suffix" in caplog.text
 
 
 def test_a_forced_track_does_not_hide_the_plain_track_a_region_means(

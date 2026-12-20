@@ -85,6 +85,7 @@ from unshackle.core.title_metadata import Enrichment, TitleMetadata, apply_enric
 from unshackle.core.title_source import KeyArrival, TitleSource, carried_keyformats
 from unshackle.core.titles import Movie, Movies, Music, Series, Song, Title_T
 from unshackle.core.titles.episode import Episode
+from unshackle.core.titles.music import LYRICS_SUFFIXES
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.selection import Kept, Skip, TrackSelection, generated_dv_ranges
@@ -348,6 +349,23 @@ def remux_music_tracks(title: Any, log: logging.Logger, sample: tuple[int, int] 
             track.to_music_container(*window, chapters=title.tracks.chapters)
         except Exception as e:  # noqa: BLE001
             log.warning(f"Could not remux audio track {track.id} for music: {e}")
+
+
+def save_lyrics(song: Song, audio: Path, log: logging.Logger) -> Path | None:
+    """Save the timed lyrics of a song beside its audio file and return their path, or None when nothing is saved.
+
+    A remote server can set any suffix after the Song is made, so a suffix that is not a lyrics format warns here.
+    """
+    suffix = song.lyrics_suffix
+    if not song.synced_lyrics or not suffix:
+        return None
+    if str(suffix).lower() not in LYRICS_SUFFIXES:
+        log.warning(f"Not saving the lyrics of {song.name!r}: {suffix!r} is not a lyrics suffix")
+        return None
+    path = audio.with_suffix(suffix)
+    path.write_text(f"{song.synced_lyrics}\n", encoding="utf-8", errors="replace")
+    log.info(f"Saved lyrics to {path.name}")
+    return path
 
 
 def mux_skipped(no_mux: bool, title: Any) -> bool:
@@ -767,7 +785,7 @@ class dl:
             if not target_codec or subtitle.codec == target_codec:
                 shutil.copy2(source_path, sidecar_path)
             else:
-                temp_path = config.directories.temp / f"sidecar_{subtitle.id}{source_path.suffix}"
+                temp_path = config.directories.temp / f"sidecar_{subtitle.file_id}{source_path.suffix}"
                 shutil.copy2(source_path, temp_path)
 
                 temp_sub = Subtitle(
@@ -2642,7 +2660,7 @@ class dl:
                     for subtitle in title.tracks.subtitles:
                         if subtitle.path and subtitle.path.exists():
                             original_path = (
-                                config.directories.temp / f"sidecar_original_{subtitle.id}{subtitle.path.suffix}"
+                                config.directories.temp / f"sidecar_original_{subtitle.file_id}{subtitle.path.suffix}"
                             )
                             shutil.copy2(subtitle.path, original_path)
                             sidecar_original_paths[subtitle.id] = original_path
@@ -2745,11 +2763,12 @@ class dl:
                                         f"a {cc_lang} subtitle is already there"
                                     )
                                     continue
-                                track_id = f"ccextractor-{video_track.id}"
                                 cc = video_track.ccextractor(
-                                    track_id=track_id,
+                                    track_id=f"ccextractor-{video_track.id}",
                                     out_path=config.directories.temp
-                                    / config.filenames.subtitle.format(id=track_id, language=cc_lang),
+                                    / config.filenames.subtitle.format(
+                                        id=f"ccextractor-{video_track.file_id}", language=cc_lang
+                                    ),
                                     language=cc_lang,
                                     original=False,
                                 )
@@ -2904,11 +2923,8 @@ class dl:
                         )
                         if include_sample:
                             self.write_sample(final_path, title, media_info)
-                        if isinstance(title, Song) and title.synced_lyrics and title.lyrics_suffix:
-                            lyrics_path = final_path.with_suffix(title.lyrics_suffix)
-                            lyrics_path.write_text(f"{title.synced_lyrics}\n", encoding="utf-8")
+                        if isinstance(title, Song) and (lyrics_path := save_lyrics(title, final_path, self.log)):
                             sidecar_files.setdefault(muxed_path, []).append(lyrics_path)
-                            self.log.info(f"Saved lyrics to {lyrics_path.name}")
 
                         post_script_context = build_context(
                             title,
@@ -3057,6 +3073,7 @@ class dl:
         length = end - start
         if duration < end:
             start = max(0.0, (duration - length) / 2)
+        source = source.absolute()
         output = source.parent / SAMPLE_DIR / f"{sample_name(source.stem, title)}{source.suffix}"
         output.parent.mkdir(exist_ok=True)
         returncode = subprocess.run(

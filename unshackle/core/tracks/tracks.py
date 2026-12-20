@@ -181,6 +181,15 @@ def remux_vvc(source: Path) -> Path:
     return output
 
 
+def mkvmerge_value(text: str) -> str:
+    """``text``, with a space before it when it has the form of an option.
+
+    mkvmerge also obeys a general option, such as ``--gui-mode``, where it is the value of another option. The
+    next argument then takes its place, so it can become an input file.
+    """
+    return f" {text}" if re.fullmatch(r"-[a-zA-Z?]|--[a-z][\w-]*", text) else text
+
+
 MP4_AUDIO_GROUP = 1
 MP4_SUBTITLE_GROUP = 3
 MP4_UNSUPPORTED_SUBTITLES = (".ass", ".ssa")
@@ -862,7 +871,7 @@ class Tracks:
                 continue
             events.emit(events.Types.TRACK_MULTIPLEX, track=track)
 
-            candidate = config.directories.temp / f"mp4mux_{track.id}_{os.getpid()}_{threading.get_ident()}.mp4"
+            candidate = config.directories.temp / f"mp4mux_{track.file_id}_{os.getpid()}_{threading.get_ident()}.mp4"
             source = prepare_for_mp4box(track.path, candidate, track.id)
             if source == candidate:
                 cleaned.append(candidate)
@@ -1126,9 +1135,9 @@ class Tracks:
             cl.extend(["--split", f"parts:{start:.3f}s-{end:.3f}s"])
 
         if config.muxing.get("set_title", True):
-            cl.extend(["--title", title])
+            cl.extend(["--title", mkvmerge_value(title)])
 
-        remuxed: list[Path] = []
+        cleaned: list[Path] = []
         for i, vt in enumerate(self.videos):
             if not vt.path or not vt.path.exists():
                 raise ValueError("Video Track must be downloaded before muxing...")
@@ -1146,7 +1155,7 @@ class Tracks:
             source = vt.path
             if vt.codec == Video.Codec.VVC and source.suffix.lower() != ".mkv":
                 source = remux_vvc(source)
-                remuxed.append(source)
+                cleaned.append(source)
 
             ids = file_track_ids(source)
             v = ids.get("video", 0)
@@ -1280,11 +1289,11 @@ class Tracks:
             cl.extend(
                 [
                     "--attachment-description",
-                    attachment.description or "",
+                    mkvmerge_value(attachment.description or ""),
                     "--attachment-mime-type",
-                    attachment.mime_type,
+                    mkvmerge_value(attachment.mime_type),
                     "--attachment-name",
-                    attachment.name,
+                    mkvmerge_value(attachment.name),
                     "--attach-file",
                     str(attachment.path.resolve()),
                 ]
@@ -1335,6 +1344,12 @@ class Tracks:
         )
 
         try:
+            # mkvmerge reads each argument that starts with "@" as an options file, also the value of an option
+            if any(arg.startswith("@") for arg in full_command[1:]):
+                options_path = config.directories.temp / f"mkvmerge_{os.getpid()}_{threading.get_ident()}.json"
+                cleaned.append(options_path)
+                options_path.write_text(json.dumps(full_command[1:]), encoding="utf-8")
+                full_command = [full_command[0], f"@{options_path}"]
             errors = []
             warnings = []
             mux_start_time = time.monotonic()
@@ -1387,7 +1402,7 @@ class Tracks:
         finally:
             if chapters_path:
                 chapters_path.unlink()
-            for path in remuxed:
+            for path in cleaned:
                 path.unlink(missing_ok=True)
             if delete:
                 for track in self:

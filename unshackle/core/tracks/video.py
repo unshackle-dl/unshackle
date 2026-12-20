@@ -743,11 +743,11 @@ class Video(Track):
             #       CEA-608 boxes doesnt seem to carry language information :(
             # TODO: Figure out if the CC language is original lang or not.
             #       Will need to figure out above first to do so.
-            track_id = f"ccextractor-{self.id}"
             cc_lang = self.language
             cc_track = self.ccextractor(
-                track_id=track_id,
-                out_path=config.directories.temp / config.filenames.subtitle.format(id=track_id, language=cc_lang),
+                track_id=f"ccextractor-{self.id}",
+                out_path=config.directories.temp
+                / config.filenames.subtitle.format(id=f"ccextractor-{self.file_id}", language=cc_lang),
                 language=cc_lang,
                 original=False,
             )

@@ -50,7 +50,7 @@ class DVFixup:
         height = self.video.height or 0
         console.print(Padding(Rule(f"[rule.text]DV Composite Fixup ({height}p)"), (1, 2)))
 
-        fixed_hevc = source.with_name(f"{self.video.id}.dv.hevc")
+        fixed_hevc = source.with_name(f"{source.stem}.dv.hevc")
         if fixed_hevc.exists() and fixed_hevc.stat().st_size > 0:
             self.log.info("✓ DV signaling already exposed (reusing existing demux)")
             return fixed_hevc

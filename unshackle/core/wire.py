@@ -297,7 +297,10 @@ def apply_title_fields(title: Title_T, info: dict[str, Any]) -> None:
 
 
 def build_title(info: dict[str, Any], service_tag: str, fallback_id: str) -> Title_T:
-    """Rebuild a title from its REST form or its export form, under a stand-in class named for the service."""
+    """Rebuild a title from its REST form or its export form, under a stand-in class named for the service.
+
+    ``apply_title_fields`` sets ``lyrics_suffix``: the Song constructor would refuse a bad one and stop the listing.
+    """
     svc_class = type(service_tag, (), {})
     lang = Language.get(info["language"]) if info.get("language") else None
     title_type = info.get("type")
@@ -342,7 +345,6 @@ def build_title(info: dict[str, Any], service_tag: str, fallback_id: str) -> Tit
             lyrics=info.get("lyrics"),
             artwork_url=info.get("artwork_url"),
             synced_lyrics=info.get("synced_lyrics"),
-            lyrics_suffix=info.get("lyrics_suffix"),
             position=info.get("position"),
         )
     else:

@@ -11,6 +11,7 @@ from copy import copy
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -43,6 +44,8 @@ from unshackle.core.tracks.segment_store import SegmentStore
 from unshackle.core.utilities import language_name, log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.subprocess import run_tool
+
+SAFE_FILE_ID = re.compile(r"(?!\.)[A-Za-z0-9._-]{1,128}(?<!\.)")
 
 DRM_PREFERENCE_TYPES: dict[str, type[Widevine] | type[PlayReady]] = {
     "wv": Widevine,
@@ -611,6 +614,17 @@ class Track:
         return isinstance(other, Track) and self.id == other.id
 
     @property
+    def file_id(self) -> str:
+        """The id as a part of a file name: a short id of plain characters as it is, another one as a hash.
+
+        A service or a remote server chooses the id, so a path never takes ``id`` itself.
+        """
+        id_ = str(self.id)
+        if SAFE_FILE_ID.fullmatch(id_):
+            return id_
+        return sha256(id_.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+    @property
     def language(self) -> Language:
         """The language the service tagged, parsed even when a service assigns a string or None later."""
         return self._language
@@ -798,7 +812,7 @@ class Track:
             proxy = proxy_download
 
         track_type = self.__class__.__name__
-        save_path = config.directories.temp / f"{track_type}_{self.id}.mp4"
+        save_path = config.directories.temp / f"{track_type}_{self.file_id}.mp4"
         if isinstance(self, Subtitle):
             assert self.codec
             save_path = save_path.with_suffix(f".{self.codec.extension}")

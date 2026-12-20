@@ -764,9 +764,9 @@ def get_free_port() -> int:
 
 def get_extension(value: str | Path | ParseResult) -> str | None:
     """
-    Get a URL or Path file extension/suffix.
+    Get a URL or Path file extension/suffix, or None when it is not plain letters and digits.
 
-    Note: The returned value will begin with `.`.
+    Note: The returned value will begin with `.`. It names local files, and a manifest chooses the URL.
     """
     if isinstance(value, ParseResult):
         value_parsed = value
@@ -777,7 +777,7 @@ def get_extension(value: str | Path | ParseResult) -> str | None:
 
     if value_parsed.path:
         ext = os.path.splitext(value_parsed.path)[1]
-        if ext and ext != ".":
+        if re.fullmatch(r"\.[A-Za-z0-9]{1,16}", ext):
             return ext
     return None
 

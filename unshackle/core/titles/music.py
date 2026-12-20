@@ -36,6 +36,9 @@ SONG_FIELDS = (
 )
 """The `Song` attributes a remote session sends, beyond the fields every title has."""
 
+LYRICS_SUFFIXES = (".lrc", ".srt", ".ttml")
+"""The suffixes, compared without case, that `Song.lyrics_suffix` can give the lyrics file beside the audio."""
+
 MUSIC_DATA_KEYS = (
     "release_date",
     "composer",
@@ -183,8 +186,8 @@ class Song(Title):
             raise TypeError(f"Expected artwork_url to be a str, not {artwork_url!r}")
         if synced_lyrics is not None and not isinstance(synced_lyrics, str):
             raise TypeError(f"Expected synced_lyrics to be a str, not {synced_lyrics!r}")
-        if lyrics_suffix is not None and not (isinstance(lyrics_suffix, str) and lyrics_suffix.startswith(".")):
-            raise TypeError(f"Expected lyrics_suffix to be a str starting with '.', not {lyrics_suffix!r}")
+        if lyrics_suffix is not None and str(lyrics_suffix).lower() not in LYRICS_SUFFIXES:
+            raise TypeError(f"Expected lyrics_suffix to be one of {', '.join(LYRICS_SUFFIXES)}, not {lyrics_suffix!r}")
 
         if position is not None and (isinstance(position, bool) or not isinstance(position, int)):
             raise TypeError(f"Expected position to be an int, not {position!r}")
