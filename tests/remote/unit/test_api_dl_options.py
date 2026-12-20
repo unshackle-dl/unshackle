@@ -9,6 +9,7 @@ import pytest
 
 from tests.admission import refusal
 from unshackle.commands.dl import dl
+from unshackle.core.api.job_admission import CLIENT_MAXIMA
 from unshackle.core.dl_options import (
     DEFAULT_DOWNLOAD_PARAMS,
     DL_OPTION_ALIASES,
@@ -158,6 +159,11 @@ def test_the_openapi_yaml_documents_each_api_dl_option_with_its_default():
     assert DEFAULT_DOWNLOAD_PARAMS.keys() <= properties.keys()
     assert properties.keys() - DEFAULT_DOWNLOAD_PARAMS.keys() == {"service", "title_id", "remote", "client_name", "cdm"}
     assert {key: properties[key].get("default") for key in DEFAULT_DOWNLOAD_PARAMS} == DEFAULT_DOWNLOAD_PARAMS
+
+
+def test_the_openapi_yaml_documents_each_client_maximum():
+    properties = download_fields.request_schema()["properties"]
+    assert {key: field["maximum"] for key, field in properties.items() if "maximum" in field} == CLIENT_MAXIMA
 
 
 def test_every_dl_option_reaches_dl_result():

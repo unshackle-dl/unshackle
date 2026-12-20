@@ -45,7 +45,7 @@ def parse_anilist_ref(value: int | str) -> tuple[str, int] | None:
             return None
         namespace = "mal"
     # isdecimal, not isdigit: superscripts pass isdigit but crash int()
-    if not text.isdecimal():
+    if not text.isdecimal() or len(text) > 18:
         return None
     number = int(text)
     return (namespace, number) if number > 0 else None

@@ -152,7 +152,7 @@ For a service with `anonymous_search`, the server does not log in and ignores `c
 | `service` | string | yes | - | Service tag. |
 | `query` | string | yes | - | Search query. |
 | `profile` | string | no | `null` | Credential/cookie profile to use. |
-| `proxy` | string | no | `null` | Full proxy URI on a public host, a Control D resolver as `controld://<resolver>@dns.controld.com`, or a country code when the API key has `server_proxy`. |
+| `proxy` | string | no | `null` | Full proxy URI on a public host, a Control D resolver as `controld://<resolver>@dns.controld.com`, or a country code when the API key has `server_proxy`. At most 2048 characters. |
 | `no_proxy` | boolean | no | `false` | Force-disable all proxy use. |
 | `credentials`, `cookies`, `cache`, `cache_text` | - | no | `null` | Your own login material, on a `--remote-only` server only. See [Client cache on a remote-only server](#client-cache-on-a-remote-only-server). |
 | `dl_params` | object | no | `null` | The `dl` track selection, as on [`POST /api/session/create`](remote-sessions.md#post-apisessioncreate). |
@@ -186,6 +186,7 @@ For a service with `anonymous_search`, the server does not log in and ignores `c
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `200` | - | Search completed. |
+| `400` | `INVALID_INPUT` | A `proxy` that is not a string of at most 2048 characters. |
 | `400` | `INVALID_PARAMETERS` | Missing `query`. |
 | `400` | `INVALID_SERVICE` | Unknown or disallowed service. |
 | `400` | `INVALID_PROXY` | Proxy could not be resolved. |
@@ -204,7 +205,7 @@ A service that sets `ANONYMOUS_LIST_TITLES` lists its titles with no login, and 
 | `service` | string | yes | Service tag. |
 | `title_id` | string | yes | Title identifier. |
 | `profile` | string | no | Credential/cookie profile. |
-| `proxy` | string | no | Full proxy URI on a public host, a Control D resolver as `controld://<resolver>@dns.controld.com`, or a country code when the API key has `server_proxy`. |
+| `proxy` | string | no | Full proxy URI on a public host, a Control D resolver as `controld://<resolver>@dns.controld.com`, or a country code when the API key has `server_proxy`. At most 2048 characters. |
 | `no_proxy` | boolean | no | Force-disable proxy. |
 | `cdm_type` | string | no | Preferred CDM type. A request that sets one of the service's `SERVER_DEVICE_OPTIONS` ignores it: the server loads the first-listed device of its `cdm` entry. |
 | `credentials`, `cookies`, `cache`, `cache_text` | - | no | Your own login material, on a `--remote-only` server only. See [Client cache on a remote-only server](#client-cache-on-a-remote-only-server). |
@@ -301,7 +302,7 @@ These keys are sent only when the title carries them:
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `200` | - | Titles returned. |
-| `400` | `INVALID_INPUT` | Missing `service` or `title_id`. |
+| `400` | `INVALID_INPUT` | Missing `service` or `title_id`, or a `proxy` that is not a string of at most 2048 characters. |
 | `400` | `INVALID_PARAMETERS` | Invalid `dl` value, such as an unknown codec in `dl_params`. |
 | `400` | `INVALID_SERVICE` | Unknown or disallowed service. |
 | `401` | `AUTH_FAILED` | Authentication with the service failed. |
@@ -321,7 +322,7 @@ Show the video, audio, and subtitle tracks for a title. For series, you can scop
 | --- | --- | --- | --- |
 | `service` | string | yes | Service tag. |
 | `title_id` | string | yes | Title identifier. |
-| `wanted` | string / string[] | no | Episode/season range (e.g. `"S01E01-S01E03"`), or a song by its number in the track list (e.g. `"1-5"`, `"1,3,7"`, or `"2x3"` for disc 2 track 3). A list of selectors is accepted too. |
+| `wanted` | string / string[] | no | Episode/season range (e.g. `"S01E01-S01E03"`), or a song by its number in the track list (e.g. `"1-5"`, `"1,3,7"`, or `"2x3"` for disc 2 track 3). A list of selectors is accepted too. The selectors can name at most [10000 entries](../../guide/downloading.md#wanted-ranges) in total. |
 | `season` | int/string | no | Season number (combined with `episode`). |
 | `episode` | int/string | no | Episode number (combined with `season`). |
 | `part` | int/string | no | Part index of a split episode (combined with `season` and `episode`). |
@@ -393,7 +394,7 @@ Every track carries the same fields as a local track: `is_original_lang`, `name`
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `200` | - | Tracks returned. |
-| `400` | `INVALID_INPUT` | Missing `service` or `title_id`. |
+| `400` | `INVALID_INPUT` | Missing `service` or `title_id`, or a `proxy` that is not a string of at most 2048 characters. |
 | `400` | `INVALID_PARAMETERS` | Invalid `wanted` range, or an invalid `dl` value. |
 | `400` | `INVALID_SERVICE` | Unknown or disallowed service. |
 | `404` | `NO_CONTENT` | No matching episodes, or all matches failed. |
@@ -483,12 +484,12 @@ profile, never a service's own `--profile` option.
 
     On the server, unshackle merges the effective parameters in this order: defaults → `serve:` config overrides → service-specific defaults → your request body.
 
-    The server checks each `serve:` and `services.<TAG>.dl` value that a job uses with the rules of a request body. A bad value refuses the job with `400 INVALID_PARAMETERS`, and the message starts with the config block, for example `serve: workers must be a positive integer`. A value that your request body replaces is not checked.
+    The server checks each `serve:` and `services.<TAG>.dl` value that a job uses with the rules of a request body. A bad value refuses the job with `400 INVALID_PARAMETERS`, and the message starts with the config block, for example `serve: workers must be a positive integer`. A value that your request body replaces is not checked. The maximum of `workers`, `downloads` and `download_processes` applies to a request body only, not to these config values.
 
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `202` | - | Job queued. |
-| `400` | `INVALID_INPUT` | Missing `service`/`title_id` or malformed JSON. |
+| `400` | `INVALID_INPUT` | Missing `service`/`title_id`, malformed JSON, an invalid `wanted`, or a `proxy` or `proxy_download` that is not a string of at most 2048 characters. |
 | `400` | `INVALID_PARAMETERS` | A parameter failed validation. |
 | `400` | `INVALID_SERVICE` | Unknown or disallowed service. |
 | `403` | `FORBIDDEN` | A gated parameter is not permitted, or the API key has a `server_cdm_drm` entry for the service. |

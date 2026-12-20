@@ -90,6 +90,7 @@ from unshackle.core.services import Services
 from unshackle.core.session import RnetSession
 from unshackle.core.title_source import carried_keyformats, service_licence
 from unshackle.core.titles import Episode, Song
+from unshackle.core.titles.title import WantedKeys
 from unshackle.core.tracks import Tracks
 from unshackle.core.tunnel import (
     HEARTBEAT,
@@ -1709,18 +1710,19 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
             if wanted:
                 # Filter titles based on wanted episodes, similar to how dl.py does it
                 matching_titles: list[Any] = []
+                wanted_keys = WantedKeys(wanted)
                 log.debug(f"Filtering {len(titles_list)} titles with {len(wanted)} wanted episodes")
                 for title in titles_list:
                     if isinstance(title, Episode):
                         episode_key = f"{title.season}x{title.number}{part_key_suffix(title.part)}"
-                        if title.matches_wanted(wanted):
+                        if title.matches_wanted(wanted_keys):
                             log.debug(f"Episode {episode_key} matches wanted list")
                             matching_titles.append(title)
                         else:
                             log.debug(f"Episode {episode_key} not in wanted list")
                     elif isinstance(title, Song):
                         song_key = "{}x{}".format(*title.listing_number)
-                        if title.matches_wanted(wanted):
+                        if title.matches_wanted(wanted_keys):
                             log.debug(f"Song {song_key} matches wanted list")
                             matching_titles.append(title)
                         else:
@@ -3938,7 +3940,10 @@ async def session_bad_key_handler(
     key = str(data.get("key") or "").lower()
     served_key, source = session.served_keys.get(kid, ("", ""))
     if not key or served_key.lower() != key:
-        log.warning(f"Session {sanitize_log(session_id[:12])} reported a bad content key it was never served: {kid}")
+        log.warning(
+            f"Session {sanitize_log(session_id[:12])} reported a bad content key it was never served: "
+            f"{sanitize_log(kid[:32])}"
+        )
         raise APIError(APIErrorCode.INVALID_INPUT, "This session was not served that KID:KEY pair")
     if source == "cdm":
         log.warning(f"Session {sanitize_log(session_id[:12])} reported a CDM key as bad, not flagged: {kid}")

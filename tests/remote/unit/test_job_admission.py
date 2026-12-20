@@ -70,6 +70,22 @@ def test_a_profile_that_names_a_path_is_invalid_parameters(server):
     assert ei.value.details == {"service": "EXAMPLE", "title_id": "t1"}
 
 
+@pytest.mark.parametrize(("name", "maximum"), [("workers", 64), ("downloads", 16), ("download_processes", 8)])
+def test_a_client_count_has_a_maximum_that_an_operator_default_does_not(server, monkeypatch, name, maximum):
+    assert admit({name: maximum}).params[name] == maximum
+    with pytest.raises(APIError) as ei:
+        admit({name: maximum + 1})
+    assert ei.value.error_code is APIErrorCode.INVALID_PARAMETERS
+    assert ei.value.message == f"{name} must be at most {maximum}"
+
+    for serve, services in (({name: 100}, {}), ({}, {"EXAMPLE": {"dl": {name: 100}}})):
+        monkeypatch.setattr(handlers.config, "serve", serve)
+        monkeypatch.setattr(handlers.config, "services", services)
+        spec = admit({})
+        assert spec.params[name] == 100
+        assert admit(job_admission.resubmission(spec.service, spec.title_id, spec.params)) == spec
+
+
 def test_a_serve_default_that_dl_refuses_with_the_request_is_refused_at_create(server, monkeypatch):
     monkeypatch.setattr(handlers.config, "serve", {"sample": "120-180"})
     with pytest.raises(APIError) as ei:

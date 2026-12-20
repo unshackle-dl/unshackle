@@ -43,6 +43,7 @@ POSITIVE_INT_KEYS = (
     "latest_episodes",
     "max_downloads",
 )
+CLIENT_MAXIMA = {"workers": 64, "downloads": 16, "download_processes": 8}
 
 
 @dataclass(frozen=True)
@@ -123,9 +124,9 @@ def invalid(message: str, data: dict[str, Any]) -> APIError:
     )
 
 
-def check_parameters(data: dict[str, Any]) -> dict[str, Any]:
+def check_parameters(data: dict[str, Any], maxima: dict[str, int] = CLIENT_MAXIMA) -> dict[str, Any]:
     """``data`` with ``output_dir`` resolved under the downloads directory, or INVALID_PARAMETERS for the first value
-    that the API does not take. ``data`` stays as it is."""
+    that the API does not take or that is over its entry in ``maxima``. ``data`` stays as it is."""
 
     for banned in ("postscript", "post_script", "post_scripts"):
         if data.get(banned):
@@ -156,6 +157,8 @@ def check_parameters(data: dict[str, Any]) -> dict[str, Any]:
         value = data.get(name)
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
             raise invalid(f"{name} must be a positive integer", data)
+        if value is not None and name in maxima and value > maxima[name]:
+            raise invalid(f"{name} must be at most {maxima[name]}", data)
 
     if data.get("quality") is not None:
         try:
@@ -188,14 +191,14 @@ def check_defaults(source: str, defaults: dict[str, Any], overrides: dict[str, A
 
     Only the defaults that ``overrides`` does not replace are read, as click reads a default only for an option not
     given. They are read as dl casts them, so a value in the CLI form of the config (``lang: en``) passes. The
-    operator's ``output_dir`` and ``profile`` are not held to the client rules.
+    operator's ``output_dir``, ``profile`` and counts over ``CLIENT_MAXIMA`` are not held to the client rules.
     """
     used = {k: v for k, v in defaults.items() if k not in overrides and k not in ("output_dir", "profile")}
     if not used:
         return
     try:
         cast = cast_plan(used, ()).params
-        check_parameters({k: cast[DL_OPTION_ALIASES.get(k, k)] for k in used})
+        check_parameters({k: cast[DL_OPTION_ALIASES.get(k, k)] for k in used}, maxima={})
     except (PlanError, APIError) as e:
         raise invalid(f"{source}: {e.message}", data) from None
 

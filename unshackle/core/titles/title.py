@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from abc import abstractmethod
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -29,20 +29,31 @@ def rename(name: str | None) -> str:
 OPEN_KEY = re.compile(r"(!?)(\d+)x(\d+)\+")
 
 
+class WantedKeys(frozenset[str]):
+    """Parsed ``-w`` keys with the lowest open episode of each mark and season, so a match costs a few lookups."""
+
+    def __init__(self, keys: Iterable[str]) -> None:
+        self.open_from: dict[tuple[str, int], int] = {}
+        for key in self:
+            if key.endswith("+") and (m := OPEN_KEY.fullmatch(key)):
+                at, first = (m[1], int(m[2])), int(m[3])
+                self.open_from[at] = min(first, self.open_from.get(at, first))
+
+
 def wanted_selects(wanted: Collection[str], season: int, number: int, *extra: str) -> bool:
     """Whether parsed ``-w`` keys select ``{season}x{number}`` or one of the ``extra`` keys.
 
     An open key ``{s}x{e}+`` takes episode e and every later one of season s. A ``!`` key excludes and wins.
+    A caller with many titles passes one ``WantedKeys``, because a plain collection is read again for each title.
     """
+    known = wanted if isinstance(wanted, WantedKeys) else WantedKeys(wanted)
     keys = (f"{season}x{number}", *extra)
-    marks = {
-        m[1]
-        for k in wanted
-        if k.endswith("+") and (m := OPEN_KEY.fullmatch(k)) and int(m[2]) == season and int(m[3]) <= number
-    }
-    if "!" in marks or any(f"!{k}" in wanted for k in keys):
-        return False
-    return "" in marks or any(k in wanted for k in keys)
+
+    def named(mark: str) -> bool:
+        first = known.open_from.get((mark, season))
+        return (first is not None and first <= number) or any(f"{mark}{k}" in known for k in keys)
+
+    return named("") and not named("!")
 
 
 class Title:

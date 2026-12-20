@@ -546,6 +546,9 @@ select the tracks of a music release. By default, unshackle downloads **all** ep
 with `-` to exclude it. For a music release, the same option takes track numbers. Read
 [songs](#songs) below.
 
+The ranges can name at most 10000 entries in total. An entry is one episode, part, track or date, or
+one full season. The tokens that exclude count too.
+
 === "Whole seasons"
 
     ```shell

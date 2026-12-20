@@ -63,6 +63,8 @@ For each error response, the server logs one `WARNING` line on the `api` logger:
 Error ref 7f3a2c: SERVICE_ERROR 422 POST /api/session/<id>/license service=EXAMPLE user=alice: Licence request failed: ...
 ```
 
+The line holds the first 2000 characters of the message. The reply holds the full message.
+
 On an API key with `shared: true`, `user` also gives the `X-Client-Id` value and the UTC time the request
 arrived: `user=tier1 member=<id> at=2026-12-16T17:00:00Z`.
 

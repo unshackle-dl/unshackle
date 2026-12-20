@@ -212,7 +212,7 @@ the background, and answers at once with the login state `authenticating`. The b
 | `cache` | The cache files of the service: a map of cache key to the zlib-compressed, base64-encoded file. See [Cache files](#cache-files). |
 | `cache_text` | The same map with each value as the file's text. The client sends it when the map is at most 4 MiB of JSON, else `cache`. When both arrive, the server reads `cache_text`. |
 | `profile` | The credentials profile. At the top level it never means a service's own `--profile` option. |
-| `proxy` | A full proxy URI, `tunnel:<id>` for a `--local-proxy` tunnel, or, with `server_proxy`, a country code or `provider:country`. |
+| `proxy` | A full proxy URI, `tunnel:<id>` for a `--local-proxy` tunnel, or, with `server_proxy`, a country code or `provider:country`. At most 2048 characters. |
 | `no_proxy` | `true` to accept the server's own connection. |
 | `client_region` | The two-letter country code of the client. |
 | `proxy_region` | The country code that the client resolved `proxy` from. For a server-account service, the server matches it against its own accounts. |
@@ -290,7 +290,7 @@ keys from track data, and keeps the cache on the server.
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `200` | - | Remote session created; the login runs. |
-| `400` | `INVALID_INPUT` | No `service` or `title_id`, a `session_id` that is not the canonical text of a version 4 UUID, a bad `cache`, `plugins`, `cdm_clients` or `preferences` value, or a `proxy_region` that is not a country code. |
+| `400` | `INVALID_INPUT` | No `service` or `title_id`, a `session_id` that is not the canonical text of a version 4 UUID, a bad `cache`, `plugins`, `cdm_clients` or `preferences` value, a `proxy` that is not a string of at most 2048 characters, or a `proxy_region` that is not a country code. |
 | `400` | `INVALID_PARAMETERS` | A bad `range_`, `vcodec`, `quality`, `dl_params` or service option value. |
 | `400` | `INVALID_PROXY` | A proxy that the API key may not use, or a region that differs from the server's. |
 | `403` | `SERVER_CDM_CAPPED` | `quality` asks for more than the licence cap, and the create has no `cdm_type`. |

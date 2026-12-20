@@ -180,6 +180,15 @@ class ContextData:
         self.follow_client = follow_client
 
 
+SECONDS_RANGE = re.compile(r"(\d{1,18})-(\d{1,18})")
+
+
+def split_list(value: str) -> list[str]:
+    """The trimmed items of a comma or semicolon separated string. A regex that also takes the spaces around a
+    separator is quadratic on a long run of spaces."""
+    return [item.strip() for item in re.split("[,;]", value)]
+
+
 class SeasonRange(click.ParamType):
     name = "ep_range"
 
@@ -187,11 +196,12 @@ class SeasonRange(click.ParamType):
     MIN_PART = 1
     MAX_PART = 99
     MAX_DATE_SPAN = 1000
+    MAX_ENTRIES = 10000
 
-    DATE_TOKEN = re.compile(r"^(?P<left>\d{4}-\d{2}-\d{2})(:(?P<right>\d{4}-\d{2}-\d{2}))?$")
+    DATE_TOKEN = re.compile(r"(?P<left>\d{4}-\d{2}-\d{2})(:(?P<right>\d{4}-\d{2}-\d{2}))?")
     TOKEN = re.compile(
-        r"^(?:S(?P<season>\d+)(E(?P<episode>\d+)(\.(?P<part>\d+))?)?"
-        r"|((?P<disc>\d+)x)?(?P<track>\d+))$",
+        r"S(?P<season>\d{1,18})(E(?P<episode>\d{1,18})(\.(?P<part>\d{1,18}))?)?"
+        r"|((?P<disc>\d{1,18})x)?(?P<track>\d{1,18})",
         re.IGNORECASE,
     )
 
@@ -249,6 +259,8 @@ class SeasonRange(click.ParamType):
         A `-` before a token excludes it: each of its entries gets a '!' and wins when
         unshackle matches a title. An entry that is already parsed passes through as it is.
 
+        One call gives at most ``MAX_ENTRIES`` entries over all its tokens, because a short range can name millions.
+
         Example:
             >>> sr = SeasonRange()
             >>> sr.parse_tokens("S01E01")
@@ -271,19 +283,27 @@ class SeasonRange(click.ParamType):
             ["1x1", "1x2", "1x3", "2x1"]
         """
         computed: list[str] = []
+
+        def reserve(count: int) -> None:
+            if len(computed) + count > self.MAX_ENTRIES:
+                self.fail(f"Invalid range, the tokens name more than {self.MAX_ENTRIES} entries")
+
         for token in tokens:
-            if self.PARSED_KEY.match(token):
+            if self.PARSED_KEY.fullmatch(token):
+                reserve(1)
                 computed.append(token)
                 continue
             mark = "!" if token.startswith("-") else ""
             if mark:
                 token = token[1:]
             # dates carry their own '-' separators, so they must be read before the range split
-            date_match = self.DATE_TOKEN.match(token)
+            date_match = self.DATE_TOKEN.fullmatch(token)
             if date_match:
-                computed.extend(mark + d for d in self.parse_date_token(token, date_match))
+                dates = self.parse_date_token(token, date_match)
+                reserve(len(dates))
+                computed.extend(mark + d for d in dates)
                 continue
-            parsed = [self.TOKEN.match(x) for x in re.split(r"[:-]", token)]
+            parsed = [self.TOKEN.fullmatch(x) for x in re.split(r"[:-]", token)]
             if len(parsed) > 2:
                 self.fail(f"Invalid token, only a left and right range is acceptable: {token}")
             if len(parsed) == 1:
@@ -308,8 +328,13 @@ class SeasonRange(click.ParamType):
                     self.fail(f"Invalid part, must be between {self.MIN_PART} and {self.MAX_PART}: {token}")
                 if from_part > to_part:
                     self.fail(f"Invalid range, left side part cannot be bigger than right side part: {token}")
+                reserve(to_part - from_part + 1)
                 computed.extend(f"{mark}{from_season}x{from_episode}.{p}" for p in range(from_part, to_part + 1))
                 continue
+            count = to_season - from_season + 1
+            if to_episode is not None:
+                count += to_episode - (from_episode if from_season == to_season else self.MIN_EPISODE)
+            reserve(count)
             for s in range(from_season, to_season + 1):
                 first = from_episode if s == from_season else self.MIN_EPISODE
                 if s < to_season or to_episode is None:
@@ -318,13 +343,13 @@ class SeasonRange(click.ParamType):
                     computed.extend(f"{mark}{s}x{e}" for e in range(first, to_episode + 1))
         return list(dict.fromkeys(computed))
 
-    PARSED_KEY = re.compile(r"^!?(0|[1-9]\d*)x(0|[1-9]\d*)(\.[1-9]\d?|\+)?$")
+    PARSED_KEY = re.compile(r"!?(0|[1-9]\d{0,17})x(0|[1-9]\d{0,17})(\.[1-9]\d?|\+)?|!\d{4}-\d{2}-\d{2}", re.ASCII)
 
     def convert(
         self, value: str | list, param: click.Parameter | None = None, ctx: click.Context | None = None
     ) -> list[str]:
         """Parse a comma or semicolon separated string, or a list of tokens; parsed keys such as ``!1x2.3`` pass."""
-        tokens = re.split(r"\s*[,;]\s*", value) if isinstance(value, str) else value
+        tokens = split_list(value) if isinstance(value, str) else value
         if not isinstance(tokens, list) or not all(isinstance(t, str) for t in tokens):
             self.fail("expected a string or a list of strings", param, ctx)
         return self.parse_tokens(*tokens)
@@ -342,7 +367,7 @@ class LanguageRange(click.ParamType):
             return value
         if not value:
             return []
-        return re.split(r"\s*[,;]\s*", value)
+        return split_list(value)
 
 
 class QualityList(click.ParamType):
@@ -495,6 +520,8 @@ class SlowDelayRange(click.ParamType):
 
     name = "delay_range"
 
+    MAX_DELAY = 3600
+
     def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> tuple[int, int] | None:
         if isinstance(value, tuple):
             return value
@@ -503,13 +530,15 @@ class SlowDelayRange(click.ParamType):
         if isinstance(value, list) and len(value) == 2:
             value = f"{value[0]}-{value[1]}"
 
-        match = re.match(r"^(\d+)-(\d+)$", str(value))
+        match = SECONDS_RANGE.fullmatch(str(value))
         if not match:
             self.fail(f"'{value}' is not a valid range, expected MIN-MAX such as 20-40", param, ctx)
 
         low, high = int(match.group(1)), int(match.group(2))
         if low < 5:
             self.fail(f"Minimum delay must be at least 5 seconds, got {low}", param, ctx)
+        if high > self.MAX_DELAY:
+            self.fail(f"Maximum delay must be at most {self.MAX_DELAY} seconds, got {high}", param, ctx)
         if low > high:
             self.fail(f"Min ({low}) cannot be greater than max ({high})", param, ctx)
 
@@ -527,7 +556,7 @@ class SampleRange(click.ParamType):
         if isinstance(value, (list, tuple)) and len(value) == 2:
             value = f"{value[0]}-{value[1]}"
 
-        match = re.match(r"^(\d+)-(\d+)$", str(value))
+        match = SECONDS_RANGE.fullmatch(str(value))
         if not match or int(match.group(1)) >= int(match.group(2)):
             self.fail(f"'{value}' is not a valid sample window, expected START-END such as 60-120", param, ctx)
 

@@ -35,6 +35,7 @@ CDM_OPS = frozenset(
 CDM_ERROR_LIMIT = 300
 CDM_SESSION_ID_LIMIT = 64
 CDM_DEVICE_LIMIT = 255
+ERROR_MESSAGE_LIMIT = 2000
 
 
 def configured_key(key: str | None) -> str | None:
@@ -218,7 +219,7 @@ async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResp
         sender = f"{mask_key(key)} member={member} at={arrived:%Y-%m-%dT%H:%M:%SZ}" if member else mask_key(key)
         logging.getLogger("api").warning(
             f"Error ref {error['ref']}: {error['code']} {status} {request.method} {sanitize_log(request.path)} "
-            f"service={service} user={sanitize_log(sender)}: {sanitize_log(error['message'])}"
+            f"service={service} user={sanitize_log(sender)}: {sanitize_log(error['message'])[:ERROR_MESSAGE_LIMIT]}"
         )
     return response
 

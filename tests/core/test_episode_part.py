@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import random
+import re
+from datetime import date
+
 import pytest
 
 from unshackle.core.config import config
 from unshackle.core.titles.episode import Episode, Series
+from unshackle.core.titles.title import WantedKeys
 from unshackle.core.utils.click_types import SeasonRange
 
 
@@ -159,6 +164,56 @@ def test_an_open_range_selects_every_episode_number(tokens, season, number, part
     episode = make_episode(season=season, number=number, part=part)
     assert episode.matches_wanted(wanted) is selected
     assert episode.matches_wanted(SeasonRange().convert(wanted)) is selected
+
+
+def scan_every_key(wanted, episode) -> bool:
+    """The rule of matches_wanted, with a read of each wanted key."""
+    keys = [f"{episode.season}x{episode.number}"]
+    if episode.part is not None:
+        keys.append(f"{keys[0]}.{episode.part}")
+    if episode.air_date is not None:
+        keys.append(episode.air_date.isoformat())
+    marks = {
+        m[1]
+        for m in (re.fullmatch(r"(!?)(\d+)x(\d+)\+", key) for key in wanted)
+        if m and int(m[2]) == episode.season and int(m[3]) <= episode.number
+    }
+    if "!" in marks or any(f"!{key}" in wanted for key in keys):
+        return False
+    return "" in marks or any(key in wanted for key in keys)
+
+
+def test_a_match_agrees_with_a_scan_of_every_key():
+    rng = random.Random(0)
+    episodes = [
+        make_episode(season=season, number=number, part=part, air_date=air_date)
+        for season in range(4)
+        for number in (0, 1, 2, 3, 1500)
+        for part in (None, 1, 2)
+        for air_date in (None, date(2026, 8, 1), date(2026, 8, 2))
+    ]
+    answers = set()
+    for _ in range(1000):
+        wanted = [
+            rng.choice(["", "", "!"])
+            + rng.choice(
+                [f"{rng.randrange(4)}x{rng.randrange(4)}{end}" for end in ("", "+", ".1", ".2")] + ["2026-08-01"]
+            )
+            for _ in range(rng.randrange(7))
+        ]
+        for episode in rng.sample(episodes, 10):
+            answer = scan_every_key(wanted, episode)
+            answers.add(answer)
+            assert episode.matches_wanted(wanted) is answer, (wanted, episode.season, episode.number, episode.part)
+            assert episode.matches_wanted(WantedKeys(wanted)) is answer
+    assert answers == {True, False}
+
+
+def test_a_match_does_not_read_every_key(monkeypatch):
+    wanted = WantedKeys(["1x2+", "!1x5"])
+    monkeypatch.setattr(WantedKeys, "__iter__", lambda self: pytest.fail("read every key"))
+    assert make_episode(number=3).matches_wanted(wanted) is True
+    assert make_episode(number=5).matches_wanted(wanted) is False
 
 
 def test_a_part_exclusion_leaves_the_other_parts_alone():

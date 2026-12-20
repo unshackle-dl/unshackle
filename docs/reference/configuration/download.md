@@ -53,7 +53,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 | `downloads` | int | `1` | Tracks downloaded concurrently. |
 | `workers` | int | *(downloader default)* | Threads per track. |
 | `speed_limit` | str | *(unlimited)* | Total download speed cap across all downloads combined, e.g. `500k`, `5M`, `1.5G` or plain bytes/sec. Values are bytes, not bits (`5M` = 5.0 MB/s). |
-| `slow` | str | *(unset)* | Inter-title delay, e.g. `"20-40"`. |
+| `slow` | str | *(unset)* | Inter-title delay in seconds, e.g. `"20-40"`. At most `3600`. |
 | `best_available` | bool | `false` | Warn instead of failing when a requested resolution, range, video language, or audio language is missing, or when one DRM system does not license under `--all-drm`. The CLI flag is `--best-available`, also spelled `--warn-only`. |
 | `skip_missing` | bool | `false` | Skip a title that misses a required language (`require_audio`, `require_video`, `require_subs`) or a track that a filter asks for, and continue with the next title. A run with one title, or a run that skips every title, still fails. The CLI flag is `--skip-missing`. For REST API jobs, set it in the [`serve`](services.md#serve) block. |
 | `license_first` | bool | `false` | Get the content keys of every track of a title before any track of that title downloads. A failed licence stops the run before that title downloads data. The CLI flag is `--license-first`. A `false` value does not turn off the [`LICENSE_FIRST`](../api/service.md) of a service. For REST API jobs, set it in the [`serve`](services.md#serve) block or send `license_first` in the request. |
@@ -110,7 +110,8 @@ dl:
     config keys it does not know there, `speed_limit` for example. `serve` has its own
     `global_speed_limit`. A `serve` or `services.<TAG>.dl` value that the API refuses in a
     request body, `workers: 0` for example, makes each job that uses it fail at submit with
-    `400 INVALID_PARAMETERS`.
+    `400 INVALID_PARAMETERS`. The API maximum of `workers`, `downloads` and `download_processes`
+    does not apply to these values.
 
 ### Service option defaults
 

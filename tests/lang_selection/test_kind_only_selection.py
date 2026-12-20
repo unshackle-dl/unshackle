@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,24 @@ def run(
     finally:
         DOWNLOAD_LICENCE_ONLY.clear()
     return None
+
+
+class CountedKeys(list[str]):
+    """Parsed keys that count each read of the whole list."""
+
+    reads = 0
+
+    def __iter__(self) -> Iterator[str]:
+        self.reads += 1
+        return super().__iter__()
+
+
+def test_the_run_does_not_read_the_wanted_keys_for_each_title(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    keys = CountedKeys(["1x40", "2x0+"])
+    assert run(monkeypatch, caplog, {n: {} for n in range(1, 41)}, wanted=keys) is not None
+    assert keys.reads <= 2
 
 
 def test_a_single_title_with_no_ad_track_exits(

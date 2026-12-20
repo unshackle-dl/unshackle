@@ -84,6 +84,9 @@ def default_title_language(monkeypatch: pytest.MonkeyPatch) -> None:
         (-3, None),
         ("21.5", None),
         ("²", None),  # superscript two passes isdigit() but crashes int()
+        ("9" * 18, ("id", int("9" * 18))),
+        ("9" * 19, None),
+        pytest.param("9" * 5000, None, id="5000-digits"),
     ],
 )
 def test_parse_anilist_ref(value: Any, expected: tuple[str, int] | None) -> None:

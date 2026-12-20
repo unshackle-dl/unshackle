@@ -153,7 +153,7 @@ async def test_a_title_id_that_is_not_a_string_is_invalid_input(title_id: Any) -
     assert e.value.error_code == APIErrorCode.INVALID_INPUT
 
 
-@pytest.mark.parametrize("wanted", ["zzz", "S01E05-S01E02", [5], {"a": 1}])
+@pytest.mark.parametrize("wanted", ["zzz", "S01E05-S01E02", [5], {"a": 1}, "S1E1-S1E20000", ["S1-S6000", "S1-S6000"]])
 async def test_garbage_wanted_is_invalid_input_at_submit(wanted: Any) -> None:
     with pytest.raises(APIError) as e:
         await handlers.download_handler({"service": "EXAMPLE", "title_id": "t", "wanted": wanted})

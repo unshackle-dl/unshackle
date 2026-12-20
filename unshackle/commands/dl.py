@@ -86,6 +86,7 @@ from unshackle.core.title_source import KeyArrival, TitleSource, carried_keyform
 from unshackle.core.titles import Movie, Movies, Music, Series, Song, Title_T
 from unshackle.core.titles.episode import Episode
 from unshackle.core.titles.music import LYRICS_SUFFIXES
+from unshackle.core.titles.title import WantedKeys
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.selection import Kept, Skip, TrackSelection, generated_dv_ranges
@@ -1168,7 +1169,7 @@ class dl:
         default=None,
         help="Add a delay between each Title download to act more like a real device. "
         "Use --slow for a 60-120s delay, or --slow MIN-MAX (e.g., --slow 20-40) for a custom range. "
-        "MIN must be at least 5 seconds.",
+        "MIN must be at least 5 seconds, and MAX at most 3600 seconds.",
     )
     @click.option(
         "--list",
@@ -1700,7 +1701,7 @@ class dl:
         channels: float | None,
         no_atmos: bool,
         select_titles: bool,
-        wanted: list[str],
+        wanted: Collection[str],
         latest_episode: bool,
         latest_episodes: int | None,
         lang: list[str],
@@ -2173,6 +2174,7 @@ class dl:
             generate_dv=generate_dv,
         )
 
+        wanted = WantedKeys(wanted or ())
         post_script_pending: dict[Any, int] = {}
         for candidate in titles:
             if title_wanted(candidate, wanted):
