@@ -46,6 +46,13 @@ ASS_STYLE_COLUMNS = (
 )
 ASS_SECTIONS = ("[script info]", "[v4 styles]", "[v4+ styles]", "[events]", "[fonts]")
 ASS_EVENT_COLUMNS = ("layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text")
+FULL_WIDTH_SDH = re.compile(
+    "|".join(f"{a}[^（）［］【】〔〕\n]*{b}" for a, b in zip("（［【〔", "）］】〕", strict=True))
+)
+FORMAT_TAG = re.compile(r"<[^>]*>|\{[^}]*\}")
+AN_TAG = r"\{\\an\d\}"
+SRT_LINE_LEAD = re.compile(rf"((?:[\s\u200e\u200f]|{AN_TAG})*)(-\s*)?")
+NO_DIALOGUE = re.compile(r"[\s♪♫～〜]*")
 
 # silence srt library INFO logging
 logging.getLogger("srt").setLevel(logging.ERROR)
@@ -1282,6 +1289,10 @@ class Subtitle(Track):
         """
         Remove the SDH captions.
 
+        Full-width bracket SDH, which no SDH method finds, goes first: the track becomes SRT and
+        strip_full_width_sdh runs. A Japanese track then skips the SDH method, because each method also removes the
+        ruby readings that the track writes in ASCII brackets.
+
         The 'sdh_method' setting in config gives the SDH stripping method:
         - 'auto' (default): subby for SRT; otherwise SubtitleEdit, or SRT conversion and subby; filter-subs last
         - 'subby': subby, after SRT conversion of a non-SRT track
@@ -1291,6 +1302,22 @@ class Subtitle(Track):
         if not self.path or not self.path.exists():
             raise ValueError("You must download the subtitle track first.")
 
+        styled_codec = self.codec if self.ass_style else None
+        text = self.path.read_text("utf-8", errors="replace")
+        full_width = bool(FULL_WIDTH_SDH.search(text))
+        if full_width:
+            if self.codec != Subtitle.Codec.SubRip:
+                self.convert(Subtitle.Codec.SubRip, forced=True)
+                text = self.path.read_text("utf-8", errors="replace")
+            self.path.write_text(self.strip_full_width_sdh(text), encoding="utf-8")
+        if not (full_width and self.language.language == "ja"):
+            self.strip_with_sdh_method()
+        if styled_codec and self.codec != styled_codec and self.path.read_text("utf-8", errors="replace").strip():
+            self.convert(styled_codec)
+
+    def strip_with_sdh_method(self) -> None:
+        """Strip SDH with the method that the 'sdh_method' setting gives."""
+        assert self.path is not None
         sdh_method = config.subtitle.get("sdh_method", "auto")
         was_srt = self.codec == Subtitle.Codec.SubRip
 
@@ -1325,7 +1352,6 @@ class Subtitle(Track):
                 format=output_format,
             )
         else:
-            styled_codec = self.codec if self.ass_style else None
             if config.subtitle.get("convert_before_strip", True) and not was_srt:
                 # subby and filter-subs read SRT only; force the (possibly lossy) conversion so content and
                 # codec label stay in sync. convert() relabels path/codec only on real conversion.
@@ -1339,8 +1365,48 @@ class Subtitle(Track):
                     self.strip_with_filter_subs()
             else:
                 self.strip_with_filter_subs()
-            if styled_codec and self.codec != styled_codec and self.path.read_text("utf-8", errors="replace").strip():
-                self.convert(styled_codec)
+
+    @staticmethod
+    def strip_full_width_sdh(text: str) -> str:
+        """
+        Remove each full-width bracket group, such as （雷鳴） or a （美咲） speaker label, from SRT text.
+
+        Only the bracket width tells a label from a ruby reading in ASCII brackets (寒(さみ)い), so ASCII brackets
+        stay. A line left with no text but tags, music notes or ～ goes, and so does a cue left with no line. A cue
+        of two speakers left with one line loses its hyphen. A dropped line gives its {\\anN} tag to the first line
+        that stays. A block with no timing line is text of the cue before it.
+        """
+        cues: list[tuple[str, list[str]]] = []
+        for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
+            lines = block.split("\n")
+            at = next((i for i, line in enumerate(lines[:2]) if Subtitle.TIMING_LINE_PATTERN.match(line)), None)
+            if at is not None:
+                cues.append((lines[at], lines[at + 1 :]))
+            elif cues:
+                cues[-1][1].extend(lines)
+        out: list[str] = []
+        for timing, lines in cues:
+            kept: list[list[str]] = []
+            tags, dashes = "", 0
+            for line in lines:
+                lead = SRT_LINE_LEAD.match(line)
+                assert lead is not None
+                dashes += bool(lead[2])
+                body = line[lead.end() :]
+                while (cut := FULL_WIDTH_SDH.sub("", body)) != body:
+                    body = cut.strip()
+                if NO_DIALOGUE.fullmatch(FORMAT_TAG.sub("", body)):
+                    tags += "".join(re.findall(AN_TAG, lead[1]))
+                else:
+                    kept.append([lead[1], lead[2] or "", body])
+            if not kept:
+                continue
+            if len(kept) == 1 and dashes > 1:
+                kept[0][1] = ""
+            if not re.search(AN_TAG, kept[0][0]):
+                kept[0][0] = tags + kept[0][0]
+            out.append("\n".join([str(len(out) + 1), timing, *("".join(line) for line in kept)]))
+        return "\n\n".join(out) + "\n" if out else ""
 
     def strip_with_subby(self) -> None:
         """Strip SDH from this SRT file with subby."""

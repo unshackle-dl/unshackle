@@ -248,6 +248,11 @@ you want to read along with the songs. For CC tracks, which are often all caps, 
 install SubtitleEdit: `filter-subs` reads all-caps text before a colon as a speaker label and
 removes it, so `MEET ME AT 10:00` becomes `00`.
 
+Japanese and Chinese SDH tracks mark sound effects and speaker labels with full-width brackets,
+such as `（雷鳴）`. No engine reads them, so unshackle removes them first, for each engine, and keeps
+the ruby readings of a Japanese track. Read
+[Full-width brackets](../reference/configuration/download.md#full-width-brackets).
+
 !!! note "Why `convert_before_strip` exists"
     `subby` and `filter-subs` read only SRT. Under `subby`, and under `auto` without SubtitleEdit,
     unshackle converts a track that is not SRT to SRT and strips it with `subby`. `filter-subs`
@@ -625,7 +630,9 @@ Two keys read as if they control markup, and do not:
   either way.
 - **`convert_before_strip`** applies to SDH stripping, not to your output format. It
   converts the working copy to SRT so `subby` and `filter-subs` can read it. Turning it
-  off leaves the SDH cues in anything that is not already SRT.
+  off leaves the SDH cues in anything that is not already SRT. A track with
+  [full-width brackets](../reference/configuration/download.md#full-width-brackets) is
+  converted all the same.
 
 !!! tip "SubtitleEdit is optional but recommended"
     Several high-fidelity paths (the best-quality conversions and the SubtitleEdit SDH
