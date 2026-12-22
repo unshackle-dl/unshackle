@@ -509,12 +509,100 @@ def test_a_cancel_leaves_ranged_parts_unfinished(server: RangeServer, tmp_path: 
     assert save.exists() and (tmp_path / "out.bin.!dev").exists()
 
 
+class Cut:
+    """A process that wrote lines up to a cut one, then died."""
+
+    def __init__(self, lines: list[bytes]) -> None:
+        self.proc = Mock(stdout=iter(lines), stdin=Mock())
+        self.closed = 0
+
+    def tell(self, line: dict) -> None:
+        pass
+
+    def close(self) -> str:
+        self.closed += 1
+        return "exited with 134: memory allocation failed"
+
+
+def test_a_cut_event_line_gives_the_exit_of_the_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = Cut([b'{"ev": "total", "n": 5}\n', b'{"ev": "file", "ind'])
+    monkeypatch.setattr(helper, "binary", lambda: "boltcutter")
+    monkeypatch.setattr(helper, "take", lambda session, path: worker)
+    monkeypatch.setattr(helper, "start", lambda worker, path, line: worker)
+    job = dict(segmented=True, grant=0, adaptive=False, default_workers=False, hooks=False, workers=1, segments=[])
+    events = []
+    with pytest.raises(OSError, match=r"stopped before the batch ended \(exited with 134: memory allocation failed\)"):
+        events.extend(helper.run(job))
+    assert events == [dict(total=5)] and worker.closed == 1
+
+
+def test_a_cut_line_after_a_cancel_ends_the_merged_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = Cut([b'{"ev": "merged", "cursor": 3, "length": 900}\n', b'{"ev": "merged", "cur'])
+    monkeypatch.setattr(helper, "binary", lambda: "boltcutter")
+    monkeypatch.setattr(helper, "take", lambda session, path: worker)
+    monkeypatch.setattr(helper, "start", lambda worker, path, line: worker)
+    job = dict(segmented=True, grant=0, adaptive=False, default_workers=False, hooks=False, workers=1, segments=[])
+    DOWNLOAD_CANCELLED.set()
+    try:
+        events = list(helper.run(dict(job, merge={})))
+    finally:
+        DOWNLOAD_CANCELLED.clear()
+    assert events == [dict(merged=(3, 900))] and worker.closed == 1
+
+
+def partial(save: Path) -> Path:
+    return save.with_name(save.name + ".!dev")
+
+
+@pytest.mark.usefixtures("native")
+def test_a_sequential_partial_resumes_and_is_not_split_into_parts(server: RangeServer, tmp_path: Path) -> None:
+    save = tmp_path / "out.bin"
+    partial(save).write_bytes(PAYLOAD[:1000])
+    fetch(server, [save])
+    assert server.ranges == ["bytes=1000-"]
+    assert digest(save.read_bytes()) == digest(PAYLOAD)
+    assert not partial(save).exists()
+
+
+@pytest.mark.usefixtures("native")
+def test_the_leftover_of_a_killed_ranged_download_downloads_again_in_parts(server: RangeServer, tmp_path: Path) -> None:
+    save = tmp_path / "out.bin"
+    save.write_bytes(bytes(len(PAYLOAD)))
+    partial(save).write_bytes(b"")
+    fetch(server, [save])
+    assert len({r for r in server.ranges if r and r != "bytes=0-0"}) >= 2 and None not in server.ranges
+    assert digest(save.read_bytes()) == digest(PAYLOAD)
+    assert not partial(save).exists()
+
+
 @pytest.mark.parametrize(
     ("change", "ranged"),
     [
         pytest.param(lambda item, mp: None, True, id="one-url"),
         pytest.param(lambda item, mp: item.update(headers={"Range": "bytes=0-99"}), False, id="range-header"),
         pytest.param(lambda item, mp: item["save_path"].write_bytes(b"x"), False, id="file-exists"),
+        pytest.param(lambda item, mp: partial(item["save_path"]).write_bytes(b"x"), False, id="sequential-partial"),
+        pytest.param(lambda item, mp: partial(item["save_path"]).write_bytes(b""), True, id="empty-partial"),
+        pytest.param(
+            lambda item, mp: (item["save_path"].write_bytes(b"x"), partial(item["save_path"]).write_bytes(b"")),
+            True,
+            id="ranged-leftover",
+        ),
+        pytest.param(
+            lambda item, mp: (item["save_path"].write_bytes(b"x"), partial(item["save_path"]).write_bytes(b"x")),
+            True,
+            id="save-beside-a-partial",
+        ),
+        pytest.param(
+            lambda item, mp: (
+                (item["save_path"].parent / "other").write_bytes(b"x"),
+                item["save_path"].symlink_to(item["save_path"].parent / "other"),
+                partial(item["save_path"]).write_bytes(b""),
+            ),
+            False,
+            id="link-at-save",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows"),
+        ),
         pytest.param(lambda item, mp: mp.setattr(helper.dl, "speed_limiter", Ledger(1e6)), False, id="speed-limit"),
     ],
 )

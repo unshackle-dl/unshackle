@@ -420,6 +420,24 @@ def grant_size(rate: float) -> int:
     return min(1 << 20, max(16 << 10, int(rate / 10)))
 
 
+def parts_may_write(save: Path) -> bool:
+    """Whether ranged parts may write save, by the files on disk that boltcutter reads.
+
+    A save with no .!dev beside it is a finished file, and a .!dev with bytes and no save is a sequential partial that
+    resumes. A save beside its .!dev is the leftover of a cancelled or killed ranged download, which starts over. Parts
+    would write through a link at save, which the sequential start removes.
+    """
+    if save.is_symlink():
+        return False
+    partial = save.with_name(save.name + ".!dev")
+    if save.exists():
+        return partial.exists()
+    try:
+        return partial.stat().st_size == 0
+    except OSError:
+        return True
+
+
 def build_job(
     items: list[dict[str, Any]],
     spec: dict[str, Any],
@@ -434,7 +452,7 @@ def build_job(
     Only the HTTP session gives headers, cookies and the proxy, each cookie scoped to its own domain. The headers
     of an rnet HTTP session go once at job level; a segment carries only its own headers and Cookie. A segment of
     a requests session carries the whole request that requests prepares for it. One URL of more than one worker, with no Range
-    header and no file at its path, gets ranged parts; a speed limit asks for grants instead. The cookies of the
+    header and a save path that parts_may_write allows, gets ranged parts; a speed limit asks for grants instead. The cookies of the
     HTTP session also go to the jar of the helper, which sends them on a redirect to another host. A requests session
     also sends the netrc login of each host, which the helper puts on a redirect hop to that host.
     """
@@ -463,7 +481,7 @@ def build_job(
         and workers > 1
         and limiter is None
         and not has_range_header(first)
-        and not Path(first["save_path"]).exists()
+        and parts_may_write(Path(first["save_path"]))
     )
     return dict(
         workers=workers,
@@ -912,17 +930,26 @@ def share_out(new: int | None = None) -> int:
 
 
 def start(worker: Process, path: Path, line: dict[str, Any]) -> Process:
-    """Send the job line to worker, or to a new process when the idle one died after take() looked at it."""
+    """Send the job line to worker, or to a new process when the idle one died after take() looked at it.
+
+    A send that fails for any reason closes its process.
+    """
     try:
         worker.send(line)
         return worker
     except OSError:
         worker.close()
+    except BaseException:
+        worker.close()
+        raise
     worker = Process(path)
     try:
         worker.send(line)
     except OSError:
         raise OSError(f"boltcutter {worker.close()}") from None
+    except BaseException:
+        worker.close()
+        raise
     return worker
 
 
@@ -977,19 +1004,20 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
     most = spare(job)
     # under the lock, so that no share line for this job reaches its process before the job
     with budget_lock:
-        if most > 0:
-            sharing[job_id] = (worker, most)
-        job["extra"] = share_out(job_id) if most > 0 else 0
         try:
+            if most > 0:
+                sharing[job_id] = (worker, most)
+            job["extra"] = share_out(job_id) if most > 0 else 0
             worker = start(worker, path, dict(id=job_id, job=job))
-        except OSError:
+        except BaseException:
             if sharing.pop(job_id, None) is not None:
                 share_out()
             raise
         if most > 0:
             sharing[job_id] = (worker, most)
-    stdout = worker.proc.stdout
-    assert stdout is not None
+    assert worker.proc.stdout is not None
+    # a line cut by the death of the helper ends the events: its exit says why
+    stdout = itertools.takewhile(lambda line: line.endswith(b"\n"), worker.proc.stdout)
     error: Exception | None = None
     ok: bool | None = None
     exited = ""

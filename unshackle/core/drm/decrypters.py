@@ -127,7 +127,7 @@ def boltcutter(path: Path, key_args_for: Callable[[dict[int, UUID]], list[str]])
         try:
             p.stdin.write(request + "\n")
             p.stdin.flush()
-            events = [json.loads(line) for line in p.stdout if line.startswith("{")]
+            events = [json.loads(line) for line in p.stdout if line.startswith("{") and line.endswith("\n")]
         finally:
             # the end of its stdin cancels a run that is still going
             with contextlib.suppress(OSError):

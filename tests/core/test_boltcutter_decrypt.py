@@ -32,7 +32,7 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """A boltcutter that records its argv and request, writes C bytes as its output and prints the given event."""
     log = tmp_path / "request.json"
 
-    def install(event: dict[str, Any] | None, code: int = 0, size: int = 0) -> Path:
+    def install(event: dict[str, Any] | None, code: int = 0, size: int = 0, cut: bool = False) -> Path:
         script = tmp_path / "boltcutter"
         script.write_text(
             "#!/usr/bin/env python3\nimport json, os, signal, sys\n"
@@ -41,7 +41,7 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             f"event = {event!r}\n"
             "if event and event['ev'] == 'done':\n"
             f"    open(request['output'], 'wb').write(b'C' * (os.path.getsize(request['input']) + {size}))\n"
-            "if event:\n    print(json.dumps(event))\n"
+            f"if event:\n    print(json.dumps(event)[: -5 if {cut} else None], end='' if {cut} else '\\n')\n"
             "else:\n    sys.stderr.write('unknown argument decrypt')\n"
             f"if {code} < 0:\n    os.kill(os.getpid(), {-code})\n"
             f"sys.exit({code})\n"
@@ -112,6 +112,23 @@ def test_a_refusal_falls_back_to_the_tool_decrypter_for_picks(
     assert shaka == [path]
     assert "boltcutter cannot decrypt track.mp4" in caplog.text
     assert ("boltcutter failed on track.mp4" in caplog.text) == warned
+
+
+@POSIX_STUBS
+def test_an_event_line_cut_by_a_crash_falls_back_to_the_tool_decrypter(
+    tmp_path: Path, stub: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    stub({"ev": "error", "kind": "disk", "message": "No space left on device"}, 134, cut=True)
+    path = write_movie(tmp_path / "track.mp4", two_sinf(A, piff_first=True))
+    drm = widevine()
+    shaka: list[Path] = []
+    monkeypatch.setattr(type(drm), "decrypt_with_shaka_packager", lambda self, p: shaka.append(p))
+
+    with caplog.at_level(logging.DEBUG, logger="unshackle.core.drm.decrypters"):
+        drm.decrypt(path)
+
+    assert shaka == [path]
+    assert "boltcutter failed on track.mp4 (exit 134" in caplog.text
 
 
 @POSIX_STUBS

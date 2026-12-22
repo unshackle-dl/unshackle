@@ -28,7 +28,7 @@ class Ends(Told):
 
     def __init__(self) -> None:
         super().__init__()
-        self.proc = SimpleNamespace(stdout=iter(['{"ev": "done", "ok": true}\n']))
+        self.proc = SimpleNamespace(stdout=iter([b'{"ev": "done", "ok": true}\n']))
 
 
 @pytest.fixture(autouse=True)
@@ -110,4 +110,69 @@ def test_a_batch_holds_its_share_while_it_runs_and_gives_it_back_when_it_ends_or
     with pytest.raises(OSError):
         list(helper.run(dict(job, segments=[]), None))
     assert other.lines[-1] == {"id": 0, "extra": 48}
+    assert list(helper.sharing) == [0]
+
+
+@pytest.mark.parametrize("raised", [TypeError, KeyboardInterrupt])
+def test_a_batch_that_fails_to_start_for_any_reason_gives_its_share_back(
+    raised: type[BaseException], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = Told()
+    helper.sharing[0] = (other, 48)  # type: ignore[assignment]
+    job = dict(segmented=True, grant=0, adaptive=True, default_workers=True, hooks=False, ceiling=64, workers=16)
+
+    def refused(worker: Any, path: Any, line: dict[str, Any]) -> Any:
+        raise raised()
+
+    monkeypatch.setattr(helper, "binary", lambda: "boltcutter")
+    monkeypatch.setattr(helper, "take", lambda session, path: Ends())
+    monkeypatch.setattr(helper, "start", refused)
+    with pytest.raises(raised):
+        list(helper.run(dict(job, segments=[]), None))
+    assert other.lines[-1] == {"id": 0, "extra": 48}
+    assert list(helper.sharing) == [0]
+
+
+class Refuses:
+    """A process whose send raises, and which counts its closes."""
+
+    def __init__(self, raised: BaseException) -> None:
+        self.raised = raised
+        self.closed = 0
+
+    def send(self, line: dict[str, Any]) -> None:
+        raise self.raised
+
+    def close(self) -> str:
+        self.closed += 1
+        return "exited with 1: no output"
+
+
+@pytest.mark.parametrize("raised", [TypeError(), KeyboardInterrupt()])
+def test_a_send_that_fails_for_any_reason_closes_its_process_once(
+    raised: BaseException, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    idle = Refuses(raised)
+    with pytest.raises(type(raised)):
+        helper.start(idle, "boltcutter", {})  # type: ignore[arg-type]
+    assert idle.closed == 1
+
+    dead, fresh = Refuses(BrokenPipeError()), Refuses(raised)
+    monkeypatch.setattr(helper, "Process", lambda path: fresh)
+    with pytest.raises(type(raised)):
+        helper.start(dead, "boltcutter", {})  # type: ignore[arg-type]
+    assert (dead.closed, fresh.closed) == (1, 1)
+
+
+def test_an_interrupt_while_the_share_lines_go_out_gives_the_share_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stuck(Told):
+        def tell(self, line: dict[str, Any]) -> None:
+            raise KeyboardInterrupt()
+
+    helper.sharing[0] = (Stuck(), 48)  # type: ignore[assignment]
+    job = dict(segmented=True, grant=0, adaptive=True, default_workers=True, hooks=False, ceiling=64, workers=16)
+    monkeypatch.setattr(helper, "binary", lambda: "boltcutter")
+    monkeypatch.setattr(helper, "take", lambda session, path: Ends())
+    with pytest.raises(KeyboardInterrupt):
+        list(helper.run(dict(job, segments=[]), None))
     assert list(helper.sharing) == [0]
