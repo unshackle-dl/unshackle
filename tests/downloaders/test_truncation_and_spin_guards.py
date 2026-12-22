@@ -216,14 +216,16 @@ def test_resume_answered_with_the_same_prefix_spends_attempts(server, tmp_path):
     assert_bounded(server, error, save_path, per_attempt=2)
 
 
-def test_resume_ignored_by_a_200_spends_attempts(server, tmp_path):
-    """The 200 re-sends the same prefix, so the file never grows past where it started."""
+def test_resume_answered_by_a_200_keeps_the_200_as_the_whole_file(server, tmp_path):
+    """A 200 to a resume is the whole resource (RFC 9110), so its own length replaces the total of the first answer."""
     server.mode = "ignore_range200"
     save_path = tmp_path / "seg.mp4"
 
     _, error = run(server, save_path)
 
-    assert_bounded(server, error, save_path, per_attempt=2)
+    assert error is None
+    assert save_path.read_bytes() == PAYLOAD[:PREFIX]
+    assert server.requests == [None, f"bytes={PREFIX}-"]
 
 
 def test_content_encoded_resume_spends_attempts(server, tmp_path):
