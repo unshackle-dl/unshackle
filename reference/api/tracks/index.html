@@ -2911,6 +2911,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.strip_with_sdh_method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_with_sdh_method
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.strip_full_width_sdh" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_full_width_sdh
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.tracks.Subtitle.strip_with_subby" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4809,6 +4831,28 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_hearing_impaired
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.strip_with_sdh_method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_with_sdh_method
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.tracks.Subtitle.strip_full_width_sdh" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;strip_full_width_sdh
       
     </span>
   </a>
@@ -8798,11 +8842,62 @@ when pysubs2 cannot read or write its format.</p>
     <div class="doc doc-contents ">
 
         <p>Remove the SDH captions.</p>
+<p>Full-width bracket SDH, which no SDH method finds, goes first: the track becomes SRT and
+strip_full_width_sdh runs. A Japanese track then skips the SDH method, because each method also removes the
+ruby readings that the track writes in ASCII brackets.</p>
 <p>The 'sdh_method' setting in config gives the SDH stripping method:
 - 'auto' (default): subby for SRT; otherwise SubtitleEdit, or SRT conversion and subby; filter-subs last
 - 'subby': subby, after SRT conversion of a non-SRT track
 - 'subtitleedit': Uses SubtitleEdit when available
 - 'filter-subs': Uses subtitle-filter library</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.tracks.Subtitle.strip_with_sdh_method" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">strip_with_sdh_method</span>
+
+
+<a href="#unshackle.core.tracks.Subtitle.strip_with_sdh_method" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">strip_with_sdh_method</span><span class="p">()</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Strip SDH with the method that the 'sdh_method' setting gives.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.tracks.Subtitle.strip_full_width_sdh" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">strip_full_width_sdh</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-staticmethod"><code>staticmethod</code></small>
+  </span>
+
+<a href="#unshackle.core.tracks.Subtitle.strip_full_width_sdh" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">strip_full_width_sdh</span><span class="p">(</span><span class="n">text</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Remove each full-width bracket group, such as （雷鳴） or a （美咲） speaker label, from SRT text.</p>
+<p>Only the bracket width tells a label from a ruby reading in ASCII brackets (寒(さみ)い), so ASCII brackets
+stay. A line left with no text but tags, music notes or ～ goes, and so does a cue left with no line. A cue
+of two speakers left with one line loses its hyphen. A dropped line gives its {\anN} tag to the first line
+that stays. A block with no timing line is text of the cue before it.</p>
 
 
     </div>
@@ -8919,7 +9014,6 @@ when pysubs2 cannot read or write its format.</p>
 
 
   <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
       <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
   </span>
 
@@ -8944,7 +9038,6 @@ when pysubs2 cannot read or write its format.</p>
 
 
   <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
       <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
   </span>
 

@@ -2875,6 +2875,10 @@ on lyric lines and on the formats that they read.</p>
 you want to read along with the songs. For CC tracks, which are often all caps, keep <code>auto</code> or
 install SubtitleEdit: <code>filter-subs</code> reads all-caps text before a colon as a speaker label and
 removes it, so <code>MEET ME AT 10:00</code> becomes <code>00</code>.</p>
+<p>Japanese and Chinese SDH tracks mark sound effects and speaker labels with full-width brackets,
+such as <code>（雷鳴）</code>. No engine reads them, so unshackle removes them first, for each engine, and keeps
+the ruby readings of a Japanese track. Read
+<a href="../../reference/configuration/download/#full-width-brackets">Full-width brackets</a>.</p>
 <div class="admonition note">
 <p class="admonition-title">Why <code>convert_before_strip</code> exists</p>
 <p><code>subby</code> and <code>filter-subs</code> read only SRT. Under <code>subby</code>, and under <code>auto</code> without SubtitleEdit,
@@ -3321,7 +3325,9 @@ only when you want something the defaults do not do:</p>
   either way.</li>
 <li><strong><code>convert_before_strip</code></strong> applies to SDH stripping, not to your output format. It
   converts the working copy to SRT so <code>subby</code> and <code>filter-subs</code> can read it. Turning it
-  off leaves the SDH cues in anything that is not already SRT.</li>
+  off leaves the SDH cues in anything that is not already SRT. A track with
+  <a href="../../reference/configuration/download/#full-width-brackets">full-width brackets</a> is
+  converted all the same.</li>
 </ul>
 <div class="admonition tip">
 <p class="admonition-title">SubtitleEdit is optional but recommended</p>

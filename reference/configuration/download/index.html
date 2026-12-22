@@ -1364,6 +1364,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="SDH engines">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#full-width-brackets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full-width brackets
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2328,6 +2345,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="SDH engines">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#full-width-brackets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full-width brackets
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2906,7 +2940,7 @@ in or writes them as sidecar files. See <a href="../../../guide/subtitles/">Subt
 <td><code>convert_before_strip</code></td>
 <td>bool</td>
 <td><code>true</code></td>
-<td>Convert a subtitle that is not SRT to SRT before <code>subby</code> (under <code>sdh_method: auto</code> or <code>subby</code>) or <code>filter-subs</code> strips SDH cues, also when <code>filter-subs</code> runs as the fallback of another engine. With <code>false</code>, a subtitle that is not SRT stays as it is.</td>
+<td>Convert a subtitle that is not SRT to SRT before <code>subby</code> (under <code>sdh_method: auto</code> or <code>subby</code>) or <code>filter-subs</code> strips SDH cues, also when <code>filter-subs</code> runs as the fallback of another engine. With <code>false</code>, a subtitle that is not SRT stays as it is, unless it has <a href="#full-width-brackets">full-width brackets</a>.</td>
 </tr>
 <tr>
 <td><code>conversion_method</code></td>
@@ -2999,6 +3033,21 @@ gives <code>filter-subs</code>.</p>
 </tr>
 </tbody>
 </table>
+<h4 id="full-width-brackets">Full-width brackets<a class="headerlink" href="#full-width-brackets" title="Permanent link">&para;</a></h4>
+<p>Japanese and Chinese SDH tracks put sound effects and speaker labels in full-width brackets:
+<code>（雷鳴）</code>, <code>（美咲）はい</code>, <code>［音乐］</code>, <code>【笑声】</code>, <code>〔旁白〕</code>. No engine reads these brackets, so
+unshackle removes them before the engine runs, for each <code>sdh_method</code>:</p>
+<ul>
+<li>unshackle converts a track that has full-width brackets to SRT, also with
+  <code>convert_before_strip: false</code>. The track stays SRT, unless <code>ass_style</code> converts it back to SSA/ASS.</li>
+<li>unshackle removes each full-width bracket group. Then it removes each line that has no text
+  left (music notes and <code>～</code> are not text), and each cue that has no line left.</li>
+<li>ASCII brackets stay, because a Japanese track writes its ruby readings in them: <code>寒(さみ)い</code>.</li>
+<li>A Japanese track then skips the engine, because each engine also removes ruby readings. A
+  Chinese track goes to the engine, which removes ASCII brackets such as <code>(敲门声)</code>.</li>
+</ul>
+<p>Dialogue in full-width brackets, such as whispered speech, goes with the sound effects. A Japanese
+track with no full-width brackets goes to the engine, which can remove its ruby readings.</p>
 <h3 id="conversion-backends">Conversion backends<a class="headerlink" href="#conversion-backends" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
