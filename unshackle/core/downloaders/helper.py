@@ -38,7 +38,7 @@ import threading
 import time
 import urllib.request
 import weakref
-from collections.abc import Generator, Iterable, Iterator, MutableMapping
+from collections.abc import Callable, Generator, Iterable, Iterator, MutableMapping
 from http import cookiejar
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
@@ -1022,8 +1022,103 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
     ok: bool | None = None
     exited = ""
     files: set[int] = set()
-    raised: dict[int, Exception] = {}
+    raised: dict[int | None, Exception] = {}
     rest: Iterable[bytes] | None = None
+    unknown: set[str] = set()
+    Events = tuple[dict[str, Any], ...]
+
+    def on_file(event: dict[str, Any]) -> Events:
+        files.add(event["index"])
+        if "merge" in job:
+            return (dict(written=event["written"], advance=1),)
+        downloaded = dict(file_downloaded=paths[event["index"]], written=event["written"])
+        return (downloaded, dict(advance=1)) if job["segmented"] else (downloaded,)
+
+    def on_refused(event: dict[str, Any]) -> None:
+        nonlocal error
+        if error is None:
+            error = MergeRefused(f"{event['reason']}: {event['message']}")
+
+    def on_want(event: dict[str, Any]) -> None:
+        if dl.speed_limiter is not None:
+            dl.speed_limiter.consume(event["n"])
+        if not DOWNLOAD_CANCELLED.is_set():
+            worker.tell(dict(id=job_id, grant=event["n"]))
+
+    def on_rate(event: dict[str, Any]) -> Events:
+        return (dict(downloaded=format_speed(event["bps"])),) if event["bps"] > 0 else ()
+
+    def on_head(event: dict[str, Any]) -> None:
+        nonlocal error, rest
+        verdict, exc = hook_verdict(event, spec or {})
+        answer = dict(id=job_id, head=event["n"], verdict=verdict)
+        if verdict == "stop":
+            error = error or exc
+        elif exc is not None:
+            raised[event["n"]] = exc
+            if (failed := failure_response(exc)) is not None and failed.headers.get("Retry-After"):
+                answer["retry_after"] = str(failed.headers["Retry-After"])
+        if DOWNLOAD_CANCELLED.is_set():
+            rest = stdout
+        else:
+            worker.tell(answer)
+
+    def on_retry(event: dict[str, Any]) -> None:
+        hook = raised.pop(event.get("head"), None)
+        reason = failure_reason(hook) if hook is not None else event["message"]
+        log_event(
+            "segment_retry",
+            message=f"{reason}, retry {event['tries']}/{event['limit'] - 1} in {event['delay']:.1f}s",
+            context={"file": event["file"], "failures": event["failures"], "resumes": event["resumes"]},
+        )
+
+    def on_workers(event: dict[str, Any]) -> None:
+        dl.log_worker_target(event["old"], event["new"], event["speed_bps"], event["reason"])
+
+    def on_ranged_failed(event: dict[str, Any]) -> None:
+        exc = raised.pop(event.get("head"), None) or failure(event, url_of(event))
+        dl.log_ranged_failure(exc, dl.permanent_status(exc))
+
+    def on_cookie(event: dict[str, Any]) -> None:
+        if session is not None:
+            keep_cookies(session, event["url"], event["values"])
+
+    def on_error(event: dict[str, Any]) -> None:
+        nonlocal error
+        if error is None:
+            error = raised.pop(event.get("head"), None)
+            if error is None:
+                error = failure(event, url_of(event))
+            elif event.get("note"):
+                error.add_note(str(event["note"]))
+
+    def on_fatal(event: dict[str, Any]) -> None:
+        nonlocal error
+        error = OSError(f"boltcutter: {event['message']}")
+
+    def on_done(event: dict[str, Any]) -> None:
+        nonlocal ok
+        ok = event["ok"]
+
+    handlers: dict[str, Callable[[dict[str, Any]], Events | None]] = {
+        "file": on_file,
+        "merged": lambda event: (dict(merged=(event["cursor"], event["length"])),),
+        "aes": lambda event: (dict(aes=(event["index"], event["note"], event["bytes"], event["file"])),),
+        "kids": lambda event: (dict(kids=(event["index"], event["kids"])),),
+        "refused": on_refused,
+        "total": lambda event: (dict(total=event["n"]),),
+        "advance": lambda event: (dict(advance=event["n"]),),
+        "want": on_want,
+        "rate": on_rate,
+        "head": on_head,
+        "retry": on_retry,
+        "workers": on_workers,
+        "ranged_failed": on_ranged_failed,
+        "cookie": on_cookie,
+        "error": on_error,
+        "fatal": on_fatal,
+        "done": on_done,
+    }
     try:
         for line in stdout:
             if DOWNLOAD_CANCELLED.is_set():
@@ -1031,71 +1126,14 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
                 break
             event = json.loads(line)
             ev = event.get("ev")
-            if ev == "file":
-                files.add(event["index"])
-                if "merge" in job:
-                    yield dict(written=event["written"], advance=1)
-                    continue
-                yield dict(file_downloaded=paths[event["index"]], written=event["written"])
-                if job["segmented"]:
-                    yield dict(advance=1)
-            elif ev == "merged":
-                yield dict(merged=(event["cursor"], event["length"]))
-            elif ev == "aes":
-                yield dict(aes=(event["index"], event["note"], event["bytes"], event["file"]))
-            elif ev == "kids":
-                yield dict(kids=(event["index"], event["kids"]))
-            elif ev == "refused" and error is None:
-                error = MergeRefused(f"{event['reason']}: {event['message']}")
-            elif ev == "total":
-                yield dict(total=event["n"])
-            elif ev == "advance":
-                yield dict(advance=event["n"])
-            elif ev == "want":
-                if dl.speed_limiter is not None:
-                    dl.speed_limiter.consume(event["n"])
-                if not DOWNLOAD_CANCELLED.is_set():
-                    worker.tell(dict(id=job_id, grant=event["n"]))
-            elif ev == "rate" and event["bps"] > 0:
-                yield dict(downloaded=format_speed(event["bps"]))
-            elif ev == "head":
-                verdict, exc = hook_verdict(event, spec or {})
-                answer = dict(id=job_id, head=event["n"], verdict=verdict)
-                if verdict == "stop":
-                    error = error or exc
-                elif exc is not None:
-                    raised[event["n"]] = exc
-                    if (failed := failure_response(exc)) is not None and failed.headers.get("Retry-After"):
-                        answer["retry_after"] = str(failed.headers["Retry-After"])
-                if DOWNLOAD_CANCELLED.is_set():
-                    rest = stdout
-                    break
-                worker.tell(answer)
-            elif ev == "retry":
-                hook = raised.pop(event.get("head"), None)
-                reason = failure_reason(hook) if hook is not None else event["message"]
-                log_event(
-                    "segment_retry",
-                    message=f"{reason}, retry {event['tries']}/{event['limit'] - 1} in {event['delay']:.1f}s",
-                    context={"file": event["file"], "failures": event["failures"], "resumes": event["resumes"]},
-                )
-            elif ev == "workers":
-                dl.log_worker_target(event["old"], event["new"], event["speed_bps"], event["reason"])
-            elif ev == "ranged_failed":
-                exc = raised.pop(event.get("head"), None) or failure(event, url_of(event))
-                dl.log_ranged_failure(exc, dl.permanent_status(exc))
-            elif ev == "cookie" and session is not None:
-                keep_cookies(session, event["url"], event["values"])
-            elif ev == "error" and error is None:
-                error = raised.pop(event.get("head"), None)
-                if error is None:
-                    error = failure(event, url_of(event))
-                elif event.get("note"):
-                    error.add_note(str(event["note"]))
-            elif ev == "fatal":
-                error = OSError(f"boltcutter: {event['message']}")
-            elif ev == "done":
-                ok = event["ok"]
+            handler = handlers.get(ev) if isinstance(ev, str) else None
+            if handler is None:
+                if (kind := repr(ev)) not in unknown:
+                    unknown.add(kind)
+                    log.debug("boltcutter sent an event of unknown kind %r", ev)
+                continue
+            yield from handler(event) or ()
+            if ev == "done" or rest is not None:
                 break
         if rest is not None and "merge" in job:
             yield from merged_after_cancel(worker, rest)

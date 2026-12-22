@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import logging
 import random
 import re
 import sys
@@ -524,30 +525,72 @@ class Cut:
         return "exited with 134: memory allocation failed"
 
 
-def test_a_cut_event_line_gives_the_exit_of_the_helper(monkeypatch: pytest.MonkeyPatch) -> None:
-    worker = Cut([b'{"ev": "total", "n": 5}\n', b'{"ev": "file", "ind'])
+def stand_in(monkeypatch: pytest.MonkeyPatch, lines: list[bytes]) -> Cut:
+    """Put a process that writes the event lines in place of boltcutter."""
+    worker = Cut(lines)
     monkeypatch.setattr(helper, "binary", lambda: "boltcutter")
     monkeypatch.setattr(helper, "take", lambda session, path: worker)
     monkeypatch.setattr(helper, "start", lambda worker, path, line: worker)
-    job = dict(segmented=True, grant=0, adaptive=False, default_workers=False, hooks=False, workers=1, segments=[])
+    return worker
+
+
+def unknown_kind_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "boltcutter" and "unknown kind" in r.getMessage()]
+
+
+BATCH = dict(segmented=True, grant=0, adaptive=False, default_workers=False, hooks=False, workers=1, segments=[])
+
+
+def test_a_cut_event_line_gives_the_exit_of_the_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = stand_in(monkeypatch, [b'{"ev": "total", "n": 5}\n', b'{"ev": "file", "ind'])
     events = []
     with pytest.raises(OSError, match=r"stopped before the batch ended \(exited with 134: memory allocation failed\)"):
-        events.extend(helper.run(job))
+        events.extend(helper.run(dict(BATCH)))
     assert events == [dict(total=5)] and worker.closed == 1
 
 
 def test_a_cut_line_after_a_cancel_ends_the_merged_events(monkeypatch: pytest.MonkeyPatch) -> None:
-    worker = Cut([b'{"ev": "merged", "cursor": 3, "length": 900}\n', b'{"ev": "merged", "cur'])
-    monkeypatch.setattr(helper, "binary", lambda: "boltcutter")
-    monkeypatch.setattr(helper, "take", lambda session, path: worker)
-    monkeypatch.setattr(helper, "start", lambda worker, path, line: worker)
-    job = dict(segmented=True, grant=0, adaptive=False, default_workers=False, hooks=False, workers=1, segments=[])
+    worker = stand_in(monkeypatch, [b'{"ev": "merged", "cursor": 3, "length": 900}\n', b'{"ev": "merged", "cur'])
     DOWNLOAD_CANCELLED.set()
     try:
-        events = list(helper.run(dict(job, merge={})))
+        events = list(helper.run(dict(BATCH, merge={})))
     finally:
         DOWNLOAD_CANCELLED.clear()
     assert events == [dict(merged=(3, 900))] and worker.closed == 1
+
+
+def test_each_unknown_event_kind_writes_one_debug_line_and_the_run_goes_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    novel = b'{"ev": "novel", "n": 1}\n'
+    lines = [b'{"ev": "total", "n": 5}\n', novel, b'{"ev": "advance", "n": 2}\n', novel, b'{"ev": ["file"]}\n']
+    stand_in(monkeypatch, [*lines, b'{"ev": "done", "ok": true}\n'])
+    caplog.set_level(logging.DEBUG, logger="boltcutter")
+    assert list(helper.run(dict(BATCH))) == [dict(total=5), dict(advance=2)]
+    assert unknown_kind_lines(caplog) == [
+        "boltcutter sent an event of unknown kind 'novel'",
+        "boltcutter sent an event of unknown kind ['file']",
+    ]
+
+
+def test_a_known_kind_whose_guard_is_false_is_not_an_unknown_kind(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    lines = [
+        b'{"ev": "rate", "bps": 0}\n',
+        b'{"ev": "cookie", "url": "https://example.com/", "values": ["a=1"]}\n',
+        b'{"ev": "fatal", "message": "first"}\n',
+        b'{"ev": "refused", "reason": "box", "message": "second"}\n',
+        b'{"ev": "error", "kind": "disk", "message": "third"}\n',
+        b'{"ev": "done", "ok": false}\n',
+    ]
+    worker = stand_in(monkeypatch, lines)
+    caplog.set_level(logging.DEBUG, logger="boltcutter")
+    events = []
+    with pytest.raises(OSError, match="^boltcutter: first$"):
+        events.extend(helper.run(dict(BATCH)))
+    assert events == [] and worker.closed == 1
+    assert unknown_kind_lines(caplog) == []
 
 
 def partial(save: Path) -> Path:
