@@ -420,6 +420,10 @@ least one and no track is left.
   starts. Plain WebVTT periods and HLS subtitles across `EXT-X-DISCONTINUITY` blocks
   get the same treatment: fVTT through its tfdt, and WebVTT through its cue times, which move to
   the block's playlist start when that puts more cues inside the block.
+  A whole WebVTT file that the periods share downloads once. When the download drops a period
+  that lists the file, unshackle keeps only the cues of each kept period and moves them to
+  the start of that period in the output. The file start of a period is its
+  `presentationTimeOffset`, else its start in the manifest.
 - **DASH** periods can each have their own content key. unshackle groups the adjacent periods
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with

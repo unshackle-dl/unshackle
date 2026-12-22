@@ -224,8 +224,8 @@ def fragments(tracks: Tracks, level: int, counts: dict[int, int]) -> list[dict[s
 
     A service can build an AdaptationSet of its own that never joins the manifest tree, or a
     manifest that holds only its own track, which an attribute match cannot tell apart, or give a
-    track no language. The fragment starts at the track's period and keeps the track's part of
-    each content period after it, so the download still stitches them; the filtered periods are left out.
+    track no language. The fragment keeps the track's part of every period that holds it, with the ids of the
+    filtered ones, so the download stitches the same periods and finds the filtered ones that share its file.
     """
     out: list[dict[str, Any]] = []
     for track in tracks:
@@ -243,36 +243,33 @@ def fragments(tracks: Tracks, level: int, counts: dict[int, int]) -> list[dict[s
         representation = dash.get("representation")
         periods = manifest.findall("Period")
         durations = dict(zip(map(id, periods), DASH.period_durations(manifest), strict=True))
+        starts = dict(zip(map(id, periods), DASH.period_starts(manifest), strict=True))
 
-        def kept(
-            source: Any, new_period: Any, durations: dict[int, float | None] = durations, root: Any = root
-        ) -> None:
-            """Append a fragment period with its duration written out, as the periods dropped beside it are gone."""
-            duration = durations.get(id(source))
-            if duration is not None and not new_period.get("duration"):
-                new_period.set("duration", f"PT{duration:.6f}".rstrip("0").rstrip(".") + "S")
+        filtered = list(dash.get("filtered_period_ids") or [])
+        rep_id = dash.get("representation_id") or (representation.get("id") if representation is not None else None)
+        for source in periods if period in periods else [period]:
+            found = (
+                (adaptation_set, representation)
+                if source is period
+                else DASH.resolve_representation(source, rep_id, adaptation_set)
+            )
+            if found is None:
+                continue
+            new_period = one_track_period(source, *found)
+            for name, value in (("start", starts.get(id(source))), ("duration", durations.get(id(source)))):
+                if value is not None and not new_period.get(name):
+                    new_period.set(name, f"PT{value:.6f}".rstrip("0").rstrip(".") + "S")
             root.append(new_period)
 
-        kept(period, one_track_period(period, adaptation_set, representation))
-
-        if period is not None and period in periods:
-            filtered = set(dash.get("filtered_period_ids") or [])
-            rep_id = dash.get("representation_id") or (representation.get("id") if representation is not None else None)
-            for later in periods[periods.index(period) + 1 :]:
-                if not DASH.is_content_period(later, filtered):
-                    continue
-                found = DASH.resolve_representation(later, rep_id, adaptation_set)
-                if found is not None:
-                    kept(later, one_track_period(later, *found))
-
-        out.append(
-            {
-                "track_id": str(track.id),
-                "type": "dash",
-                "url": str(track.url) if track.url else None,
-                "data": pack(root, level),
-            }
-        )
+        entry: dict[str, Any] = {
+            "track_id": str(track.id),
+            "type": "dash",
+            "url": str(track.url) if track.url else None,
+            "data": pack(root, level),
+        }
+        if filtered:
+            entry["filtered_period_ids"] = filtered
+        out.append(entry)
     return out
 
 
@@ -342,7 +339,8 @@ def restore_fragments(tracks: Tracks, saved: list[dict[str, Any]], budget: list[
             continue
         try:
             manifest = unpack(entry["data"], budget)
-            period = manifest.find("Period")
+            filtered = [str(period_id) for period_id in entry.get("filtered_period_ids") or []]
+            period = next(p for p in manifest.findall("Period") if DASH.is_content_period(p, filtered))
             adaptation_set = period.find("AdaptationSet")
             representation = adaptation_set.find("Representation")
             if representation is None:
@@ -358,6 +356,8 @@ def restore_fragments(tracks: Tracks, saved: list[dict[str, Any]], budget: list[
             "representation": representation,
             "representation_id": representation.get("id"),
         }
+        if filtered:
+            track.data["dash"]["filtered_period_ids"] = filtered
         track.descriptor = Track.Descriptor.DASH
 
 

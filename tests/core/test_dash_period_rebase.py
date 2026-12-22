@@ -8,18 +8,21 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 import requests
 from lxml import etree
 
 from unshackle.core.config import config
+from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.manifests import DASH, HLS
+from unshackle.core.manifests import dash as dash_module
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, tfdt_fields
 from unshackle.core.manifests.ism_init import box, build_sinf, full_box
-from unshackle.core.manifests.snapshot import fragments, unpack
+from unshackle.core.manifests.snapshot import capture, fragments, restore, unpack
 from unshackle.core.manifests.trim import trim_overlaps
-from unshackle.core.tracks import Tracks
+from unshackle.core.tracks import Subtitle, Tracks
 from unshackle.core.tracks.track import DownloadContext, Track
 
 
@@ -133,7 +136,7 @@ def test_hls_discontinuity_starts() -> None:
     assert HLS.discontinuity_starts(segments) == [0.0, 8.0, 12.0]
 
 
-def test_remote_fragment_writes_each_period_duration() -> None:
+def test_remote_fragment_writes_each_period_start_and_duration() -> None:
     mpd = DASH.from_text(
         """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
   <Period id="a" start="PT0S"><AdaptationSet contentType="video" mimeType="video/mp4" lang="en">
@@ -157,7 +160,12 @@ def test_remote_fragment_writes_each_period_duration() -> None:
     )
     [entry] = fragments(own, 1, {})
     periods = unpack(entry["data"], [1 << 20]).findall("Period")
-    assert [p.get("duration") for p in periods] == ["PT10S", "PT10S"]
+    assert [(p.get("id"), p.get("start"), p.get("duration")) for p in periods] == [
+        ("a", "PT0S", "PT10S"),
+        ("ad", "PT10S", "PT10S"),
+        ("b", "PT20S", "PT10S"),
+    ]
+    assert entry["filtered_period_ids"] == ["ad"]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -307,6 +315,119 @@ def test_download_track_rebases_webvtt_periods(server: ThreadingHTTPServer, tmp_
         "00:00:02.100",
         "00:00:03.100",
     ]
+
+
+SHARED_VTT = (
+    b"WEBVTT\n\nNOTE kept\n\nc1\n00:00:01.000 --> 00:00:02.000\nfirst\n\n"
+    b"c2\n00:00:11.000 --> 00:00:12.000\nad\n\nc3\n00:00:21.000 --> 00:00:22.000\nthird\n"
+)
+CUE = r"(\S+) --> \S+\n(\w+)"
+TEXT_SET = '<AdaptationSet contentType="text" mimeType="text/vtt" lang="en"><Representation id="s0" bandwidth="1">{}'
+TEXT_SET += "</Representation></AdaptationSet>"
+PERIODS = ("main", "ad", "rest")
+
+
+def shared_vtt_mpd(port: int, pto: bool = False, ad: str = "", template: bool = False) -> str:
+    """Three 10 s periods main, ad and rest; each lists sub.vtt, unless `ad` replaces the ad period's content."""
+    url = f"http://127.0.0.1:{port}/sub.vtt"
+    template_rep = '<SegmentTemplate timescale="1000" duration="10000" presentationTimeOffset="{}" media="{}"/>'
+    pto_rep = '<BaseURL>{1}</BaseURL><SegmentBase timescale="1000" presentationTimeOffset="{0}"/>'
+    rep = [
+        (template_rep if template else pto_rep if pto else "<BaseURL>{1}</BaseURL>").format(i * 10000, url)
+        for i in range(3)
+    ]
+    sets = [TEXT_SET.format(rep[0]), ad or TEXT_SET.format(rep[1]), TEXT_SET.format(rep[2])]
+    periods = "".join(
+        f'<Period id="{name}" duration="PT10S">{s}</Period>' for name, s in zip(PERIODS, sets, strict=True)
+    )
+    return f"""<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">{periods}</MPD>"""
+
+
+def shared_vtt_track(server: ThreadingHTTPServer, mpd: str, dropped: str | None = "ad") -> Subtitle:
+    server.routes["/sub.vtt"] = SHARED_VTT  # type: ignore[attr-defined]
+    return (
+        DASH.from_text(mpd, "http://127.0.0.1/manifest.mpd")
+        .to_tracks(language="en", period_filter=(lambda p: p.get("id") == dropped) if dropped else None)
+        .subtitles[0]
+    )
+
+
+def download_text(track: Subtitle, tmp_path: Path) -> str:
+    ctx = DownloadContext(
+        save_path=tmp_path / "out.vtt", save_dir=tmp_path / "s0_segments", progress=partial(lambda **kw: None)
+    )
+    DASH.download_track(track, ctx)
+    return (tmp_path / "out.vtt").read_text()
+
+
+@pytest.mark.parametrize("pto", [False, True], ids=["period-start", "pto"])
+@pytest.mark.parametrize(
+    ("dropped", "expected"),
+    [
+        ("ad", [("00:00:01.000", "first"), ("00:00:11.000", "third")]),
+        ("main", [("00:00:01.000", "ad"), ("00:00:11.000", "third")]),
+        ("rest", [("00:00:01.000", "first"), ("00:00:11.000", "ad")]),
+    ],
+    ids=["middle", "first", "last"],
+)
+def test_download_track_cuts_the_filtered_period_out_of_a_shared_webvtt_file(
+    server: ThreadingHTTPServer, tmp_path: Path, pto: bool, dropped: str, expected: list
+) -> None:
+    track = shared_vtt_track(server, shared_vtt_mpd(server.server_address[1], pto), dropped)
+
+    assert re.findall(CUE, download_text(track, tmp_path)) == expected
+
+
+@pytest.mark.parametrize(
+    ("options", "dropped"),
+    [
+        pytest.param({}, None, id="unfiltered"),
+        pytest.param({"ad": '<SegmentType value="ad"/>'}, None, id="ad-period-without-the-file"),
+        pytest.param({"template": True}, "ad", id="segment-template"),
+    ],
+)
+def test_download_track_keeps_a_shared_webvtt_file_as_it_is(
+    server: ThreadingHTTPServer, tmp_path: Path, options: dict, dropped: str | None
+) -> None:
+    track = shared_vtt_track(server, shared_vtt_mpd(server.server_address[1], **options), dropped)
+
+    assert download_text(track, tmp_path).encode() == SHARED_VTT
+
+
+def test_a_resumed_merge_cuts_a_shared_webvtt_file_once(
+    server: ThreadingHTTPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "continue_downloads", True)
+    track = shared_vtt_track(server, shared_vtt_mpd(server.server_address[1]))
+    with monkeypatch.context() as patch:
+        patch.setattr(dash_module, "append_segment", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError):
+            download_text(track, tmp_path)
+    DOWNLOAD_CANCELLED.clear()
+
+    text = download_text(shared_vtt_track(server, shared_vtt_mpd(server.server_address[1])), tmp_path)
+
+    assert re.findall(CUE, text) == [("00:00:01.000", "first"), ("00:00:11.000", "third")]
+
+
+@pytest.mark.parametrize("dropped", ["ad", "main"])
+def test_remote_fragment_places_a_shared_webvtt_file_at_the_original_period_start(
+    server: ThreadingHTTPServer, tmp_path: Path, dropped: str
+) -> None:
+    track = shared_vtt_track(server, shared_vtt_mpd(server.server_address[1]), dropped)
+    track.data["dash"]["adaptation_set"] = etree.fromstring(etree.tostring(track.data["dash"]["adaptation_set"]))
+    snapshot = capture(Tracks([track]))
+    assert len(snapshot["track_manifests"]) == 1
+    client = Subtitle(
+        id_=track.id, url=track.url, codec=track.codec, language=track.language, descriptor=Subtitle.Descriptor.URL
+    )
+    restore(Tracks([client]), snapshot)
+
+    text = download_text(client, tmp_path)
+
+    first, second = ("first", "third") if dropped == "ad" else ("ad", "third")
+    assert re.findall(CUE, text) == [("00:00:01.000", first), ("00:00:11.000", second)]
 
 
 def audio_fragment(
