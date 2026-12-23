@@ -1102,20 +1102,17 @@ class HLS:
                 licence = ctx.span_licence(track, plan.span_drms(drm))
                 merge(merged, [(path, keep) for path in paths], init)
                 check_boxes(track, ctx, merged, drm)
-                if isinstance(drm, CustomDRM):
-                    decrypt_track(drm, merged, licence, track=track)
-                else:
-                    kids = segment_decrypter.kids if segment_decrypter else None
-                    cipher_map = kids.kid_map(merged, range(run.start, run.end)) if kids else None
-                    decrypt_track(
-                        drm,
-                        merged,
-                        licence,
-                        decrypt=not segment_decrypter,
-                        track=track,
-                        cipher_map=cipher_map,
-                    )
-                    check_decrypted(track, merged, drm)
+                kids = segment_decrypter.kids if segment_decrypter else None
+                cipher_map = kids.kid_map(merged, range(run.start, run.end)) if kids else None
+                decrypt_track(
+                    drm,
+                    merged,
+                    licence,
+                    decrypt=not segment_decrypter,
+                    track=track,
+                    cipher_map=cipher_map,
+                )
+                check_decrypted(track, merged, drm)
             else:
                 if not segment_decrypter:
                     store.rewriting()
