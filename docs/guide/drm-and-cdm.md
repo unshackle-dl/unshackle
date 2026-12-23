@@ -649,9 +649,14 @@ unshackle dl --skip-dl --all-drm --export EXAMPLE 81234567
 A DRM system that is not built in comes from a plugin. A plugin is a zip file or a folder that holds
 one Python package. Put it in [`directories.plugins`](../reference/configuration/directories.md).
 unshackle loads the plugins once per process, at the first DRM lookup, and never from a peer or a URL.
-Restart `unshackle serve` after you add or replace a plugin. A plugin that
-does not load gives one warning that names its file. A track that needs a plugin that is not loaded
-stops with `No DRM plugin '<id>' is installed`.
+Restart `unshackle serve` after you add or replace a plugin.
+
+A plugin that does not load gives one warning that names its file and the full error. A track that needs that plugin
+stops with `DRM plugin '<id>' failed to load: <reason>`, where `<id>` is the name of the folder or zip file.
+The reason holds no path, because a remote client can read it. A track that needs a plugin that is not in the
+folder stops with `No DRM plugin '<id>' is installed`. [`unshackle env check`](cli-reference.md#env-check) and the
+[health of the server dashboard](../dev/rest-api/dashboard.md#health) show the version of each loaded plugin and the
+reason of each plugin that did not load.
 
 A plugin sets the facts of its system: its id, its label, how it gets the content key, and how it
 decrypts. The service gives the content key of a plugin that holds its key. A plugin device licenses
@@ -683,7 +688,7 @@ merged file once. The README of each plugin gives its device files, its tools an
   path or a device file. The server sends the plugin id, the KIDs, the label and the data that the
   plugin lets a peer carry; never a content key or a path. The server refuses a title with a track of
   a plugin that the client did not send with `This title needs the DRM plugin '<id>', which your
-  unshackle does not have`, before it sends the track list. A client that sends no plugin list (an
+  unshackle did not load`, before it sends the track list. A client that sends no plugin list (an
   older unshackle) gets `This title needs the DRM plugin '<id>', and your unshackle sends no plugin
   list`.
 

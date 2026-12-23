@@ -5,10 +5,11 @@ import sys
 from pathlib import Path
 
 import click
+from rich.markup import escape
 from rich.padding import Padding
 from rich.tree import Tree
 
-from unshackle.core import binaries
+from unshackle.core import binaries, plugins
 from unshackle.core.config import POSSIBLE_CONFIG_PATHS, config, config_path
 from unshackle.core.console import console, listing_table, print_wide
 from unshackle.core.constants import context_settings
@@ -211,7 +212,7 @@ def env() -> None:
 @env.command()
 @click.option("--verbose", is_flag=True, default=False, help="Also show the path each tool is loaded from.")
 def check(verbose: bool) -> None:
-    """Checks environment for the required dependencies."""
+    """Checks environment for the required dependencies and shows the plugins."""
     all_deps = get_dependencies()
 
     all_required_installed = True
@@ -268,6 +269,20 @@ def check(verbose: bool) -> None:
     console.print(Padding("  ".join(summary_parts), (0, 3, 1, 3)))
     if not all_required_installed:
         console.print(Padding("[text]Run [cyan]unshackle setup[/cyan] to install them.[/text]", (0, 3, 1, 3)))
+
+    loaded, failed = plugins.registry(), plugins.failures()
+    if loaded or failed:
+        none = "[bright_black]-[/bright_black]"
+        table = listing_table("Plugins", expand=True, show_lines=True)
+        table.add_column("Plugin", style="cyan", overflow="fold")
+        table.add_column("Status", justify="center", width=6)
+        table.add_column("Version", style="text2", overflow="fold")
+        table.add_column("Failure", style="text2", overflow="fold")
+        for name, plugin in loaded.items():
+            table.add_row(name, "[green]✓[/green]", escape(str(getattr(plugin, "version", "") or "")) or none, none)
+        for name, reason in failed.items():
+            table.add_row(escape(name), "[yellow]✗[/yellow]", none, escape(reason))
+        print_wide(table)
 
 
 @env.command()

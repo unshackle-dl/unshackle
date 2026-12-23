@@ -163,21 +163,40 @@ class DevicePlugin:
 
 
 PLUGINS: dict[str, DrmPlugin | DevicePlugin] | None = None
+FAILURES: dict[str, str] = {}
+LOADING = False
 LOCK = threading.RLock()
 
 
 def registry() -> dict[str, DrmPlugin | DevicePlugin]:
-    """Every loaded plugin by id, of both kinds; the first call loads the plugin folder."""
-    global PLUGINS
+    """Every loaded plugin by id, of both kinds; the first call loads the plugin folder.
+
+    A plugin that looks up the registry while it loads finds it empty; any other thread waits for the end of the load.
+    """
+    global PLUGINS, LOADING
     if PLUGINS is not None:
         return PLUGINS
     with LOCK:
         if PLUGINS is None:
+            if LOADING:
+                return {}
             from unshackle.core.config import config
 
-            PLUGINS = {}  # a plugin that looks up the registry while it loads finds it empty, not a deadlock
-            PLUGINS = load_folder(config.directories.plugins)
+            LOADING = True
+            try:
+                PLUGINS = load_folder(config.directories.plugins)
+            finally:
+                LOADING = False
         return PLUGINS
+
+
+def failures() -> dict[str, str]:
+    """Why each plugin of the folder that is not in the registry did not load, by the name of its folder or zip file.
+
+    A reason holds no path, so it may go to a remote client.
+    """
+    registry()
+    return FAILURES
 
 
 def plugins() -> dict[str, DrmPlugin]:
@@ -197,23 +216,44 @@ def claiming(keyformat: str | None) -> DrmPlugin | None:
 
 
 def load_folder(folder: Path) -> dict[str, DrmPlugin | DevicePlugin]:
-    """The plugins in ``folder`` by id. A plugin that fails to load, or repeats an id, logs one warning."""
+    """The plugins in ``folder`` by id.
+
+    A plugin that fails to load, or repeats an id, logs one warning and goes to ``failures``. So does a folder that
+    cannot be read.
+    """
     found: dict[str, DrmPlugin | DevicePlugin] = {}
-    if not folder.is_dir():
+    FAILURES.clear()
+    try:
+        paths = sorted(folder.iterdir()) if folder.is_dir() else []
+    except OSError as e:
+        log.warning(f"Plugin folder {folder} failed to load: {e!r}")
+        FAILURES[folder.name] = load_reason(e)
         return found
-    for path in sorted(folder.iterdir()):
-        if not (path.suffix == ".zip" or (path / "__init__.py").is_file()):
-            continue
+    for path in paths:
         try:
+            if not (path.suffix == ".zip" or (path / "__init__.py").is_file()):
+                continue
             plugin = load_plugin(path)
         except (Exception, SystemExit) as e:
             log.warning(f"DRM plugin {path.name} failed to load: {e!r}")
+            FAILURES[path.stem] = load_reason(e)
             continue
         if plugin.id in found:
             log.warning(f"DRM plugin {path.name} repeats the id {plugin.id!r}, skipped")
+            FAILURES[path.stem] = f"repeats the id {plugin.id!r}"
             continue
         found[plugin.id] = plugin
     return found
+
+
+def load_reason(error: BaseException) -> str:
+    """The type and text of a load error on one line with no path separator, so no path can go to a remote client.
+
+    The text ends before its first path; a text that starts with a path gives the part after the last separator.
+    """
+    parts = re.split(r"[\\/]", " ".join(str(error).split()))
+    text = parts[0] if len(parts) == 1 else parts[0].rpartition(" ")[0] or parts[-1]
+    return f"{type(error).__name__}: {text[:200]}".rstrip(" :")
 
 
 def load_plugin(path: Path) -> DrmPlugin | DevicePlugin:
@@ -311,6 +351,7 @@ __all__ = (
     "bundle_platform",
     "bundled_tool",
     "claiming",
+    "failures",
     "get",
     "load_folder",
     "load_plugin",

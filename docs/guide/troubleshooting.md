@@ -264,6 +264,8 @@ The required tools (unshackle will not get far without them) are:
 
 Optional tools unlock extra capabilities. For example, `mp4decrypt` (alternative decryptor), `dovi_tool` / `HDR10Plus_tool` (Dolby Vision / HDR10+), `SubtitleEdit` / `CCExtractor` (subtitle conversion and CC extraction), `MPV` / `FFplay` (playback preview), and `git` (service repositories) or `docker` (Gluetun VPN, see [Proxies & VPN](proxies-and-vpn.md)).
 
+When the [plugin folder](drm-and-cdm.md#drm-plugins) holds a plugin, a second table shows each loaded plugin with its version, and the reason of each plugin that did not load. A plugin that did not load does not change the exit code.
+
 !!! tip "First thing to run when something breaks"
     If a decryption step errors, a mux fails, or a Dolby Vision title will not process, use `unshackle env check` first. A red `✗` next to the relevant tool is the answer far more often than a bug in unshackle.
 
@@ -320,6 +322,11 @@ Each command reports how many files it removed and how much space it freed, then
     **Symptom:** the download of a FairPlay-only track stops with `No content key for KID <kid> of track <id>`, `No Content Key for KID <kid> was returned by the server CDM`, or `The licence content key of KID <kid> does not decrypt track <id>`, and unshackle keeps no output file.
 
     **Inspect:** the licence server gave no content key for a key ID of the init segments, or gave a PlayReady or Widevine content key that is not the FairPlay one. unshackle flags a content key that does not decode. The next licence of that key ID clears the flag, so each run licenses and checks the key again. Operate unshackle with `-d` and read the `Key check on` debug line for the result of each window. See [DRM & CDM](drm-and-cdm.md).
+
+!!! example "A DRM plugin does not load"
+    **Symptom:** a track stops with `DRM plugin '<id>' failed to load: <reason>`.
+
+    **Inspect:** the plugin is in the plugin folder, but its import failed or its id is in use. An `ImportError` or a `TypeError` often means that the plugin needs a different version of unshackle: update unshackle and the plugin. Use `unshackle env check` to see each plugin that did not load. The warning `DRM plugin <file> failed to load` in the log of the machine that loads the plugin gives the full error. Over `--remote`, that machine can be the server. See [DRM plugins](drm-and-cdm.md#drm-plugins).
 
 !!! example "A plugin DRM track stops after its decryption"
     **Symptom:** the download of a track of a DRM plugin stops with `The <label> content key of KID <kid> does not decrypt track <id>`, and unshackle keeps no output file.

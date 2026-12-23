@@ -156,7 +156,7 @@ def tracks_reply(client_plugins: Any) -> tuple[Any, Any]:
     ("client_plugins", "message"),
     [
         (None, "This title needs the DRM plugin 'example', and your unshackle sends no plugin list"),
-        ({"other": {"version": ""}}, "This title needs the DRM plugin 'example', which your unshackle does not have"),
+        ({"other": {"version": ""}}, "This title needs the DRM plugin 'example', which your unshackle did not load"),
     ],
 )
 def test_a_client_that_cannot_decrypt_the_title_is_refused_before_the_track_list(

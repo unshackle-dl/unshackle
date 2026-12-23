@@ -20,10 +20,11 @@ class CustomDRM:
     """The DRM of a track whose system a plugin adds: plain data that can cross the wire and the export.
 
     It holds the plugin id, its label, KIDs, a display id, the content keys and the plugin's own JSON
-    ``data``; never a callable or a path. A plugin id that no loaded plugin has stops the track. With no ``kids``
-    given, the plugin reads them from ``data``. ``vaulted`` is false when the KID only stands in for a key URI, so
-    no vault looks up or stores its content key. ``PEER_KEYS`` is the built-in keys-only DRM that a remote client
-    and an import get for a DRM that only the service licenses; ``drm_type`` keeps the DRM type it shows.
+    ``data``; never a callable or a path. A plugin id that no loaded plugin has stops the track, with the reason when
+    that plugin failed to load. With no ``kids`` given, the plugin reads them from ``data``. ``vaulted`` is false when
+    the KID only stands in for a key URI, so no vault looks up or stores its content key. ``PEER_KEYS`` is the
+    built-in keys-only DRM that a remote client and an import get for a DRM that only the service licenses;
+    ``drm_type`` keeps the DRM type it shows.
     """
 
     class Exceptions:
@@ -46,7 +47,13 @@ class CustomDRM:
     ) -> None:
         found = PEER_KEYS if plugin == PEER_KEYS.id else plugins.get(plugin)
         if found is None:
-            raise coded(click.ClickException(f"No DRM plugin {plugin!r} is installed"), APIErrorCode.DRM_ERROR)
+            reason = plugins.failures().get(str(plugin))
+            line = (
+                f"DRM plugin {plugin!r} failed to load: {reason}"
+                if reason
+                else f"No DRM plugin {plugin!r} is installed"
+            )
+            raise coded(click.ClickException(line), APIErrorCode.DRM_ERROR)
         self.plugin: DrmPlugin = found
         peer_type = drm_type if found is PEER_KEYS and drm_type in plugins.DRM_TYPES else None
         self.drm_type: str | None = found.drm_type or peer_type

@@ -126,6 +126,7 @@ def no_dl_run_state(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_drm_plugins(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start with an empty DRM plugin registry, whatever the local plugin folder holds."""
     monkeypatch.setattr(plugins, "PLUGINS", {})
+    monkeypatch.setattr(plugins, "FAILURES", {})
 
 
 @pytest.fixture

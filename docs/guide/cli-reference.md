@@ -391,6 +391,8 @@ unshackle env check [--verbose]
 
 Prints a dependency table (Category / Tool / Status / Version / Required / Purpose) that shows which external tools unshackle finds on your `PATH` and the version that each one reports. The version is `-` when a tool does not report one. It also gives a summary of how many required tools are present. If a required tool is missing, it tells you to run [`unshackle setup`](#setup).
 
+When `directories.plugins` holds a [plugin](drm-and-cdm.md#drm-plugins), a second table (Plugin / Status / Version / Failure) shows each loaded plugin with its version and each plugin that did not load with the reason.
+
 | Category | Tools |
 |---|---|
 | Core | FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*, boltcutter* |

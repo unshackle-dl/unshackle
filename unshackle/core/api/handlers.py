@@ -2339,7 +2339,7 @@ def health_check(check_id: str, label: str, probe: Any, secrets: Iterable[str] =
 
 
 def run_health_checks(checks: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """Probe binaries, CDM devices, key vaults and proxy providers. Blocking; run in a thread.
+    """Probe binaries, CDM devices, plugins, key vaults and proxy providers. Blocking; run in a thread.
 
     Appends to *checks* as each probe finishes rather than returning only at the end, so a
     caller that gives up on the deadline still has the results that did complete.
@@ -2371,6 +2371,12 @@ def run_health_checks(checks: list[dict[str, Any]] | None = None) -> list[dict[s
         return "ok" if widevine or playready else "warn", detail
 
     checks.append(health_check("cdm", "CDM devices", cdm_probe))
+
+    for plugin_id, plugin in plugins.registry().items():
+        version = str(getattr(plugin, "version", "") or "loaded")
+        checks.append(health_check(f"plugin:{plugin_id}", f"plugin {plugin_id}", lambda v=version: ("ok", v)))
+    for name, reason in plugins.failures().items():
+        checks.append(health_check(f"plugin_failure:{name}", f"plugin {name}", lambda r=reason: ("warn", r)))
 
     probe_service = next(iter(Services.get_tags()), "health")
     for vault_config in config.key_vaults or []:
@@ -3022,7 +3028,7 @@ def refuse_missing_plugins(session: Any, tracks: Tracks) -> None:
     listed = session.client_plugins
     needed = {drm.plugin_id for t in [*tracks.videos, *tracks.audio] if (drm := custom_drm(t)) and not drm.served_only}
     if missing := sorted(needed - set(listed or ())):
-        why = "and your unshackle sends no plugin list" if listed is None else "which your unshackle does not have"
+        why = "and your unshackle sends no plugin list" if listed is None else "which your unshackle did not load"
         raise APIError(APIErrorCode.DRM_ERROR, f"This title needs the DRM plugin {missing[0]!r}, {why}")
 
 

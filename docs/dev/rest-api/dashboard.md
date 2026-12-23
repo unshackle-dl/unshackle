@@ -296,9 +296,12 @@ GET /api/dashboard/health
 An instance can answer every request and still fail every download, because `mp4decrypt` is
 missing or a vault's credentials expired. This finds that before a job does.
 
-`status` is `ok`, `degraded` (an optional dependency is missing) or `failing` (a required one
+`status` is `ok`, `degraded` (an optional dependency is missing, or a plugin did not load) or
+`failing` (a required one
 is). Player binaries are not checked: a headless server never has one and it plays nothing.
 Each check is `ok`, `warn` or `fail`. Check ids are the binary names, `cdm`,
+`plugin:<id>` (a loaded plugin with its version), `plugin_failure:<name>` (a `warn` with the
+reason why the plugin in that folder or zip file did not load),
 `vault:<name>` (the vault's configured `name`, so two vaults of the same type stay apart),
 `bad_keys` and `proxies`. `bad_keys` warns when the vaults hold no `SQLite` entry, because only
 that backend stores the flag for a content key a remote client proved wrong; without it the

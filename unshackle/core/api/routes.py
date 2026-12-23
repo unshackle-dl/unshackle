@@ -3485,7 +3485,7 @@ async def dashboard_health(request: web.Request) -> web.Response:
     summary: Dashboard health preflight
     description: >
       Whether this instance could finish a download: the binaries on PATH, the CDM device
-      files, each configured key vault and the proxy providers.
+      files, the plugins, each configured key vault and the proxy providers.
       A panel, not a liveness probe. The result is cached for 30 seconds and every probe is
       shallow, so reading it never spends a proxy session or a licence. A dependency that only
       fails on first use is therefore not caught here.

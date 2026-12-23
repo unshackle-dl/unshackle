@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
 import click
 import pytest
+from click.testing import CliRunner
 
 from tests.drm_plugins import ExampleDevice
+from unshackle.commands.env import env
 from unshackle.core import plugins
+from unshackle.core.api import handlers
 from unshackle.core.cdm import loader
 from unshackle.core.cdm.choice import choose_cdm, drm_system
 from unshackle.core.cdm.detect import cdm_system
+from unshackle.core.config import config
 from unshackle.core.drm import ClearKeyCTR, CustomDRM, held_key, own_cipher
 from unshackle.core.plugins import DrmPlugin, load_folder
 from unshackle.core.remote_protocol import APIErrorCode
@@ -135,6 +143,155 @@ def test_a_drm_of_a_plugin_that_is_not_loaded_stops_the_track() -> None:
     with pytest.raises(click.ClickException, match=r"^No DRM plugin 'example' is installed$") as e:
         CustomDRM("example")
     assert e.value.error_code is APIErrorCode.DRM_ERROR  # type: ignore[attr-defined]
+
+
+def source_plugin(folder: Path, name: str, source: str) -> None:
+    (folder / name).mkdir()
+    (folder / name / "__init__.py").write_text(source, encoding="utf-8")
+
+
+@pytest.fixture
+def plugin_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """An empty plugin folder that the registry reads on its first lookup, and no tool, vault or proxy to check."""
+    monkeypatch.setattr("unshackle.commands.env.get_dependencies", list)
+    monkeypatch.setattr(config, "key_vaults", [])
+    monkeypatch.setattr(config, "proxy_providers", {})
+    monkeypatch.setattr(plugins, "PLUGINS", None)
+    monkeypatch.setattr(config.directories, "plugins", tmp_path / "plugins")
+    (tmp_path / "plugins").mkdir()
+    return tmp_path / "plugins"
+
+
+def stop_line(plugin_id: str) -> str:
+    with pytest.raises(click.ClickException) as e:
+        CustomDRM(plugin_id)
+    assert e.value.error_code is APIErrorCode.DRM_ERROR  # type: ignore[attr-defined]
+    return e.value.message
+
+
+def test_a_drm_of_a_plugin_that_failed_to_load_stops_with_the_reason_and_no_path(plugin_dir: Path) -> None:
+    source_plugin(plugin_dir, "example", "from unshackle.core.plugins import no_such_name\n")
+
+    line = stop_line("example")
+
+    assert line.startswith("DRM plugin 'example' failed to load: ImportError: ") and "no_such_name" in line
+    assert not any(text in line for text in ("/", "\\", "plugins.py", "\n"))
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            ImportError(r"cannot import name 'x' from 'a.b' (C:\Program Files (x86)\a b\c.py)"),
+            "ImportError: cannot import name 'x' from 'a.b'",
+        ),
+        (FileNotFoundError(2, "No such file", "/srv/my files/a.bin"), "FileNotFoundError: [Errno 2] No such file"),
+        (OSError(r"\\host\share\a.dll: cannot open"), "OSError: a.dll: cannot open"),
+        (RuntimeError("loading/srv/a failed"), "RuntimeError: a failed"),
+        (ValueError("x" * 500), "ValueError: " + "x" * 200),
+        (ValueError("first line\n  second line"), "ValueError: first line second line"),
+        (SystemExit(1), "SystemExit: 1"),
+    ],
+    ids=["windows", "spaces", "unc", "glued", "long", "lines", "exit"],
+)
+def test_the_reason_of_a_failed_plugin_is_one_line_with_no_path(error: BaseException, reason: str) -> None:
+    assert plugins.load_reason(error) == reason
+
+
+def test_the_registry_names_each_plugin_that_did_not_load(plugin_dir: Path) -> None:
+    plugin_folder(plugin_dir, "first")
+    plugin_zip(plugin_dir, "second")
+    (plugin_dir / "broken.zip").write_bytes(b"not a zip")
+
+    failed = plugins.failures()
+
+    assert list(plugins.registry()) == ["example"]
+    assert list(failed) == ["broken", "second"] and failed["second"] == "repeats the id 'example'"
+
+
+@pytest.mark.parametrize("exists", [True, False], ids=["empty", "missing"])
+def test_a_plugin_folder_with_no_plugin_gives_no_failure_and_no_output(plugin_dir: Path, exists: bool) -> None:
+    if not exists:
+        plugin_dir.rmdir()
+
+    assert plugins.failures() == {} and plugins.registry() == {}
+    assert "Plugins" not in env_check()
+    assert plugin_checks() == {}
+
+
+def test_a_plugin_folder_that_cannot_be_read_is_a_failure(monkeypatch: pytest.MonkeyPatch, plugin_dir: Path) -> None:
+    monkeypatch.setattr(Path, "iterdir", lambda path: os.listdir(path / "missing"))
+
+    assert plugins.registry() == {} and list(plugins.failures()) == ["plugins"]
+    assert plugins.failures()["plugins"].startswith("FileNotFoundError: ")
+
+
+def test_a_second_thread_waits_for_the_end_of_the_first_load(monkeypatch: pytest.MonkeyPatch, plugin_dir: Path) -> None:
+    loading, asked, release = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_load(folder: Path) -> dict:
+        loading.set()
+        assert release.wait(10)
+        return {"example": "EXAMPLE"}
+
+    def ask() -> dict:
+        asked.set()
+        return plugins.registry()
+
+    monkeypatch.setattr(plugins, "load_folder", slow_load)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(plugins.registry)
+        assert loading.wait(10)
+        second = pool.submit(ask)
+        assert asked.wait(10)
+        with contextlib.suppress(TimeoutError):
+            second.result(0.1)
+        release.set()
+        assert first.result(10) == second.result(10) == {"example": "EXAMPLE"}
+
+
+def env_check() -> str:
+    result = CliRunner().invoke(env, ["check"])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def plugin_checks() -> dict[str, tuple[str, str]]:
+    checks = handlers.run_health_checks()
+    return {c["id"]: (c["status"], c["detail"]) for c in checks if c["id"].startswith("plugin")}
+
+
+@pytest.fixture
+def mixed_plugins(plugin_dir: Path) -> None:
+    """A DRM plugin with a version, a device plugin, which has none, and a plugin that raises."""
+    source_plugin(
+        plugin_dir,
+        "example",
+        "from unshackle.core.plugins import DrmPlugin\n"
+        'PLUGIN = DrmPlugin("example", "EXAMPLE", "held", "own", "track", print, version="1.2.3")\n',
+    )
+    source_plugin(
+        plugin_dir,
+        "example_v9",
+        "from unshackle.core.plugins import DevicePlugin\n"
+        'PLUGIN = DevicePlugin("example_v9", "widevine", ".exw", print)\n',
+    )
+    source_plugin(plugin_dir, "other", "raise RuntimeError('needs [red] API')\n")
+
+
+def test_env_check_shows_the_version_of_each_plugin_and_the_reason_of_a_failed_one(mixed_plugins: None) -> None:
+    rows = {line.split()[0]: line.split()[1:] for line in env_check().split("Plugins")[1].splitlines() if line.split()}
+
+    assert rows["example"][:2] == ["✓", "1.2.3"] and rows["example_v9"][:2] == ["✓", "-"]
+    assert rows["other"] == ["✗", "-", "RuntimeError:", "needs", "[red]", "API"]
+
+
+def test_the_health_checks_show_each_plugin_and_warn_of_a_failed_one(mixed_plugins: None) -> None:
+    assert plugin_checks() == {
+        "plugin:example": ("ok", "1.2.3"),
+        "plugin:example_v9": ("ok", "loaded"),
+        "plugin_failure:other": ("warn", "RuntimeError: needs [red] API"),
+    }
 
 
 def test_core_reads_the_facts_of_a_plugin(example_plugins: None) -> None:

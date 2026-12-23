@@ -118,7 +118,7 @@ def load_cdm(
     """
     device = find_device(cdm_name)
     if device is None:
-        raise ValueError(f"{cdm_name} does not exist or is not a file")
+        raise ValueError(f"{cdm_name} does not exist or has no loaded device format")
     if isinstance(device.source, dict):
         return load_remote_cdm(cdm_name, device.source, device.system, service_name)
     return load_local_cdm(cdm_name, device)
