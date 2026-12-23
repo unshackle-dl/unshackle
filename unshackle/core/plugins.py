@@ -1,7 +1,8 @@
-"""The DRM plugin registry: each DRM system that is not built into core comes from a plugin in ``directories.plugins``.
+"""The plugin registry: each DRM system, and each device file format, that is not built into core comes from a plugin in
+``directories.plugins``.
 
 A plugin is a zip file or a folder that holds one Python package. Its ``__init__.py`` sets ``PLUGIN`` to a
-:class:`DrmPlugin`. The registry loads the plugins on the first lookup, with the standard library only, and
+:class:`DrmPlugin` or a :class:`DevicePlugin`. The registry loads the plugins on the first lookup, with the standard library only, and
 never from a peer or a URL.
 """
 
@@ -36,6 +37,7 @@ log = logging.getLogger("plugins")
 
 PACKAGE = "unshackle_drm_plugins"
 BUILT_IN = ("widevine", "playready", "clearkey", "clearkeycenc", "clearkeyctr", "cenckeys")
+DEVICE_SYSTEMS = ("widevine", "playready")
 DRM_TYPES = ("FairPlay",)
 ID = re.compile(r"[a-z][a-z0-9_]*")
 BUNDLE_PLATFORMS = {
@@ -131,13 +133,41 @@ class DrmPlugin:
                 f"DRM plugin {self.id!r} has a clear_cipher but not service licensing of its own track cipher"
             )
 
+    @property
+    def system(self) -> str:
+        """The DRM system of its device files: its own."""
+        return self.id
 
-PLUGINS: dict[str, DrmPlugin] | None = None
+
+@dataclass(frozen=True)
+class DevicePlugin:
+    """A device file format that a plugin adds for a built-in DRM system; it adds no DRM, so no track names it.
+
+    ``system``, one of ``DEVICE_SYSTEMS``, is the DRM system of its device files. ``device_suffix``, ``load_device`` and
+    ``devices`` are those of :class:`DrmPlugin`, and the CDM that ``load_device`` builds reads as ``system``.
+    """
+
+    id: str
+    system: Literal["widevine", "playready"]
+    device_suffix: str
+    load_device: Callable[[Traversable], Any]
+    devices: Callable[[], Traversable] | None = None
+
+    def __post_init__(self) -> None:
+        if not ID.fullmatch(self.id):
+            raise ValueError(f"Bad device plugin id {self.id!r}")
+        if self.system not in DEVICE_SYSTEMS:
+            raise ValueError(f"Bad DRM system {self.system!r} of device plugin {self.id!r}")
+        if not self.device_suffix or not callable(self.load_device):
+            raise ValueError(f"Device plugin {self.id!r} needs both device_suffix and load_device")
+
+
+PLUGINS: dict[str, DrmPlugin | DevicePlugin] | None = None
 LOCK = threading.RLock()
 
 
-def plugins() -> dict[str, DrmPlugin]:
-    """Every loaded plugin by id; the first call loads the plugin folder."""
+def registry() -> dict[str, DrmPlugin | DevicePlugin]:
+    """Every loaded plugin by id, of both kinds; the first call loads the plugin folder."""
     global PLUGINS
     if PLUGINS is not None:
         return PLUGINS
@@ -150,8 +180,13 @@ def plugins() -> dict[str, DrmPlugin]:
         return PLUGINS
 
 
+def plugins() -> dict[str, DrmPlugin]:
+    """The loaded plugins that add a DRM system, by id."""
+    return {plugin.id: plugin for plugin in registry().values() if isinstance(plugin, DrmPlugin)}
+
+
 def get(plugin_id: Any) -> DrmPlugin | None:
-    """The plugin with the id ``plugin_id``, or None."""
+    """The plugin that adds the DRM system ``plugin_id``, or None."""
     return plugins().get(plugin_id) if isinstance(plugin_id, str) else None
 
 
@@ -161,9 +196,9 @@ def claiming(keyformat: str | None) -> DrmPlugin | None:
     return next((plugin for plugin in plugins().values() if wanted in plugin.keyformats), None) if wanted else None
 
 
-def load_folder(folder: Path) -> dict[str, DrmPlugin]:
+def load_folder(folder: Path) -> dict[str, DrmPlugin | DevicePlugin]:
     """The plugins in ``folder`` by id. A plugin that fails to load, or repeats an id, logs one warning."""
-    found: dict[str, DrmPlugin] = {}
+    found: dict[str, DrmPlugin | DevicePlugin] = {}
     if not folder.is_dir():
         return found
     for path in sorted(folder.iterdir()):
@@ -181,7 +216,7 @@ def load_folder(folder: Path) -> dict[str, DrmPlugin]:
     return found
 
 
-def load_plugin(path: Path) -> DrmPlugin:
+def load_plugin(path: Path) -> DrmPlugin | DevicePlugin:
     """Import the plugin package of the zip file or folder ``path`` and return its ``PLUGIN``.
 
     The package imports as ``unshackle_drm_plugins.<stem>``, so it never shadows an installed package.
@@ -206,8 +241,8 @@ def load_plugin(path: Path) -> DrmPlugin:
     try:
         spec.loader.exec_module(module)
         plugin = getattr(module, "PLUGIN", None)
-        if not isinstance(plugin, DrmPlugin):
-            raise TypeError(f"{path.name} sets no PLUGIN of type DrmPlugin")
+        if not isinstance(plugin, (DrmPlugin, DevicePlugin)):
+            raise TypeError(f"{path.name} sets no PLUGIN of type DrmPlugin or DevicePlugin")
         if plugin.id in BUILT_IN:
             raise ValueError(f"Bad DRM plugin id {plugin.id!r}")
     except BaseException:
@@ -271,6 +306,7 @@ def bundled_tool(package: str, name: str) -> Path | None:
 
 __all__ = (
     "DRM_TYPES",
+    "DevicePlugin",
     "DrmPlugin",
     "bundle_platform",
     "bundled_tool",
@@ -279,4 +315,5 @@ __all__ = (
     "load_folder",
     "load_plugin",
     "plugins",
+    "registry",
 )

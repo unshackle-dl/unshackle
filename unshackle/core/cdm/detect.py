@@ -1,7 +1,7 @@
 """What a built CDM object is: its DRM system and whether its device runs on another machine.
 
 unshackle's own CDM classes and stand-ins carry ``is_playready``; a pywidevine or pyplayready CDM
-is known by its class; a plugin CDM carries the plugin id as ``drm_system``. For a device name in config,
+is known by its class; the CDM of a DRM plugin carries the plugin id as ``drm_system``. For a device name in config,
 see ``loader.find_device``.
 """
 

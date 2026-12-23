@@ -163,7 +163,7 @@ def test_a_plugin_device_is_an_entry_of_the_cdm_catalogue(example_plugins: None,
     assert device is not None and (device.system, device.source) == ("example", tmp_path / "EXAMPLE_DEVICE.exd")
     assert loader.find_device("OTHER_DEVICE", app_config) is None
 
-    cdm = loader.load_local_cdm("EXAMPLE_DEVICE", device.system, tmp_path / "EXAMPLE_DEVICE.exd")
+    cdm = loader.load_local_cdm("EXAMPLE_DEVICE", device)
     assert isinstance(cdm, ExampleDevice) and cdm_system(cdm) == "example"
 
 

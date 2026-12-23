@@ -12,7 +12,7 @@ from unshackle.core.utils.tag_rules import OPS, ORDERING
 
 log = logging.getLogger("cdm")
 
-SYSTEMS = ("widevine", "playready")
+SYSTEMS = plugins.DEVICE_SYSTEMS
 SYSTEM_NAMES = {"wv": "widevine", "widevine": "widevine", "pr": "playready", "playready": "playready"}
 
 
@@ -21,6 +21,30 @@ def drm_system(name: Any) -> str | None:
     if not isinstance(name, str):
         return None
     return SYSTEM_NAMES.get(name.lower()) or (name.lower() if plugins.get(name.lower()) else None)
+
+
+def entry_keys(entry: dict[Any, Any]) -> dict[str, Any]:
+    """A ``cdm`` entry with its config keys in lower case, a device plugin id as the DRM system of its device files.
+
+    The first of two config keys for one DRM system that names a device wins.
+    """
+    found: dict[str, Any] = {}
+    for key, value in entry.items():
+        plugin = plugins.registry().get(str(key).lower())
+        name = plugin.system if plugin else str(key).lower()
+        found[name] = found.get(name) or value
+    return found
+
+
+def cdm_entry_names_device(entry: Any, profile: str | None = None) -> bool:
+    """Whether a per-service ``cdm`` entry names a device when no quality is known.
+
+    An entry that selects only by quality, or by a different profile, names none.
+    """
+    if not isinstance(entry, dict):
+        return bool(entry)
+    systems = set(SYSTEMS) & entry_keys(entry).keys()
+    return bool(systems or entry.get(profile) or entry.get("default"))
 
 
 @dataclass(frozen=True)
@@ -119,9 +143,9 @@ def choose_cdm(
     if not isinstance(entry, dict):
         return CdmChoice(entry, (), False)
 
-    lower = {key.lower(): value for key, value in entry.items()}
+    lower = entry_keys(entry)
     systems = tuple(key for key in lower if key in SYSTEMS or plugins.get(key))
-    both = set(SYSTEMS) <= {key.lower() for key, value in entry.items() if value}
+    both = all(lower.get(system) for system in SYSTEMS)
     clients = () if systems else tuple(k for k, v in lower.items() if v and k != "default" and not is_quality_key(k))
     by_client = lower.get(client.lower()) if isinstance(client, str) and not systems else None
     if view == "licence":

@@ -20,7 +20,7 @@ from unshackle.core import remote_channel, remote_lifetime
 from unshackle.core.api import handlers, job_admission, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
-from unshackle.core.config import cdm_entry_names_device
+from unshackle.core.cdm.choice import cdm_entry_names_device
 from unshackle.core.drm import Widevine
 from unshackle.core.remote_protocol import APIErrorCode, LicensingMode, Licensor
 from unshackle.core.remote_service import RemoteClient, RemoteService

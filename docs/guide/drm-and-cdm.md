@@ -326,7 +326,7 @@ A CDM can operate in two places:
 
 The device name in your `cdm` mapping resolves to a remote CDM whenever it matches the
 `name` of an entry in the `remote_cdm` list. Otherwise it falls back to a local
-`.prd`/`.wvd` file of that name.
+`.prd`/`.wvd` file of that name, then to a device file of a [plugin](#drm-plugins).
 
 ## Remote CDMs
 
@@ -666,6 +666,10 @@ merged file once. The README of each plugin gives its device files, its tools an
   its [`cdm`](#selecting-which-device-to-use-the-cdm-config) entry names no device of that system.
   To use another device, name it under the plugin id in the `cdm` mapping, as you name a device
   under `widevine`.
+- **Device file formats:** a plugin can add only a device file format for Widevine or PlayReady. It adds no DRM
+  system, so no track, export or client names it. Its device is a Widevine or PlayReady device: name it in the
+  `cdm` mapping as you name a `.wvd` or `.prd` device. The plugin id as a config key of an entry means
+  `widevine` or `playready`. Over `--remote`, only the machine that uses the device needs the plugin.
 - **Binaries:** a plugin can carry a binary for each OS and CPU, as `bin/<platform>/<name>`, with the
   SHA-256 of each binary in its `binaries.json`. The plugin gets it from
   `unshackle.core.plugins.bundled_tool(__name__, "<name>")`, which gives None when there is no binary

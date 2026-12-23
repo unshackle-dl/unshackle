@@ -76,7 +76,7 @@ An entry with `widevine` or `playready` keys ignores the client kind. `dl` reads
 service that reads `ctx.obj.cdm` sets the client kind before it reads the device.
 
 Before the service starts, unshackle gives it the client kinds of the entry in `cdm_clients`, in
-lower case. These are the config keys that are not `widevine`, `playready`, a DRM plugin id, a
+lower case. These are the config keys that are not `widevine`, `playready`, a plugin id, a
 quality key or `default`, and that name a device. unshackle leaves out a key that is a profile name of
 the `credentials` entry of the service, and a client kind under a quality key. With `--cdm`, the list
 is empty. A service can read the list to select its API, and then set the
@@ -145,7 +145,9 @@ matches, unshackle loads it as a local device file, in this order: `<name>.prd` 
 `directories.prds`, `<name>.prd` in `directories.wvds`, then `<name>.wvd` in
 `directories.wvds`, then a device file of a DRM plugin, `<name><suffix>` in `directories.wvds` or
 `directories.prds`, then in the device files of the plugin. A service that needs a plugin device gets
-the default device of the plugin when its entry names no device of that system.
+the default device of the plugin when its entry names no device of that system. A plugin can also add
+only a device file format for Widevine or PlayReady. unshackle finds such a device in the same order, and it counts as
+a Widevine or PlayReady device.
 
 ## `remote_cdm`
 

@@ -69,7 +69,7 @@ def test_a_plugin_loads_its_bundled_device_from_a_folder_or_a_zip(
     device = loader.find_device("EXAMPLE_DEFAULT", folders(tmp_path))
 
     assert device is not None and device.system == "example"
-    assert loader.load_local_cdm("EXAMPLE_DEFAULT", device.system, device.source) == b"bundled"
+    assert loader.load_local_cdm("EXAMPLE_DEFAULT", device) == b"bundled"
     assert loader.find_device("EXAMPLE_OTHER", folders(tmp_path)) is None
     assert loader.default_device("example") == "EXAMPLE_DEFAULT"
 
@@ -140,7 +140,7 @@ def test_a_service_gets_the_plugin_default_unless_its_entry_names_a_plugin_devic
     monkeypatch.setattr(
         loader,
         "load_local_cdm",
-        lambda n, s, p: SimpleNamespace(is_playready=False) if n[:3] == "wv_" else load(n, s, p),
+        lambda n, d: SimpleNamespace(is_playready=False) if n[:3] == "wv_" else load(n, d),
     )
 
     assert device(cdm) == name

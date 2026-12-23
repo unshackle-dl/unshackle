@@ -1,13 +1,14 @@
 """The CDM catalogue: what a device name in config is, and how to build it.
 
-A device is a ``remote_cdm`` entry, a local .prd or .wvd file, or a file of a DRM plugin (found by the
-plugin's device suffix in the device folders, then in the plugin's own devices). :func:`find_device` reads its DRM system from config without loading it,
-and :func:`load_cdm` builds it. Which name a service uses is the caller's choice (see ``choice.py``).
+A device is a ``remote_cdm`` entry, a local .prd or .wvd file, or a file of a plugin (found by the
+plugin's device suffix in the device folders, then in the plugin's own devices). :func:`find_device` reads its DRM system
+from config without loading it, and :func:`load_cdm` builds it. Which name a service uses is the caller's choice (see ``choice.py``).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -39,10 +40,14 @@ def entry_system(entry: dict) -> str:
 
 @dataclass(frozen=True, eq=False)
 class Device:
-    """A device config names: its DRM system, and its ``remote_cdm`` entry or its local file."""
+    """A device config names: its DRM system, and its ``remote_cdm`` entry or its local file.
+
+    ``load`` builds the CDM of a plugin device file; None for a .prd or .wvd file and a ``remote_cdm`` entry.
+    """
 
     system: str
     source: dict[str, Any] | Traversable
+    load: Callable[[Traversable], Any] | None = None
 
 
 def find_device(name: str, app_config: Any = None) -> Device | None:
@@ -57,25 +62,35 @@ def find_device(name: str, app_config: Any = None) -> Device | None:
     entry = next((e for e in getattr(app_config, "remote_cdm", None) or [] if e.get("name") == name), None)
     if entry:
         return Device(entry_system(entry), entry)
-    directories = app_config.directories
-    for path in (directories.prds / f"{name}.prd", directories.wvds / f"{name}.prd"):
-        if path.is_file():
-            return Device("playready", path)
-    path = directories.wvds / f"{name}.wvd"
-    if path.is_file():
-        return Device("widevine", path)
-    from unshackle.core.plugins import plugins
-
-    for plugin in plugins().values():
-        if not plugin.device_suffix:
-            continue
-        file = f"{name}{plugin.device_suffix}"
-        for path in (directories.wvds / file, directories.prds / file):
-            if path.is_file():
-                return Device(plugin.id, path)
-        if plugin.devices and (bundled := plugin.devices() / file).is_file():
-            return Device(plugin.id, bundled)
+    for system, suffix, folder, load in local_formats(app_config.directories):
+        if (file := folder / f"{name}{suffix}").is_file():
+            return Device(system, file, load)
     return None
+
+
+def local_formats(directories: Any) -> Iterator[tuple[str, str, Traversable, Callable[[Traversable], Any] | None]]:
+    """The DRM system, suffix, folder and plugin builder of each kind of local device file, in search order."""
+    from unshackle.core.plugins import registry
+
+    yield "playready", ".prd", directories.prds, None
+    yield "playready", ".prd", directories.wvds, None
+    yield "widevine", ".wvd", directories.wvds, None
+    for plugin in registry().values():
+        if plugin.device_suffix:
+            yield plugin.system, plugin.device_suffix, directories.wvds, plugin.load_device
+            yield plugin.system, plugin.device_suffix, directories.prds, plugin.load_device
+            if plugin.devices:
+                yield plugin.system, plugin.device_suffix, plugin.devices(), plugin.load_device
+
+
+def device_files(app_config: Any) -> dict[str, set[str]]:
+    """The names of the local device files by DRM system, with those that the loaded plugins read or carry."""
+    found: dict[str, set[str]] = {}
+    for system, suffix, folder, _ in local_formats(app_config.directories):
+        names = found.setdefault(system, set())
+        if folder.is_dir():
+            names.update(file.name for file in folder.iterdir() if file.name.endswith(suffix))
+    return found
 
 
 def default_device(system: str | None) -> str | None:
@@ -106,7 +121,7 @@ def load_cdm(
         raise ValueError(f"{cdm_name} does not exist or is not a file")
     if isinstance(device.source, dict):
         return load_remote_cdm(cdm_name, device.source, device.system, service_name)
-    return load_local_cdm(cdm_name, device.system, device.source)
+    return load_local_cdm(cdm_name, device)
 
 
 def load_remote_cdm(name: str, entry: dict[str, Any], system: str, service_name: str) -> Any:
@@ -152,15 +167,20 @@ def load_remote_cdm(name: str, entry: dict[str, Any], system: str, service_name:
     )
 
 
-def load_local_cdm(name: str, system: str, path: Traversable) -> Any:
+def load_local_cdm(name: str, device: Device) -> Any:
     """Build a local CDM from its .prd or .wvd file, or a plugin device file through its plugin."""
-    from unshackle.core.plugins import get
+    path = device.source
+    assert not isinstance(path, dict)
+    if device.load:
+        from unshackle.core.cdm.detect import cdm_system
+        from unshackle.core.plugins import DEVICE_SYSTEMS
 
-    plugin = get(system)
-    if plugin is not None and plugin.load_device is not None:
-        return plugin.load_device(path)
+        cdm = device.load(path)
+        if device.system in DEVICE_SYSTEMS and cdm_system(cdm) != device.system:
+            raise ValueError(f"The plugin of {name} built no {device.system} CDM")
+        return cdm
     assert isinstance(path, Path)
-    if system == "playready":
+    if device.system == "playready":
         from pyplayready.cdm import Cdm as PlayReadyCdm
         from pyplayready.device import Device as PlayReadyDevice
 

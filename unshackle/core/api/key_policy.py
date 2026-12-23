@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from unshackle.core import plugins
 from unshackle.core.api import licence_cap
-from unshackle.core.cdm.choice import drm_system, is_quality_key, quality_key
+from unshackle.core.cdm.choice import drm_system, entry_keys, is_quality_key, quality_key
 from unshackle.core.cdm.loader import device_system
 from unshackle.core.config import config
 from unshackle.core.launch import load_service_config
@@ -315,8 +315,7 @@ def _identity_error(where: str, entry: dict[str, Any], app_config: Any) -> str |
         if any(str(tag).lower() == "default" for tag in entries):
             return f"{where}.{name}.default: name each service tag; a key has no default entry"
     for tag, value in cdm.items():
-        named = {"default": value} if isinstance(value, str) else value if isinstance(value, dict) else {}
-        named = {str(system).lower(): device for system, device in named.items()}
+        named = entry_keys({"default": value} if isinstance(value, str) else value if isinstance(value, dict) else {})
         systems = [system for system in named if system != "default" and drm_system(system)]
         kinds = [system for system in named if system != "default" and system not in systems]
         if (

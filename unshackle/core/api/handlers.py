@@ -53,7 +53,7 @@ from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
 from unshackle.core.cdm.choice import choose_cdm, drm_system, is_quality_key, reported_client, service_clients
 from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub
-from unshackle.core.cdm.loader import default_device, device_system
+from unshackle.core.cdm.loader import default_device, device_files, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
 from unshackle.core.drm import custom_drm, plugin_licensed, real_kids, vaulted_drms
@@ -2362,11 +2362,13 @@ def run_health_checks(checks: list[dict[str, Any]] | None = None) -> list[dict[s
         checks.append(health_check(dep["name"].lower(), dep["name"], probe))
 
     def cdm_probe() -> tuple[str, str]:
-        wvds = list(config.directories.wvds.glob("*.wvd"))
-        prds = list(config.directories.prds.glob("*.prd"))
-        if not wvds and not prds:
-            return ("fail" if config.cdm else "warn", "no .wvd or .prd device files found")
-        return "ok", f"{len(wvds)} Widevine, {len(prds)} PlayReady"
+        found = device_files(config)
+        widevine, playready = len(found.pop("widevine")), len(found.pop("playready"))
+        others = sum(map(len, found.values()))
+        if not widevine and not playready and not others:
+            return ("fail" if config.cdm else "warn", "no .wvd, .prd or plugin device files found")
+        detail = f"{widevine} Widevine, {playready} PlayReady" + (f", {others} plugin" if others else "")
+        return "ok" if widevine or playready else "warn", detail
 
     checks.append(health_check("cdm", "CDM devices", cdm_probe))
 

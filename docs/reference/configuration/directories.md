@@ -24,7 +24,7 @@ directories:
 | `exports` | path | `<data>/exports` | Yes | Export JSON files. |
 | `wvds` | path | `<data>/WVDs` | Yes | WVD files (Widevine devices, `.wvd`). |
 | `prds` | path | `<data>/PRDs` | Yes | PRD files (PlayReady devices, `.prd`). |
-| `plugins` | path | `unshackle/plugins` | Yes | DRM plugins: zip files or folders (see [DRM plugins](../../guide/drm-and-cdm.md#drm-plugins)). |
+| `plugins` | path | `unshackle/plugins` | Yes | Plugins that add a DRM system or a device file format: zip files or folders (see [DRM plugins](../../guide/drm-and-cdm.md#drm-plugins)). |
 | `dcsl` | path | `<data>/DCSL` | Yes | DCSL data. |
 | `commands` | path | `unshackle/commands` | Yes | CLI command modules. |
 | `services` | list \| path | `[unshackle/services]` | Yes | Service search paths and/or remote repo specs (see below). |

@@ -30,11 +30,16 @@ from rich.spinner import Spinner
 from rich.table import Table
 
 from unshackle.core import binaries, login, plugins, process_exit
-from unshackle.core.cdm.choice import choose_cdm, quality_key, reported_client, service_clients
+from unshackle.core.cdm.choice import (
+    cdm_entry_names_device,
+    choose_cdm,
+    quality_key,
+    reported_client,
+    service_clients,
+)
 from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub, is_remote_cdm
 from unshackle.core.cdm.loader import default_device
 from unshackle.core.config import (
-    cdm_entry_names_device,
     check_filename_replacements,
     config,
     resolve_cdm_name,
