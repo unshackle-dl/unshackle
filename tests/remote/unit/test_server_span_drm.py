@@ -125,6 +125,16 @@ def ask(track: Any, service: EXAMPLE, **request: Any) -> dict[str, Any]:
     return json.loads(handlers.license_response(data, entry, "sess", None).text or "")
 
 
+def inject(track: Any, kid: UUID | None = None) -> bytes:
+    """A licence callback that writes the content key itself, by default for the first KID of the header."""
+    track.drm[0].content_keys[kid or track.drm[0].kid] = "ab" * 16
+    return b"injected"
+
+
+def refuse(track: Any) -> bytes:
+    raise PermissionError("EXAMPLE licence refused")
+
+
 @pytest.mark.parametrize("kid", [KID_A, KID_B], ids=["first-key", "later-key"])
 @pytest.mark.parametrize("system", [WV, PR])
 @pytest.mark.parametrize("mode", ["proxy", "server_cdm"])
@@ -164,11 +174,6 @@ def test_a_content_key_that_the_callback_writes_on_the_drm_arrives(
 ) -> None:
     server[system] = system
     service = EXAMPLE()
-
-    def inject(track: Any) -> bytes:
-        track.drm[0].content_keys[track.drm[0].kid] = "ab" * 16
-        return b"injected"
-
     service.answer = inject
 
     reply = ask(
@@ -178,14 +183,53 @@ def test_a_content_key_that_the_callback_writes_on_the_drm_arrives(
     assert reply["keys"][KID_B.hex] == "ab" * 16
 
 
+@pytest.mark.parametrize(
+    ("kind", "named"), [("hls", "pssh"), ("hls", "kid"), ("dash", "pssh"), ("dash", "kid"), ("one-header", "kid")]
+)
+def test_a_refused_licence_is_reported_when_the_track_holds_another_content_key(
+    server: dict[str, str], tmp_path: Path, kind: str, named: str
+) -> None:
+    server[WV] = WV
+    service = EXAMPLE()
+    if kind == "one-header":
+        track = Video("https://cdn.example/v.mp4", "en", id_="vid")
+        track.drm = [Widevine(widevine(KID_A).pssh, kid=KID_B)]
+    else:
+        track = two_keys(kind, tmp_path)
+    first, second = ({"kid": k.hex} if named == "kid" else {"pssh": PSSH[WV](k)} for k in (KID_A, KID_B))
+    service.answer = inject
+    assert ask(track, service, mode="server_cdm", drm_type=WV, **first)["keys"] == {KID_A.hex: "ab" * 16}
+    service.answer = refuse
+
+    reply = ask(track, service, mode="server_cdm", drm_type=WV, **second)
+
+    assert "keys" not in reply and "EXAMPLE licence refused" in reply["message"]
+
+
+@pytest.mark.parametrize("header_kid", [KID_A, KID_B, UUID(int=0)], ids=["own", "other", "placeholder"])
+@pytest.mark.parametrize("held_from", ["get_tracks", "earlier-request"])
+def test_a_refused_licence_gives_the_content_key_that_the_track_holds(
+    server: dict[str, str], held_from: str, header_kid: UUID
+) -> None:
+    """The service can write the content key for a KID that the header does not name."""
+    server[WV] = WV
+    track, service = Video("https://cdn.example/v.mp4", "en", id_="vid"), EXAMPLE()
+    track.drm = [widevine(header_kid)]
+    request = {"mode": "server_cdm", "drm_type": WV, "kid": header_kid.hex}
+    if held_from == "get_tracks":
+        inject(track, KID_A)
+    else:
+        service.answer = lambda track: inject(track, KID_A)
+        ask(track, service, **request)
+    service.answer = refuse
+
+    assert ask(track, service, **request)["keys"] == {KID_A.hex: "ab" * 16}
+
+
 def test_a_refused_licence_gives_the_track_its_own_drm_again(tmp_path: Path) -> None:
     track, service = two_keys("hls", tmp_path), EXAMPLE()
     track.load_drm_from_playlist()
     own = track.drm
-
-    def refuse(track: Any) -> bytes:
-        raise PermissionError("EXAMPLE licence refused")
-
     service.answer = refuse
 
     with pytest.raises(handlers.APIError, match="EXAMPLE licence refused"):

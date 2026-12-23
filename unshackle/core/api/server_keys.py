@@ -421,17 +421,23 @@ def header_licence(
         return call_licence(licence, challenge, **extras)
 
 
-def license_with_track_fallback(drm: Any, track: Any, licence: Callable[..., Any], **kwargs: Any) -> dict[str, str]:
+def license_with_track_fallback(
+    drm: Any, track: Any, licence: Callable[..., Any], *, track_kid: uuid.UUID | None = None, **kwargs: Any
+) -> dict[str, str]:
     """Run `drm.get_content_keys`, merge in the keys the service put on the track itself, and drop the null keys.
 
-    ``licence`` is a ``header_licence``, which puts the keys that the service wrote in ``injected``.
+    ``licence`` is a ``header_licence``, which puts the keys that the service wrote in ``injected``. A failed licence
+    raises when the service wrote no content key in it and the track holds only those of its other KIDs: the KIDs that it
+    names, without ``track_kid``, or without each KID of ``drm`` when that is None.
     """
     injected: dict[str, str] = {}
     try:
         drm.get_content_keys(licence=partial(licence, injected=injected), **kwargs)
     except Exception:
-        if not injected and not track_injected_keys(track, drm.__class__.__name__):
-            raise
+        if not injected:
+            others = {kid.hex for kid in track_kids(track) - ({track_kid} if track_kid else set(drm.kids))}
+            if track_injected_keys(track, drm.__class__.__name__).keys() <= others:
+                raise
     keys = {
         **track_injected_keys(track, drm.__class__.__name__),
         **injected,
@@ -581,6 +587,7 @@ def handle_single_server_cdm(
         keys = license_with_track_fallback(
             wv_drm,
             track,
+            track_kid=track_kid,
             cdm=cdm,
             certificate=lambda challenge, **_: service.get_widevine_service_certificate(
                 challenge=challenge, title=title, track=track
