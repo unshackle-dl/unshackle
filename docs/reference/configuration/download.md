@@ -258,6 +258,8 @@ ranges must all match the previous download, or the download silently restarts c
       segments also restarts, and so does a failure of a multi-period DASH WebVTT subtitle
       during its merge step. A failure before that point, such as a failed init segment
       fetch, keeps the downloaded segments.
+    - A track of any protocol restarts when a decryption of the whole output file, or a check
+      after it, fails: the output file then no longer holds the downloaded bytes.
     - A track downloaded with [`merge_segments`](#merge_segments) or
       [`decrypt_segments`](drm.md#decrypt_segments) resumes too. A merge during the download
       keeps its output file up to the last segment it appended, and the next download cuts the

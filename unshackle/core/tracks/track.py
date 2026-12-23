@@ -1,4 +1,3 @@
-import contextlib
 import logging
 import re
 import shutil
@@ -845,16 +844,7 @@ class Track:
         else:
             save_dir = save_path.parent
 
-        store = SegmentStore(self, save_dir)
-
-        def abandon() -> None:
-            """Stash or remove the output of a failed or cancelled download.
-
-            A cleanup error must not replace the error of the download.
-            """
-            store.abandon()
-            with contextlib.suppress(OSError):
-                save_path.unlink(missing_ok=True)
+        store = SegmentStore(self, save_dir, save_path)
 
         if not DOWNLOAD_LICENCE_ONLY.is_set():
             if config.directories.temp.is_file():
@@ -862,7 +852,6 @@ class Track:
 
             config.directories.temp.mkdir(parents=True, exist_ok=True)
 
-            save_path.unlink(missing_ok=True)
             store.restore()
 
         try:
@@ -910,7 +899,7 @@ class Track:
             with licensing(ctx):
                 events.emit(events.Types.TRACK_DOWNLOADED, track=self)
         except DownloadCancelled:
-            abandon()
+            store.abandon()
             progress(downloaded="[yellow]SKIPPED")
             return
         except (Exception, KeyboardInterrupt) as e:
@@ -918,7 +907,7 @@ class Track:
                 low_free_space(e)
                 if isinstance(e, NotMP4):
                     store.complete()
-                abandon()
+                store.abandon()
             raise
 
     def delete(self) -> None:

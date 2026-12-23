@@ -20,6 +20,7 @@ from unshackle.core.drm import PlayReady, Widevine, own_cipher
 from unshackle.core.manifests.segment_pipeline import complete_track, license_drm, text_subtitle_bytes
 from unshackle.core.session import AnySession
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Video
+from unshackle.core.tracks.segment_store import SegmentStore
 
 
 def download_track(track: AnyTrack, ctx: DownloadContext, session: AnySession) -> None:
@@ -85,7 +86,7 @@ def download_track(track: AnyTrack, ctx: DownloadContext, session: AnySession) -
             with contextlib.suppress(OSError):
                 media_path.unlink()
 
-        complete_track(track, ctx, drm, kid=track_kid)
+        complete_track(track, ctx, drm, store=SegmentStore(track, ctx.save_dir, save_path), kid=track_kid)
 
         if isinstance(track, Subtitle) and track.codec and track.codec.name not in ("fVTT", "fTTML"):
             save_path.write_bytes(text_subtitle_bytes(save_path.read_bytes()))

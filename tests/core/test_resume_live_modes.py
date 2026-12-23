@@ -40,6 +40,8 @@ from unshackle.core.drm.segment_decrypt import SegmentDecrypter
 from unshackle.core.manifests import DASH, HLS, ISM
 from unshackle.core.manifests import dash as dash_module
 from unshackle.core.manifests import hls as hls_module
+from unshackle.core.manifests import ism as ism_module
+from unshackle.core.manifests import segment_pipeline
 from unshackle.core.temp import RESUME_STASH, task_temp_dir
 from unshackle.core.tracks.segment_store import SegmentStore, segment_index
 
@@ -325,3 +327,59 @@ def test_a_rolling_output_crosses_the_run_boundary_in_the_stash(server, routes, 
     with task_temp_dir():
         assert download(KEY_A).path.read_bytes() == whole
     assert all(routes.hits[part(DASH, i)] == probes[part(DASH, i)] for i in range(FAIL_AT))
+
+
+@pytest.mark.parametrize("engine", [True, False], ids=["boltcutter", "python"])
+@pytest.mark.parametrize("parser", [DASH, HLS, ISM])
+def test_a_failure_after_the_whole_file_decrypt_leaves_no_checkpoint_over_clear_bytes(
+    server, routes, tmp_path, monkeypatch, parser, engine
+):
+    """Run 1 fails on a segment and keeps a checkpoint, run 2 resumes and fails its check after the decrypt rewrote the
+    output, and run 3 gives the decrypter only ciphertext. Each run has its own task directory."""
+    monkeypatch.setattr(config, "merge_segments", True)
+    monkeypatch.setattr(config.directories, "temp", tmp_path / "temp")
+    segment_decryption(monkeypatch, False)
+    no_decrypt(monkeypatch)
+    if not engine:
+        for module in (dash_module, hls_module, ism_module):
+            monkeypatch.setattr(module, "engine_merges", lambda track: False)
+    make = maker(server, parser)
+    given: list[bytes] = []
+    kept: list[list[str]] = []
+
+    def decrypt_track(drm, path, *args, **kwargs):
+        given.append(path.read_bytes())
+        kept.append([sidecar.name for sidecar in path.parent.glob("*.resume.json")])
+        path.write_bytes(path.read_bytes().swapcase())
+
+    monkeypatch.setattr(segment_pipeline, "decrypt_track", decrypt_track)
+
+    def run() -> None:
+        DOWNLOAD_CANCELLED.clear()
+        with task_temp_dir():
+            make().download(
+                session=requests.Session(),
+                prepare_drm=lambda drm, **kw: drm.content_keys.update({KID: KEY_A}),
+                progress=partial(lambda **kw: None),
+                max_workers=1,
+            )
+
+    run()
+    body = server.routes.pop(part(parser, FAIL_AT))
+    with pytest.raises(requests.HTTPError):
+        run()
+    server.routes[part(parser, FAIL_AT)] = body
+    assert list((tmp_path / "temp" / RESUME_STASH).glob("*.resume.json"))
+
+    def still_encrypted(*args) -> None:
+        raise ValueError("EXAMPLE still encrypted")
+
+    with monkeypatch.context() as check:
+        check.setattr(segment_pipeline, "check_decrypted", still_encrypted)
+        with pytest.raises(ValueError, match="EXAMPLE still encrypted"):
+            run()
+    run()
+
+    assert given == [given[0]] * 3
+    # a kill in the decrypt leaves the task directory as it is, and the next run takes over what has a sidecar
+    assert kept == [[]] * 3

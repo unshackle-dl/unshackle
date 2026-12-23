@@ -479,7 +479,7 @@ class ISM:
                 engine.drm = session_drm
 
         assert isinstance(track.url, str)
-        store = SegmentStore(track, save_dir)
+        store = SegmentStore(track, save_dir, save_path)
         store.open(
             track.url,
             [(url, None) for url in segments],
@@ -555,13 +555,13 @@ class ISM:
 
         if merger:
             store.merging()
-            check_merged(merger, len(segments), track, ctx, "ISM")
+            check_merged(merger, len(segments), track, "ISM", store)
         else:
             merge_downloaded(track, ctx, "ISM", store, None, append_ism)
         check_boxes(track, ctx, save_path, session_drm)
 
         kids = engine.kids if engine and engine.drm else None
-        complete_track(track, ctx, session_drm, decrypt=not (merger and merger.decrypted), kids=kids)
+        complete_track(track, ctx, session_drm, store, decrypt=not (merger and merger.decrypted), kids=kids)
 
     @staticmethod
     def fetch_first(track: AnyTrack, ctx: DownloadContext, session: Any, url: dict[str, Any], path: Path) -> bytes:

@@ -186,12 +186,14 @@ def test_a_file_the_wipe_left_gets_no_sidecar(tmp_path, keep, monkeypatch):
 
 
 def test_the_store_never_removes_a_directory_it_does_not_own(tmp_path, keep):
-    store = SegmentStore(make_track(Video.Descriptor.URL), tmp_path)
+    store = SegmentStore(make_track(Video.Descriptor.URL), tmp_path, tmp_path / "Video_x.mp4")
     assert store.resumable(RESUMABLE) is False
     (tmp_path / "other.mp4").write_bytes(b"other")
 
-    store.complete()
-    store.restore()
+    for clean_up in (store.complete, store.restore, store.abandon):
+        store.output.write_bytes(b"output")
+        clean_up()
+        assert store.output.exists() is (clean_up == store.complete)
 
     assert (tmp_path / "other.mp4").exists()
 
@@ -252,6 +254,45 @@ def test_a_checkpoint_counts_only_for_its_merge(tmp_path, keep, mode, output, cu
     assert (again.cursor, again.skip) == (cursor, frozenset(range(cursor)))
     assert json.loads(again.sidecar.read_text()).get("merge") == ([2, 50] if cursor else None)
     assert sorted(p.name for p in store.save_dir.iterdir()) == [f"{i}.mp4" for i in range(cursor, 3)]
+
+
+def test_cut_back_leaves_the_checkpoint_or_no_output(tmp_path, keep):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=DownloadMode(rolling_merge=True))
+    store.output.write_bytes(b"x" * 80)
+    assert store.checkpoint(2, 50)
+
+    again = make_store(tmp_path)
+    again.open(MPD, SEGMENTS, mode=DownloadMode(rolling_merge=True))
+    again.cut_back()
+    assert store.output.stat().st_size == 50
+
+    again.merge_refused()
+    assert not store.output.exists()
+    again.cut_back()
+
+
+@pytest.mark.parametrize("resume", [True, False], ids=["kept", "removed"])
+def test_a_failed_merge_keeps_only_an_output_with_a_checkpoint(tmp_path, monkeypatch, resume):
+    monkeypatch.setattr(config, "continue_downloads", resume)
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=DownloadMode(rolling_merge=True))
+    store.output.write_bytes(b"x" * 50)
+
+    store.merge_failed(OSError("EXAMPLE"), 2, 50)
+
+    assert store.output.exists() is store.sidecar.exists() is resume
+
+
+def test_a_locked_output_never_replaces_the_error_of_the_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "continue_downloads", False)
+    store = make_store(tmp_path)
+
+    def locked(self, missing_ok=False):
+        raise PermissionError(32, "being used by another process", str(self))
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    store.merge_failed(OSError("EXAMPLE"), 1, 10)
 
 
 def test_a_refused_merge_keeps_the_segment_files_in_a_folder_not_named_after_the_output(tmp_path):

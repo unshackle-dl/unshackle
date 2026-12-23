@@ -28,13 +28,14 @@ from unshackle.core.manifests.segment_pipeline import (
     merge_downloaded,
 )
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.tracks.segment_store import SegmentStore
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
 from unshackle.core.tracks.track import DownloadContext, Track
 
 INIT = b"init" * 8
 DECRYPTED_INIT = b"clear-init" * 8
 PARTS = [bytes([0xA0 + i]) * (40 + 7 * i) for i in range(4)]
 ARRIVAL = [2, 0, 3, 1]
+ROLLING = DownloadMode(rolling_merge=True)
 KID = UUID(hex="11111111111111111111111111111111")
 SESSION = SimpleNamespace(headers={"User-Agent": "EXAMPLE"}, cookies={})
 
@@ -138,6 +139,10 @@ class FakeDRM:
         path.write_bytes(b"clear:" + path.read_bytes())
 
 
+def store_of(ctx: DownloadContext) -> SegmentStore:
+    return SegmentStore(SimpleNamespace(descriptor=DASH_, Descriptor=Track.Descriptor), ctx.save_dir)  # type: ignore[arg-type]
+
+
 def fetch(ctx: DownloadContext, downloader: FakeDownloader, **kw: Any) -> tuple[RollingMerge | None, bytes | None]:
     ctx.save_dir.mkdir(parents=True, exist_ok=True)
     track = SimpleNamespace(id="EXAMPLE", downloader=downloader)
@@ -229,9 +234,9 @@ def test_a_short_rolling_merge_raises_and_removes_the_output(tmp_path):
     merger.dst.close()
 
     with pytest.raises(FileNotFoundError, match=f"Rolling merge appended 0 of {len(PARTS)} segments"):
-        check_merged(merger, len(PARTS), SimpleNamespace(id="EXAMPLE"), ctx, "EXAMPLE")  # type: ignore[arg-type]
+        check_merged(merger, len(PARTS), SimpleNamespace(id="EXAMPLE"), "EXAMPLE", store_of(ctx))  # type: ignore[arg-type]
     assert not ctx.save_path.exists()
-    check_merged(merger, 0, SimpleNamespace(id="EXAMPLE"), ctx, "EXAMPLE")  # type: ignore[arg-type]
+    check_merged(merger, 0, SimpleNamespace(id="EXAMPLE"), "EXAMPLE", store_of(ctx))  # type: ignore[arg-type]
 
 
 WV, PR, CKC, AES, CTR = "Widevine", "PlayReady", "ClearKeyCENC", "ClearKey", "ClearKeyCTR"
@@ -380,7 +385,7 @@ def test_complete_track_decrypts_then_cleans_up(tmp_path, seen):
     drm = FakeDRM(seen)
     track = SimpleNamespace(path=None, drm=[drm])
 
-    complete_track(track, ctx, drm)  # type: ignore[arg-type]
+    complete_track(track, ctx, drm, store_of(ctx))  # type: ignore[arg-type]
 
     assert drm.events_before == []
     assert seen == [("decrypted", drm)]
@@ -395,7 +400,7 @@ def test_complete_track_after_segment_decryption_only_checks(tmp_path, seen):
     ctx.save_path.write_bytes(b"merged")
     drm = FakeDRM(seen)
 
-    complete_track(SimpleNamespace(path=None, drm=[drm]), ctx, drm, decrypt=False)  # type: ignore[arg-type]
+    complete_track(SimpleNamespace(path=None, drm=[drm]), ctx, drm, store_of(ctx), decrypt=False)  # type: ignore[arg-type]
 
     assert ctx.save_path.read_bytes() == b"merged"
     assert [name for name, _ in seen] == ["decrypted"]
@@ -412,7 +417,7 @@ def test_complete_track_passes_the_track_kid_and_flags_a_repack(tmp_path, seen, 
     drm = FakeDRM(seen)
     track = SimpleNamespace(path=None, drm=[drm], needs_repack=False)
 
-    complete_track(track, ctx, drm, kid=KID)  # type: ignore[arg-type]
+    complete_track(track, ctx, drm, store_of(ctx), kid=KID)  # type: ignore[arg-type]
 
     assert kids == [KID]
     assert track.needs_repack
@@ -424,11 +429,44 @@ def test_complete_track_without_drm_skips_the_decryption(tmp_path, seen):
 
     track = SimpleNamespace(path=None, drm=None)
 
-    complete_track(track, ctx, None)  # type: ignore[arg-type]
+    complete_track(track, ctx, None, store_of(ctx))  # type: ignore[arg-type]
 
     assert seen == []
     assert track.path == ctx.save_path
     assert ctx.statuses == ["Downloaded"]
+
+
+@pytest.mark.parametrize(
+    "drm, decrypt, kept",
+    [
+        (widevine(KID), True, False),
+        (widevine(KID), False, True),
+        (SimpleNamespace(plugin=SimpleNamespace(finish=True)), False, False),
+        (SimpleNamespace(plugin=SimpleNamespace(finish=None)), False, True),
+    ],
+    ids=["whole-file", "segments", "plugin-finish", "plugin-no-finish"],
+)
+def test_complete_track_withdraws_the_checkpoint_before_a_step_that_rewrites_the_output(
+    tmp_path, monkeypatch, drm, decrypt, kept
+):
+    monkeypatch.setattr(config, "continue_downloads", True)
+    if isinstance(drm, SimpleNamespace):
+        monkeypatch.setattr(segment_pipeline, "CustomDRM", SimpleNamespace)
+    ctx = make_ctx(tmp_path)
+    store = store_of(ctx)
+    store.open("https://cdn.example/m.mpd", [("https://cdn.example/0.m4s", None)], mode=ROLLING)
+    ctx.save_path.write_bytes(b"merged")
+    assert store.checkpoint(1, 6)
+    seen: list[bool] = []
+
+    def fail(*args: Any) -> None:
+        seen.append(store.sidecar.exists())
+        raise ValueError("EXAMPLE decrypt failed")
+
+    monkeypatch.setattr(segment_pipeline, "decrypt_output", fail)
+    with pytest.raises(ValueError, match="EXAMPLE decrypt failed"):
+        complete_track(SimpleNamespace(path=None), ctx, drm, store, decrypt)  # type: ignore[arg-type]
+    assert seen == [kept]
 
 
 class FakeStore:

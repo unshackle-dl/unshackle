@@ -979,7 +979,7 @@ class HLS:
             )
             segment_decrypter = make_decrypter(session_drm, init, save_dir.parent, ctx.max_workers, ivs)
 
-        store = SegmentStore(track, save_dir)
+        store = SegmentStore(track, save_dir, save_path)
         store.open(
             track.url,
             [(url["url"], url["headers"].get("Range")) for url in urls],
@@ -1028,7 +1028,7 @@ class HLS:
         store.merging()
 
         if merger:
-            check_merged(merger, total_segments, track, ctx, "HLS")
+            check_merged(merger, total_segments, track, "HLS", store)
             check_boxes(track, ctx, save_path)
             store.complete()
             log_event(
@@ -1048,11 +1048,11 @@ class HLS:
                 for drm in {id(drm): drm for drm, _ in engine.aes}.values():
                     events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=None)
                 track.drm = None
-                complete_track(track, ctx, None)
+                complete_track(track, ctx, None, store)
             else:
                 kids = engine.kids if engine and engine.drm else (segment_decrypter.kids if segment_decrypter else None)
                 complete_track(
-                    track, ctx, session_drm, decrypt=not segment_decrypter and not merger.decrypted, kids=kids
+                    track, ctx, session_drm, store, decrypt=not segment_decrypter and not merger.decrypted, kids=kids
                 )
             return
 
@@ -1236,7 +1236,7 @@ class HLS:
             check_segments(track, save_path, session_drm)
         if session_drm:
             track.drm = None
-        complete_track(track, ctx, None)
+        complete_track(track, ctx, None, store)
 
     @staticmethod
     def decrypts_lead(

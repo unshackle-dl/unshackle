@@ -966,7 +966,7 @@ class DASH:
             decrypter = make_decrypter(drm, init_data, save_dir.parent, ctx.max_workers)
             engine = None
 
-        store = SegmentStore(track, save_dir)
+        store = SegmentStore(track, save_dir, save_path)
         if not collapse_single_url:
             store.open(
                 track.url,
@@ -980,6 +980,10 @@ class DASH:
                 ),
             )
             adopt_first(first, output_dir, store)
+        else:
+            # the downloader takes a file at save_path as finished, also the merge output that a failed run kept
+            store.complete()
+            store.cut_back()
 
         log_event(
             "manifest_dash_download_start",
@@ -1015,7 +1019,7 @@ class DASH:
 
         if multi:
             merge_spans(track, ctx, spans, store, append, trim)
-            complete_track(track, ctx, None)
+            complete_track(track, ctx, None, store)
             return
 
         if collapse_span:
@@ -1023,7 +1027,7 @@ class DASH:
                 collapsed.truncate(collapse_span[1] + 1)
         elif merger:
             store.merging()
-            check_merged(merger, len(segments), track, ctx, "DASH")
+            check_merged(merger, len(segments), track, "DASH", store)
         else:
 
             def rebase_periods(segment_files: list[Path]) -> None:
@@ -1041,11 +1045,11 @@ class DASH:
         trim(save_path)
 
         if unlicensable and not init_data and has_encrypted_sample_entry(save_path):
-            save_path.unlink()
+            store.discard()
             raise DASH.unsupported_systems(protections)
 
         kids = engine.kids if engine and engine.drm else (decrypter.kids if decrypter else None)
-        complete_track(track, ctx, drm, decrypt=not decrypter and not (merger and merger.decrypted), kids=kids)
+        complete_track(track, ctx, drm, store, decrypt=not decrypter and not (merger and merger.decrypted), kids=kids)
 
     @staticmethod
     def license_spans(

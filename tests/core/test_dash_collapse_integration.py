@@ -19,6 +19,7 @@ localhost server, asserting that:
 
 from __future__ import annotations
 
+import importlib
 import shutil
 import struct
 import threading
@@ -27,10 +28,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import click
 import pytest
+import requests
 
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.manifests import DASH
+from unshackle.core.manifests import dash as dash_module
+from unshackle.core.temp import RESUME_STASH, task_temp_dir
 from unshackle.core.tracks.track import DownloadContext
 
 pytestmark = pytest.mark.skipif(shutil.which("ffprobe") is None, reason="requires ffprobe")
@@ -228,6 +232,37 @@ def test_collapse_keeps_the_sidx_between_init_and_first_segment(server, tmp_path
 
     assert ctx.save_path.read_bytes() == parent
     assert [path for path, rng in server.requests if rng is None] == ["/media.mp4"]
+
+
+@pytest.mark.parametrize("engine", [True, False], ids=["boltcutter", "python"])
+def test_collapse_never_takes_the_output_of_a_failed_merge_for_the_whole_file(server, tmp_path, monkeypatch, engine):
+    """Run 1 merges the segments and fails on the last one, and run 2 collapses the track: it drops the kept output."""
+    monkeypatch.setattr(config, "continue_downloads", True)
+    monkeypatch.setattr(config, "merge_segments", True)
+    monkeypatch.setattr(config.directories, "temp", tmp_path / "temp")
+    monkeypatch.setattr(importlib.import_module("unshackle.core.downloaders.requests"), "MAX_ATTEMPTS", 1)
+    if not engine:
+        monkeypatch.setattr(dash_module, "engine_merges", lambda track: False)
+    mpd = ranged_mpd(server, [(INIT_LEN, 5119), (5120, len(PARENT) - 1)])
+
+    def run() -> bytes:
+        with task_temp_dir():
+            track = make_track(mpd, server)
+            track.download(
+                session=requests.Session(), prepare_drm=None, progress=partial(lambda **kw: None), max_workers=1
+            )
+            return track.path.read_bytes()
+
+    server.routes["/media.mp4"] = PARENT[:5120]
+    with monkeypatch.context() as segmented:
+        segmented.setattr(DASH, "single_url_prefix_matches", staticmethod(lambda *args: False))
+        with pytest.raises(OSError):
+            run()
+    DOWNLOAD_CANCELLED.clear()
+    assert [path.stat().st_size for path in (tmp_path / "temp" / RESUME_STASH).glob("*.mp4")] == [5120]
+
+    server.routes["/media.mp4"] = PARENT
+    assert run() == PARENT
 
 
 def test_segment_base_collapse_ends_at_the_last_byte(server, tmp_path):

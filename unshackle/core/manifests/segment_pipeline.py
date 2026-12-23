@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import html
 import logging
-import os
 import shutil
 import zlib
 from collections.abc import Callable, Iterator
@@ -48,7 +47,6 @@ from unshackle.core.drm.verify import (
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
-from unshackle.core.temp import low_free_space
 from unshackle.core.tracks import DownloadContext, Subtitle, Track
 from unshackle.core.tracks.segment_store import SegmentStore, decrypted, resumes, segment_index
 from unshackle.core.tracks.track import assert_fragments_decrypted, not_mp4
@@ -332,6 +330,7 @@ def fetch_segments(
         try:
             return engine_merge(track, ctx, session, label, urls, output_dir, filename, store, engine), engine.init
         except MergeRefused as e:
+            store.merge_refused()
             if engine.aes:
                 # only a CENC merge has a fallback: the rolling merge below would join AES-128 ciphertext
                 with licensing(ctx):
@@ -339,7 +338,6 @@ def fetch_segments(
                         f"boltcutter could not decrypt the AES-128 segments of {ctx.save_path.name}: {e}"
                     ) from e
             log.debug(f"boltcutter refused to merge {ctx.save_path.name}, merging it again in unshackle ({e})")
-            store.merge_refused()
             ctx.progress(completed=0)
     if ctx.on_merge:
         ctx.on_merge(track, ctx.save_path, False)
@@ -351,8 +349,8 @@ def fetch_segments(
         with ExitStack() as stack:
             if rolling:
                 if store.cursor:
+                    store.cut_back()
                     output = stack.enter_context(open(ctx.save_path, "r+b"))
-                    output.truncate(store.length)
                     output.seek(store.length)
                 else:
                     output = stack.enter_context(open(ctx.save_path, "wb"))
@@ -403,9 +401,8 @@ def fetch_segments(
     except BaseException as e:
         if decrypter:
             decrypter.close()
-        if merger and not store.checkpoint(merger.cursor, merger.length):
-            low_free_space(e)
-            ctx.save_path.unlink(missing_ok=True)
+        if merger:
+            store.merge_failed(e, merger.cursor, merger.length)
         raise
     return merger, head_init
 
@@ -432,10 +429,7 @@ def engine_merge(
     from unshackle.core.downloaders.helper import MergeRefused
 
     merged = EngineMerge(store.cursor, store.length, engine.decrypts)
-    if store.cursor:
-        os.truncate(ctx.save_path, store.length)
-    else:
-        ctx.save_path.unlink(missing_ok=True)
+    store.cut_back()
     if ctx.on_merge:
         ctx.on_merge(track, ctx.save_path, None if engine.init and (engine.decrypts or not track.drm) else False)
     stream = track.downloader(
@@ -474,14 +468,11 @@ def engine_merge(
     except MergeRefused:
         if ctx.on_merge:
             ctx.on_merge(track, ctx.save_path, False)
-        ctx.save_path.unlink(missing_ok=True)
         raise
     except BaseException as e:
         if ctx.on_merge:
             ctx.on_merge(track, ctx.save_path, False)
-        if not store.checkpoint(merged.cursor, merged.length, synced=True):
-            low_free_space(e)
-            ctx.save_path.unlink(missing_ok=True)
+        store.merge_failed(e, merged.cursor, merged.length, synced=True)
         raise
     if ctx.on_merge:
         ctx.on_merge(track, ctx.save_path, merged.cursor == len(urls))
@@ -626,12 +617,16 @@ def adopt_first(folder: Path, output_dir: Path, store: SegmentStore) -> None:
 
 
 def check_merged(
-    merger: RollingMerge | EngineMerge, total: int, track: AnyTrack, ctx: DownloadContext, label: str
+    merger: RollingMerge | EngineMerge,
+    total: int,
+    track: AnyTrack,
+    label: str,
+    store: SegmentStore,
 ) -> None:
     """Remove the output and raise FileNotFoundError when the rolling merge appended fewer than total segments."""
     if merger.merged == total:
         return
-    error_msg = f"Rolling merge appended {merger.merged} of {total} segments: {ctx.save_dir}"
+    error_msg = f"Rolling merge appended {merger.merged} of {total} segments: {store.save_dir}"
     log_event(
         f"manifest_{label.lower()}_rolling_merge_incomplete",
         level="ERROR",
@@ -639,13 +634,13 @@ def check_merged(
         context={
             "track_id": getattr(track, "id", None),
             "track_type": track.__class__.__name__,
-            "save_dir": str(ctx.save_dir),
+            "save_dir": str(store.save_dir),
             "merged": merger.merged,
             "total_segments": total,
             "downloader": "requests",
         },
     )
-    ctx.save_path.unlink(missing_ok=True)
+    store.discard()
     raise FileNotFoundError(error_msg)
 
 
@@ -785,23 +780,27 @@ def complete_track(
     track: AnyTrack,
     ctx: DownloadContext,
     drm: DRM_T | None,
+    store: SegmentStore,
     decrypt: bool = True,
     kid: UUID | None = None,
     kids: CipherKids | None = None,
 ) -> None:
     """Hand the merged file to the track, decrypt it with `drm` (key ID `kid`), and remove the segment directory.
 
-    `kids` holds the KIDs of the ciphertext of segments that a segment decrypter cleared.
+    The store withdraws its checkpoint before a decrypt or a plugin finish rewrites the file. `kids` holds the KIDs of
+    the ciphertext of segments that a segment decrypter cleared.
     """
     track.path = ctx.save_path
 
     if drm:
+        if decrypt or (isinstance(drm, CustomDRM) and drm.plugin.finish):
+            store.rewriting()
         if decrypt:
             ctx.progress(downloaded="Decrypting", completed=0, total=None)
         decrypt_output(track, ctx, drm, decrypt, kid, kids)
         ctx.progress(downloaded="Decrypted", completed=100, total=100)
 
-    SegmentStore(track, ctx.save_dir).complete()
+    store.complete()
     ctx.progress(downloaded="Downloaded", completed=100, total=100)
 
 

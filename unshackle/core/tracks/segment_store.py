@@ -1,4 +1,4 @@
-"""The segment store: the segment directory of one segmented track, from restore to removal.
+"""The segment store: the segment directory and the merged output of one segmented track, from restore to removal.
 
 A later run can reuse the completed segment files of a track only after the manifest proves that the
 segmentation did not change. The proof is a digest of the segmentation, kept in a JSON sidecar beside the
@@ -8,13 +8,13 @@ no extension filter, so they would join any file in there into the output.
 Each segment has its state in its name: NNNN.<ext> is a segment as the server sent it, and NNNN.clear is the
 same segment after segment decryption. The sidecar records a digest of the content keys that made the .clear
 files, and the checkpoint of a failed rolling merge: the first segment the output does not hold and the output
-length at that segment. On resume the output is cut back to the checkpoint, and the download skips every
+length at that segment. On resume cut_back() cuts the output back to the checkpoint, and the download skips every
 segment that the output or a .clear file already holds.
 
 Track.download calls restore() before the parser and abandon() when the download fails. The parser calls
-open() once its download mode is final, merging() when the last segment is on disk, rewriting() before its
-merge first changes a segment file, and complete() after the merge. A DASH track collapsed to one ranged download
-never opens the store: it makes no segment files.
+open() once its download mode is final, merge_failed() when a rolling merge stops, merging() when the last segment is
+on disk, rewriting() before anything changes a segment file or the merged output, and complete() at the end. A DASH
+track collapsed to one ranged download makes no segment files: it never opens the store, and drops what a run kept.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from unshackle.core.config import config
 from unshackle.core.drm import DRM_T, PlayReady, Widevine
-from unshackle.core.temp import resume_stash
+from unshackle.core.temp import low_free_space, resume_stash
 
 if TYPE_CHECKING:
     from unshackle.core.tracks.track import Track
@@ -156,11 +156,13 @@ def _key_digest(key_args: Sequence[str]) -> str | None:
 
 
 class SegmentStore:
-    """The segment directory of one track, its resume sidecar and its stash entry."""
+    """The segment directory of one track, its merged output, its resume sidecar and its stash entry."""
 
-    def __init__(self, track: Track, save_dir: Path) -> None:
+    def __init__(self, track: Track, save_dir: Path, output: Path | None = None) -> None:
         self.track = track
         self.save_dir = save_dir
+        self.output = output or _output(save_dir)
+        """The merged file; the default is the file that the segment directory is named after."""
         self.mode = DownloadMode()
         self.resumes = False
         """True once open() started a sidecar: a failed download then keeps its segments and its merge."""
@@ -247,14 +249,14 @@ class SegmentStore:
         """Record that the first length bytes of the rolling-merge output hold the init and the segments below cursor.
 
         The output goes to disk first, unless synced says its writer did that, because the record vouches for its
-        bytes. False when the store keeps nothing; the caller then removes the output.
+        bytes. False when the store keeps nothing.
         """
         if not self.resumes:
             return False
         self._record["merge"] = [cursor, length]
         try:
             if not synced:
-                with open(_output(self.save_dir), "rb+") as output:
+                with open(self.output, "rb+") as output:
                     os.fsync(output.fileno())
             self._write()
         except OSError as e:
@@ -262,12 +264,30 @@ class SegmentStore:
             return False
         return True
 
+    def cut_back(self) -> None:
+        """Cut the output back to the checkpoint, or remove it when there is none, before a rolling merge writes it."""
+        if self.cursor:
+            os.truncate(self.output, self.length)
+        else:
+            self.output.unlink(missing_ok=True)
+
+    def merge_failed(self, error: BaseException, cursor: int, length: int, synced: bool = False) -> None:
+        """Keep the output of a rolling merge that error stopped when checkpoint() records it, else remove it."""
+        if not self.checkpoint(cursor, length, synced):
+            low_free_space(error)
+            self.discard()
+
+    def discard(self) -> None:
+        """Remove the output of a failed download; an error here must not replace the error of the download."""
+        with contextlib.suppress(OSError):
+            self.output.unlink(missing_ok=True)
+
     def merge_refused(self) -> None:
         """Start the merge over with no segment keys: boltcutter refused to merge or decrypt a segment.
 
-        The checkpoint and the .clear files go; the segment files stay for the next download. The caller removes the
-        output.
+        The output, the checkpoint and the .clear files go; the segment files stay for the next download.
         """
+        self.discard()
         self.mode = replace(self.mode, segment_keys=())
         self.cursor = self.length = 0
         self.clear = {}
@@ -302,10 +322,11 @@ class SegmentStore:
             self.rewriting()
 
     def rewriting(self) -> None:
-        """Withdraw the sidecar before the merge rewrites a segment in place, so no later run reuses a rewritten one.
+        """Withdraw the sidecar before a segment or the merged output is rewritten, so no later run reuses the result.
 
-        Call it before every in-place write. Until then the merge only reads segments, so a merge step that fails
-        (an init fetch, a licence) keeps them.
+        Call it before every in-place write, not after it: a kill between the two would leave a sidecar that vouches
+        for rewritten bytes. Until then the merge only reads segments, so a merge step that fails (an init fetch, a
+        licence) keeps them.
         """
         self.sidecar.unlink(missing_ok=True)
 
@@ -318,9 +339,10 @@ class SegmentStore:
     def restore(self) -> None:
         """Start a download: take back a stashed directory and drop its partial files, or wipe it when nothing is kept.
 
-        A partial file never crosses a run boundary. A completed segment does, and open() decides if the
-        download uses it.
+        An output that is already there goes first. A partial file never crosses a run boundary. A completed segment
+        does, and open() decides if the download uses it.
         """
+        self.output.unlink(missing_ok=True)
         if self.keeps:
             self._unstash()
         self._sweep(self.keeps)
@@ -328,9 +350,9 @@ class SegmentStore:
     def abandon(self) -> None:
         """Clean up a failed or cancelled download and stash the directory when a later run can use it.
 
-        A directory without a sidecar goes: the next run would wipe it. The downloader does not wait for its
-        workers on failure, so on Windows one can still hold a .!dev file open (WinError 32). A cleanup error
-        must not replace the error of the download.
+        The output goes, unless the stash took it with its checkpoint. A directory without a sidecar goes: the next
+        run would wipe it. The downloader does not wait for its workers on failure, so on Windows one can still hold a
+        .!dev file open (WinError 32). A cleanup error must not replace the error of the download.
         """
         keep = self.keeps and self.sidecar.exists()
         with contextlib.suppress(OSError):
@@ -338,6 +360,7 @@ class SegmentStore:
         if keep:
             with contextlib.suppress(OSError):
                 self._stash()
+        self.discard()
 
     @property
     def _owned(self) -> bool:
@@ -369,13 +392,12 @@ class SegmentStore:
             cursor, length = map(int, record["merge"])
         except (KeyError, TypeError, ValueError):
             cursor, length = 0, 0
-        output = _output(self.save_dir)
         if (
             self.mode.rolling_merge
             and same_keys
             and cursor > 0
-            and output.is_file()
-            and output.stat().st_size >= length
+            and self.output.is_file()
+            and self.output.stat().st_size >= length
         ):
             self.cursor, self.length = cursor, length
         for index, path in self._segment_files():
