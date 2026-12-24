@@ -105,13 +105,20 @@ def decrypt_nal(nal: bytes, key: bytes, iv: bytes) -> bytes:
     return bytes(out)
 
 
-def decrypt_video(es: bytes, key: bytes, iv: bytes) -> bytes:
-    """Decrypt each slice NAL unit (type 1 or 5) of the H.264 elementary stream ``es``; other bytes stay as they are."""
+def decrypt_video(es: bytes, key: bytes, iv: bytes, *, pad: bool = False) -> bytes:
+    """Decrypt each slice NAL unit (type 1 or 5) of the H.264 elementary stream ``es``; other bytes stay as they are.
+
+    ``pad`` restores a decrypted slice to its encrypted length with trailing zero bytes, so PES packet boundaries keep
+    their offsets and timestamps.
+    """
     pieces = es.split(b"\x00\x00\x01")
     for n, piece in enumerate(pieces[1:], 1):
         nal = piece.rstrip(b"\x00")
         if nal and nal[0] & 0x1F in (1, 5):
-            pieces[n] = decrypt_nal(nal, key, iv) + piece[len(nal) :]
+            clear = decrypt_nal(nal, key, iv)
+            if pad and len(clear) < len(nal):
+                clear += bytes(len(nal) - len(clear))
+            pieces[n] = clear + piece[len(nal) :]
     return b"\x00\x00\x01".join(pieces)
 
 
@@ -206,7 +213,10 @@ def write_stream(
             write_pes(out, slots, stream_type, key, iv)
         return
     stream = b"".join(es for _, es in parsed)
-    clear = (decrypt_video if stream_type == H264 else decrypt_packed_audio)(stream, key, iv)
+    if stream_type == H264:
+        clear = decrypt_video(stream, key, iv, pad=True)
+    else:
+        clear = decrypt_packed_audio(stream, key, iv)
     lengths = [len(es) for _, es in parsed]
     shrink = len(stream) - len(clear)
     for n in reversed(range(len(lengths))):
