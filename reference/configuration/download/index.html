@@ -3298,6 +3298,10 @@ matches. A tag with a region matches only that variant, so <code>audio: es-419</
 <code>es-ES</code> audio. <code>dual</code>, <code>multi</code> and <code>dubbed</code> take a bare <code>true</code> or <code>false</code>, not a quoted string.
 unshackle skips a rule with a condition name it does not know, or with any other value in a
 boolean condition. It logs a warning in each of these cases and tries the next rule.</p>
+<p><code>orig</code> is the title's original language, as in <code>-al orig</code>. It also matches another regional form of
+that language in the same script, and it matches nothing when the title has no language. On a German
+title, one German track satisfies both entries of <code>[orig, de]</code>. The rules do not support <code>all</code> and
+<code>best</code>.</p>
 <p><code>dual</code>, <code>multi</code> and <code>dubbed</code> carry the same meaning as the
 <a href="#dual_multi_mode">filename variables of those names</a>. Pair one with a language to name a
 release yourself, in place of the fixed <code>DUAL</code>, <code>MULTi</code> and <code>DUBBED</code> text. A rule that names
