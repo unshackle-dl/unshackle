@@ -140,7 +140,7 @@ unshackle dl -w S01-S03 -v H.265 -a EC3 SERVICE TITLE-ID
     [`subtitle.language_priority`](../reference/configuration/download.md#subtitle) in your
     configuration file.
 
-unshackle honours the special language tokens `orig`, `all`, and `best` everywhere it expects a language.
+The language flags and `language_priority` accept the special language tokens `orig`, `all`, and `best`.
 
 ### Title & episode selection
 

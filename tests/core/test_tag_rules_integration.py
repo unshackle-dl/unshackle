@@ -48,8 +48,8 @@ def make_media_info(languages: list[str]) -> types.SimpleNamespace:
     return types.SimpleNamespace(video_tracks=[], audio_tracks=[make_audio(lang) for lang in languages])
 
 
-def make_movie() -> Movie:
-    return Movie(id_="movie-0001", service=DummyService, name="The Film", year=2024, language="en")
+def make_movie(language: str | None = "en") -> Movie:
+    return Movie(id_="movie-0001", service=DummyService, name="The Film", year=2024, language=language)
 
 
 @pytest.fixture(autouse=True)
@@ -82,6 +82,35 @@ def test_rules_run_after_lang_tag(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert context["lang_tag"] == "SUBBED"
     assert context["tag"] == "SUBGRP"
+
+
+@pytest.mark.parametrize(
+    "condition, original, audio, subtitles, tag",
+    [
+        ({"audio": ["orig"]}, "en-US", ["en-GB"], [], "ORIG"),
+        ({"audio": "orig"}, "en", ["de"], ["en"], ""),
+        ({"audio_contain_all": ["orig", "de"]}, None, ["de"], [], ""),
+        ({"subs_contain": ["orig"]}, "en", ["de"], ["en"], "ORIG"),
+    ],
+)
+def test_orig_in_a_language_rule_is_the_title_language(
+    condition: dict[str, Any],
+    original: str | None,
+    audio: list[str],
+    subtitles: list[str],
+    tag: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(config, "language_tags", {"rules": [{**condition, "tag": "ORIG"}]})
+    movie = make_movie(original)
+    movie.tracks = TrackStub(  # type: ignore[assignment]
+        audio=[types.SimpleNamespace(language=Language.get(x), atmos=False, codec=None, path=None) for x in audio],
+        subtitles=[types.SimpleNamespace(language=Language.get(x)) for x in subtitles],
+    )
+
+    assert movie.build_base_template_context(make_media_info(audio))["lang_tag"] == tag
+    assert "not a valid language tag" not in caplog.text
 
 
 def test_a_quality_rule_matches_the_built_context(monkeypatch: pytest.MonkeyPatch) -> None:

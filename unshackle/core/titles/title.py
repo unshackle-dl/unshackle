@@ -279,7 +279,7 @@ class Title:
             audio_langs = [a.language for a in self.tracks.audio]
             sub_langs = [s.language for s in self.tracks.subtitles]
             states = {name: bool(context[name]) for name in ("dual", "multi", "dubbed")}
-            context["lang_tag"] = evaluate_language_tag(lang_tag_rules, audio_langs, sub_langs, states)
+            context["lang_tag"] = evaluate_language_tag(lang_tag_rules, audio_langs, sub_langs, states, self.language)
 
         if config.tag_rules:
             from unshackle.core.utils.tag_rules import evaluate_tag_rules

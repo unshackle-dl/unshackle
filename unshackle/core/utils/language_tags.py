@@ -10,7 +10,7 @@ from typing import Any
 
 from langcodes import Language
 
-from unshackle.core.utilities import matching_languages, valid_language
+from unshackle.core.utilities import matching_languages, original_tag, valid_language
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,7 @@ def evaluate_language_tag(
     audio_languages: Sequence[Language],
     subtitle_languages: Sequence[Language],
     states: Mapping[str, bool] | None = None,
+    title_language: Language | None = None,
 ) -> str:
     """Evaluate language tag rules against selected tracks.
 
@@ -42,6 +43,7 @@ def evaluate_language_tag(
         subtitle_languages: Languages of the selected subtitle tracks.
         states: Whether each of ``dual``, ``multi`` and ``dubbed`` is set for this release,
             the same state as the filename variable of that name.
+        title_language: The original language of the title, which ``orig`` in a rule stands for.
 
     Returns:
         The tag string from the first rule that matches, or ``""`` if none match.
@@ -60,7 +62,7 @@ def evaluate_language_tag(
             log.warning("Language tag rule missing 'tag' field, skipping: %s", rule)
             continue
 
-        if rule_matches(rule, audio_languages, subtitle_languages, states):
+        if rule_matches(rule, audio_languages, subtitle_languages, states, title_language):
             log.debug("Language tag rule matched: %s -> %s", rule, tag)
             return str(tag)
 
@@ -72,6 +74,7 @@ def rule_matches(
     audio_languages: Sequence[Language],
     subtitle_languages: Sequence[Language],
     states: Mapping[str, bool] | None = None,
+    title_language: Language | None = None,
 ) -> bool:
     """Return True when every condition in the rule matches the tracks."""
     unknown = [key for key in rule if key not in (*LANGUAGE_CONDITIONS, *STATE_CONDITIONS, "tag")]
@@ -87,7 +90,7 @@ def rule_matches(
             has_condition = True
             wanted_langs = _as_list(wanted)
             languages = subtitle_languages if subs else audio_languages
-            if not wanted_langs or not quantifier(_matches(lang, languages) for lang in wanted_langs):
+            if not wanted_langs or not quantifier(_matches(lang, languages, title_language) for lang in wanted_langs):
                 return False
 
     for name in STATE_CONDITIONS:
@@ -112,10 +115,13 @@ def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
-def _matches(lang: Any, languages: Sequence[Language]) -> bool:
+def _matches(lang: Any, languages: Sequence[Language], title_language: Language | None) -> bool:
     """Return True when the rule language matches one of the track languages, as a -l token would.
 
+    ``orig`` is the title language, and matches nothing when the title has none.
     A rule value that is not a valid language tag counts as no match. The filename is built
     after the mux, so a typo in the config must not discard a finished download.
     """
+    if lang == "orig":
+        lang = original_tag(title_language) if title_language else None
     return bool(valid_language(lang) and matching_languages(lang, languages))

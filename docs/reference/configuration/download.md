@@ -480,6 +480,11 @@ matches. A tag with a region matches only that variant, so `audio: es-419` does 
 unshackle skips a rule with a condition name it does not know, or with any other value in a
 boolean condition. It logs a warning in each of these cases and tries the next rule.
 
+`orig` is the title's original language, as in `-al orig`. It also matches another regional form of
+that language in the same script, and it matches nothing when the title has no language. On a German
+title, one German track satisfies both entries of `[orig, de]`. The rules do not support `all` and
+`best`.
+
 `dual`, `multi` and `dubbed` carry the same meaning as the
 [filename variables of those names](#dual_multi_mode). Pair one with a language to name a
 release yourself, in place of the fixed `DUAL`, `MULTi` and `DUBBED` text. A rule that names
