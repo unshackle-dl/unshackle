@@ -251,22 +251,31 @@ def test_a_hook_that_raises_once_is_retried_after_the_retry_after_of_its_respons
     assert files(tmp_path) == {"0.bin": payload("/seg/0"), "1.bin": payload("/seg/1")}
 
 
-def test_a_hook_sees_the_range_of_each_request_of_a_ranged_file(
-    origin: Callable[[], Origin], tmp_path: Path, two_tries: None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("size, parts", [(192 << 10, 4), (48 << 10, 0)], ids=["parts", "one-request"])
+def test_a_hook_sees_the_range_of_each_request_of_one_file(
+    origin: Callable[[], Origin],
+    tmp_path: Path,
+    two_tries: None,
+    monkeypatch: pytest.MonkeyPatch,
+    size: int,
+    parts: int,
 ) -> None:
+    """A file too small for parts is the answer to the first request."""
     for name, value in dict(
         RANGE_PARALLEL_MIN_SIZE=64 << 10, RANGE_PARALLEL_MIN_PART_SIZE=32 << 10, RANGE_PARALLEL_PART_SIZE=64 << 10
     ).items():
         monkeypatch.setattr(dl, name, value)
     srv = origin()
-    srv.size = 192 << 10
+    srv.size = size
     ranges: list[str | None] = []
     session = Session()
     session.hooks["response"].append(lambda r, *args, **kwargs: ranges.append(r.request.headers.get("Range")))
     batch(session, [srv.url("/big")], tmp_path, workers=4)
-    parts = [f"bytes={i * (48 << 10)}-{(i + 1) * (48 << 10) - 1}" for i in range(4)]
-    assert sorted(map(str, ranges)) == sorted(["bytes=0-0", *parts])
-    assert files(tmp_path) == {"0.bin": payload("/big", 192 << 10)}
+    assert ranges[0] == f"bytes=0-{(64 << 10) - 1}"
+    assert sorted(map(str, ranges[1:])) == sorted(
+        f"bytes={i * (48 << 10)}-{(i + 1) * (48 << 10) - 1}" for i in range(parts)
+    )
+    assert files(tmp_path) == {"0.bin": payload("/big", size)}
 
 
 @pytest.mark.usefixtures("native")

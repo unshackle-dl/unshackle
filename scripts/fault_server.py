@@ -27,7 +27,7 @@ Standalone:
     uv run python scripts/fault_server.py --profile rate-limit --segments 32
     uv run python scripts/fault_server.py --profile stall --stall-secs 4 --port 8080
     uv run python scripts/fault_server.py --profile throttle-cut --segments 1 --seg-size 71303168
-    uv run python scripts/fault_server.py --profile deny --deny-after 1
+    uv run python scripts/fault_server.py --profile deny --deny-after 1 --segments 1 --seg-size 71303168
 
 Importable: build a ``FaultServer``, serve it on a thread, and hash output against
 ``segment_payload(path, size)``.
@@ -103,7 +103,8 @@ PROFILES: dict[str, FaultProfile] = {
     "throttle-cut": FaultProfile("throttle-cut", body_rate_kib=480, cut_secs=6.5, cut_bytes=5 * MIB // 2),
     # a permanently refused resource (expired token, geo block): no retry and no fallback
     # recovers, so a client that keeps trying is burning attempts for nothing. --deny-after
-    # serves the first N attempts per path, which lets a range probe through first.
+    # serves the first N attempts per path. The answer to the first request of a file below
+    # RANGE_PARALLEL_MIN_SIZE is the whole file, so only the parts of a larger file get refused.
     "deny": FaultProfile("deny", deny=True),
 }
 

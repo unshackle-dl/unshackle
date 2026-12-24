@@ -130,9 +130,9 @@ class RollingMerge:
 class Engine:
     """How boltcutter merges the segments of a track into ctx.save_path, and decrypts them, while they download.
 
-    Each segment goes in as the Python merge would append it: inflated when it is one whole gzip member, with its PIFF
-    senc box rewritten (``piff`` is the per-sample IV size), and decrypted with the content keys of ``drm`` or with
-    its own AES-128 content key and IV of ``aes``.
+    Each segment goes in inflated when it is one whole gzip member, and decrypted with the content keys of ``drm`` or
+    with its own AES-128 content key and IV of ``aes``. ``piff`` is the per-sample IV size of the senc box that a PIFF
+    senc box becomes in a merge that does not decrypt CENC.
     """
 
     init: bytes | None = None

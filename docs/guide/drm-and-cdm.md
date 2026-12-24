@@ -490,7 +490,7 @@ globally, or a per-service mapping:
 
 The three backends give equivalent output for a standard CENC title. boltcutter is the
 fastest: it decrypts on all CPU cores and changes no byte offset of the file. When it
-cannot decrypt a track with certainty, it refuses the track before it writes anything,
+cannot decrypt a track with certainty, it refuses the track and leaves the encrypted file as it was,
 and unshackle decrypts that track with shaka-packager (or mp4decrypt) instead.
 
 !!! note "ClearKey (HLS) does not use these tools"

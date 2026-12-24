@@ -392,9 +392,7 @@ def test_the_helper_writes_the_debug_log_records(
 ) -> None:
     """A batch with one segment refused, and one URL whose ranged parts are refused."""
     srv = segments(256 << 10)
-    srv.hook = lambda handler, index, nth: (
-        index == refuse and handler.headers.get("Range") != "bytes=0-0" and handler.answer(403)
-    )
+    srv.hook = lambda handler, index, nth: index == refuse and (count > 1 or nth > 0) and handler.answer(403)
     records = Records()
     monkeypatch.setattr(dl, "get_debug_logger", lambda: records)
     with pytest.raises(Exception, match="403"):

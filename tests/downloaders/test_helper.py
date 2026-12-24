@@ -31,6 +31,8 @@ from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.session import RnetSession
 
 PAYLOAD = random.Random(7).randbytes(300 << 10)
+# the Range of the first request of one URL, up to the RANGE_PARALLEL_MIN_SIZE of the native fixture
+FIRST = f"bytes=0-{(64 << 10) - 1}"
 
 
 def cookie_header(job: dict, index: int) -> str | None:
@@ -356,12 +358,13 @@ class RangeHandler(BaseHTTPRequestHandler):
         srv = self.server
         rng = self.headers.get("Range")
         with srv.lock:
+            is_part = bool(rng and srv.ranges)
             srv.ranges.append(rng)
         part_status = srv.part_status
-        if rng and rng != "bytes=0-0" and srv.hold_parts is not None:
+        if is_part and srv.hold_parts is not None:
             DOWNLOAD_CANCELLED.set()
             srv.hold_parts.wait(10)
-        if rng and part_status and rng != "bytes=0-0":
+        if is_part and part_status:
             self.send_response(part_status)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -409,8 +412,8 @@ def digest(data: bytes) -> str:
 def test_one_url_downloads_in_ranged_parts(server: RangeServer, tmp_path: Path) -> None:
     save = tmp_path / "out.bin"
     events = fetch(server, [save])
-    parts = {r for r in server.ranges if r and r != "bytes=0-0"}
-    assert len(parts) >= 2
+    parts = {r for r in server.ranges[1:] if r}
+    assert server.ranges[0] == FIRST and len(parts) >= 2
     assert digest(save.read_bytes()) == digest(PAYLOAD)
     assert not (tmp_path / "out.bin.!dev").exists()
     assert dict(total=len(PAYLOAD)) in events
@@ -422,7 +425,7 @@ def test_a_server_without_ranges_gets_one_sequential_download(server: RangeServe
     server.plain = True
     save = tmp_path / "out.bin"
     fetch(server, [save])
-    assert server.ranges == ["bytes=0-0", None]
+    assert server.ranges == [FIRST]
     assert digest(save.read_bytes()) == digest(PAYLOAD)
 
 
@@ -431,7 +434,7 @@ def test_a_failed_part_falls_back_to_one_sequential_download(server: RangeServer
     server.part_status = 500
     save = tmp_path / "out.bin"
     fetch(server, [save])
-    assert server.ranges[0] == "bytes=0-0" and server.ranges[1] not in ("bytes=0-0", None)
+    assert server.ranges[0] == FIRST and server.ranges[1] not in (FIRST, None)
     assert server.ranges.count(None) == 1
     assert digest(save.read_bytes()) == digest(PAYLOAD)
     assert not (tmp_path / "out.bin.!dev").exists()
@@ -478,7 +481,7 @@ def test_a_speed_limit_grants_every_byte_the_helper_writes(
     assert all(digest(path.read_bytes()) == digest(PAYLOAD) for path in paths)
     written = count * len(PAYLOAD)
     assert written <= sum(ledger.taken) < written + 2 * max(ledger.taken)
-    assert "bytes=0-0" not in server.ranges
+    assert server.ranges == [None] * count
 
 
 @pytest.mark.usefixtures("native")
@@ -613,7 +616,7 @@ def test_the_leftover_of_a_killed_ranged_download_downloads_again_in_parts(serve
     save.write_bytes(bytes(len(PAYLOAD)))
     partial(save).write_bytes(b"")
     fetch(server, [save])
-    assert len({r for r in server.ranges if r and r != "bytes=0-0"}) >= 2 and None not in server.ranges
+    assert len(set(server.ranges[1:])) >= 2 and None not in server.ranges
     assert digest(save.read_bytes()) == digest(PAYLOAD)
     assert not partial(save).exists()
 

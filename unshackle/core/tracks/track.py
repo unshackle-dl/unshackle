@@ -298,8 +298,8 @@ def has_mp4_only_audio_entry(path: Path) -> bool:
 
 def moof_still_encrypted(moof: bytes) -> bool:
     # senc only: a decrypter detaches just the atom it consumed, so a PIFF uuid can
-    # outlive a good decrypt. ISM arrives as senc via piff_senc_to_cenc, except a fragment
-    # with its own KID, which only boltcutter decrypts.
+    # outlive a good decrypt. The merge of unshackle writes the PIFF uuid of ISM as senc, except
+    # for a fragment with its own KID, which only boltcutter decrypts.
     # structural walk: a 4CC byte scan collides with trun payload
     from unshackle.core.manifests.ism_init import iter_boxes
 

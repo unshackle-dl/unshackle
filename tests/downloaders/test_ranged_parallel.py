@@ -33,30 +33,19 @@ class _RangeHandler(BaseHTTPRequestHandler):
         srv = self.server
         rng = self.headers.get("Range")
         with srv.lock:
+            first = not srv.requests
             srv.requests.append(rng)
         mode = srv.mode
 
-        if mode == "gzip_probe":
-            # a 206 that (wrongly) carries a content-encoding: the probe must decline it
-            self.send_response(206)
-            self.send_header("Content-Range", f"bytes 0-0/{len(PAYLOAD)}")
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Content-Length", "1")
-            self.end_headers()
-            self.wfile.write(b"\x00")
-            return
-
-        if mode == "deny_parts" and rng != "bytes=0-0":
-            # probe passes, every part window is refused for good (expired token, geo block)
+        if mode == "deny_parts" and not first:
+            # the first request passes, every part window is refused for good (expired token, geo block)
             self.send_response(403)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
 
-        # always_200 ignores Range entirely; probe_only_206 answers the 0-0 probe
-        # with a real 206 but hands every wider part window a 200 full body
-        serve_full = mode == "always_200" or not rng or (mode == "probe_only_206" and rng != "bytes=0-0")
-        if serve_full:
+        # first_only_206 answers the first request with a real 206 but hands every part window a 200 full body
+        if not rng or (mode == "first_only_206" and not first):
             self.send_response(200)
             self.send_header("Content-Length", str(len(PAYLOAD)))
             self.end_headers()
@@ -113,8 +102,8 @@ def test_ranged_parallel_merges_byte_identical(server, tmp_path, monkeypatch):
     files = run(server, tmp_path, [{"url": url(server)}], max_workers=4)
     assert len(files) == 1
     assert files[0].read_bytes() == PAYLOAD
-    # the split must actually have happened: >1 distinct window beyond the 0-0 probe
-    windows = {r for r in server.requests if r and r != "bytes=0-0"}
+    # the split must actually have happened: >1 distinct window beyond the first request
+    windows = {r for r in server.requests[1:] if r}
     assert len(windows) >= 2
     # control marker removed once the parts finalize
     assert not files[0].with_name(files[0].name + ".!dev").exists()
@@ -127,17 +116,17 @@ def test_permanent_part_failure_is_not_retried_sequentially(server, tmp_path, mo
     monkeypatch.setattr(dl, "RANGE_PARALLEL_MIN_PART_SIZE", 8 * 1024)
     with pytest.raises(HTTPError):
         run(server, tmp_path, [{"url": url(server)}], max_workers=4)
-    # a sequential fallback would issue a plain unranged GET; only the probe and the
+    # a sequential fallback would issue a plain unranged GET; only the first request and the
     # part windows may appear, each part capped at MAX_ATTEMPTS
     assert [r for r in server.requests if r is None] == []
-    parts = len({r for r in server.requests if r and r != "bytes=0-0"})
+    parts = len({r for r in server.requests[1:] if r})
     assert len(server.requests) <= 1 + parts * dl.MAX_ATTEMPTS
     # nothing half-written is left behind for a later run to mistake for a finished file
     assert sorted(tmp_path.glob("seg_*")) == []
 
 
 def test_range_unsupported_falls_back_to_sequential(server, tmp_path, monkeypatch):
-    server.mode = "probe_only_206"
+    server.mode = "first_only_206"
     monkeypatch.setattr(dl, "RETRY_WAIT", 0.01)
     monkeypatch.setattr(dl, "RANGE_PARALLEL_MIN_SIZE", 8 * 1024)
     monkeypatch.setattr(dl, "RANGE_PARALLEL_MIN_PART_SIZE", 8 * 1024)
@@ -147,6 +136,7 @@ def test_range_unsupported_falls_back_to_sequential(server, tmp_path, monkeypatc
     assert not files[0].with_name(files[0].name + ".!dev").exists()
     # a failed part rides the local abort of the ranged download; the global cancel stays clear
     assert not dl.DOWNLOAD_CANCELLED.is_set()
+    assert server.requests.count(None) == 1
 
 
 def test_permanent_status_unwraps_causes():

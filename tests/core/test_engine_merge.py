@@ -237,6 +237,16 @@ def segment_paths(parser) -> list[str]:
     return [f"/seg{i}.m4s" if parser is DASH else f"/ism/{i * 20000000}.m4s" for i in range(SEGMENTS)]
 
 
+def blank_free(output: bytes) -> bytes:
+    """The output with zeros in place of its free boxes. boltcutter makes one free box of a PIFF senc box that it decrypts
+    in its merge; the merge of unshackle makes a senc box and a free box of it, and the whole-file decrypt frees both."""
+    blank = bytearray(output)
+    for kind, body, end in walk(output):
+        if kind == b"free":
+            blank[body - 8 : end] = bytes(end - body + 8)
+    return bytes(blank)
+
+
 KINDS = pytest.mark.parametrize("parser, make", [(DASH, dash_track), (ISM, ism_track)], ids=["dash", "ism"])
 
 
@@ -263,10 +273,10 @@ def test_hls_cenc_segments_decrypt_in_the_engine_into_the_bytes_of_the_whole_fil
     assert "Merging" not in engine.statuses and "Decrypting" not in engine.statuses
 
 
-def test_ism_cenc_segments_decrypt_in_the_engine_into_the_bytes_of_the_whole_file_decrypt(server, media, tmp_path):
+def test_ism_cenc_segments_decrypt_in_the_engine_as_in_the_whole_file_decrypt(server, media, tmp_path):
     whole = download(ISM, lambda: ism_track(server, media), tmp_path, "whole.mp4", merge=False)
     engine = download(ISM, lambda: ism_track(server, media), tmp_path, "engine.mp4")
-    assert engine.save_path.read_bytes() == whole.save_path.read_bytes()
+    assert blank_free(engine.save_path.read_bytes()) == blank_free(whole.save_path.read_bytes())
     assert "Merging" in whole.statuses and "Decrypting" in whole.statuses
     assert "Merging" not in engine.statuses and "Decrypting" not in engine.statuses
     assert not engine.save_dir.exists() and not list(tmp_path.glob("*.first"))
@@ -277,7 +287,7 @@ def test_a_stale_first_segment_beside_the_segment_folder_is_never_used(server, m
     for name in ("engine.mp4_segments.first", "engine.mp4_segments.first.!dev"):
         (tmp_path / name).write_bytes(smooth_fragment(media[1][-1]))
     engine = download(ISM, lambda: ism_track(server, media), tmp_path, "engine.mp4")
-    assert engine.save_path.read_bytes() == whole.save_path.read_bytes()
+    assert blank_free(engine.save_path.read_bytes()) == blank_free(whole.save_path.read_bytes())
 
 
 @pytest.mark.parametrize("shape", ["base_offset", "no_data_offset"])
@@ -385,7 +395,8 @@ def test_a_resume_after_a_failure_in_the_middle_fetches_only_what_the_output_lac
         monkeypatch.setattr(segment_pipeline.Engine, "job", lambda self, *a: {**job(self, *a), "init": "00" * 16})
 
     parser.download_track(track, ctx)
-    assert ctx.save_path.read_bytes() == whole.save_path.read_bytes()
+    content = blank_free if parser is ISM and refused else bytes
+    assert content(ctx.save_path.read_bytes()) == content(whole.save_path.read_bytes())
     assert ("Decrypting" in ctx.statuses) is refused
     assert not ctx.save_dir.exists()
     if not refused:

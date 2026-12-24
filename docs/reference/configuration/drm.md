@@ -262,10 +262,10 @@ an HLS AES-128 track with [`merge_segments`](download.md#merge_segments) and
 segments during the download.
 
 boltcutter decrypts a fragmented MP4 (DASH, HLS fMP4 and ISM) with the `cenc`, `cens`, `cbc1`
-or `cbcs` scheme. Before it writes any output, it refuses a track that it cannot decrypt with
-certainty: an MP4 with no fragments, WebM, another scheme, a KID with no content key, or boxes that
-do not add up. unshackle then decrypts that track with the tool that `shaka` selects, and writes
-the reason to the debug log.
+or `cbcs` scheme. It refuses a track that it cannot decrypt with certainty: an MP4 with no
+fragments, WebM, another scheme, a KID with no content key, or boxes that do not add up. A refusal
+leaves the encrypted file as it was, with no partial output. unshackle then decrypts that track with
+the tool that `shaka` selects, and writes the reason to the debug log.
 
 With `shaka`, unshackle decrypts a stereoscopic 3D (MV-HEVC) track with mp4decrypt.
 shaka-packager refuses its Dolby Vision configuration (version 3), and before v3.5.0 it also drops

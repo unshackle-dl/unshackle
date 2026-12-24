@@ -7,7 +7,7 @@ acts on it. A minimal MPD is parsed with ``DASH.from_text().to_tracks()`` (so th
 localhost server, asserting that:
 
 - a SegmentList whose ranges collapse fetches the parent resource whole in one direct
-  (Range-less) request and writes a byte-correct file at ``save_path``, leaving no
+  request and writes a byte-correct file at ``save_path``, leaving no
   segment dir or ``.!dev`` artifacts, and
 - a SegmentBase track writes the parent byte for byte, when the server sends its total
   length and when it sends an unknown (``*``) one, and
@@ -32,6 +32,7 @@ import requests
 
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
+from unshackle.core.downloaders.requests import RANGE_PARALLEL_MIN_SIZE
 from unshackle.core.manifests import DASH
 from unshackle.core.manifests import dash as dash_module
 from unshackle.core.temp import RESUME_STASH, task_temp_dir
@@ -42,6 +43,8 @@ pytestmark = pytest.mark.skipif(shutil.which("ffprobe") is None, reason="require
 # distinctive parent resource for the collapse case; init is its [0, INIT_LEN) prefix
 PARENT = bytes(i % 256 for i in range(10240))
 INIT_LEN = 512
+# the one request of a download of the parent: a file below RANGE_PARALLEL_MIN_SIZE is the answer to it
+WHOLE = ("/media.mp4", f"bytes=0-{RANGE_PARALLEL_MIN_SIZE - 1}")
 # last indexed byte for the clipped case; the parent carries 1024 bytes past it
 CLIP_END = len(PARENT) - 1025
 
@@ -65,7 +68,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if rng and not server.ignore_range:
             first, _, last = rng.removeprefix("bytes=").partition("-")
-            start, end = int(first), int(last) if last else len(body) - 1
+            start, end = int(first), min(int(last or len(body) - 1), len(body) - 1)
             chunk = body[start : end + 1]
             self.send_response(206)
             total = "*" if server.unknown_total else len(body)
@@ -198,10 +201,8 @@ def test_collapse_downloads_parent_whole_in_one_direct_request(server, tmp_path)
     # the whole parent lands at save_path, byte-for-byte
     assert ctx.save_path.read_bytes() == PARENT
     assert track.path == ctx.save_path
-    # exactly one Range-less GET (the direct whole-resource download); the only other hit is
-    # the ranged init probe done while parsing SegmentList, never a per-segment slice fetch.
-    no_range = [path for path, rng in server.requests if rng is None]
-    assert no_range == ["/media.mp4"]
+    # the only other hits are the reads of the init range, never a per-segment slice fetch
+    assert [hit for hit in server.requests if hit != ("/media.mp4", f"bytes=0-{INIT_LEN - 1}")] == [WHOLE]
     # collapse skips the segment dir + merge entirely: no dir, no leftover control files
     assert not ctx.save_dir.exists()
     assert not list(tmp_path.glob("*.!dev"))
@@ -231,7 +232,7 @@ def test_collapse_keeps_the_sidx_between_init_and_first_segment(server, tmp_path
     DASH.download_track(make_track(ranged_mpd(server, ranges), server), ctx)
 
     assert ctx.save_path.read_bytes() == parent
-    assert [path for path, rng in server.requests if rng is None] == ["/media.mp4"]
+    assert server.requests[-1] == WHOLE
 
 
 @pytest.mark.parametrize("engine", [True, False], ids=["boltcutter", "python"])

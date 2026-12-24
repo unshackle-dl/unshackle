@@ -85,9 +85,13 @@ def serve(server: Any, clips: dict[str, Any], fragments: list[bytes] | None = No
     return track
 
 
+def both_keys(drm: Any, **kw: Any) -> None:
+    drm.content_keys.update({KID: KEY, KID2: KEY2})
+
+
 def download(track: Any, tmp_path: Path, licence: Any = None, name: str = "track.mp4") -> bytes:
     ctx = make_ctx(tmp_path, name)
-    ctx.license_widevine = licence or (lambda drm, **kw: drm.content_keys.update({KID: KEY, KID2: KEY2}))
+    ctx.license_widevine = licence or both_keys
     ISM.download_track(track, ctx)
     return ctx.save_path.read_bytes()
 
@@ -101,6 +105,14 @@ def test_a_fragment_with_its_own_kid_decrypts_with_the_content_key_of_that_kid(
     monkeypatch.setattr(config, "decryption", decryption)
     refuse_engine(monkeypatch)
     assert samples(download(serve(server, clips), tmp_path)) == clips["clear"]
+
+
+def test_the_merge_of_boltcutter_decrypts_a_fragment_with_the_content_key_of_its_own_kid(server, clips, tmp_path):
+    ctx = make_ctx(tmp_path, "track.mp4")
+    ctx.license_widevine = both_keys
+    ISM.download_track(serve(server, clips), ctx)
+    assert samples(ctx.save_path.read_bytes()) == clips["clear"]
+    assert "Decrypting" not in ctx.statuses
 
 
 @pytest.mark.parametrize("decryption", ["boltcutter", "mp4decrypt"])
@@ -119,8 +131,11 @@ def test_an_override_that_names_the_kid_of_the_track_changes_no_byte(server, cli
 
 
 @pytest.mark.parametrize("decryption", ["boltcutter", "mp4decrypt"])
-def test_a_kid_with_no_content_key_stops_the_track_with_one_line(server, clips, tmp_path, monkeypatch, decryption):
-    monkeypatch.setattr(config, "merge_segments", False)
+@pytest.mark.parametrize("rolling", [False, True], ids=["post-merge", "rolling"])
+def test_a_kid_with_no_content_key_stops_the_track_with_one_line(
+    server, clips, tmp_path, monkeypatch, rolling, decryption
+):
+    monkeypatch.setattr(config, "merge_segments", rolling)
     monkeypatch.setattr(config, "decryption", decryption)
     with pytest.raises(click.ClickException) as raised:
         download(serve(server, clips), tmp_path, lambda drm, **kw: drm.content_keys.update({KID: KEY}))
@@ -235,7 +250,7 @@ def test_a_resumed_merge_keeps_the_kid_of_a_fragment_from_the_run_before(server,
     body = server.routes.pop("/ism/60000000.m4s")
     ctx = make_ctx(tmp_path, "track.mp4")
     ctx.max_workers = 1
-    ctx.license_widevine = lambda drm, **kw: drm.content_keys.update({KID: KEY, KID2: KEY2})
+    ctx.license_widevine = both_keys
     with pytest.raises(requests.HTTPError):
         ISM.download_track(track, ctx)
     DOWNLOAD_CANCELLED.clear()

@@ -150,7 +150,7 @@ def boltcutter_keys(pairs: list[str]) -> dict[str, dict[str, str]]:
 def boltcutter(path: Path, key_args_for: Callable[[dict[int, UUID]], list[str]]) -> str | None:
     """Decrypt ``path`` in place with boltcutter and the keys mp4decrypt would get; the reason when it cannot.
 
-    boltcutter refuses a file it cannot decrypt with certainty before it writes any output, and it writes a new
+    boltcutter refuses a file it cannot decrypt with certainty, which leaves ``path`` as it was. It writes a new
     file, so a hard link to ``path`` keeps the ciphertext. The keys go on its stdin, never on its command line.
     """
     from unshackle.core.downloaders import helper

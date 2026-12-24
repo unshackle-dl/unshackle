@@ -583,7 +583,8 @@ def run_fault_mode(
     "--fault-slow-conn",
     default=0,
     show_default=True,
-    help=f"First N accepted connections are throttled to {SLOW_CONN_KIB} KiB/s for their whole life.",
+    help=f"First N accepted connections are throttled to {SLOW_CONN_KIB} KiB/s for their whole life. "
+    "The first connection of one large file carries no part, so give N + 1 there.",
 )
 @click.option(
     "--part-size-mib",

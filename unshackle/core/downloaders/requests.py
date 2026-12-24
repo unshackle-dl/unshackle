@@ -47,7 +47,7 @@ PROGRESS_WINDOW = 2
 CONNECT_TIMEOUT = 10
 READ_TIMEOUT = 30
 
-# a probe asks for one byte, so a larger body is a host that ignored the range
+# boltcutter does not read this value, but the job protocol requires the field
 PROBE_DRAIN_LIMIT = 4096
 
 # re-request a tail segment stuck past max(HEDGE_FACTOR * median segment time, HEDGE_MIN_WAIT), or past

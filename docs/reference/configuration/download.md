@@ -290,8 +290,8 @@ continue_downloads: true
 
 Appends each segment to the output file as soon as it and every segment before it have
 arrived, instead of joining all the segment files after the last one lands. The join runs
-during the download, so the "Merging" step after the last segment goes away. The output file
-is the same either way.
+during the download, so the "Merging" step after the last segment goes away. The video and audio
+data is the same either way.
 
 Segments arrive out of order because the workers run in parallel. On a track that the
 downloader of unshackle downloads, boltcutter writes the output itself: one writer appends the
