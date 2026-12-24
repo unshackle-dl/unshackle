@@ -341,6 +341,8 @@ def fetch_segments(
             ctx.progress(completed=0)
     if ctx.on_merge:
         ctx.on_merge(track, ctx.save_path, False)
+    if decrypter:
+        decrypter.licence = ctx.license_widevine
     merger: RollingMerge | None = None
     skip = store.skip
     skipping: dict[str, Any] = {"skip": skip} if skip else {}

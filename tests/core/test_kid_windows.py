@@ -8,6 +8,7 @@ from unshackle.core.drm.verify import (
     PIFF_SENC,
     PIFF_TENC,
     PIFF_TFXD,
+    CipherKids,
     KidMap,
     kid_windows,
     overriding_kids,
@@ -16,6 +17,8 @@ from unshackle.core.drm.verify import (
 )
 
 A, B, C = UUID(int=0xA), UUID(int=0xB), UUID(int=0xC)
+OWN_C = frozenset({(A, C)})
+"""C from a seig group that is like the tenc box in all but the KID."""
 
 
 def box(kind: bytes, *parts: bytes) -> bytes:
@@ -114,7 +117,9 @@ def test_each_kid_maps_to_its_own_fragments(tmp_path: Path) -> None:
         + moof(1, 11000, *local(C))  # a seig group overrides the sample entry's KID
         + moof(1, 13000, *local(A, protected=False))  # a clear seig group names no KID
     )
-    assert kid_windows(path) == KidMap({A: [(0.0, 2.0)], B: [(2.0, 6.0), (4.0, 6.0)], C: [(6.0, 8.0)]}, True, 5.0)
+    assert kid_windows(path) == KidMap(
+        {A: [(0.0, 2.0)], B: [(2.0, 6.0), (4.0, 6.0)], C: [(6.0, 8.0)]}, True, 5.0, own=OWN_C
+    )
 
 
 def test_windows_run_through_a_kid_but_stop_at_another_or_after_the_longest() -> None:
@@ -166,13 +171,14 @@ def test_moov_seig_table_survives_another_grouping(tmp_path: Path) -> None:
     roll = full(b"sgpd", b"roll" + struct.pack(">II", 2, 1) + b"\x00\x01", version=1)
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A), stbl=sgpd(seig(True, C)) + roll) + moof(1, 0, sbgp((48, 1))))
-    assert kid_windows(path) == KidMap({C: [(0.0, 3.0)]}, True, exact=False)
+    assert kid_windows(path) == KidMap({C: [(0.0, 3.0)]}, True, exact=False, own=OWN_C)
+    assert overriding_kids(path) == OWN_C
 
 
 def test_sgpd_version_2(tmp_path: Path) -> None:
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A)) + moof(1, 0, sgpd(seig(True, C), version=2), sbgp((48, 0x10001))))
-    assert kid_windows(path) == KidMap({C: [(0.0, 3.0)]}, True, exact=False)
+    assert kid_windows(path) == KidMap({C: [(0.0, 3.0)]}, True, exact=False, own=OWN_C)
 
 
 def test_sgpd_version_0_with_constant_iv(tmp_path: Path) -> None:
@@ -180,13 +186,15 @@ def test_sgpd_version_0_with_constant_iv(tmp_path: Path) -> None:
     groups = sgpd(constant_iv, seig(True, C), version=0)
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A)) + moof(1, 0, groups, sbgp((24, 0x10001), (24, 0x10002))))
-    assert kid_windows(path) == KidMap({B: [(0.0, 3.0)], C: [(0.0, 3.0)]}, True, exact=False)
+    assert kid_windows(path) == KidMap(
+        {B: [(0.0, 3.0)], C: [(0.0, 3.0)]}, True, exact=False, own=frozenset({(None, B), (A, C)})
+    )
 
 
 def test_samples_past_the_sbgp_runs_take_the_sample_entry_kid(tmp_path: Path) -> None:
     path = tmp_path / "enc.mp4"
     path.write_bytes(movie(encv(A)) + moof(1, 0, sgpd(seig(True, C)), sbgp((10, 0x10001))))
-    assert kid_windows(path) == KidMap({A: [(0.0, 3.0)], C: [(0.0, 3.0)]}, True, exact=False)
+    assert kid_windows(path) == KidMap({A: [(0.0, 3.0)], C: [(0.0, 3.0)]}, True, exact=False, own=OWN_C)
 
 
 def test_piff_tenc_and_tfxd(tmp_path: Path) -> None:
@@ -220,7 +228,43 @@ def test_a_piff_override_names_the_kid_of_its_fragment(tmp_path: Path) -> None:
     assert found is not None
     assert found.windows[B] == [(0.0, 2.0)] and found.windows[C] == [(4.0, 6.0)]
     assert found.windows[A][0][0] == 2.0
-    assert overriding_kids(path) == {B}
+    assert overriding_kids(path) == found.own == {(None, B), (A, C)}
+
+
+def test_a_fragment_that_names_no_other_kid_sets_none(tmp_path: Path) -> None:
+    """The KID of its own sample entry, also in the byte order of a GUID, an all-zero KID, and a clear fragment."""
+    path, senc = tmp_path / "enc.mp4", full(b"senc", struct.pack(">I", 1) + bytes(8))
+    path.write_bytes(
+        movie(encv(A), encv(B))
+        + moof(2, 0, *local(B))
+        + moof(2, 2000)
+        + moof(1, 4000, *local(UUID(bytes_le=A.bytes)))
+        + moof(1, 6000, *local(UUID(int=0)))
+        + moof(1, 8000, *local(A, protected=False))
+    )
+    assert overriding_kids(path) == set()
+    path.write_bytes(path.read_bytes() + moof(1, 10000, senc, *local(A, protected=False)) + moof(1, 12000, *local(B)))
+    assert overriding_kids(path) == {(A, None), (A, B)}
+
+
+def test_a_group_with_the_kid_of_the_track_and_another_iv_size_is_its_own(tmp_path: Path) -> None:
+    path, entry = tmp_path / "enc.mp4", bytes([0, 0, 1, 16]) + A.bytes
+    path.write_bytes(movie(encv(A)) + moof(1, 0, sgpd(entry), sbgp((48, 0x10001))))
+    assert overriding_kids(path) == {(None, A)}
+
+
+def test_a_segment_cut_after_a_fragment_keeps_the_kid_of_that_fragment(tmp_path: Path) -> None:
+    init, segment = tmp_path / "init.mp4", tmp_path / "0.mp4"
+    init.write_bytes(movie(encv(A)))
+    segment.write_bytes(moof(1, 0, *local(C)) + struct.pack(">I4s", 0x7FFFFFFF, b"moof") + bytes(16))
+    assert CipherKids(init.read_bytes()).read(0, segment) == OWN_C
+
+
+def test_a_fragment_with_no_time_still_names_its_kid(tmp_path: Path) -> None:
+    path = tmp_path / "enc.mp4"
+    traf = box(b"traf", full(b"tfhd", struct.pack(">I", 1)), full(b"trun", struct.pack(">I", 48)), *local(C))
+    path.write_bytes(movie(encv(A)) + box(b"moof", traf))
+    assert kid_windows(path) is None and overriding_kids(path) == OWN_C
 
 
 def test_the_fragment_kids_of_a_cut_file_are_no_half_answer(tmp_path: Path) -> None:

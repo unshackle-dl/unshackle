@@ -43,8 +43,9 @@ from unshackle.core.drm import (
     verify,
     whole_file_cipher,
 )
-from unshackle.core.drm.cenc import drm_stub
+from unshackle.core.drm.cenc import CencDrm, drm_stub
 from unshackle.core.drm.custom import PEER_KEYS, not_over_remote, wrong_key
+from unshackle.core.drm.decrypters import NoContentKey
 from unshackle.core.manifests import HLS
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.title_source import (
@@ -232,8 +233,9 @@ class ContentKeyResolver:
         After a decrypt that passes, the ledger gets the proven KIDs of ``track``: each licence key, and each
         vault key the decode check passed. A bridged track gives only the licence keys that the decode check decoded.
 
-        Before the decrypt, each KID the DRM or a fragment names without a content key is licensed when the file
-        uses it, or when the file cannot be mapped, because ``_prepare_drm`` licensed only for the track's KID.
+        Before the decrypt, each KID the DRM names without a content key is licensed when the file
+        uses it, or when the file cannot be mapped, because ``_prepare_drm`` licensed only for the track's KID. A KID
+        that only a fragment names is licensed when the decrypt stops for it, and the decrypt starts over.
         """
         keys: Any = getattr(drm, "content_keys", None)
         if keys is None or (isinstance(drm, CustomDRM) and drm.plugin.clear_cipher is not None):
@@ -275,7 +277,8 @@ class ContentKeyResolver:
                 os.link(path, backup)
             except OSError as e:
                 self.log.debug(f"Cannot keep the ciphertext for a decrypt retry: {e!r}")
-        kid_map = (kid_map if mapped else verify.kid_windows(path)) if checking else cipher_map
+        if not mapped:
+            kid_map = verify.kid_windows(path) if checking else cipher_map
         windows = kid_map.windows if kid_map else {}
         video = kid_map.video if kid_map else None
 
@@ -378,7 +381,9 @@ class ContentKeyResolver:
             done = 0
             while passes_left(done):
                 done += 1
-                if decrypt:
+                if decrypt and kid_map and isinstance(drm, (CencDrm, ClearKeyCENC)):
+                    drm.decrypt(path, kid_map.own)
+                elif decrypt:
                     drm.decrypt(path)
                 kids = judged_kids()
                 stale = self._flagged(keys)
@@ -428,6 +433,15 @@ class ContentKeyResolver:
                 os.link(backup, path)
                 relicense(bad, kids)
             raise ValueError("No vault or CDM produced a content key that decrypts the track")
+        except NoContentKey as e:
+            if not licence or isinstance(drm, ClearKey):
+                raise
+            for kid in e.kids:
+                drm.fragment_kids.add(kid)
+                licence(drm, track_kid=kid)
+            if not drm.content_keys.keys() >= set(e.kids):
+                raise
+            self.decrypt_verified(drm, path, licence, track_kid, track=track, early=early)
         finally:
             backup.unlink(missing_ok=True)
 

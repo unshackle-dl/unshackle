@@ -8,6 +8,7 @@ from typing import Any, BinaryIO, NamedTuple
 from uuid import UUID
 
 from unshackle.core.config import config
+from unshackle.core.remote_protocol import APIErrorCode, coded
 
 log = logging.getLogger(__name__)
 
@@ -25,8 +26,13 @@ SENC = {b"senc", b"uuid" + PIFF_SENC}
 # the fixed sample entry fields before the child boxes: visual; sound v0 (and ISO v1), QuickTime sound v1 and v2
 ENTRY_FIELDS = {b"encv": (78,), b"enca": (28, 44, 64)}
 
-Seig = tuple[bool, UUID]
+Seig = tuple[bool, UUID, bytes]
+"""A seig entry: protected, KID, ``iv_fields``."""
 Fragment = tuple[int, int, int, set[UUID]]  # track, decode time, duration, KIDs
+OwnKid = tuple[UUID | None, UUID | None]
+"""The KID that mp4decrypt and shaka-packager read for the samples of a fragment, and the KID that the fragment sets.
+
+The first is None when they misread the samples with every content key, the second for clear samples."""
 
 
 class KidMap(NamedTuple):
@@ -36,6 +42,8 @@ class KidMap(NamedTuple):
     video: bool  # the encrypted track is video
     origin: float = 0.0  # seconds: the decode time of the first fragment, which the windows count from
     exact: bool = True  # False when a last fragment had no duration and its end is a guess
+    own: frozenset[OwnKid] = frozenset()
+    """What ``overriding_kids`` gives for the file."""
 
 
 class DownloadAgain(Exception):
@@ -105,8 +113,16 @@ def walk(data: bytes, start: int = 0, end: int | None = None) -> Iterator[tuple[
             yield from walk(data, body, box_end)
 
 
+def iv_fields(data: bytes, pos: int) -> bytes:
+    """The pattern, the IV size and the constant IV of a seig entry or of the fields of a tenc box, which start alike."""
+    protected, iv_size = data[pos + 2], data[pos + 3]
+    end = pos + 21 + int.from_bytes(data[pos + 20 : pos + 21], "big")
+    constant = data[pos + 20 : end] if protected and not iv_size else b""
+    return bytes([data[pos + 1], iv_size]) + constant
+
+
 def seig_entries(data: bytes, body: int) -> list[Seig] | None:
-    """Parse an ``sgpd`` box. Returns its seig entries as (protected, KID), or None for another grouping."""
+    """Parse an ``sgpd`` box. Returns its seig entries, or None for another grouping."""
     version = data[body]
     if data[body + 4 : body + 8] != b"seig":
         return None
@@ -124,11 +140,11 @@ def seig_entries(data: bytes, body: int) -> list[Seig] | None:
         if version >= 1 and not length:
             length = struct.unpack_from(">I", data, pos)[0]
             pos += 4
-        protected, iv_size = data[pos + 2], data[pos + 3]
+        fields = iv_fields(data, pos)
         if version == 0:
             # version 0 gives no entry length; a constant IV follows the KID when samples carry no IV
-            length = 20 + (1 + data[pos + 20] if protected and not iv_size else 0)
-        entries.append((bool(protected), UUID(bytes=data[pos + 4 : pos + 20])))
+            length = 18 + len(fields)
+        entries.append((bool(data[pos + 2]), UUID(bytes=data[pos + 4 : pos + 20]), fields))
         pos += length
     return entries
 
@@ -146,8 +162,8 @@ def sbgp_runs(data: bytes, body: int) -> list[tuple[int, int]] | None:
     return list(zip(runs[::2], runs[1::2], strict=True))
 
 
-def entry_kid(data: bytes, kind: bytes, entry: int, end: int) -> UUID | None:
-    """Return the default KID of an encrypted sample entry, or None for a clear one."""
+def entry_tenc(data: bytes, kind: bytes, entry: int, end: int) -> tuple[UUID, bytes] | None:
+    """Return the default KID and the ``iv_fields`` of an encrypted sample entry, or None for a clear one."""
     for fields in ENTRY_FIELDS.get(kind, ()):
         boxes = list(walk(data, entry + fields, end))
         if not any(box_kind == b"sinf" for box_kind, _, _ in boxes):
@@ -155,17 +171,16 @@ def entry_kid(data: bytes, kind: bytes, entry: int, end: int) -> UUID | None:
         for box_kind, body, _ in boxes:
             if box_kind in TENC:
                 # CENC isProtected and the last byte of the PIFF AlgorithmID share this offset; both are 0 for clear
-                return UUID(bytes=data[body + 8 : body + 24]) if data[body + 6] else None
+                return (UUID(bytes=data[body + 8 : body + 24]), iv_fields(data, body + 4)) if data[body + 6] else None
         return None
     return None
 
 
-def sample_entries(data: bytes, body: int, end: int) -> tuple[list[UUID | None], bool]:
-    """Parse an ``stsd`` box. Returns the default KID of each sample entry (None for a clear one), and
-    whether any entry is encrypted."""
+def sample_entries(data: bytes, body: int, end: int) -> tuple[list[tuple[UUID, bytes] | None], bool]:
+    """Parse an ``stsd`` box. Returns the ``entry_tenc`` of each sample entry, and whether any entry is encrypted."""
     found = list(children(data, body + 8, end))
-    kids = [entry_kid(data, kind, entry, entry_end) for kind, entry, entry_end in found]
-    return kids, any(kind[:3] in ENCRYPTED_ENTRY for kind, _, _ in found)
+    entries = [entry_tenc(data, kind, entry, entry_end) for kind, entry, entry_end in found]
+    return entries, any(kind[:3] in ENCRYPTED_ENTRY for kind, _, _ in found)
 
 
 def protection_boxes(init: bytes) -> tuple[bytes, ...]:
@@ -422,7 +437,8 @@ def kidless_kid(data: bytes, kind: bytes, entry: int, end: int) -> UUID | None:
         if sinfs:
             if any(box == b"tenc" for box, _, _ in walk(data, *sinfs[0])):
                 return None
-            return entry_kid(data, kind, entry, end)
+            tenc = entry_tenc(data, kind, entry, end)
+            return tenc and tenc[0]
     return None
 
 
@@ -516,6 +532,11 @@ def override_kid(buf: bytes, body: int, end: int) -> UUID | None:
     return kid if any(algorithm) and kid.int else None
 
 
+def kid_forms(kid: UUID | None) -> set[UUID]:
+    """``kid`` and the KID with its bytes in the order of a GUID, which names the same content key."""
+    return {kid, UUID(bytes_le=kid.bytes)} if kid else set()
+
+
 def traf_override(moof: bytes, traf: int, end: int) -> UUID | None:
     """The KID that the PIFF senc box of a traf sets. A senc box beside it wins, as in boltcutter."""
     boxes = [box for box in children(moof, traf, end) if box[0] in SENC]
@@ -524,25 +545,24 @@ def traf_override(moof: bytes, traf: int, end: int) -> UUID | None:
     return override_kid(moof, *boxes[0][1:])
 
 
-def override_kids(moof: bytes) -> set[UUID]:
-    """The KIDs that the PIFF senc boxes of a fragment, or of the body of its moof, set."""
-    trafs = (traf_override(moof, traf, end) for kind, traf, end in walk(moof) if kind == b"traf")
-    return {kid for kid in trafs if kid}
+def overriding_kids(path: Path) -> set[OwnKid]:
+    """The KIDs that fragments of an MP4 file set in place of the KID of their sample entry, as ``read_fragment`` finds
+    them. Reads each moof body.
 
-
-def overriding_kids(path: Path) -> set[UUID]:
-    """The KIDs that fragments of an MP4 file set in place of a KID of its moov. Reads each moof body.
-
-    Raises ValueError for a file that ends inside a moof, so that a decrypter is never chosen on half an answer.
+    Raises ValueError for a file it cannot read to the end, so that a decrypter is never chosen on half an answer.
     """
-    moov, kids = Moov(), set[UUID]()
-    with path.open("rb") as f:
-        for kind, box in read_top_boxes(f):
-            if kind == b"moov" and box:
-                moov.read(box)
-            elif kind == b"moof" and box:
-                kids |= override_kids(box)
-    return kids - moov.kids
+    moov, own = Moov(), set[OwnKid]()
+    try:
+        with path.open("rb", buffering=4096) as f:
+            for kind, box in read_top_boxes(f):
+                if kind == b"moov" and box:
+                    moov.read(box)
+                elif kind == b"moof" and box:
+                    for _ in read_fragment(box, moov, {}, own):
+                        pass
+    except (struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError) as e:
+        raise coded(ValueError(f"Cannot read the fragments of {path.name}: {e}"), APIErrorCode.DRM_ERROR) from e
+    return own
 
 
 def read_top_boxes(f: BinaryIO) -> Iterator[tuple[bytes, bytes | None]]:
@@ -582,7 +602,7 @@ class Moov:
     def __init__(self) -> None:
         self.timescales: dict[int, int] = {}
         self.handlers: dict[int, bytes] = {}
-        self.entries: dict[int, list[UUID | None]] = {}
+        self.entries: dict[int, list[tuple[UUID, bytes] | None]] = {}
         self.defaults: dict[int, tuple[int, int]] = {}
         self.groups: dict[int, list[Seig]] = {}
         self.protected: set[int] = set()
@@ -599,8 +619,8 @@ class Moov:
     @property
     def kids(self) -> set[UUID]:
         """The KIDs that the sample entries and the seig groups name, without an all-zero one."""
-        named = {kid for kids in self.entries.values() for kid in kids if kid}
-        named |= {kid for groups in self.groups.values() for protected, kid in groups if protected}
+        named = {entry[0] for entries in self.entries.values() for entry in entries if entry}
+        named |= {kid for groups in self.groups.values() for protected, kid, _ in groups if protected}
         return {kid for kid in named if kid.int}
 
     def read(self, box: bytes) -> None:
@@ -656,6 +676,7 @@ def kid_windows(
     moov = Moov()
     fragments: list[Fragment | None] = []
     clock: dict[int, int] = {}
+    own: set[OwnKid] = set()
     try:
         if init is not None:
             moov = Moov.of(init)
@@ -664,7 +685,7 @@ def kid_windows(
                 if kind == b"moov" and box and init is None:
                     moov.read(box)
                 elif kind == b"moof" and box:
-                    fragments.extend(read_fragment(box, moov, clock))
+                    fragments.extend(read_fragment(box, moov, clock, own))
     except (OSError, struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError):
         return None
     if traf_kids is not None and (len(traf_kids) == len(fragments) or tail and len(traf_kids) < len(fragments)):
@@ -700,7 +721,8 @@ def kid_windows(
                 spans.setdefault(kid, []).append((start, end))
     if not spans:
         return KidMap({}, False) if moov.entries and moov.protected.isdisjoint(tracks or moov.entries) else None
-    return KidMap({kid: pick_windows(fragment_spans) for kid, fragment_spans in spans.items()}, video, origin, exact)
+    windows = {kid: pick_windows(fragment_spans) for kid, fragment_spans in spans.items()}
+    return KidMap(windows, video, origin, exact, frozenset(own))
 
 
 class CipherKids:
@@ -719,19 +741,24 @@ class CipherKids:
         except (struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError):
             self.moov = Moov()
 
-    def read(self, index: int, segment: Path) -> None:
-        """Record the KIDs of the ciphertext segment file of ``index``; a segment this reader cannot parse records none."""
+    def read(self, index: int, segment: Path) -> set[OwnKid]:
+        """Record the KIDs of the ciphertext segment file of ``index``; a segment this reader cannot parse records none.
+
+        Returns the KIDs that its fragments set in place of the KID of their sample entry, up to the box it cannot parse.
+        """
+        own: set[OwnKid] = set()
         try:
             with segment.open("rb") as f:
                 fragments = [
                     fragment
                     for kind, box in read_top_boxes(f)
                     if kind == b"moof" and box
-                    for fragment in read_fragment(box, self.moov, {})
+                    for fragment in read_fragment(box, self.moov, {}, own)
                 ]
         except (OSError, struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError):
-            return
+            return own
         self.segments[index] = [fragment[3] if fragment else set() for fragment in fragments]
+        return own
 
     def add(self, index: int, kids: list[list[str]]) -> None:
         """Record the KIDs of segment ``index`` as boltcutter reports them: the hex KIDs of each traf."""
@@ -813,7 +840,7 @@ def media_span(path: Path) -> tuple[int, int, int, int] | None:
                     moov.read(box)
                     edit = edit_start(box)
                 elif kind == b"moof" and box:
-                    fragments.extend(read_fragment(box, moov, clock))
+                    fragments.extend(read_fragment(box, moov, clock, set()))
                     offset = first_offset(box) if offset is None else offset
     except (OSError, struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError):
         return None
@@ -850,18 +877,22 @@ def first_offset(moof: bytes) -> int:
     return 0
 
 
-def read_fragment(moof: bytes, moov: Moov, clock: dict[int, int]) -> Iterator[Fragment | None]:
+def read_fragment(moof: bytes, moov: Moov, clock: dict[int, int], own: set[OwnKid]) -> Iterator[Fragment | None]:
     """Yield (track, decode time, duration, KIDs that encrypt samples) for each track fragment in a moof.
 
     A traf of a track the moov lacks, or with no time, yields None. A fragment without a tfdt or tfxd starts where the
     track's previous fragment ended, by the running sum of sample durations in ``clock``. A track with a senc that
     protects samples goes into the protected tracks of the moov.
+
+    A KID that a seig sample group or a PIFF senc box sets in place of the KID of the sample entry goes into ``own``. So
+    do the KID of a group with other ``iv_fields`` than the sample entry, and clear samples of a fragment with a senc;
+    without one, mp4decrypt leaves the fragment clear too. An all-zero KID and the byte order of a GUID name no other KID.
     """
     entries, defaults, moov_groups, protected = moov.entries, moov.defaults, moov.groups, moov.protected
     for kind, traf, traf_end in children(moof):
         if kind != b"traf":
             continue
-        track, time, entry, default_duration = 0, None, 0, 0
+        track, time, entry, default_duration, senc = 0, None, 0, 0, False
         groups: list[Seig] = []
         runs: list[tuple[int, int]] | None = None
         truns: list[int] = []
@@ -887,35 +918,45 @@ def read_fragment(moof: bytes, moov: Moov, clock: dict[int, int]) -> Iterator[Fr
                 runs = sbgp_runs(moof, body) or runs
             elif kind_ in SENC and senc_protects_samples(moof, body, box_end):
                 protected.add(track)
+                senc = True
         if track not in entries:
             yield None
             continue
         default_entry, trex_duration = defaults.get(track, (1, 0))
         samples, duration = trun_totals(moof, truns, default_duration or trex_duration)
+        track_entries = entries[track]
+        entry = entry or default_entry
+        default, fields = (track_entries[entry - 1] if 0 < entry <= len(track_entries) else None) or (None, b"")
+        same = kid_forms(default)
+        base: tuple[UUID | None, bytes] = default, fields
+        if override := traf_override(moof, traf, traf_end):
+            base = override, fields if override in same else b""
+        indexes = [0]
+        if runs is not None:
+            indexes = [index for count, index in runs if count]
+            if samples > sum(count for count, _ in runs):
+                indexes.append(0)  # samples past the last run take the sample entry's tenc
+        used: set[tuple[UUID | None, bytes]] = set()
+        for index in indexes:
+            if index == 0:
+                used.add(base)
+                continue
+            local = index > 0x10000
+            table = groups if local else moov_groups.get(track, [])
+            position = (index - 0x10001) if local else index - 1
+            if 0 <= position < len(table):
+                encrypted, kid, group_fields = table[position]
+                used.add((kid, group_fields) if encrypted else (None, b""))
+        for own_kid, own_fields in used:
+            if own_kid is None:
+                if default and senc:
+                    own.add((default, None))
+            elif own_kid.int and (own_fields != fields or own_kid not in same):
+                own.add((default if own_fields == fields else None, own_kid))
         if time is None:
             if not duration:
                 yield None
                 continue
             time = clock.get(track, 0)
         clock[track] = time + duration
-        track_entries = entries[track]
-        entry = entry or default_entry
-        base = track_entries[entry - 1] if 0 < entry <= len(track_entries) else None
-        base = traf_override(moof, traf, traf_end) or base
-        indexes = [0]
-        if runs is not None:
-            indexes = [index for count, index in runs if count]
-            if samples > sum(count for count, _ in runs):
-                indexes.append(0)  # samples past the last run take the sample entry's tenc
-        kids: set[UUID] = set()
-        for index in indexes:
-            if index == 0:
-                if base:
-                    kids.add(base)
-                continue
-            local = index > 0x10000
-            table = groups if local else moov_groups.get(track, [])
-            position = (index - 0x10001) if local else index - 1
-            if 0 <= position < len(table) and table[position][0]:
-                kids.add(table[position][1])
-        yield track, time, duration, kids
+        yield track, time, duration, {kid for kid, _ in used if kid}

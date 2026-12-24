@@ -20,7 +20,7 @@ from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.segment_decrypt import can_use
-from unshackle.core.drm.verify import offsets_not_moof_relative, override_kids, overriding_kids
+from unshackle.core.drm.verify import offsets_not_moof_relative
 from unshackle.core.manifests.dash import DASH, missing_language
 from unshackle.core.manifests.ism_init import (
     build_init_segment,
@@ -70,17 +70,6 @@ def first_iv_size(path: Path) -> int:
                 f.seek(offset)
                 return read_per_sample_iv_size(f.read(size)) or 8
     return 8
-
-
-def cenc_fragment(fragment: bytes, iv_size: int, kid: UUID | None, found: set[UUID]) -> bytes:
-    """A fragment for the whole-file decrypt of a track with the KID `kid`: a senc box for its PIFF senc box.
-
-    A PIFF senc box that sets another KID stays, and that KID goes into `found`.
-    """
-    fragment = piff_senc_to_cenc(fragment, iv_size, kid)
-    if kid:
-        found |= override_kids(fragment) - {kid}
-    return fragment
 
 
 class ISM:
@@ -460,7 +449,6 @@ class ISM:
         urls = [{"url": url} for url in segments]
         filename = f"{{i:0{len(str(len(segments)))}}}.mp4"
         kid: UUID | None = getattr(session_drm, "kid", None)
-        fragment_kids: set[UUID] = getattr(session_drm, "fragment_kids", set())
         engine = (
             Engine() if use_rolling_merge and not isinstance(session_drm, CustomDRM) and engine_merges(track) else None
         )
@@ -482,7 +470,7 @@ class ISM:
                 piff = read_per_sample_iv_size(first) or 8
 
                 def append_piff(dst: BinaryIO, segment_file: Path) -> None:
-                    dst.write(cenc_fragment(segment_file.read_bytes(), piff, kid, fragment_kids))
+                    dst.write(piff_senc_to_cenc(segment_file.read_bytes(), piff, kid))
 
                 prove_first(
                     track, ctx, session, session_drm, engine.init, urls, filename, staged, durations, None, append_piff
@@ -511,7 +499,6 @@ class ISM:
         if store.cursor and session_drm and not engine:
             store.cut_back()
             iv_size = first_iv_size(save_path)
-            fragment_kids |= overriding_kids(save_path)
 
         log_event(
             "manifest_ism_download_start",
@@ -544,12 +531,12 @@ class ISM:
                     dst.write(init_segment)
                 if session_drm:
                     iv_size = read_per_sample_iv_size(segment_data) or 8
-                    segment_data = cenc_fragment(segment_data, iv_size, kid, fragment_kids)
+                    segment_data = piff_senc_to_cenc(segment_data, iv_size, kid)
                 elif is_text_subtitle:
                     segment_data = text_subtitle_bytes(segment_data)
                 dst.write(segment_data)
             elif session_drm:
-                dst.write(cenc_fragment(segment_file.read_bytes(), iv_size, kid, fragment_kids))
+                dst.write(piff_senc_to_cenc(segment_file.read_bytes(), iv_size, kid))
             else:
                 append_segment(dst, segment_file, is_text_subtitle)
 

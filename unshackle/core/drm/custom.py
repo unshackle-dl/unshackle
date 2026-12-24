@@ -166,7 +166,6 @@ def decrypt_with_keys(drm: CustomDRM, src: Path, dst: Path) -> None:
         shutil.copyfile(src, dst)
     cenc = drm_stub("widevine", [kid.hex for kid in drm.kids or drm.content_keys])
     cenc.content_keys.update(drm.content_keys)
-    cenc.fragment_kids.update(drm.fragment_kids)
     decrypters.decrypt_cenc(cenc, dst, drm.label)
 
 

@@ -21,7 +21,7 @@ import struct
 from collections.abc import Iterator
 from uuid import UUID
 
-from unshackle.core.drm.verify import override_kid
+from unshackle.core.drm.verify import kid_forms, override_kid
 
 u8 = struct.Struct(">B")
 u16 = struct.Struct(">H")
@@ -460,7 +460,7 @@ def piff_senc_to_cenc(fragment: bytes, iv_size: int = 8, track_kid: UUID | None 
     because senc cannot name one and the decrypter would take the content key of track_kid. The byte order of a GUID
     names track_kid too.
     """
-    same = {None, track_kid, UUID(bytes_le=track_kid.bytes)} if track_kid else set()
+    same = {None, *kid_forms(track_kid)} if track_kid else set()
     out: bytearray | None = None
     limit = len(fragment)
     trafs = [

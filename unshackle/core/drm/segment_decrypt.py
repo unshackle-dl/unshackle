@@ -14,16 +14,18 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_EXCEPTION, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.drm import CustomDRM, own_cipher, real_kids
 from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
+from unshackle.core.drm.decrypters import decrypt_own_kids, misread_kids
 from unshackle.core.drm.key_args import _hex
 from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.sample_aes import SampleAES
-from unshackle.core.drm.verify import CipherKids, kidless_track_kids
+from unshackle.core.drm.verify import CipherKids, clear_header, kidless_track_kids
 from unshackle.core.drm.widevine import Widevine
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.tracks.track import not_mp4
@@ -68,6 +70,9 @@ class SegmentPool:
 
     kids: CipherKids | None = None
     """The KIDs of each ciphertext segment, for a decrypter that reads them."""
+
+    licence: Callable | None = None
+    """The licence callback of the track, for a KID that only a segment names."""
 
     def __init__(self, workers: int | None = None, initializer: Callable[[], None] | None = None) -> None:
         self.pool = ThreadPoolExecutor(min(workers or os.cpu_count() or 4, MAX_WORKERS), initializer=initializer)
@@ -134,7 +139,7 @@ class SegmentDecrypter(SegmentPool):
     track's init segment through --fragments-info for the moov it needs. One last call
     decrypts the init segment itself without that flag, which rewrites encv/enca back to the
     real codec 4CC. Concatenating that init segment with the decrypted segments gives the same
-    bytes as decrypting the merged file in one pass.
+    bytes as decrypting the merged file in one pass. A segment with ``misread_kids`` goes to boltcutter.
     """
 
     kids: CipherKids
@@ -160,21 +165,60 @@ class SegmentDecrypter(SegmentPool):
 
         super().__init__(workers)
         self._init_bytes: bytes | None = None
+        self.licence_turn = threading.Lock()
+        self.asked: dict[UUID, Exception | None] = {}
 
     def write(self, segment: Path, output: Path) -> None:
-        self.kids.read(int(segment.stem), segment)
-        self.run(["--fragments-info", str(self.init_path), str(segment), str(output)])
+        if kids := misread_kids(self.drm, self.kids.read(int(segment.stem), segment)):
+            self.write_own_kids(segment, output, kids)
+        else:
+            self.run(["--fragments-info", str(self.init_path), str(segment), str(output)])
+
+    def write_own_kids(self, segment: Path, output: Path, kids: set[UUID | None]) -> None:
+        """Decrypt a segment with the ``misread_kids`` ``kids`` behind the init segment, whose length boltcutter keeps."""
+        if self.licence:
+            self.license_kids(self.licence, {kid for kid in kids if kid})
+        joined = self.work_dir / segment.name
+        try:
+            with joined.open("wb") as dst, segment.open("rb") as src:
+                dst.write(self.kids.init)
+                shutil.copyfileobj(src, dst)
+            decrypt_own_kids(self.drm, joined, kids)
+            with joined.open("rb") as src, output.open("wb") as dst:
+                src.seek(len(self.kids.init))
+                shutil.copyfileobj(src, dst)
+        finally:
+            with contextlib.suppress(OSError):
+                joined.unlink(missing_ok=True)
+
+    def license_kids(self, licence: Callable, kids: set[UUID]) -> None:
+        """License each of ``kids`` with no content key once for the whole track. Each segment raises a failed licence."""
+        with self.licence_turn:
+            for kid in kids - self.drm.content_keys.keys():
+                if kid not in self.asked:
+                    self.asked[kid] = None
+                    self.drm.fragment_kids.add(kid)
+                    try:
+                        licence(self.drm, track_kid=kid)
+                    except Exception as e:
+                        self.asked[kid] = e
+                if refused := self.asked[kid]:
+                    raise refused
 
     def init_bytes(self) -> bytes:
         """Decrypt the init segment on first call and return its bytes.
 
         Independent of the media segments, so a rolling merge can write it at the head of the
-        output before any segment lands.
+        output before any segment lands. mp4decrypt leaves a sample entry with an all-zero KID encrypted when no
+        content key stands in for that KID, although the segments name their own.
         """
         if self._init_bytes is None:
             decrypted_init = self.work_dir / "init_decrypted.mp4"
             self.run([str(self.init_path), str(decrypted_init)])
-            self._init_bytes = decrypted_init.read_bytes()
+            init = decrypted_init.read_bytes()
+            defaults = {entry[0] for entries in self.kids.moov.entries.values() for entry in entries if entry}
+            zeroed = UUID(int=0) in defaults and defaults - {UUID(int=0)} <= self.drm.content_keys.keys()
+            self._init_bytes = clear_header(init) if zeroed else init
         return self._init_bytes
 
     def close(self) -> None:

@@ -101,14 +101,16 @@ def package(tmp: Path, kid: UUID, key: str, scheme: str = "cenc", lead: int = 0)
     return (out / "init.mp4").read_bytes(), [(out / f"seg_{i}.m4s").read_bytes() for i in range(1, SEGMENTS + 1)]
 
 
-def rotate(segment: bytes, kid: UUID) -> bytes:
-    """The segment with a seig sample group after its tfdt that names ``kid`` for every sample of its traf."""
+def rotate(segment: bytes, kid: UUID | None, first: int = 0, entry: bytes | None = None) -> bytes:
+    """The segment with a seig sample group after its tfdt that names ``kid`` for the samples of its traf from ``first`` on,
+    or marks them clear for None. ``entry`` replaces the seig entry."""
     tfdt_end = next(end for kind, _, end in walk(segment) if kind == b"tfdt")
     trun = next(body for kind, body, _ in walk(segment) if kind == b"trun")
     samples = struct.unpack_from(">I", segment, trun + 4)[0]
-    entry = bytes([0, 0, 1, 8]) + kid.bytes
-    sgpd = struct.pack(">I4sI4sII", 24 + len(entry), b"sgpd", 1 << 24, b"seig", 20, 1) + entry
-    sbgp = struct.pack(">I4sI4sIII", 28, b"sbgp", 0, b"seig", 1, samples, 0x10001)
+    entry = entry or (bytes([0, 0, 1, 8]) + kid.bytes if kid else bytes(20))
+    sgpd = struct.pack(">I4sI4sII", 24 + len(entry), b"sgpd", 1 << 24, b"seig", len(entry), 1) + entry
+    runs = struct.pack(">IIII", first, 0, samples - first, 0x10001)
+    sbgp = struct.pack(">I4sI4sI", 36, b"sbgp", 0, b"seig", 2) + runs
     moof_end = next(end for kind, _, end in walk(segment) if kind == b"moof")
     moof = splice(segment[:moof_end], tfdt_end, tfdt_end, sgpd + sbgp)
     saio = next(body for kind, body, _ in walk(moof) if kind == b"saio")
@@ -332,8 +334,6 @@ def test_a_segment_path_flags_stores_and_writes_what_the_whole_file_decrypt_does
     clip, keys, cdm_keys, kids = CASES[case]
     if case == "cbcs" and (kind, mode) != ("hls", "engine"):
         pytest.skip("the cbcs clip is served over HLS; the mp4decrypt pool leaves cbcs HLS segments encrypted")
-    if case == "rotation-second-wrong" and mode == "pool":
-        pytest.skip("mp4decrypt does not apply a seig sample group")
     whole = outcome(monkeypatch, server, clips, tmp_path, kind, "whole", clip, keys, cdm_keys, "whole", kids)
     segments = outcome(monkeypatch, server, clips, tmp_path, kind, mode, clip, keys, cdm_keys, "segments", kids)
     assert {k: v for k, v in segments.items() if k != "hits"} == {k: v for k, v in whole.items() if k != "hits"}

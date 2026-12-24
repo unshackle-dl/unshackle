@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -13,6 +13,7 @@ from requests import Session
 from unshackle.core.config import config
 from unshackle.core.drm import key_args as drm_key_args
 from unshackle.core.drm.decrypters import decrypt_cenc, mp4decrypt, shaka_decrypt
+from unshackle.core.drm.verify import OwnKid
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.utilities import log_event
 from unshackle.core.utils import run_proxy
@@ -75,7 +76,7 @@ class ClearKeyCENC:
 
     def get_license_challenge(self) -> bytes:
         """Assemble the W3C EME ClearKey JSON license request for the unkeyed KIDs."""
-        kids = [kid for kid in self.kids if kid not in self.content_keys] or self.kids
+        kids = [kid for kid in [*self.kids, *self.fragment_kids] if kid not in self.content_keys] or self.kids
         request = {"kids": [b64url_encode_nopad(kid.bytes) for kid in kids], "type": "temporary"}
         return json.dumps(request).encode("utf8")
 
@@ -88,7 +89,7 @@ class ClearKeyCENC:
         or bytes. If it returns None and the manifest gave a Laurl, unshackle POSTs the
         challenge there directly instead.
         """
-        if all(kid in self.content_keys for kid in self.kids):
+        if {*self.kids, *self.fragment_kids} <= self.content_keys.keys():
             return
 
         challenge = self.get_license_challenge()
@@ -156,7 +157,7 @@ class ClearKeyCENC:
         if not self.content_keys:
             raise ClearKeyCENC.Exceptions.EmptyLicense("No Content Keys were within the License")
 
-        for kid in self.kids:
+        for kid in [*self.kids, *self.fragment_kids]:
             if kid not in self.content_keys:
                 raise ClearKeyCENC.Exceptions.CEKNotFound(f"No Content Key for KID {kid.hex} within the License")
 
@@ -169,9 +170,10 @@ class ClearKeyCENC:
             keys=[{"kid": k.hex, "key": v} for k, v in self.content_keys.items()],
         )
 
-    def decrypt(self, path: Path) -> None:
-        """Decrypt the file at ``path`` in place with this track's ClearKey (standard CENC) content keys."""
-        decrypt_cenc(self, path, "ClearKeyCENC")
+    def decrypt(self, path: Path, own: Collection[OwnKid] | None = None) -> None:
+        """Decrypt the file at ``path`` in place with this track's ClearKey (standard CENC) content keys; ``own`` as
+        ``decrypt_cenc`` takes it."""
+        decrypt_cenc(self, path, "ClearKeyCENC", own)
 
     def mp4decrypt_key_args(self, track_kids: dict[int, UUID] | None = None) -> list[str]:
         """Build the mp4decrypt --key arguments for every content key, and by track ID for each ``track_kids`` KID."""

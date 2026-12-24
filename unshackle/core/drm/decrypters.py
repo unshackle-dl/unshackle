@@ -5,7 +5,7 @@ import json
 import logging
 import signal
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -15,8 +15,9 @@ import click
 
 from unshackle.core import binaries
 from unshackle.core.config import config
-from unshackle.core.drm.key_args import shaka_noise
+from unshackle.core.drm.key_args import _hex, shaka_noise
 from unshackle.core.drm.verify import (
+    OwnKid,
     decrypter_for,
     has_encrypted_sample_entry,
     kidless_track_kids,
@@ -44,11 +45,48 @@ def mp4decrypt_or_shaka(drm: Any, path: Path) -> None:
         drm.decrypt_with_shaka_packager(path)
 
 
-def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
+class NoContentKey(click.ClickException):
+    """The fragments of a file set KIDs that the DRM holds no content key for."""
+
+    error_code = APIErrorCode.DRM_ERROR
+
+    def __init__(self, kids: list[UUID], name: str) -> None:
+        super().__init__(f"No content key for KID {kids[0].hex} of {name}")
+        self.kids = kids
+
+
+def misread_kids(drm: Any, own: Collection[OwnKid]) -> set[UUID | None]:
+    """The KIDs of ``own`` (``verify.overriding_kids``) whose samples only boltcutter decrypts; None for clear samples.
+
+    mp4decrypt and shaka-packager use the content key of the sample entry for them and report no error. That is the
+    right content key when, for example, ``zero_kid_key`` gives the one of the fragment to an all-zero KID.
+    """
+    if not own:
+        return set()
+    keys = drm.content_keys
+    given = dict(arg.lower().split(":") for arg in drm.mp4decrypt_key_args()[1::2])
+    return {kid for default, kid in own if kid not in keys or _hex(keys[kid]) != given.get(_hex(default))}
+
+
+def decrypt_own_kids(drm: Any, path: Path, kids: set[UUID | None], refusal: str | None = None) -> None:
+    """Decrypt ``path``, which has samples of the ``misread_kids`` ``kids``, in place with boltcutter, or stop with one line.
+
+    ``refusal`` is the reason of a boltcutter that refused the file already.
+    """
+    named = sorted(kid for kid in kids if kid)
+    if unkeyed := [kid for kid in named if kid not in drm.content_keys]:
+        raise NoContentKey(unkeyed, path.name)
+    if refusal := refusal or boltcutter(path, drm.mp4decrypt_key_args):
+        what = f"fragments of KID {named[0].hex}" if named else "clear samples"
+        line = f"Only boltcutter decrypts the {what} in {path.name}: {refusal}"
+        raise coded(click.ClickException(line), APIErrorCode.DRM_ERROR)
+
+
+def decrypt_cenc(drm: Any, path: Path, drm_type: str, own: Collection[OwnKid] | None = None) -> None:
     """Decrypt ``path`` in place with the decrypter ``decrypter_for`` picks, using the content keys of ``drm``.
 
-    Only boltcutter decrypts a file with a fragment that sets its own KID: mp4decrypt takes the content key of the track
-    for that fragment and reports no error, and shaka-packager cannot parse its PIFF senc box.
+    A file with ``misread_kids`` goes to boltcutter in place of another decrypter. ``own`` is what
+    ``verify.overriding_kids`` gives for the file, when the caller has it.
     """
     if not drm.content_keys:
         raise click.ClickException(f"Cannot decrypt the {drm_type} track: no content keys")
@@ -56,13 +94,12 @@ def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
     if not path or not path.exists():
         raise ValueError("Tried to decrypt a file that does not exist.")
 
-    own = overriding_kids(path) if getattr(drm, "fragment_kids", None) else set()
-    if unkeyed := sorted(own - drm.content_keys.keys()):
-        line = f"No content key for KID {unkeyed[0].hex} of {path.name}"
-        raise coded(click.ClickException(line), APIErrorCode.DRM_ERROR)
+    def misread() -> set[UUID | None]:
+        return misread_kids(drm, overriding_kids(path) if own is None else own)
 
     configured = str(getattr(config, "decryption", "")).lower()
-    decrypter = "boltcutter" if own or configured == "boltcutter" else decrypter_for(path)
+    kids = misread() if configured != "boltcutter" else set()
+    decrypter = "boltcutter" if kids or configured == "boltcutter" else decrypter_for(path)
     tool = TOOLS.get(decrypter, "shaka-packager")
 
     log_event(
@@ -76,10 +113,11 @@ def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
     )
 
     decrypt_start = monotonic()
-    if decrypter == "boltcutter" and (refusal := boltcutter(path, drm.mp4decrypt_key_args)):
-        if own:
-            line = f"Only boltcutter decrypts the fragments of KID {min(own).hex} in {path.name}: {refusal}"
-            raise coded(click.ClickException(line), APIErrorCode.DRM_ERROR)
+    if kids:
+        decrypt_own_kids(drm, path, kids)
+    elif decrypter == "boltcutter" and (refusal := boltcutter(path, drm.mp4decrypt_key_args)):
+        if kids := misread():
+            decrypt_own_kids(drm, path, kids, refusal)
         decrypter = "mp4decrypt" if decrypter_for(path) == "mp4decrypt" else "shaka"
         tool = TOOLS.get(decrypter, "shaka-packager")
         log.debug(f"boltcutter cannot decrypt {path.name} ({refusal}), decrypting it with {tool}")

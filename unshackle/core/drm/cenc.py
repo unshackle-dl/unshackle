@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
@@ -20,7 +20,7 @@ from unshackle.core.config import config
 from unshackle.core.constants import AnyTrack
 from unshackle.core.drm import key_args as drm_key_args
 from unshackle.core.drm.decrypters import decrypt_cenc, mp4decrypt, shaka_decrypt
-from unshackle.core.drm.verify import PIFF_TENC, TENC, has_encrypted_entry, walk
+from unshackle.core.drm.verify import PIFF_TENC, TENC, OwnKid, has_encrypted_entry, walk
 from unshackle.core.session import AnySession
 from unshackle.core.utilities import get_boxes
 from unshackle.core.utils import run_proxy
@@ -211,8 +211,8 @@ class CencDrm:
     content_keys: dict[UUID, str]
     _kid: UUID | None
     fragment_kids: set[UUID]
-    """The KIDs that fragments set for themselves in place of the KID of their track, as the merge of a track finds them.
-    More than one track can share the DRM, so ``verify.overriding_kids`` tells which file holds such a fragment."""
+    """The KIDs that only fragments name, which a licence must cover too; the decrypt of a track adds one it has no
+    content key for."""
 
     bridged = False
     """A stub ``HLS.bridge_stub`` built for a FairPlay-only track: its challenge goes to the FairPlay bridge hook."""
@@ -288,9 +288,9 @@ class CencDrm:
             return [self._kid]
         return self.kids
 
-    def decrypt(self, path: Path) -> None:
-        """Decrypt the file at ``path`` in place with this track's content keys."""
-        decrypt_cenc(self, path, self.NAME)
+    def decrypt(self, path: Path, own: Collection[OwnKid] | None = None) -> None:
+        """Decrypt the file at ``path`` in place with this track's content keys; ``own`` as ``decrypt_cenc`` takes it."""
+        decrypt_cenc(self, path, self.NAME, own)
 
     def mp4decrypt_key_args(self, track_kids: dict[int, UUID] | None = None) -> list[str]:
         """Build the mp4decrypt --key arguments for every content key, the zero-KID and the track ID fallbacks."""
