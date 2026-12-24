@@ -210,6 +210,10 @@ class CencDrm:
     Exceptions: Any
     content_keys: dict[UUID, str]
     _kid: UUID | None
+    fragment_kids: set[UUID]
+    """The KIDs that fragments set for themselves in place of the KID of their track, as the merge of a track finds them.
+    More than one track can share the DRM, so ``verify.overriding_kids`` tells which file holds such a fragment."""
+
     bridged = False
     """A stub ``HLS.bridge_stub`` built for a FairPlay-only track: its challenge goes to the FairPlay bridge hook."""
 

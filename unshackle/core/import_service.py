@@ -790,7 +790,12 @@ class ImportService(TitleSource):
         return False
 
     def license_track(self, track: AnyTrack, drm: Any, kid: UUID | None = None) -> HeldKeys | None:
-        """Raise the error that names the KIDs of ``track`` neither the export nor a vault holds."""
+        """The exported content key of ``kid``, for a KID that a fragment sets and the row of the track does not list.
+
+        Raises the error that names the KIDs of ``track`` neither the export nor a vault holds.
+        """
+        if kid and kid in getattr(drm, "fragment_kids", ()) and (key := self.key_pool().get(kid)):
+            return HeldKeys({kid: key})
         raise self.missing_key(track)
 
     def license_file(self, track: AnyTrack) -> str:
@@ -947,7 +952,7 @@ class ImportService(TitleSource):
             {
                 kid.hex
                 for drm in getattr(track, "drm", None) or []
-                for kid in real_kids(drm)
+                for kid in [*real_kids(drm), *getattr(drm, "fragment_kids", ())]
                 if kid not in (getattr(drm, "content_keys", None) or {})
             }
         )

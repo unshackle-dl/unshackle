@@ -4,7 +4,16 @@ from uuid import UUID
 
 import pytest
 
-from unshackle.core.drm.verify import PIFF_TENC, PIFF_TFXD, KidMap, kid_windows, pick_windows, read_top_boxes
+from unshackle.core.drm.verify import (
+    PIFF_SENC,
+    PIFF_TENC,
+    PIFF_TFXD,
+    KidMap,
+    kid_windows,
+    overriding_kids,
+    pick_windows,
+    read_top_boxes,
+)
 
 A, B, C = UUID(int=0xA), UUID(int=0xB), UUID(int=0xC)
 
@@ -184,6 +193,41 @@ def test_piff_tenc_and_tfxd(tmp_path: Path) -> None:
     path = tmp_path / "enc.ismv"
     path.write_bytes(movie(encv(A, piff=True)) + moof(1, 0, tfxd=True) + moof(1, 2000, tfxd=True))
     assert kid_windows(path) == KidMap({A: [(0.0, 4.0), (2.0, 5.0)]}, True, exact=False)
+
+
+def piff_senc(kid: UUID, algorithm: int = 1, samples: int = 1) -> bytes:
+    """A PIFF sample encryption box whose override header names kid."""
+    header = algorithm.to_bytes(3, "big") + b"\x08" + kid.bytes
+    return box(b"uuid", PIFF_SENC, bytes([0, 0, 0, 1]), header, struct.pack(">I", samples), bytes(8 * samples))
+
+
+def test_a_piff_override_names_the_kid_of_its_fragment(tmp_path: Path) -> None:
+    """A seig group and a senc box in the same traf win over it."""
+    path = tmp_path / "enc.ismv"
+    senc = full(b"senc", struct.pack(">I", 1) + bytes(8))
+    path.write_bytes(
+        movie(encv(A))
+        + moof(1, 0, piff_senc(B))
+        + moof(1, 2000, piff_senc(A))
+        + moof(1, 4000, piff_senc(B), *local(C))
+        + moof(1, 6000, senc, piff_senc(B))
+        + moof(1, 7000, piff_senc(B), senc)
+        + moof(1, 8000, piff_senc(B, algorithm=0))
+        + moof(1, 10000, piff_senc(B, samples=0))
+        + moof(1, 12000, piff_senc(UUID(int=0)))
+    )
+    found = kid_windows(path)
+    assert found is not None
+    assert found.windows[B] == [(0.0, 2.0)] and found.windows[C] == [(4.0, 6.0)]
+    assert found.windows[A][0][0] == 2.0
+    assert overriding_kids(path) == {B}
+
+
+def test_the_fragment_kids_of_a_cut_file_are_no_half_answer(tmp_path: Path) -> None:
+    path = tmp_path / "cut.mp4"
+    path.write_bytes(movie(encv(A)) + moof(1, 0, piff_senc(A)) + struct.pack(">I4s", 0x7FFFFFFF, b"moof") + bytes(16))
+    with pytest.raises(ValueError):
+        overriding_kids(path)
 
 
 def test_oversized_box(tmp_path: Path) -> None:

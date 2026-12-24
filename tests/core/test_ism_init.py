@@ -9,6 +9,7 @@ silently drop it again (the c323db9 regression).
 from __future__ import annotations
 
 import struct
+from uuid import UUID
 
 import pytest
 
@@ -474,6 +475,25 @@ def test_piff_senc_rewritten_to_cenc_senc():
     # moof size unchanged => the recorded data_offset still resolves
     assert out[:8] == frag[:8]
     assert out[len(out) - 72 :] == frag[len(frag) - 72 :]  # mdat untouched
+
+
+@pytest.mark.parametrize(
+    "named, samples, kept",
+    [
+        (KID, 2, False),
+        (UUID(bytes=KID).bytes_le, 2, False),
+        (bytes(16), 2, False),
+        (b"\x01" * 16, 2, True),
+        (b"\x01" * 16, 0, False),
+    ],
+    ids=["track", "guid-order", "zero", "another", "no-samples"],
+)
+def test_piff_rewrite_keeps_a_box_that_names_another_kid_for_its_samples(named, samples, kept):
+    count = struct.Struct(">I").pack
+    frag = piff_fragment(override=True).replace(KID + count(2), named + count(samples))
+    out = piff_senc_to_cenc(frag, 8, UUID(bytes=KID))
+    assert out == (frag if kept else piff_senc_to_cenc(frag))
+    assert (PIFF_SENC_UUID in out) is kept
 
 
 def test_piff_senc_override_header_stripped():

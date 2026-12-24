@@ -98,6 +98,7 @@ class StubWidevine(Widevine):
         self.pssh = pssh
         self.kids = [KID]
         self.content_keys: dict[UUID, str] = {}
+        self.fragment_kids: set[UUID] = set()
 
 
 class StubPlayReady(PlayReady):
@@ -115,6 +116,7 @@ class StubPlayReady(PlayReady):
         self._extra_headers: list[Any] = []
         self._refused_headers: set[str] = set()
         self.content_keys: dict[UUID, str] = {}
+        self.fragment_kids: set[UUID] = set()
 
     @classmethod
     def from_pssh_b64(cls, pssh_b64: str, kid: UUID | None = None) -> StubPlayReady:

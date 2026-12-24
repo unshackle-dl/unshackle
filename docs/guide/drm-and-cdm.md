@@ -486,7 +486,7 @@ globally, or a per-service mapping:
     The default is `boltcutter`. `mp4decrypt` selects mp4decrypt, and **anything else**
     (including `shaka`) selects shaka-packager. The
     [`decryption` reference](../reference/configuration/drm.md#decryption) gives how unshackle
-    reads the value, and the tracks that use mp4decrypt whatever this setting says.
+    reads the value, and the tracks that use mp4decrypt or boltcutter whatever this setting says.
 
 The three backends give equivalent output for a standard CENC title. boltcutter is the
 fastest: it decrypts on all CPU cores and changes no byte offset of the file. When it

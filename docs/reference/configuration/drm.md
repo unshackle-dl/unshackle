@@ -271,6 +271,12 @@ With `shaka`, unshackle decrypts a stereoscopic 3D (MV-HEVC) track with mp4decry
 shaka-packager refuses its Dolby Vision configuration (version 3), and before v3.5.0 it also drops
 the boxes of the second view.
 
+An ISM fragment can name a KID of its own in its PIFF sample encryption box. boltcutter always
+decrypts a track with such a fragment, whatever `decryption` says: mp4decrypt uses the content key of
+the track for that fragment and reports no error, and shaka-packager cannot read the box. The track
+stops with an error that names the KID when boltcutter cannot decrypt it, or when no content key for
+that KID is available.
+
 With `shaka`, unshackle also uses mp4decrypt for a fragmented track whose first `moof` gives a
 base data offset in its `tfhd` or has a `trun` with no data offset, as `MP4Box -frag` writes.
 shaka-packager reads every sample offset from the start of the `moof`, so it writes noise for

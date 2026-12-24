@@ -505,6 +505,46 @@ def senc_protects_samples(buf: bytes, body: int, end: int) -> bool:
     return int.from_bytes(buf[pos : pos + 4], "big") > 0
 
 
+def override_kid(buf: bytes, body: int, end: int) -> UUID | None:
+    """The KID that the override header of a PIFF senc box sets for the samples of its traf.
+
+    None for a box with no override or no samples, and for an override that marks clear samples or names an all-zero KID.
+    """
+    if not senc_protects_samples(buf, body, end) or not buf[body + 3] & 0x1:
+        return None
+    algorithm, kid = buf[body + 4 : body + 7], UUID(bytes=buf[body + 8 : body + 24])
+    return kid if any(algorithm) and kid.int else None
+
+
+def traf_override(moof: bytes, traf: int, end: int) -> UUID | None:
+    """The KID that the PIFF senc box of a traf sets. A senc box beside it wins, as in boltcutter."""
+    boxes = [box for box in children(moof, traf, end) if box[0] in SENC]
+    if not boxes or any(kind == b"senc" for kind, _, _ in boxes):
+        return None
+    return override_kid(moof, *boxes[0][1:])
+
+
+def override_kids(moof: bytes) -> set[UUID]:
+    """The KIDs that the PIFF senc boxes of a fragment, or of the body of its moof, set."""
+    trafs = (traf_override(moof, traf, end) for kind, traf, end in walk(moof) if kind == b"traf")
+    return {kid for kid in trafs if kid}
+
+
+def overriding_kids(path: Path) -> set[UUID]:
+    """The KIDs that fragments of an MP4 file set in place of a KID of its moov. Reads each moof body.
+
+    Raises ValueError for a file that ends inside a moof, so that a decrypter is never chosen on half an answer.
+    """
+    moov, kids = Moov(), set[UUID]()
+    with path.open("rb") as f:
+        for kind, box in read_top_boxes(f):
+            if kind == b"moov" and box:
+                moov.read(box)
+            elif kind == b"moof" and box:
+                kids |= override_kids(box)
+    return kids - moov.kids
+
+
 def read_top_boxes(f: BinaryIO) -> Iterator[tuple[bytes, bytes | None]]:
     """Yield each top-level box type, with the body of a moov or moof. Every other body is skipped.
 
@@ -598,8 +638,8 @@ def kid_windows(
     """Map each KID that encrypts part of a fragmented MP4 to a few fragment time windows, in seconds.
 
     Reads only the moov and moof boxes of the ciphertext and skips every mdat, so a large
-    file costs little. A fragment takes the KID of its sample entry's tenc (or PIFF tenc),
-    unless a seig sample group names another KID or marks the samples clear. For each KID
+    file costs little. A fragment takes the KID of its sample entry's tenc (or PIFF tenc), or of
+    the override in its PIFF senc, unless a seig sample group names another KID or marks the samples clear. For each KID
     the result holds up to three (start, end) windows from ``pick_windows``, relative to
     the first fragment of the track. A fragment ends where the next fragment of the track
     starts. The last fragment ends after its sample durations, or after 3 seconds when
@@ -861,6 +901,7 @@ def read_fragment(moof: bytes, moov: Moov, clock: dict[int, int]) -> Iterator[Fr
         track_entries = entries[track]
         entry = entry or default_entry
         base = track_entries[entry - 1] if 0 < entry <= len(track_entries) else None
+        base = traf_override(moof, traf, traf_end) or base
         indexes = [0]
         if runs is not None:
             indexes = [index for count, index in runs if count]

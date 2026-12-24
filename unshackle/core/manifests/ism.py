@@ -8,6 +8,7 @@ import struct
 import urllib.parse
 from pathlib import Path
 from typing import Any, BinaryIO
+from uuid import UUID
 
 import requests
 from langcodes import Language, tag_is_valid
@@ -19,7 +20,7 @@ from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
 from unshackle.core.drm.segment_decrypt import can_use
-from unshackle.core.drm.verify import offsets_not_moof_relative
+from unshackle.core.drm.verify import offsets_not_moof_relative, override_kids, overriding_kids
 from unshackle.core.manifests.dash import DASH, missing_language
 from unshackle.core.manifests.ism_init import (
     build_init_segment,
@@ -69,6 +70,17 @@ def first_iv_size(path: Path) -> int:
                 f.seek(offset)
                 return read_per_sample_iv_size(f.read(size)) or 8
     return 8
+
+
+def cenc_fragment(fragment: bytes, iv_size: int, kid: UUID | None, found: set[UUID]) -> bytes:
+    """A fragment for the whole-file decrypt of a track with the KID `kid`: a senc box for its PIFF senc box.
+
+    A PIFF senc box that sets another KID stays, and that KID goes into `found`.
+    """
+    fragment = piff_senc_to_cenc(fragment, iv_size, kid)
+    if kid:
+        found |= override_kids(fragment) - {kid}
+    return fragment
 
 
 class ISM:
@@ -184,11 +196,8 @@ class ISM:
             except LookupError:
                 language = "und"
 
-        kid: bytes | None = None
-        if session_drm is not None:
-            kid_uuid = next(iter(getattr(session_drm, "kids", None) or []), None)
-            if kid_uuid is not None:
-                kid = bytes.fromhex(kid_uuid.hex)
+        kid_uuid: UUID | None = getattr(session_drm, "kid", None)
+        kid = kid_uuid.bytes if kid_uuid else None
 
         # Match the moov track_ID to the fragment's tfhd, else the muxer drops samples.
         track_id = (read_track_id(first_segment) if first_segment else None) or 1
@@ -450,6 +459,8 @@ class ISM:
         use_rolling_merge = config.merge_segments and not isinstance(track, Subtitle)
         urls = [{"url": url} for url in segments]
         filename = f"{{i:0{len(str(len(segments)))}}}.mp4"
+        kid: UUID | None = getattr(session_drm, "kid", None)
+        fragment_kids: set[UUID] = getattr(session_drm, "fragment_kids", set())
         engine = (
             Engine() if use_rolling_merge and not isinstance(session_drm, CustomDRM) and engine_merges(track) else None
         )
@@ -471,18 +482,23 @@ class ISM:
                 piff = read_per_sample_iv_size(first) or 8
 
                 def append_piff(dst: BinaryIO, segment_file: Path) -> None:
-                    dst.write(piff_senc_to_cenc(segment_file.read_bytes(), piff))
+                    dst.write(cenc_fragment(segment_file.read_bytes(), piff, kid, fragment_kids))
 
                 prove_first(
                     track, ctx, session, session_drm, engine.init, urls, filename, staged, durations, None, append_piff
                 )
-                engine.drm = session_drm
+                engine.drm, engine.piff = session_drm, piff
+        if session_drm and engine and not engine.drm:
+            # a merge of boltcutter that does not decrypt drops the KID that a fragment sets
+            engine = None
 
         assert isinstance(track.url, str)
         store = SegmentStore(track, save_dir, save_path)
         store.open(
             track.url,
             [(url, None) for url in segments],
+            # a kept output dropped each KID that a fragment sets, before this mark or for another KID of the track
+            extra=("fragment-kid", str(kid)) if session_drm else (),
             mode=DownloadMode(segment_keys=engine.keys if engine else (), rolling_merge=use_rolling_merge),
         )
         head_file = save_dir / filename.format(i=0)
@@ -490,14 +506,12 @@ class ISM:
             adopt_first(staged, save_dir, store)
         elif engine and not store.cursor:
             # boltcutter writes the head before the first segment, and ISM builds the head from segment 0
-            first = ISM.fetch_first(track, ctx, session, urls[0], head_file)
-            engine.init = ISM.init_segment(track, session_drm, first)
-        if first is not None:
-            iv_size = read_per_sample_iv_size(first) or 8
-        else:
-            iv_size = first_iv_size(save_path) if store.cursor and session_drm else 8
-        if engine and session_drm:
-            engine.piff = iv_size
+            engine.init = ISM.init_segment(track, None, ISM.fetch_first(track, ctx, session, urls[0], head_file))
+        iv_size = 8
+        if store.cursor and session_drm and not engine:
+            store.cut_back()
+            iv_size = first_iv_size(save_path)
+            fragment_kids |= overriding_kids(save_path)
 
         log_event(
             "manifest_ism_download_start",
@@ -530,12 +544,12 @@ class ISM:
                     dst.write(init_segment)
                 if session_drm:
                     iv_size = read_per_sample_iv_size(segment_data) or 8
-                    segment_data = piff_senc_to_cenc(segment_data, iv_size)
+                    segment_data = cenc_fragment(segment_data, iv_size, kid, fragment_kids)
                 elif is_text_subtitle:
                     segment_data = text_subtitle_bytes(segment_data)
                 dst.write(segment_data)
             elif session_drm:
-                dst.write(piff_senc_to_cenc(segment_file.read_bytes(), iv_size))
+                dst.write(cenc_fragment(segment_file.read_bytes(), iv_size, kid, fragment_kids))
             else:
                 append_segment(dst, segment_file, is_text_subtitle)
 
@@ -560,7 +574,7 @@ class ISM:
             merge_downloaded(track, ctx, "ISM", store, None, append_ism)
         check_boxes(track, ctx, save_path, session_drm)
 
-        kids = engine.kids if engine and engine.drm else None
+        kids = engine.kids if engine else None
         complete_track(track, ctx, session_drm, store, decrypt=not (merger and merger.decrypted), kids=kids)
 
     @staticmethod

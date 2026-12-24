@@ -57,6 +57,7 @@ class PlayReady(CencDrm):
             raise PlayReady.Exceptions.KIDNotFound("No Key ID was found within PSSH and none were provided.")
 
         self.content_keys: dict[UUID, str] = {}
+        self.fragment_kids: set[UUID] = set()
         self.data: dict = kwargs or {}
         if pssh_b64:
             self.data.setdefault("pssh_b64", pssh_b64)
@@ -187,10 +188,11 @@ class PlayReady(CencDrm):
         refusal.
         """
         headers = self.distinct_headers()
-        wanted = set(self.kids)
+        wanted = {*self.kids, *self.fragment_kids}
         for index, header in enumerate(headers):
             header_kids = self.header_kids(header)
-            if header_kids and set(header_kids) <= self.content_keys.keys():
+            # no header names a fragment KID, but the licence of any of them can carry its key
+            if header_kids and {*header_kids, *self.fragment_kids} <= self.content_keys.keys():
                 continue
             if len(headers) > 1 and header.dumps() in self._refused_headers:
                 continue
@@ -254,7 +256,8 @@ class PlayReady(CencDrm):
             if isinstance(cdm, HttpCdm):
                 if pssh_b64:
                     cdm.set_pssh_b64(pssh_b64, session_id=session_id)
-                missing = [kid for kid in required_kids if kid not in self.content_keys] or required_kids
+                asked = [*required_kids, *self.fragment_kids]
+                missing = [kid for kid in asked if kid not in self.content_keys] or required_kids
                 cdm.set_required_kids(missing, session_id=session_id)
 
             challenge = cdm.get_license_challenge(session_id, header)

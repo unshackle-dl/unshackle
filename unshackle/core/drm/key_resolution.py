@@ -232,7 +232,7 @@ class ContentKeyResolver:
         After a decrypt that passes, the ledger gets the proven KIDs of ``track``: each licence key, and each
         vault key the decode check passed. A bridged track gives only the licence keys that the decode check decoded.
 
-        Before the decrypt, each KID the DRM names without a content key is licensed when the file
+        Before the decrypt, each KID the DRM or a fragment names without a content key is licensed when the file
         uses it, or when the file cannot be mapped, because ``_prepare_drm`` licensed only for the track's KID.
         """
         keys: Any = getattr(drm, "content_keys", None)
@@ -249,7 +249,8 @@ class ContentKeyResolver:
         used = set() if decrypt else set(cipher_map.windows) if cipher_map else set(keys)
         keys = self._replace_wrong(drm, keys, licence, track_kid, used)
 
-        unkeyed = [kid for kid in getattr(drm, "kids", None) or [] if kid not in keys]
+        named = [*(getattr(drm, "kids", None) or []), *getattr(drm, "fragment_kids", ())]
+        unkeyed = [kid for kid in dict.fromkeys(named) if kid not in keys]
         mapped = bool(unkeyed and decrypt and licence)
         kid_map = verify.kid_windows(path) if mapped else None
         if mapped and licence:

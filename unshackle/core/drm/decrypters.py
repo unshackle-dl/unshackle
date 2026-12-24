@@ -20,6 +20,7 @@ from unshackle.core.drm.verify import (
     decrypter_for,
     has_encrypted_sample_entry,
     kidless_track_kids,
+    overriding_kids,
     read_top_level_box,
 )
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -44,15 +45,24 @@ def mp4decrypt_or_shaka(drm: Any, path: Path) -> None:
 
 
 def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
-    """Decrypt ``path`` in place with the decrypter ``decrypter_for`` picks, using the content keys of ``drm``."""
+    """Decrypt ``path`` in place with the decrypter ``decrypter_for`` picks, using the content keys of ``drm``.
+
+    Only boltcutter decrypts a file with a fragment that sets its own KID: mp4decrypt takes the content key of the track
+    for that fragment and reports no error, and shaka-packager cannot parse its PIFF senc box.
+    """
     if not drm.content_keys:
         raise click.ClickException(f"Cannot decrypt the {drm_type} track: no content keys")
 
     if not path or not path.exists():
         raise ValueError("Tried to decrypt a file that does not exist.")
 
+    own = overriding_kids(path) if getattr(drm, "fragment_kids", None) else set()
+    if unkeyed := sorted(own - drm.content_keys.keys()):
+        line = f"No content key for KID {unkeyed[0].hex} of {path.name}"
+        raise coded(click.ClickException(line), APIErrorCode.DRM_ERROR)
+
     configured = str(getattr(config, "decryption", "")).lower()
-    decrypter = "boltcutter" if configured == "boltcutter" else decrypter_for(path)
+    decrypter = "boltcutter" if own or configured == "boltcutter" else decrypter_for(path)
     tool = TOOLS.get(decrypter, "shaka-packager")
 
     log_event(
@@ -67,6 +77,9 @@ def decrypt_cenc(drm: Any, path: Path, drm_type: str) -> None:
 
     decrypt_start = monotonic()
     if decrypter == "boltcutter" and (refusal := boltcutter(path, drm.mp4decrypt_key_args)):
+        if own:
+            line = f"Only boltcutter decrypts the fragments of KID {min(own).hex} in {path.name}: {refusal}"
+            raise coded(click.ClickException(line), APIErrorCode.DRM_ERROR)
         decrypter = "mp4decrypt" if decrypter_for(path) == "mp4decrypt" else "shaka"
         tool = TOOLS.get(decrypter, "shaka-packager")
         log.debug(f"boltcutter cannot decrypt {path.name} ({refusal}), decrypting it with {tool}")

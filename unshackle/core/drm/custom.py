@@ -62,6 +62,7 @@ class CustomDRM:
         self.display_id: str | None = display_id
         self.data: dict[str, Any] = data or {}
         self.content_keys: dict[UUID, str] = {}
+        self.fragment_kids: set[UUID] = set()
         self.vaulted = vaulted
         if not self.kids and found.kids is not None:
             self.kids = list(found.kids(self))
@@ -165,6 +166,7 @@ def decrypt_with_keys(drm: CustomDRM, src: Path, dst: Path) -> None:
         shutil.copyfile(src, dst)
     cenc = drm_stub("widevine", [kid.hex for kid in drm.kids or drm.content_keys])
     cenc.content_keys.update(drm.content_keys)
+    cenc.fragment_kids.update(drm.fragment_kids)
     decrypters.decrypt_cenc(cenc, dst, drm.label)
 
 

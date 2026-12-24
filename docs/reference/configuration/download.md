@@ -306,8 +306,8 @@ cannot keep up with the download.
 
 unshackle merges the track itself, with a cursor on the next segment it needs, when a plugin or
 service reads each segment file as it arrives, when the downloader is not the one of unshackle,
-or when boltcutter refuses to decrypt a segment in the middle of the track. That last track
-downloads again. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
+when boltcutter does not decrypt an encrypted ISM track, or when boltcutter refuses to decrypt a
+segment in the middle of the track. That last track downloads again. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
 appended after its decryption completes, never before.
 
 This option is on by default. On an SSD and a local server, a clear DASH track of 934 MB took 0.48 s

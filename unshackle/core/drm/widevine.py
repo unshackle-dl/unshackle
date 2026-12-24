@@ -46,6 +46,7 @@ class Widevine(CencDrm):
             raise Widevine.Exceptions.KIDNotFound("No Key ID was found within PSSH and none were provided.")
 
         self.content_keys: dict[UUID, str] = {}
+        self.fragment_kids: set[UUID] = set()
         self.data: dict = kwargs or {}
 
     @staticmethod
@@ -95,7 +96,8 @@ class Widevine(CencDrm):
         The certificate and license params are functions. unshackle gives them
         the challenge and the session ID.
         """
-        for kid in self.kids:
+        wanted = list(dict.fromkeys([*self.kids, *self.fragment_kids]))
+        for kid in wanted:
             if kid in self.content_keys:
                 continue
 
@@ -107,7 +109,7 @@ class Widevine(CencDrm):
                     cdm.set_service_certificate(session_id, cert)
 
                 if isinstance(cdm, HttpCdm):
-                    missing = [k for k in self.kids if k not in self.content_keys]
+                    missing = [k for k in wanted if k not in self.content_keys]
                     cdm.set_required_kids(missing, session_id=session_id)
 
                 challenge = cdm.get_license_challenge(session_id, self.pssh)

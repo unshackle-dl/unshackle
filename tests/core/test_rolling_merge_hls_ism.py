@@ -223,6 +223,7 @@ class FakeDRM:
     """The attributes the ISM merge reads from a licensed DRM: the KID for the synthesised tenc."""
 
     kids = [KID]
+    kid = KID
 
 
 CIPHER = [b"CIPHER%d" % i + b"X" * (50 + i) for i in range(len(PARTS))]

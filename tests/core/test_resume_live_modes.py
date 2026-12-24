@@ -13,6 +13,7 @@ from uuid import UUID
 import pytest
 import requests
 
+from tests.core.test_ism_init import KID as PIFF_KID
 from tests.core.test_ism_init import piff_fragment
 from tests.core.test_rolling_merge_hls_ism import (
     KID,
@@ -104,7 +105,8 @@ def segment_decryption(monkeypatch, on: bool) -> None:
 
 # a 16-byte IV that only fragment 0 can tell the merge, as a PIFF override the CENC rewrite must agree with
 PIFF16_PARTS = [
-    piff_fragment(override=True, iv_size=16).replace(b"\xab" * 64, bytes([0xD0 + i]) * 64) for i in range(len(PARTS))
+    piff_fragment(override=True, iv_size=16).replace(PIFF_KID, KID.bytes).replace(b"\xab" * 64, bytes([0xD0 + i]) * 64)
+    for i in range(len(PARTS))
 ]
 
 

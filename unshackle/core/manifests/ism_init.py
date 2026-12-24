@@ -19,6 +19,9 @@ from __future__ import annotations
 import binascii
 import struct
 from collections.abc import Iterator
+from uuid import UUID
+
+from unshackle.core.drm.verify import override_kid
 
 u8 = struct.Struct(">B")
 u16 = struct.Struct(">H")
@@ -435,7 +438,7 @@ def read_per_sample_iv_size(fragment: bytes) -> int | None:
     return None
 
 
-def piff_senc_to_cenc(fragment: bytes, iv_size: int = 8) -> bytes:
+def piff_senc_to_cenc(fragment: bytes, iv_size: int = 8, track_kid: UUID | None = None) -> bytes:
     """Rewrite a fragment's moof/traf PIFF sample-encryption uuid boxes as standard 'senc'.
 
     shaka-packager does not consume the PIFF uuid form. It finds no per-sample IVs, falls
@@ -452,7 +455,12 @@ def piff_senc_to_cenc(fragment: bytes, iv_size: int = 8) -> bytes:
     the first fragment by read_per_sample_iv_size. This function skips any fragment whose
     override disagrees, since tenc is the only IV width a CENC decrypter consults and a
     mismatch misparses every IV.
+
+    track_kid is the default KID of that tenc. An override that names another KID for its samples stays as it is too,
+    because senc cannot name one and the decrypter would take the content key of track_kid. The byte order of a GUID
+    names track_kid too.
     """
+    same = {None, track_kid, UUID(bytes_le=track_kid.bytes)} if track_kid else set()
     out: bytearray | None = None
     limit = len(fragment)
     trafs = [
@@ -488,6 +496,7 @@ def piff_senc_to_cenc(fragment: bytes, iv_size: int = 8) -> bytes:
                         size < 28 + strip  # short-circuits before reading the override fields
                         or int.from_bytes(fragment[offset + 28 : offset + 31], "big") != 1
                         or fragment[offset + 31] != iv_size
+                        or (same and override_kid(fragment, offset + 24, offset + size) not in same)
                     )
                 ):
                     offset += size

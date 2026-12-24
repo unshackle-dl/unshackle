@@ -59,6 +59,7 @@ class ClearKeyCENC:
         self.kids: list[UUID] = kid_list
         self.laurl: str | None = laurl
         self.content_keys: dict[UUID, str] = dict(content_keys or {})
+        self.fragment_kids: set[UUID] = set()
         self.data: dict = kwargs or {}
 
     @property
