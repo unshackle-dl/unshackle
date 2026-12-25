@@ -51,6 +51,67 @@ def test_build_job_sends_a_cookie_only_to_its_domain(tmp_path: Path) -> None:
     assert cookie_header(job, 1) is None
 
 
+@pytest.mark.parametrize(
+    ("path", "secure", "urls", "want", "reads"),
+    [
+        pytest.param(
+            "/v/a/seg1",
+            False,
+            ["https://cdn.example/v/a/seg1", "https://cdn.example/v/a/seg10"],
+            ["sid=1", None],
+            2,
+            id="path-below-the-folder",
+        ),
+        pytest.param(
+            "/v/a",
+            False,
+            ["https://cdn.example/v/a/seg1", "https://cdn.example/v/b/../a/seg2", "https://cdn.example/v/a/../b/seg3"],
+            ["sid=1", "sid=1", None],
+            2,
+            id="dot-segment",
+        ),
+        pytest.param(
+            "/",
+            True,
+            ["https://cdn.example/v/seg1", "https://cdn.example/v/seg2", "http://cdn.example/v/seg3"],
+            ["sid=1", "sid=1", None],
+            2,
+            id="secure",
+        ),
+    ],
+)
+def test_an_rnet_job_reads_the_jar_once_per_scheme_host_and_folder(
+    path: str,
+    secure: bool,
+    urls: list[str],
+    want: list[str | None],
+    reads: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = RnetSession()
+    session.cookies.set("sid", "1", domain="cdn.example", path=path, secure=secure)
+    read = Mock(wraps=helper.get_cookie_header)
+    monkeypatch.setattr(helper, "get_cookie_header", read)
+    items = [dict(url=u, save_path=tmp_path / str(i)) for i, u in enumerate(urls)]
+    job = helper.build_job(items, helper.session_spec(session), 4, True)
+    assert [cookie_header(job, i) for i in range(len(urls))] == want
+    assert read.call_count == reads
+
+
+@pytest.mark.parametrize("session", [RnetSession, Session])
+def test_a_cookie_with_no_path_for_another_host_does_not_stop_the_job(
+    session: Callable[[], RnetSession | Session], tmp_path: Path
+) -> None:
+    http = session()
+    http.cookies.set("sid", "1", domain="cdn.example")
+    http.cookies.set("other", "1", domain="other.example", path=None)
+    url = "https://cdn.example/v/seg1"
+    spec = helper.session_spec(http, urls=[url])
+    job = helper.build_job([dict(url=url, save_path=tmp_path / "1")], spec, 4, True)
+    assert cookie_header(job, 0) == "sid=1"
+
+
 def test_each_segment_has_the_cookie_header_that_requests_gives_it(tmp_path: Path) -> None:
     session = Session()
     jar = session.cookies

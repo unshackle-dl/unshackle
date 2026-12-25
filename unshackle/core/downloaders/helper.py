@@ -618,7 +618,7 @@ def cookie_header(
     split = urlsplit(str(request.url))
     path = cookiejar.request_path(MockRequest(request))  # type: ignore[attr-defined]
     folder = path[: path.rfind("/") + 1]
-    if any(p.startswith(folder) and len(p) > len(folder) for p in paths):
+    if any(p and p.startswith(folder) and len(p) > len(folder) for p in paths):
         return get_cookie_header(jar, request)
     key = (split.scheme, split.netloc, folder, request.headers.get("Host"))
     if key not in known:
@@ -635,11 +635,13 @@ def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[di
     base = {str(k): v for k, v in (spec.get("headers") or {}).items() if str(k).lower() != "accept-encoding"}
     base_cookie = any(k.lower() == "cookie" for k in base)
     session_proxy = spec.get("proxy") or None
+    paths = {c.path for c in jar}
+    headers_of: dict[tuple[Any, ...], str | None] = {}
     segments = []
     for index, item in enumerate(items):
         url = item["url"]
         own = {str(k): v for k, v in (item.get("headers") or {}).items()}
-        cookie = get_cookie_header(jar, Request("GET", url).prepare()) if len(jar) else None
+        cookie = cookie_header(jar, Request("GET", url).prepare(), paths, headers_of) if paths else None
         if cookie and not base_cookie and not any(k.lower() == "cookie" for k in own):
             own["Cookie"] = cookie
         segments.append(
