@@ -310,7 +310,7 @@ def test_a_one_file_track_that_streams_in_ranges_gets_its_box(
     data = one.read_bytes()
     at, end = next((body - 8, end) for kind, body, end in children(data) if kind == b"sidx")
     downloader = importlib.import_module("unshackle.core.downloaders.requests")
-    monkeypatch.setattr(downloader, "RANGE_PARALLEL_MIN_SIZE", 1)
+    monkeypatch.setattr(downloader, "INDEX_GROUPS_MIN_SIZE", 1)
     monkeypatch.setattr(downloader, "RANGE_PARALLEL_PART_SIZE", 1)
     server.RequestHandlerClass = RangeHandler
     dash_xml = DASH.from_text

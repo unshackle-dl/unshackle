@@ -135,6 +135,7 @@ def small_parts(monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]) -> Non
     """A file of any size can stream, and a group holds two subsegments of the video."""
     subsegments = index_of(files["video"])[2]
     pair = max(b[2] - a[1] for a, b in pairwise(subsegments)) + 1
+    monkeypatch.setattr(requests_module, "INDEX_GROUPS_MIN_SIZE", 1)
     monkeypatch.setattr(requests_module, "RANGE_PARALLEL_MIN_SIZE", 1)
     monkeypatch.setattr(requests_module, "RANGE_PARALLEL_PART_SIZE", pair)
 
@@ -288,7 +289,7 @@ def test_a_track_that_gains_nothing_keeps_the_collapse_and_reads_no_index(
     whole = collapsed(server, tmp_path, lambda: track_of(server, data))
     ctx = make_ctx(tmp_path, "track.mp4")
     if limit == "small":
-        monkeypatch.setattr(requests_module, "RANGE_PARALLEL_MIN_SIZE", len(data) + 1)
+        monkeypatch.setattr(requests_module, "INDEX_GROUPS_MIN_SIZE", len(data) + 1)
     elif limit == "large-index":
         monkeypatch.setattr(dash_module, "SAMPLE_PROBE_LIMIT", index_of(data)[1] - 1)
     elif limit == "large-subsegment":

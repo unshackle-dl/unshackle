@@ -70,10 +70,14 @@ WORKER_CEILING = 64
 # bytes in each boltcutter process; a segment that does not fit waits in its segment file.
 MERGE_MEMORY = 64 * 1024 * 1024
 
-RANGE_PARALLEL_MIN_SIZE = 64 * 1024 * 1024
+# a smaller file is the answer to the first request; the gain on a long round trip begins near 40 MiB, and with a
+# limit per connection here
+RANGE_PARALLEL_MIN_SIZE = 16 * 1024 * 1024
 RANGE_PARALLEL_MIN_PART_SIZE = 4 * 1024 * 1024
 # the workers take parts from a shared queue, so a slow connection holds one part of this size
 RANGE_PARALLEL_PART_SIZE = 16 * 1024 * 1024
+# DASH.index_groups takes no smaller file: its extra requests cost more than the decryption during the download gains
+INDEX_GROUPS_MIN_SIZE = 64 * 1024 * 1024
 # on Linux, from this many part runners the parts share one writer: a handle each is faster for fewer, slower for more
 SHARED_WRITER_MIN_RUNNERS = 8
 

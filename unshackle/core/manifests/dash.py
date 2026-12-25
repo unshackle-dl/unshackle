@@ -1301,8 +1301,8 @@ class DASH:
         own. A track gets groups once, so that a run after DownloadAgain takes the collapse.
         """
         from unshackle.core.downloaders.requests import (
+            INDEX_GROUPS_MIN_SIZE,
             MERGE_MEMORY,
-            RANGE_PARALLEL_MIN_SIZE,
             RANGE_PARALLEL_PART_SIZE,
             default_max_workers,
             speed_limiter,
@@ -1316,7 +1316,7 @@ class DASH:
         if (
             track.data["dash"].get("grouped")
             or not (index and int(index[2]) < SAMPLE_PROBE_LIMIT)
-            or not (span and span[0] == len(init_data) and span[1] + 1 >= RANGE_PARALLEL_MIN_SIZE)
+            or not (span and span[0] == len(init_data) and span[1] + 1 >= INDEX_GROUPS_MIN_SIZE)
             or workers < 2
             or speed_limiter is not None
             or isinstance(drm, CustomDRM)
