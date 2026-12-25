@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -20,3 +21,17 @@ def native(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     DOWNLOAD_CANCELLED.clear()
     yield
     DOWNLOAD_CANCELLED.clear()
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[helper.Process]:
+    """Each boltcutter process the helper starts."""
+    made: list[helper.Process] = []
+
+    class Recorded(helper.Process):
+        def __init__(self, path: Path) -> None:
+            super().__init__(path)
+            made.append(self)
+
+    monkeypatch.setattr(helper, "Process", Recorded)
+    return made

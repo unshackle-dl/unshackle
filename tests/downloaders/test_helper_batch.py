@@ -7,6 +7,7 @@ Each server orders the batch with events and deadlines: it holds a request until
 from __future__ import annotations
 
 import importlib
+import itertools
 import random
 import socket
 import sys
@@ -207,6 +208,39 @@ def test_a_segment_whose_connection_is_refused_fails_the_batch_with_its_url(
     finally:
         DOWNLOAD_CANCELLED.clear()
     assert " for url: http://127.0.0.1:" in str(caught.value)
+
+
+@pytest.mark.usefixtures("native")
+@pytest.mark.parametrize("merge", [False, True])
+def test_a_consumer_that_stops_with_the_event_pipe_full_gets_a_clean_end(
+    segments: Callable[[int], Segments],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    started: list[helper.Process],
+    merge: bool,
+) -> None:
+    """The first segment never arrives, so a merge holds the later ones in memory and writes them out only at its end."""
+    monkeypatch.setattr(dl, "HEDGE_MIN_WAIT", 60.0)
+    srv, count, out = segments(64), 3000, tmp_path / "segments"
+    released = threading.Event()
+    srv.hook = lambda handler, index, nth: index == 0 and released.wait(DEADLINE * 3)
+    job = dict(output=str(tmp_path / "out.bin"), inflate_max=1 << 20, keep=True, memory=1 << 20) if merge else None
+    events = dl.requests(srv.urls(count), out, "{i}.bin", session=Session(), max_workers=8, merge=job)
+    try:
+        read = [event for event in itertools.islice(events, 40) if "written" in event]
+        asked, deadline = 0, time.monotonic() + DEADLINE
+        while asked < len(srv.hits):
+            assert time.monotonic() < deadline, "boltcutter never stopped asking"
+            asked = len(srv.hits)
+            time.sleep(0.5)
+        assert asked < count, "the event pipe took every event"
+        events.close()
+    finally:
+        released.set()
+
+    assert [worker.proc.returncode for worker in started] == [0]
+    names = [f"{event['index']}.bin" if merge else event["file_downloaded"].name for event in read]
+    assert names and all((out / name).read_bytes() == payload(int(name[:-4]), srv.size) for name in names)
 
 
 @pytest.mark.usefixtures("native")

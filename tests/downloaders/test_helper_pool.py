@@ -124,20 +124,6 @@ def pids(session: Any) -> list[int]:
     return [worker.proc.pid for worker in helper.idle.get(session, [])]
 
 
-@pytest.fixture
-def started(monkeypatch: pytest.MonkeyPatch) -> list[helper.Process]:
-    """Each boltcutter process the helper starts."""
-    made: list[helper.Process] = []
-
-    class Recorded(helper.Process):
-        def __init__(self, path: Path) -> None:
-            super().__init__(path)
-            made.append(self)
-
-    monkeypatch.setattr(helper, "Process", Recorded)
-    return made
-
-
 @pytest.mark.usefixtures("native")
 def test_the_next_batch_of_a_session_runs_on_the_same_process_and_connection(
     server: KeepAlive, tmp_path: Path, started: list[helper.Process]

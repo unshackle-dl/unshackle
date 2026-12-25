@@ -859,11 +859,15 @@ class Process:
     def close(self) -> str:
         """End the process: the end of stdin cancels its job and ends it, a kill ends one that does not stop.
 
+        Nobody reads its events any more, so stdout closes too: a write that waits on a full pipe then fails.
         Returns how it exited, with the last line it wrote to stderr.
         """
         with contextlib.suppress(OSError):
             assert self.proc.stdin is not None
             self.proc.stdin.close()
+        with contextlib.suppress(OSError):
+            assert self.proc.stdout is not None
+            self.proc.stdout.close()
         try:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
