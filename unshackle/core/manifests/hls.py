@@ -106,6 +106,7 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
 from unshackle.core.temp import low_free_space
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
+from unshackle.core.tracks.dv_fixup import signal_dv
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore, segment_index
 from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, moof_still_encrypted
 from unshackle.core.utilities import get_extension, is_close_match, log_event
@@ -889,11 +890,19 @@ class HLS:
 
         inits: dict[InitAt, bytes | None] = {}
         read_init = HLS.init_reader(master, session, inits)
+        signalled: dict[InitAt, bytes] = {}
 
         def init_bytes(section: m3u8.model.InitializationSection) -> bytes:
-            """The bytes of an init segment, which raises when its request fails; each init segment is read once."""
-            data = inits[init_at(section)] = inits.get(init_at(section)) or HLS.fetch_init_section(session, section)
-            return data
+            """The bytes of an init segment, which raises when its request fails; each init segment is read once.
+
+            ``block_starts`` compares the bytes of the server, so ``inits`` holds them with no dvvC box.
+            """
+            at = init_at(section)
+            if at not in signalled:
+                data = inits[at] = inits.get(at) or HLS.fetch_init_section(session, section)
+                first = next((u for u, s in zip(urls, wanted_segments, strict=True) if s.init_section == section), None)
+                signalled[at] = signal_dv(track, data, first, session) if first else data
+            return signalled[at]
 
         plan = HlsKeyPlan.build(master, wanted_segments, track, cdm, bool(ctx.fairplay_bridge), read_init, session)
         plan.license(ctx)
@@ -917,7 +926,7 @@ class HLS:
             and plan.single_init(wanted_segments, blocks=True)
             and (session_drm is None or (cenc and short and str(config.decryption).lower() == "boltcutter"))
             and engine_merges(track)
-            and len(CipherKids(init_bytes(wanted_segments[0].init_section)).moov.timescales) == 1
+            and len(CipherKids(read_init(wanted_segments[0].init_section) or b"").moov.timescales) == 1
         )
         merges = engine_merges(track) and not isinstance(track, Subtitle) and not packed and (joins or not splits)
         cenc_engine = merges and (single_init or joins) and (session_drm is None or cenc)

@@ -428,8 +428,8 @@ least one and no track is left.
   that differs only in its encryption boxes. A subtitle block that starts at such a change keeps its
   cue times. The FFmpeg join keeps the codec configuration of the first block only. When H.265
   blocks have other parameter sets, unshackle first remuxes each block with its parameter sets in
-  band. Before the mux, such a track that goes to the Dolby Vision fixup or a hybrid loses the
-  parameter sets of its `hvcC` box, so its raw H.265 stream keeps every frame of an open GOP. A
+  band. Such a track that the Dolby Vision fixup or a hybrid takes as a raw H.265 stream first loses the
+  parameter sets of its `hvcC` box, so the raw file keeps every frame of an open GOP. A
   video whose blocks share one init segment and one `EXT-X-KEY` needs no FFmpeg join when
   [`merge_segments`](../reference/configuration/download.md#merge_segments) merges it during the download. A
   video join keeps the Dolby Vision configuration box (`dvcC` or `dvvC`) of the first block. A
@@ -700,10 +700,28 @@ unshackle puts the RPU straight into the samples of a base that is a fragmented 
 keeps the timestamps of the base. For any other base, FFmpeg writes a raw H.265 file, and
 `dovi_tool` injects the RPU into it.
 
-The fixup replaces the track file with a raw HEVC file. A raw HEVC file has no duration and
-FFmpeg cannot seek in it. When a hybrid base also gets the fixup, the pipeline keeps the
-container file of that track until its hybrid step is complete, and the hybrid step reads
-the container file.
+For a track with an HDR10 or HDR10+ base, unshackle adds a Dolby Vision configuration box (`dvvC`,
+profile 8.1) to an init segment that has no such box before it writes the track file. The box takes
+its level from the picture size and the frame rate. The longer init segment moves the media, so
+unshackle first reads the head of the first segment, with one request for each init segment, to see
+that the sample offsets start at the `moof` box. Before the mux, unshackle looks for an RPU in the
+first frame of the file. When the file has the box and the RPU, mkvmerge takes the MP4 as it is, with its
+timestamps. When the box is there and the RPU is not, unshackle changes the box to a `free` box, so
+the box never names Dolby Vision for a file without it.
+
+In each other case, the fixup replaces the track file with a raw HEVC file, from which mkvmerge
+finds the RPU. This is so for a file with no RPU in its first frame, for an init segment with more
+than one sample entry (for example one for a clear lead), and for these tracks when the server
+sends no box:
+
+- A track with another base, such as HLG, or with no frame rate in its manifest
+- A DASH track that downloads in one pass, because that file keeps the bytes of the server
+- A track whose sample offsets start at the start of the file (a base data offset in the `tfhd` box)
+- A track whose first `moof` box unshackle cannot read, such as one with HLS AES-128 encryption
+
+A raw HEVC file has no duration and FFmpeg cannot seek in it. When a hybrid base also gets the
+fixup, the pipeline keeps the container file of that track until its hybrid step is complete, and
+the hybrid step reads the container file.
 
 ## Request and HTTP session objects
 

@@ -541,9 +541,9 @@ A title uses it only when all of these are true:
 - Each video and audio track comes from DASH or HLS and is H.264, H.265, AAC, AC-3 or E-AC-3.
 - The title makes one output file, and its subtitles are SRT or ASS (`sub_format: srt` or `ass`).
 
-A `--sample` run, `-r HYBRID`, a Dolby Vision track that needs the fixup, 3D video, closed captions
-in the video, a DASH track with more than one period, an HLS track with `EXT-X-DISCONTINUITY` and a
-missing FFmpeg, FFprobe or mkvpropedit use mkvmerge. Also, the mux uses mkvmerge
+A `--sample` run, `-r HYBRID`, a track with Dolby Vision only in its supplemental codecs, 3D video,
+closed captions in the video, a DASH track with more than one period, an HLS track with
+`EXT-X-DISCONTINUITY` and a missing FFmpeg, FFprobe or mkvpropedit use mkvmerge. Also, the mux uses mkvmerge
 after the download when a track or subtitle file changed after FFmpeg read it, a track file holds a
 second track (for example closed captions), a track failed its checks, FFmpeg or mkvpropedit failed,
 FFmpeg left out the Dolby Vision configuration, the title or the track list did not fit at the start

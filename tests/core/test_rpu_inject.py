@@ -29,7 +29,7 @@ from unshackle.core.utils import dovi
 pytestmark = pytest.mark.unit
 
 SLICE, EOS, RPU = 1, 36, 62
-HVCC = bytes(21) + b"\xff\x01"
+HVCC = bytes(21) + b"\xff\1" + b"\xa1\0\1\0\3\x42\1\1"
 SHOWN = (0, 4, 2, 1, 3)
 """The place of each sample of a fragment in presentation order."""
 

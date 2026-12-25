@@ -468,7 +468,8 @@ def streamable(
 
     It needs one output file, every video and audio track and the first subtitle downloading at the same time, and
     each video and audio track merged by boltcutter in a codec that the FFmpeg copy keeps as mkvmerge does. A
-    sample, hybrid DV, the DV fixup, 3D, closed captions and a track that keeps only its own stream take mkvmerge.
+    sample, hybrid DV, a track with DV only in its supplemental codecs, 3D, closed captions and a track that keeps only
+    its own stream take mkvmerge.
     """
     from unshackle.core.manifests.segment_pipeline import engine_merges
     from unshackle.core.mux_step import group_videos_by_variant, merge_settings

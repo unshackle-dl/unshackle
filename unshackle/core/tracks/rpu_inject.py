@@ -10,32 +10,19 @@ from itertools import accumulate
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
-from unshackle.core.drm.verify import ENTRY_FIELDS, Moov, children, read_top_boxes
+from unshackle.core.drm.verify import Moov, children, read_top_boxes
+from unshackle.core.tracks import dv_signal
+from unshackle.core.tracks.dv_signal import RPU, add_dvvc, is_video
 
 START_CODE = b"\0\0\0\1"
 RPU_HEADER = b"\x7c\x01"
 """The NAL header of an RPU (type 62), which an RPU file leaves out."""
-RPU, END_OF_STREAM = 62, (36, 37)
+END_OF_STREAM = (36, 37)
 CLOSED, OPEN = range(16, 21), 21
 """The NAL types of a random access point: after an IDR or BLA no picture is shown before the pictures ahead of it, and
 after a CRA the leading pictures can be."""
 LARGEST_FRAGMENT = 256 * 1024 * 1024
 """A fragment is read into memory whole."""
-
-LEVELS = {
-    1: 1280 * 720 * 24,
-    2: 1280 * 720 * 30,
-    3: 1920 * 1080 * 24,
-    4: 1920 * 1080 * 30,
-    5: 1920 * 1080 * 60,
-    6: 3840 * 2160 * 24,
-    7: 3840 * 2160 * 30,
-    8: 3840 * 2160 * 48,
-    9: 3840 * 2160 * 60,
-    10: 3840 * 2160 * 120,
-    12: 7680 * 4320 * 60,
-}
-"""The most pixels each second of each Dolby Vision level; 11 is level 10 for a picture wider than 3840."""
 
 
 class Run(NamedTuple):
@@ -71,12 +58,6 @@ def parts(body: bytes) -> Iterator[tuple[bytes, bytes, bytes]]:
         start = stop
 
 
-def is_video(trak: bytes) -> bool:
-    track = Moov()
-    track.read(trak)
-    return b"vide" in track.handlers.values()
-
-
 class RpuInjection:
     """The injection of an RPU file into an MP4, one RPU for each sample of its video track in presentation order.
 
@@ -86,7 +67,7 @@ class RpuInjection:
     frame count. A damaged box can also raise one of `UNREADABLE`. The presentation times are in decode order.
     """
 
-    UNREADABLE = (struct.error, IndexError, ValueError, MemoryError, OverflowError, RecursionError)
+    UNREADABLE = dv_signal.UNREADABLE
 
     def __init__(self, source: Path, rpu: Path) -> None:
         self.source = source
@@ -113,7 +94,7 @@ class RpuInjection:
             self.nals[frame] = (len(payload) + 2).to_bytes(4, "big") + RPU_HEADER + payload
         self.latest_before = [-1 << 63, *accumulate(self.presentation_times, max)]
         self.earliest_from = list(accumulate(reversed(self.presentation_times), min))[::-1]
-        self.moov = self.signalled_moov()
+        self.moov = add_dvvc(box(b"moov", self.moov), self.frame_rate())
 
     def read_layout(self) -> None:
         """Read the header and the place of each sample. Every other box is left out of the output, because the new
@@ -212,60 +193,17 @@ class RpuInjection:
         track = next((struct.unpack_from(">I", body, 4)[0] for kind, _, body in parts(traf) if kind == b"tfhd"), 0)
         return track in self.track.timescales
 
-    def signalled_moov(self) -> bytes:
-        """The moov body with a dvvC box (profile 8.1) behind the hvcC box of its one HEVC sample entry.
-
-        Some sample entries end in four zero bytes, and a box behind those is lost.
-        """
-        moov = self.moov
-        start, end, parents = 0, len(moov), []
-        for name in (b"trak", b"mdia", b"minf", b"stbl", b"stsd"):
-            found = [(body, stop) for kind, body, stop in children(moov, start, end) if kind == name]
-            if len(found) != 1:
-                raise ValueError(f"{len(found)} {name.decode()} boxes")
-            start, end = found[0]
-            parents.append((start, end))
-        entries = list(children(moov, start + 8, end))
-        if len(entries) != 1 or entries[0][0] not in (b"hvc1", b"hev1"):
-            raise ValueError(f"sample entries {[kind for kind, _, _ in entries]}")
-        _, start, end = entries[0]
-        parents.append((start, end))
-        boxes = {kind: (body, stop) for kind, body, stop in children(moov, start + ENTRY_FIELDS[b"encv"][0], end)}
-        if b"dvcC" in boxes or b"dvvC" in boxes:
-            raise ValueError("the sample entry signals Dolby Vision")
-        config = moov[slice(*boxes.get(b"hvcC", (0, 0)))]
-        # drop_hvcc_arrays leaves no parameter sets, and only a raw H.265 file makes mkvmerge take them from the samples
-        if len(config) < 23 or config[21] & 3 != 3 or not config[22]:
-            raise ValueError("an hvcC with no parameter sets or with short NAL lengths")
-
-        width, height = struct.unpack_from(">HH", moov, start + 24)
-        record = struct.pack(">BBHB", 1, 0, 8 << 9 | self.level(width, height) << 3 | 0b101, 1 << 4)
-        out = bytearray(moov)
-        at = boxes[b"hvcC"][1]
-        out[at:at] = box(b"dvvC", record.ljust(24, b"\0"))
-        for body, stop in parents:
-            if struct.unpack_from(">I", moov, body - 8)[0] != stop - body + 8:
-                raise ValueError("a 64-bit box size in the moov")
-            struct.pack_into(">I", out, body - 8, stop - body + 40)
-        return bytes(out)
-
-    def level(self, width: int, height: int) -> int:
-        """The Dolby Vision level of the picture size and the mean frame rate, as mkvmerge sets it for raw H.265."""
+    def frame_rate(self) -> float:
+        """The mean frame rate."""
         timescale = next(iter(self.track.timescales.values()))
-        rate = round(
-            (len(self.presentation_times) - 1)
-            * timescale
-            / max(max(self.presentation_times) - min(self.presentation_times), 1),
-            2,
-        )
-        level = next((level for level, pixels in LEVELS.items() if width * height * rate <= pixels), 13)
-        return 11 if level == 10 and width > 3840 else level
+        span = max(self.presentation_times) - min(self.presentation_times)
+        return round((len(self.presentation_times) - 1) * timescale / max(span, 1), 2)
 
     def write(self, output: Path) -> None:
         """Write the MP4 with the RPUs. An error deletes the unfinished output."""
         try:
             with self.source.open("rb") as f, output.open("wb") as out:
-                out.write(self.ftyp + box(b"moov", self.moov))
+                out.write(self.ftyp + self.moov)
                 frames = iter(range(len(self.nals)))
                 for fragment in self.fragments:
                     out.write(self.injected(f, fragment, frames))

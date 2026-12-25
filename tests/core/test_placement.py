@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 from pymediainfo import MediaInfo
 
+from tests.core.test_dv_signal import WITH_RPU, dvvc
+from tests.core.test_rpu_inject import fragment, frames, moov
 from tests.lang_selection.test_kind_only_selection import FakeService, run, stub_hybrid
 from unshackle.core.config import config
 from unshackle.core.placement import Placement
@@ -130,3 +132,28 @@ def test_a_no_mux_run_keeps_both_same_language_aac_tracks(
     flags: dict[str, Any] = {"no_mux": True, "audio_description": True, "no_folder": True}
     assert run(monkeypatch, caplog, {}, service=DownloadedAudio(tmp_path), to_end=True, **flags) is None
     assert sorted(p.read_bytes() for p in out.iterdir()) == [b"a", b"ad"]
+
+
+@pytest.mark.parametrize("rpu", [True, False])
+def test_a_no_mux_run_keeps_the_dv_box_only_beside_an_rpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, rpu: bool
+) -> None:
+    class DownloadedVideo(FakeService):
+        def get_tracks(self, title: Episode) -> Tracks:
+            tracks = super().get_tracks(title)
+            for track in tracks.videos:
+                track.dv_compatible_bitstream = True
+                track.path = tmp_path / "Video.mp4"
+                track.path.write_bytes(moov(extra=dvvc(6)) + fragment(0, WITH_RPU if rpu else frames()))
+            return tracks
+
+    out = tmp_path / "out"
+    monkeypatch.setattr(config.directories, "downloads", out)
+    monkeypatch.setattr(config, "output_template", {"series": "{title}.{season_episode}.{hdr}"})
+    monkeypatch.setattr(config, "folder_templates", {"series": "{title}.{season}.{hdr}"})
+    stub_hybrid(monkeypatch)
+    service = DownloadedVideo({1: {}})
+    assert run(monkeypatch, caplog, {}, service=service, to_end=True, no_mux=True) is None
+    [video] = [path for path in out.rglob("*") if path.is_file() and path.stat().st_size]
+    assert (b"dvvC" in video.read_bytes()) is rpu
+    assert [".DV" in name for name in (video.parent.name, video.name)] == [rpu, rpu], video

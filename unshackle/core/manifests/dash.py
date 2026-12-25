@@ -70,6 +70,7 @@ from unshackle.core.manifests.trim import trim_overlaps
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import RnetSession, unrecorded
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
+from unshackle.core.tracks.dv_fixup import signal_dv
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore, segment_index
 from unshackle.core.tracks.track import (
     DRM_PREFERENCE_TYPES,
@@ -1007,6 +1008,10 @@ class DASH:
                 for url, bytes_range in segments
             ]
             output_dir, filename = save_dir, f"{{i:0{len(str(len(segments)))}}}.mp4"
+            for span in spans if multi else ():
+                span.init = span.init and signal_dv(track, span.init, urls[span.start], session)
+            if not multi:
+                init_data = init_data and signal_dv(track, init_data, urls[0], session)
 
         first = staging(save_dir)
         if use_segment_decrypt:

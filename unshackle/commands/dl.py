@@ -97,6 +97,7 @@ from unshackle.core.titles import Movie, Movies, Music, Series, Song, Title_T
 from unshackle.core.titles.episode import Episode
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
+from unshackle.core.tracks.dv_fixup import settle_dv_box
 from unshackle.core.tracks.selection import Kept, Skip, TrackSelection, generated_dv_ranges
 from unshackle.core.tracks.subtitle_convert import PYCAPTION_WRITERS, SUBSTATION, build_ass_style
 from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_data_reference_indexes
@@ -2900,6 +2901,9 @@ class dl:
                     skip_mux = True
 
                 if skip_mux:
+                    for video in title.tracks.videos:
+                        if video.dv_compatible_bitstream and video.path:
+                            settle_dv_box(video.path)
                     sample_track = next(iter(title.tracks.videos or title.tracks.audio or title.tracks.subtitles), None)
                     final_dir = placement.folder(
                         MediaInfo.parse(sample_track.path)
