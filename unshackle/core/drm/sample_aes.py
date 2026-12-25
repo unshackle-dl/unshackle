@@ -187,9 +187,7 @@ def write_pes(
         pos += size
 
 
-def write_stream(
-    out: bytearray, groups: list[list[tuple[int, int]]], stream_type: int, key: bytes, iv: bytes
-) -> None:
+def write_stream(out: bytearray, groups: list[list[tuple[int, int]]], stream_type: int, key: bytes, iv: bytes) -> None:
     """Decrypt the PES groups of one PID, joining the stream when a NAL or audio frame crosses a PES boundary."""
     parsed = []
     for slots in groups:
