@@ -12,15 +12,14 @@ from typing import Any
 import brotli
 from aiohttp import web
 
+from unshackle.core.constants import MAX_INFLATE_BYTES
+
 zstd: Any
 try:
     zstd = importlib.import_module("compression.zstd")
 except ImportError:
     zstd = None
 
-# Cap the inflated size of a peer-supplied compressed blob (cookies, session cache,
-# serialized manifests) so a tiny payload cannot expand without bound (zip-bomb DoS).
-MAX_INFLATE_BYTES = 64 * 1024 * 1024  # 64 MiB
 COMPRESS_THREAD_SIZE = 1024 * 1024
 PREFERENCE = ("zstd", "br", "gzip")
 LEVELS = {"zstd": 3, "br": 3}

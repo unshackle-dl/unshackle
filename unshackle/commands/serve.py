@@ -14,10 +14,12 @@ from typing import Any
 import click
 from aiohttp import web
 
+import unshackle.commands.dl  # noqa: F401  a request that imports these later fails when an update changed the checkout
+import unshackle.commands.env  # noqa: F401
 import unshackle.core.config as config_module
+import unshackle.core.remote_service  # noqa: F401
 from unshackle.core import binaries
 from unshackle.core import session as http_session
-from unshackle.core.api import cors_middleware, no_5xx_middleware, setup_routes
 from unshackle.core.api.compression import compression_middleware
 from unshackle.core.api.events import publish_refresh_events, publish_service_event
 from unshackle.core.api.handlers import (
@@ -34,6 +36,7 @@ from unshackle.core.api.handlers import (
     validate_server_accounts,
 )
 from unshackle.core.api.key_policy import KeyPolicy, api_keys, rate_limit_error
+from unshackle.core.api.routes import cors_middleware, no_5xx_middleware, setup_routes
 from unshackle.core.api.stats import (
     cdm_log_middleware,
     key_id,

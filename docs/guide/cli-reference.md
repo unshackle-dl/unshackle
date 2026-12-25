@@ -36,7 +36,7 @@ Every invocation prints a banner and, when you enable `update_checks` in your co
 | `-d`, `--debug` | Enable `DEBUG`-level logs and JSON debug logging. Silences noisy HTTP libraries unless `debug_requests` is set in config. |
 | `-h`, `--help`, `-?` | Show help and exit. |
 
-Commands are auto-discovered, so third-party command modules dropped into the commands directory appear automatically.
+Commands are auto-discovered, so third-party command modules dropped into the commands directory appear automatically. A command file that fails to load does not stop the other commands. Its error shows in the command list of `unshackle --help` and when you call that command.
 
 ---
 

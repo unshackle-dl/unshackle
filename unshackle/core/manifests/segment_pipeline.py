@@ -22,7 +22,7 @@ from typing import Any, BinaryIO
 from uuid import UUID
 
 from unshackle.core.config import config
-from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack, DownloadCancelled
+from unshackle.core.constants import DOWNLOAD_CANCELLED, MAX_INFLATE_BYTES, AnyTrack, DownloadCancelled
 from unshackle.core.downloaders.requests import default_max_workers
 from unshackle.core.drm import (
     DRM_T,
@@ -179,7 +179,6 @@ class Engine:
 
     def job(self, store: SegmentStore, path: Path) -> dict[str, Any]:
         """The merge field of the boltcutter job: the segments from the store cursor on go to the output at path."""
-        from unshackle.core.api.compression import MAX_INFLATE_BYTES
         from unshackle.core.downloaders.requests import MERGE_MEMORY
         from unshackle.core.drm.decrypters import boltcutter_keys
 
@@ -266,7 +265,6 @@ def inflate_gzip(path: Path) -> None:
     with open(path, "rb") as f:
         if f.read(3) != b"\x1f\x8b\x08":
             return
-    from unshackle.core.api.compression import MAX_INFLATE_BYTES
 
     decompressor = zlib.decompressobj(31)
     try:

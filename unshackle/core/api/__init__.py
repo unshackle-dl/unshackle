@@ -1,3 +1,1 @@
-from unshackle.core.api.routes import cors_middleware, no_5xx_middleware, setup_routes
-
-__all__ = ["setup_routes", "cors_middleware", "no_5xx_middleware"]
+"""The REST API server. A download uses single modules of this package, so the package itself imports none."""
