@@ -1030,7 +1030,7 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
     def on_file(event: dict[str, Any]) -> Events:
         files.add(event["index"])
         if "merge" in job:
-            return (dict(written=event["written"], advance=1),)
+            return (dict(written=event["written"], index=event["index"], advance=1),)
         downloaded = dict(file_downloaded=paths[event["index"]], written=event["written"])
         return (downloaded, dict(advance=1)) if job["segmented"] else (downloaded,)
 

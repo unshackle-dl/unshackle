@@ -15,6 +15,7 @@ from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import cache, partial
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 from urllib.parse import urljoin, urlparse
@@ -38,6 +39,7 @@ from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, c
 from unshackle.core.drm.key_args import zero_kid_key
 from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import (
+    CipherKids,
     decrypt_track,
     has_encrypted_entry,
     has_encrypted_sample_entry,
@@ -142,10 +144,10 @@ def mdhd_timescale(init_data: bytes) -> int | None:
     return None
 
 
-def tfdt_fields(data: bytes) -> list[tuple[int, int, int]]:
-    """(offset, width, value) of each tfdt baseMediaDecodeTime in a fragment; a tfdt too short for its field is skipped."""
+def tfdt_fields(data: bytes, start: int = 0, end: int | None = None) -> list[tuple[int, int, int]]:
+    """(offset, width, value) of each tfdt baseMediaDecodeTime in ``data[start:end]``; one too short for its field is skipped."""
     fields = []
-    for kind, body, box_end in walk(data):
+    for kind, body, box_end in walk(data, start, end):
         if kind != b"tfdt" or box_end - body < 8:
             continue
         width = 8 if data[body] == 1 else 4
@@ -196,6 +198,29 @@ class PeriodRebase:
                 dst.write(shifted_tfdt(value, self.offset, width, segment_file))
             dst.seek(end)
 
+    def retime(self, path: Path, offsets: list[int]) -> None:
+        """Move the tfdt of each segment in place in a merged file, as `append` does; `offsets` bound the segments.
+
+        Each new value is known before the first write, so a tfdt that does not fit its field changes nothing.
+        """
+        run = PeriodRebase(self.periods, self.timescale)
+        moved: list[tuple[int, bytes]] = []
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            for i, (start, end) in enumerate(pairwise(offsets)):
+                period = self.periods.get(i)
+                if period is None and not run.offset:
+                    continue
+                fields = tfdt_fields(cast(bytes, data), start, end)
+                if period and fields:
+                    run.start_period(fields[0][2], *period)
+                if run.offset:
+                    moved += [(at, shifted_tfdt(value, run.offset, width, path)) for at, width, value in fields]
+        with open(path, "r+b") as out:
+            for at, value in moved:
+                out.seek(at)
+                out.write(value)
+        self.joins = run.joins
+
     def start_period(self, first: int, out_start: float, duration: float, pto: float) -> None:
         """Set the shift for a period from its first tfdt and its manifest timing.
 
@@ -239,6 +264,9 @@ def kind_and_lang(adaptation_set: Element) -> tuple[str | None, str]:
     kind = adaptation_set.get("contentType") or mime.split("/")[0] or None
     return kind, (adaptation_set.get("lang") or "").split("-")[0].lower()
 
+
+LONGEST_SEGMENT = 30.0
+"""Seconds. A period with one longer segment holds one whole file, which boltcutter would keep in memory to decrypt."""
 
 SPAN_MEDIA = (b"styp", b"moof", b"emsg", b"prft")
 """The top-level boxes that start the media of a decrypted span; the boxes before the first of them are its head."""
@@ -781,6 +809,7 @@ class DASH:
         spans: list[PeriodSpan] = []
         period_inits: dict[Any, tuple[bytes | None, UUID | None, Any]] = {}
         manifest_kids: tuple[UUID, ...] = ()
+        whole_file = False
 
         content_periods = [p for p in all_periods if DASH.is_content_period(p, filtered_period_ids)]
         period_count = len(content_periods)
@@ -844,6 +873,7 @@ class DASH:
                 known = (p_init, kid or single, DASH.span_shape(p_init, named, manifest_kids))
                 period_inits.setdefault(named, known)
 
+            whole_file |= len(p_segments) == 1 and (content_timing[period_idx][1] or 0) > LONGEST_SEGMENT
             first_segment = len(segments)
             for seg in p_segments:
                 if seg not in seen_segments:
@@ -928,17 +958,22 @@ class DASH:
             rebase = PeriodRebase(period_starts, timescale)
         append = rebase.append if rebase else partial(append_segment, is_text_subtitle=is_text_subtitle)
 
-        def trim(path: Path, after: int | None = None) -> None:
+        def trim(path: Path, after: int | None = None, kids: CipherKids | None = None) -> None:
             """Drop the audio samples that overlap the next period in `path`, which the fragment at `after` follows."""
             if not (rebase and rebase.joins and isinstance(track, Audio)):
                 return
             try:
-                if dropped := trim_overlaps(path, rebase.joins, after):
+                if dropped := trim_overlaps(path, rebase.joins, after, kids):
                     log.debug(f"Dropped {dropped} audio samples that overlap the next period: {path.name}")
             except Exception as e:
                 log.warning(f"Could not trim the audio overlaps of {path.name}: {e}")
 
-        merges = use_rolling_merge and not rebase and not isinstance(drm, CustomDRM) and engine_merges(track)
+        merges = (
+            use_rolling_merge
+            and not isinstance(drm, CustomDRM)
+            and not (rebase and drm and whole_file)
+            and engine_merges(track)
+        )
         use_segment_decrypt = (
             not collapse_single_url and bool(init_data) and can_use(drm, config.decryption, init_data, merges)
         )
@@ -958,7 +993,7 @@ class DASH:
             seconds = [duration / segment_timescale for duration in segment_durations] if segment_timescale else []
             prove_first(track, ctx, session, drm, init_data, urls, filename, first, seconds, track_kid)
 
-        engine = Engine(init_data) if merges else None
+        engine = Engine(init_data, retime=rebase.retime if rebase else None) if merges else None
         decrypter: SegmentPool | None = None
         if engine and use_segment_decrypt and str(config.decryption).lower() == "boltcutter":
             engine.drm = drm
@@ -1042,13 +1077,13 @@ class DASH:
             merge_downloaded(track, ctx, "DASH", store, init_data, append, rebase_periods if rebase_vtt else None)
         check_boxes(track, ctx, save_path, None if decrypter else drm)
 
-        trim(save_path)
+        kids = engine.kids if engine and engine.drm else (decrypter.kids if decrypter else None)
+        trim(save_path, kids=kids)
 
         if unlicensable and not init_data and has_encrypted_sample_entry(save_path):
             store.discard()
             raise DASH.unsupported_systems(protections)
 
-        kids = engine.kids if engine and engine.drm else (decrypter.kids if decrypter else None)
         complete_track(track, ctx, drm, store, decrypt=not decrypter and not (merger and merger.decrypted), kids=kids)
 
     @staticmethod

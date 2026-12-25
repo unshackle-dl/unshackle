@@ -2,7 +2,7 @@ import logging
 import math
 import os
 import struct
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 from uuid import UUID
@@ -763,6 +763,14 @@ class CipherKids:
     def add(self, index: int, kids: list[list[str]]) -> None:
         """Record the KIDs of segment ``index`` as boltcutter reports them: the hex KIDs of each traf."""
         self.segments[index] = [{UUID(hex=kid) for kid in traf} for traf in kids]
+
+    def drop(self, trafs: Collection[int], total: int) -> None:
+        """Forget the trafs that a trim cut whole, by their place in the file, which had ``total`` before the trim."""
+        at = total - sum(map(len, self.segments.values()))
+        for index in sorted(self.segments):
+            kids = self.segments[index]
+            self.segments[index] = [traf for place, traf in enumerate(kids, at) if place not in trafs]
+            at += len(kids)
 
     def kid_map(self, path: Path, indexes: Sequence[int] | None = None) -> KidMap | None:
         """The KID map of the clear file ``path``, which holds the segments ``indexes`` (all from 0) after the init."""

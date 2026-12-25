@@ -14,6 +14,7 @@ import requests
 from lxml import etree
 
 from unshackle.core.config import config
+from unshackle.core.drm.verify import CipherKids
 from unshackle.core.manifests import DASH, HLS
 from unshackle.core.manifests.dash import PeriodRebase, mdhd_timescale, tfdt_fields
 from unshackle.core.manifests.ism_init import box, build_sinf, full_box
@@ -452,6 +453,22 @@ def test_trim_overlaps_drops_a_fragment_wholly_past_the_next_one(tmp_path: Path)
     data = path.read_bytes()
     assert tfdts(data) == [0, 3 * 1024 + 400]
     assert data.count(b"mdat") == 2
+
+
+@pytest.mark.parametrize("known", [0, 1], ids=["every-segment", "the-first-has-no-kids"])
+def test_trim_overlaps_forgets_the_kids_of_a_fragment_it_drops_whole(tmp_path: Path, known: int) -> None:
+    """The KIDs of the other fragments stay with them, also when an earlier run decrypted the first segments."""
+    path = tmp_path / "audio.mp4"
+    times = [(0, 3), (3 * 1024, 3), (3 * 1024 + 400, 2)]
+    path.write_bytes(init_segment(48000) + b"".join(audio_fragment(time, count) for time, count in times))
+    kids = CipherKids(init_segment(48000))
+    for index in range(known, 3):
+        kids.add(index, [[f"{index + 1:032x}"]])
+    before = dict(kids.segments)
+
+    trim_overlaps(path, {3 * 1024 + 400}, kids=kids)
+
+    assert kids.segments == {**before, 1: []}
 
 
 @pytest.mark.parametrize(

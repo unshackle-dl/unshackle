@@ -8,7 +8,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from unshackle.core.drm.verify import ENTRY_FIELDS, children, walk
+from unshackle.core.drm.verify import ENTRY_FIELDS, CipherKids, children, walk
 from unshackle.core.manifests.ism_init import box
 
 log = logging.getLogger("DASH")
@@ -111,7 +111,8 @@ def read_samples(
     if len(trafs) != 1:
         return None
     traf = trafs[0][1:]
-    kids = child_boxes(data, traf[0] + 8, traf[1])
+    # decryption leaves a free box in place of each encryption box
+    kids = [b for b in child_boxes(data, traf[0] + 8, traf[1]) if b[0] != b"free"]
     named = {k: (s, e) for k, s, e in kids}
     truns = [c for c in kids if c[0] == b"trun"]
     if b"tfdt" not in named or b"tfhd" not in named or len(truns) != 1 or mdat is None:
@@ -220,13 +221,14 @@ def sample_iv_size(data: bytes, start: int, end: int) -> int:
     return -1
 
 
-def trim_overlaps(path: Path, joins: Collection[int], after: int | None = None) -> int:
+def trim_overlaps(path: Path, joins: Collection[int], after: int | None = None, kids: CipherKids | None = None) -> int:
     """Drop the samples of a fragment that start after the period join that follows it; returns how many it dropped.
 
     A restarted period begins at the manifest end of the one before it, but that period's audio can run past
     its end, and a player plays every sample in turn, so each join would push the audio later. ``joins`` holds
     the decode time of each period start; a sample before one stays while its middle falls before it. ``after`` is the
-    decode time of the fragment that follows the file, for a file that holds one part of a track. A file
+    decode time of the fragment that follows the file, for a file that holds one part of a track. ``kids`` loses the
+    fragments that go whole, so that each other one keeps its KID. A file
     it cannot read to the end stays as it is, and a sidx becomes a free box, as the fragment sizes change.
     """
     if not joins or not path.stat().st_size:
@@ -234,20 +236,27 @@ def trim_overlaps(path: Path, joins: Collection[int], after: int | None = None) 
     temp = path.with_suffix(path.suffix + ".trim")
     try:
         with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
-            dropped = write_trimmed(cast(bytes, mapped), temp, joins, after)
+            dropped, cut, trafs = write_trimmed(cast(bytes, mapped), temp, joins, after)
         if dropped:
             temp.replace(path)
+            if kids:
+                kids.drop(cut, trafs)
         return dropped
     finally:
         temp.unlink(missing_ok=True)
 
 
-def write_trimmed(data: bytes, temp: Path, joins: Collection[int], after: int | None = None) -> int:
-    """Write ``data`` with the samples past each join dropped to ``temp``; returns 0 and writes nothing when none."""
+def write_trimmed(
+    data: bytes, temp: Path, joins: Collection[int], after: int | None = None
+) -> tuple[int, list[int], int]:
+    """Write ``data`` with the samples past each join dropped to ``temp``, or nothing when there are none.
+
+    Returns how many it dropped, the places of the trafs that went whole, and how many trafs ``data`` has.
+    """
     top = child_boxes(data, 0, len(data))
     moov = next(((s, e) for k, s, e in top if k == b"moov"), None)
     if not moov or top[-1][2] != len(data):
-        return 0
+        return 0, [], 0
     trex = next((b for k, b, _ in walk(data, moov[0] + 8, moov[1]) if k == b"trex"), None)
     defaults = (be32(data, trex + 12), be32(data, trex + 16)) if trex is not None else (0, 0)
     iv_size = sample_iv_size(data, moov[0] + 8, moov[1])
@@ -278,7 +287,16 @@ def write_trimmed(data: bytes, temp: Path, joins: Collection[int], after: int | 
     if untrimmable:
         log.debug(f"Left {untrimmable} overlapping audio fragments it cannot rewrite: {temp.stem}")
     if not keep:
-        return 0
+        return 0, [], 0
+
+    cut: list[int] = []
+    trafs = 0
+    for i, (kind, start, end) in enumerate(top):
+        if kind == b"moof":
+            count = sum(k == b"traf" for k, _, _ in child_boxes(data, start + 8, end))
+            if keep.get(i) == 0:
+                cut += range(trafs, trafs + count)
+            trafs += count
 
     by_index = dict(fragments)
     with open(temp, "wb") as out:
@@ -292,4 +310,4 @@ def write_trimmed(data: bytes, temp: Path, joins: Collection[int], after: int | 
                     out.write(rebuild_fragment(data, (start, end), top[i + 1][1:], by_index[i], keep[i]))
             else:
                 out.write(data[start:end])
-    return sum(len(by_index[i].durations) - kept for i, kept in keep.items())
+    return sum(len(by_index[i].durations) - kept for i, kept in keep.items()), cut, trafs

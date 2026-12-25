@@ -16,6 +16,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID
@@ -49,7 +50,7 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import AnySession
 from unshackle.core.tracks import DownloadContext, Subtitle, Track
 from unshackle.core.tracks.segment_store import SegmentStore, decrypted, resumes, segment_index
-from unshackle.core.tracks.track import assert_fragments_decrypted, not_mp4
+from unshackle.core.tracks.track import assert_fragments_decrypted, iter_top_level_boxes, not_mp4
 from unshackle.core.utilities import log_event, try_ensure_utf8
 
 log = logging.getLogger("download")
@@ -140,6 +141,25 @@ class Engine:
     drm: DRM_T | None = None
     aes: list[tuple[ClearKey, bytes]] = field(default_factory=list)
     piff: int | None = None
+    retime: Callable[[Path, list[int]], None] | None = None
+    """Moves decode times in place in the finished output, which gets the ``offsets`` of the segments."""
+    sizes: dict[int, int] = field(default_factory=dict)
+    """The bytes of each segment, as the file events of boltcutter report them."""
+
+    def offsets(self, path: Path, total: int) -> list[int]:
+        """Where each segment starts in the finished output at path, then the end of the last one.
+
+        MergeRefused when the sizes do not add up to the file or a segment does not start at a box: a gzip body
+        reports its size before it was inflated.
+        """
+        from unshackle.core.downloaders.helper import MergeRefused
+
+        offsets = list(accumulate((self.sizes.get(i, 0) for i in range(total)), initial=len(self.init or b"")))
+        end = path.stat().st_size
+        starts = {at for _, at, _ in iter_top_level_boxes(path)} | {end}
+        if len(self.sizes) != total or offsets[-1] != end or not starts.issuperset(offsets):
+            raise MergeRefused("the segment sizes do not match the output")
+        return offsets
 
     @cached_property
     def keys(self) -> list[str]:
@@ -426,14 +446,15 @@ def engine_merge(
     failure keeps the output for the next run only when the store records its checkpoint; a MergeRefused keeps nothing.
     ctx.on_merge hears when the output starts to grow from a new file or the checkpoint, and how the merge ended. It
     hears a failure at the start for a track with no init segment, and for an encrypted track that boltcutter does not
-    decrypt, whose decryption after the merge replaces the output.
+    decrypt, whose decryption after the merge replaces the output, and for an engine that retimes the output.
     """
     from unshackle.core.downloaders.helper import MergeRefused
 
     merged = EngineMerge(store.cursor, store.length, engine.decrypts)
     store.cut_back()
     if ctx.on_merge:
-        ctx.on_merge(track, ctx.save_path, None if engine.init and (engine.decrypts or not track.drm) else False)
+        final = engine.init and (engine.decrypts or not track.drm) and not engine.retime
+        ctx.on_merge(track, ctx.save_path, None if final else False)
     stream = track.downloader(
         urls=urls,
         output_dir=output_dir,
@@ -462,11 +483,16 @@ def engine_merge(
                     index, kids = update["kids"]
                     engine.kids.add(store.cursor + index, kids)
                 else:
-                    update.pop("written", None)
+                    if (index := update.pop("index", None)) is not None:
+                        engine.sizes[store.cursor + index] = update.pop("written")
                     downloaded = update.get("downloaded")
                     if downloaded and downloaded.endswith("/s"):
                         update["downloaded"] = f"{label} {downloaded}"
                     ctx.progress(**update)
+        if engine.retime and merged.cursor == len(urls):
+            offsets = engine.offsets(ctx.save_path, len(urls))
+            store.rewriting()
+            engine.retime(ctx.save_path, offsets)
     except MergeRefused:
         if ctx.on_merge:
             ctx.on_merge(track, ctx.save_path, False)

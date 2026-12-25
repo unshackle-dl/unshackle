@@ -307,7 +307,9 @@ cannot keep up with the download.
 unshackle merges the track itself, with a cursor on the next segment it needs, when a plugin or
 service reads each segment file as it arrives, when the downloader is not the one of unshackle,
 when boltcutter does not decrypt an encrypted ISM track, or when boltcutter refuses to decrypt a
-segment in the middle of the track. That last track downloads again. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
+segment in the middle of the track. That last track downloads again. boltcutter also merges a DASH
+track with more than one period when its content key does not change at a period, and unshackle then
+moves the decode times of its periods in the finished file. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
 appended after its decryption completes, never before.
 
 This option is on by default. On an SSD and a local server, a clear DASH track of 934 MB took 0.48 s
@@ -520,7 +522,8 @@ A title uses it only when all of these are true:
 - The title makes one output file, and its subtitles are SRT or ASS (`sub_format: srt` or `ass`).
 
 A `--sample` run, `-r HYBRID`, a Dolby Vision track that needs the fixup, 3D video, closed captions
-in the video and a missing FFmpeg, FFprobe or mkvpropedit use mkvmerge. Also, the mux uses mkvmerge
+in the video, a DASH track with more than one period and a missing FFmpeg, FFprobe or mkvpropedit
+use mkvmerge. Also, the mux uses mkvmerge
 after the download when a track or subtitle file changed after FFmpeg read it, a track file holds a
 second track (for example closed captions), a track failed its checks, FFmpeg or mkvpropedit failed,
 FFmpeg left out the Dolby Vision configuration, the title or the track list did not fit at the start
