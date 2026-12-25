@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import subprocess
+import tempfile
 import time
 from enum import Enum
 from fractions import Fraction
@@ -18,6 +19,7 @@ from unshackle.core.config import config
 from unshackle.core.drm.verify import has_second_view
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.tracks.track import Track
+from unshackle.core.tracks.vui import UNREADABLE, read_entry, write_sps
 from unshackle.core.utilities import FPS, get_boxes, log_event
 from unshackle.core.utils.subprocess import ToolFailed, log_tool_run, run_tool
 
@@ -522,6 +524,10 @@ class Video(Track):
         downstream tools mis-classify the file. The manifest-derived range is the
         source of truth. Skips SDR, DV, and HYBRID. Returns True if unshackle rewrote
         the bitstream.
+
+        FFmpeg rewrites one frame, and its SPS goes over the one in the sample entry of the
+        file, which keeps its path. A file that is not fragmented or has an SPS elsewhere, or
+        whose SPS changes its length, is copied through FFmpeg whole.
         """
         bsf = self.vui_bsf()
         if bsf is None:
@@ -533,34 +539,44 @@ class Video(Track):
 
         original_path = self.path
         output_path = original_path.with_stem(f"{original_path.stem}_vui")
+        rewrite = [
+            str(binaries.FFMPEG),
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            # ffmpeg exits 0 after dropping packets the bsf cannot parse
+            "-xerror",
+            "-i",
+            str(original_path),
+            "-codec",
+            "copy",
+            "-strict",
+            "unofficial",
+            "-bsf:v",
+            bsf,
+        ]
+        in_place = True
         try:
-            subprocess.run(
-                [
-                    binaries.FFMPEG,
-                    "-nostdin",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    # ffmpeg exits 0 after dropping packets the bsf cannot parse
-                    "-xerror",
-                    "-i",
-                    str(original_path),
-                    "-codec",
-                    "copy",
-                    "-strict",
-                    "unofficial",
-                    "-bsf:v",
-                    bsf,
-                    str(output_path),
-                ],
-                check=True,
-            )
-        except subprocess.CalledProcessError:
-            output_path.unlink(missing_ok=True)
-            return False
+            entry = read_entry(original_path)
+            with tempfile.TemporaryDirectory(
+                prefix="vui_", dir=original_path.parent, ignore_cleanup_errors=True
+            ) as folder:
+                one_frame = Path(folder, "frame.mp4")
+                run_tool("FFmpeg", [*rewrite, "-frames:v", "1", str(one_frame)], "ffmpeg VUI of one frame")
+                write_sps(original_path, entry, read_entry(one_frame), TRANSFER_CICP[HDR_TRANSFER[self.range]])
+        except (*UNREADABLE, ToolFailed) as e:
+            logging.getLogger("Video").debug(f"The VUI of {original_path.name} takes a full FFmpeg pass: {e}")
+            in_place = False
 
-        self.path = output_path
-        original_path.unlink()
+        if not in_place:
+            try:
+                subprocess.run([*rewrite, str(output_path)], check=True)
+            except subprocess.CalledProcessError:
+                output_path.unlink(missing_ok=True)
+                return False
+            self.path = output_path
+            original_path.unlink()
 
         log_event(
             "normalize_vui",
@@ -570,6 +586,7 @@ class Video(Track):
                 "codec": str(self.codec),
                 "range": str(self.range),
                 "vui": bsf,
+                "in_place": in_place,
                 "id": self.id,
             },
         )
