@@ -70,7 +70,13 @@ def patch_probe_run(monkeypatch: pytest.MonkeyPatch, result: FakeCompleted) -> l
 
 def test_crop_detection_skips_a_stream_with_no_duration(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """FFprobe gives a raw stream an empty format object with exit code 0."""
-    calls = patch_probe_run(monkeypatch, FakeCompleted(0, '{"format": {}}'))
+    calls: list[list[str]] = []
+
+    def fake_run(self: Hybrid, args: list[str]) -> FakeCompleted:
+        calls.append(args)
+        return FakeCompleted(0, '{"format": {}}')
+
+    monkeypatch.setattr(Hybrid, "run_crop_tool", fake_run)
 
     assert make_hybrid().detect_active_area(tmp_path / "base.dv.hevc") is None
     assert len(calls) == 1

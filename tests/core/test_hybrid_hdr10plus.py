@@ -7,7 +7,10 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import subprocess
+import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -234,7 +237,7 @@ def test_active_area_share(top: int, expected: float | None, quiet: None, monkey
     cropdetect settles over its frames, so the last crop line counts.
     """
 
-    def fake_run(args: list[Any], **kwargs: Any) -> SimpleNamespace:
+    def fake_run(self: Hybrid, args: list[str]) -> SimpleNamespace:
         if "format=duration" in args:
             return SimpleNamespace(returncode=0, stdout='{"format": {"duration": "100"}}', stderr="")
         if "stream=width,height" in args:
@@ -243,7 +246,7 @@ def test_active_area_share(top: int, expected: float | None, quiet: None, monkey
             returncode=0, stdout="", stderr=f"crop=3840:2160:0:0\ncrop=3840:{2160 - 2 * top}:0:{top}"
         )
 
-    monkeypatch.setattr(hybrid_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(Hybrid, "run_crop_tool", fake_run)
 
     area = make_hybrid().detect_active_area(Path("base.mkv"))
 
@@ -678,6 +681,41 @@ def test_an_interrupt_reaches_the_rpu_extraction_in_the_main_thread(
     with pytest.raises(KeyboardInterrupt):
         Hybrid(videos, "TEST")
     assert threads["rpu"] is threading.main_thread() and threads["area"] is not threads["rpu"]
+
+
+@pytest.mark.parametrize("slow, count", [("format=duration", 1), ("cropdetect=round=2", 10)], ids=["probe", "samples"])
+def test_an_interrupt_kills_the_tools_of_the_crop_detection_and_starts_no_more(
+    quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, slow: str, count: int
+) -> None:
+    """The pool waits for the crop detection, so a tool that goes on holds the end of the process back."""
+    popen = subprocess.Popen
+    started: list[subprocess.Popen] = []
+    probed = {"format": {"duration": "100"}, "streams": [{"width": 3840, "height": 2160}]}
+
+    def tool(args: list[str], **kwargs: Any) -> subprocess.Popen:
+        code = "import time; time.sleep(30)" if slow in args else f"print({json.dumps(probed)!r})"
+        process = popen([sys.executable, "-c", code], **kwargs)
+        if slow in args or started:
+            started.append(process)
+        return process
+
+    def interrupted(self: Hybrid, dv: Any) -> None:
+        end = time.monotonic() + 30
+        while len(started) < count and time.monotonic() < end:
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", tool)
+    monkeypatch.setattr(hybrid_mod.console, "print", lambda *a, **k: None)
+    monkeypatch.setattr(Hybrid, "extract_rpu", interrupted)
+    for name in ("base.mkv", "dv.mkv"):
+        (tmp_path / name).write_bytes(b"")
+    videos = [hybrid_track(tmp_path / "base.mkv", Video.Range.HDR10), hybrid_track(tmp_path / "dv.mkv", Video.Range.DV)]
+
+    with pytest.raises(KeyboardInterrupt):
+        Hybrid(videos, "TEST")
+    assert len(started) == count
+    assert all(process.returncode for process in started)
 
 
 def test_a_refusal_during_the_write_makes_the_raw_stream_of_the_base_again(

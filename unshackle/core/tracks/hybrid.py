@@ -249,6 +249,7 @@ class Hybrid:
         self.sources_read = sources_read
         self.hdr10plus_to_dv = False
         self.hdr10plus_file = "HDR10Plus.json"
+        self.crop_stopped = False
 
         base_video = next((v for v in videos if v.range in HYBRID_BASE_RANGES), None)
         self.resolution = (
@@ -302,11 +303,15 @@ class Hybrid:
         try:
             status = "Extracting RPU from Dolby Vision stream" if dv_video else "Detecting active area (crop detection)"
             with console.status(f"{status}...", spinner="dots"), futures.ThreadPoolExecutor(1) as pool:
-                crop = pool.submit(self.detect_active_area, self.base_path)
-                if dv_video:
-                    # an interrupt reaches the main thread only, and there it stops the tools of this long step
-                    self.extract_rpu(dv_video)
-                area = crop.result()
+                try:
+                    crop = pool.submit(self.detect_active_area, self.base_path)
+                    if dv_video:
+                        # an interrupt reaches the main thread only, and there it stops the tools of this long step
+                        self.extract_rpu(dv_video)
+                    area = crop.result()
+                except BaseException:
+                    self.crop_stopped = True
+                    raise
 
             if not has_dv:
                 # a base that failed earlier in this title can leave its edited RPUs, which level_5/level_6 reuse
@@ -569,6 +574,25 @@ class Hybrid:
         )
         self.rpu_file = "RPU_L5.bin"
 
+    def run_crop_tool(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        """Run a tool of the crop detection, with its output captured. Once crop_stopped is set, the tool is killed, no
+        new one starts, and the call raises CancelledError."""
+        if self.crop_stopped:
+            raise futures.CancelledError
+        with subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
+        ) as process:
+            while True:
+                try:
+                    stdout, stderr = process.communicate(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self.crop_stopped:
+                        process.kill()
+        if self.crop_stopped:
+            raise futures.CancelledError
+        return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+
     def detect_active_area(self, input_video: Path) -> tuple[tuple[int, int, int, int], float] | None:
         """The picture's crop as (left, top, right, bottom) and its share of the frame, or None.
 
@@ -579,12 +603,8 @@ class Hybrid:
         ffprobe_bin = str(FFProbe) if FFProbe else "ffprobe"
         ffmpeg_bin = str(FFMPEG) if FFMPEG else "ffmpeg"
 
-        result_duration = subprocess.run(
-            [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(input_video)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+        result_duration = self.run_crop_tool(
+            [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(input_video)]
         )
 
         if result_duration.returncode != 0:
@@ -609,7 +629,7 @@ class Hybrid:
             return None
         duration = float(duration_value)
 
-        result_streams = subprocess.run(
+        result_streams = self.run_crop_tool(
             [
                 ffprobe_bin,
                 "-v",
@@ -621,11 +641,7 @@ class Hybrid:
                 "-of",
                 "json",
                 str(input_video),
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            ]
         )
 
         if result_streams.returncode != 0:
@@ -645,7 +661,7 @@ class Hybrid:
         sample_times = [duration * (i + 0.5) / 10 for i in range(10)]
 
         def sample_crop(t: float) -> tuple[int, int, int, int] | None:
-            result_cropdetect = subprocess.run(
+            result_cropdetect = self.run_crop_tool(
                 [
                     ffmpeg_bin,
                     "-y",
@@ -665,11 +681,7 @@ class Hybrid:
                     "-f",
                     "null",
                     "-",
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                ]
             )
 
             # cropdetect prints crop=w:h:x:y per frame and settles over the frames, so the last line counts
