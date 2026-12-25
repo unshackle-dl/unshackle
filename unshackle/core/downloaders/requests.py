@@ -59,7 +59,7 @@ HEDGE_STALL_WAIT = 1.0
 # A small segment costs a round trip for few bytes. With the default worker count, each worker runs more requests at
 # once while the finished segments are small: enough to keep FAN_BYTES in flight per worker, as a 1 MiB segment does.
 # Over HTTP/2 they share the connection of the worker, at most FAN_MAX_H2 streams; over HTTP/1 each takes a connection,
-# at most FAN_MAX_H1 per worker. A failure with no progress ends it for the batch.
+# at most FAN_MAX_H1 per worker. A 429, a burst of failures or two in a row of one segment end it for the batch.
 FAN_BYTES = 1024 * 1024
 FAN_MAX_H2 = 16
 FAN_MAX_H1 = 4
@@ -173,7 +173,7 @@ def rnet_read_timeout() -> float:
 
 # The adaptive count decides once per tick from the received bytes. It doubles from the start while a step gains
 # ADAPTIVE_GAIN, then probes one step up or down after ADAPTIVE_WAIT seconds, twice as long after each probe that does
-# not pay. ADAPTIVE_ERROR_BURST failures in one tick halve it, never below ADAPTIVE_MIN.
+# not pay. ADAPTIVE_ERROR_BURST failures in one tick halve it down to the start; only a 429 goes below, to ADAPTIVE_MIN.
 ADAPTIVE_TICK = 0.5
 ADAPTIVE_MIN = 2
 ADAPTIVE_ERROR_BURST = 3
@@ -363,7 +363,8 @@ def requests(
         proxy: An optional proxy URI to route connections through for all downloads.
         max_workers: The maximum amount of connections to use for downloads. Defaults to
             min(16, cpu_count + 4). A batch of small segments with the default may run more requests per worker
-            (see FAN_BYTES); a given value is a hard cap on the requests at once.
+            (see FAN_BYTES); a given value is a hard cap on the requests at once, unless adaptive is on and
+            max_adaptive_workers is higher.
         session: An optional requests.Session or RnetSession to use. When you give one,
             boltcutter sends each request as this HTTP session would. With None, it sends them as a
             new requests.Session with `headers`, `cookies` and `proxy` would.

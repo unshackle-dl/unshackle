@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
 from click.core import ParameterSource
 
-from unshackle.commands.dl import dl
+from unshackle.commands.dl import apply_service_dl_overrides, dl
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.config import config
 from unshackle.core.dl_options import FORWARDED_DL_PARAMS
@@ -61,6 +62,30 @@ def test_the_cli_and_the_api_refuse_the_same_run(args: list[str], data: dict, me
         check_options(cli_params(*args))
     with pytest.raises(PlanError, match=message):
         api_plan(data)
+
+
+@pytest.mark.parametrize(
+    ("args", "config_dl", "adaptive"),
+    [
+        ([], {}, True),
+        (["--no-adaptive-workers"], {}, False),
+        ([], {"adaptive_workers": False}, False),
+        (["--adaptive-workers"], {"adaptive_workers": False}, True),
+        (["--no-adaptive-workers"], {"adaptive_workers": True}, False),
+    ],
+)
+def test_adaptive_workers_are_on_unless_the_command_line_or_the_config_turns_them_off(
+    args: list[str], config_dl: dict[str, Any], adaptive: bool
+) -> None:
+    ctx = dl.cli.make_context("dl", [*args, "EXAMPLE"], default_map=config_dl, resilient_parsing=True)
+    assert ctx.params["adaptive_workers"] is adaptive
+
+
+@pytest.mark.parametrize(("args", "adaptive"), [([], False), (["--adaptive-workers"], True)])
+def test_a_service_dl_block_turns_adaptive_workers_off_below_the_command_line(args: list[str], adaptive: bool) -> None:
+    ctx = dl.cli.make_context("dl", [*args, "EXAMPLE"], resilient_parsing=True)
+    apply_service_dl_overrides(ctx, {"adaptive_workers": False}, logging.getLogger("test"))
+    assert ctx.params["adaptive_workers"] is adaptive
 
 
 def test_select_titles_and_wanted_are_refused() -> None:

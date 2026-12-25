@@ -128,7 +128,7 @@ def small_tail(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(dl, name, value)
 
 
-def run(srv: Segments, count: int, out: Path, workers: int, adaptive: bool = False) -> list[dict[str, Any]]:
+def run(srv: Segments, count: int, out: Path, workers: int | None, adaptive: bool = False) -> list[dict[str, Any]]:
     """The batch of count segments through requests()."""
     urls = srv.urls(count)
     return list(dl.requests(urls, out, "{i}.bin", session=Session(), max_workers=workers, adaptive=adaptive))
@@ -280,31 +280,80 @@ def test_the_adaptive_target_backs_off_on_an_error_burst_and_ramps_up_after_it(
         ADAPTIVE_TICK=0.2, ADAPTIVE_WAIT=0.2, RETRY_WAIT=0.05, MAX_ATTEMPTS=5, HEDGE_MIN_WAIT=60.0
     ).items():
         monkeypatch.setattr(dl, name, value)
+    dl.set_worker_ceiling(16)
     changes: list[tuple[int, int, str | None]] = []
-    backed_off, ramped = threading.Event(), threading.Event()
+    climbed, backed_off, ramped = threading.Event(), threading.Event(), threading.Event()
 
     def record(old: int, new: int, speed: float, reason: str | None) -> None:
         changes.append((old, new, reason))
-        (backed_off if reason == "errors" else ramped if backed_off.is_set() else threading.Event()).set()
+        (backed_off if reason == "errors" else ramped if backed_off.is_set() else climbed).set()
 
     monkeypatch.setattr(dl, "log_worker_target", record)
     srv = segments(4 << 10)
 
-    def burst_then_hold(handler: SegmentHandler, index: int, nth: int) -> bool:
-        if not backed_off.is_set():
+    def hold_or_fail(handler: SegmentHandler, index: int, nth: int) -> bool:
+        if climbed.is_set() and not backed_off.is_set():
             return nth == 0 and handler.answer(503)
-        ramped.wait(DEADLINE)
+        ramped.wait(0.05)
         return False
 
-    srv.hook = burst_then_hold
-    try:
-        events = run(srv, 200, tmp_path, workers=8, adaptive=True)
-    finally:
-        ramped.set()
+    srv.hook = hold_or_fail
+    events = run(srv, 1500, tmp_path, workers=8, adaptive=True)
 
-    assert changes[0] == (8, 4, "errors")
-    assert (4, 5, "probe_up") in changes[1:]
-    assert_complete(tmp_path, 200, srv.size, events)
+    assert changes[:2] == [(8, 16, "climb"), (16, 8, "errors")]
+    assert changes[2][0] == 8 < changes[2][1]
+    assert_complete(tmp_path, 1500, srv.size, events)
+
+
+@pytest.mark.usefixtures("native")
+@pytest.mark.parametrize("adaptive", [True, False])
+@pytest.mark.parametrize(("workers", "ceiling"), [(1, None), (4, None), (4, 8), (None, 24)])
+def test_given_workers_cap_the_requests_and_a_higher_ceiling_lets_only_adaptive_workers_pass_it(
+    workers: int | None,
+    ceiling: int | None,
+    adaptive: bool,
+    segments: Callable[[int], Segments],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each request holds its connection for the same time, so more requests at a time are faster. A request counts until
+    just before its last byte, which the client needs before it starts the next one."""
+    for name, value in dict(
+        ADAPTIVE_TICK=0.2, ADAPTIVE_WAIT=0.2, HEDGE_MIN_WAIT=60.0, HEDGE_STALL_WAIT=60.0, FAN_BYTES=1
+    ).items():
+        monkeypatch.setattr(dl, name, value)
+    dl.set_worker_ceiling(ceiling)
+    start = workers or dl.default_max_workers()
+    limit = ceiling if ceiling and adaptive else start
+    climbed = threading.Event()
+    lock, running, most = threading.Lock(), 0, 0
+    srv = segments(32 << 10)
+
+    def held(handler: SegmentHandler, index: int, nth: int) -> bool:
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        if most > start:
+            climbed.set()
+        body = payload(index, srv.size)
+        handler.send_response(200)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body[:-1])
+        climbed.wait(0.1)
+        with lock:
+            running -= 1
+        handler.wfile.write(body[-1:])
+        return True
+
+    srv.hook = held
+    count = start * (100 if limit > start else 12)
+    events = run(srv, count, tmp_path, workers=workers, adaptive=adaptive)
+
+    assert most <= limit
+    assert climbed.is_set() is (limit > start)
+    assert_complete(tmp_path, count, srv.size, events)
 
 
 @pytest.mark.usefixtures("native", "small_tail")

@@ -1350,15 +1350,18 @@ class dl:
         "--workers",
         type=int,
         default=None,
-        help="Max workers/threads to download with per-track, and the limit on its requests at a time. Default depends on the downloader.",
+        help=(
+            "Max workers/threads to download with per-track, and the limit on its requests at a time unless "
+            "--max-adaptive-workers is higher. Default depends on the downloader."
+        ),
     )
     @click.option(
-        "--adaptive-workers",
+        "--adaptive-workers/--no-adaptive-workers",
         is_flag=True,
-        default=False,
+        default=True,
         help=(
             "Scale the segment workers of each track from --workers up or down by the measured speed, "
-            "429 answers and server errors, up to --max-adaptive-workers. Off by default."
+            "429 answers and server errors, up to --max-adaptive-workers. On by default."
         ),
     )
     @click.option(

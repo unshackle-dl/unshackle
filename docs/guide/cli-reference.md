@@ -237,8 +237,8 @@ Keep only certain track types, or skip certain track types.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--workers` | downloader default | Per-track download threads, and the limit on the requests at a time of a track. Without it, a track of small segments can run more requests per thread. |
-| `--adaptive-workers` | off | Change the requests at a time of a segmented track while it downloads: more while more are faster, fewer when fewer are as fast or on 429, 5xx or resets. It starts at `--workers` and stays under `--max-adaptive-workers`. |
+| `--workers` | downloader default | Per-track download threads, and the limit on the requests at a time of a track, unless `--max-adaptive-workers` is higher. Without it, a track can open more connections, up to `--max-adaptive-workers`, and a track of small segments can run up to 16 requests on each HTTP/2 connection. |
+| `--adaptive-workers` / `--no-adaptive-workers` | on | Change the connections of a segmented track while it downloads: more while more are faster, fewer when fewer are as fast or on 429, 5xx or resets, but never fewer than `--workers` except on a 429. It starts at `--workers` and goes no higher than `--max-adaptive-workers`. It does nothing under `--speed-limit`. |
 | `--max-adaptive-workers` | `--workers`, else 64 | The most connections of a track. The connections above the workers of each track come from one budget of the run, which the tracks that download at the same time share. unshackle refuses a value below the workers. |
 | `--continue-downloads` | off | Keep completed segment files across runs and resume a previously failed download. One-off enable of the [`continue_downloads`](../reference/configuration/download.md#continue_downloads) config option. |
 | `--downloads` | `1` | Number of tracks downloaded concurrently. |

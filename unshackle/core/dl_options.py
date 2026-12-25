@@ -89,7 +89,7 @@ DL_OPTIONS: dict[str, ApiOption | None] = {
     "sample": ApiOption(None),
     "include_sample": ApiOption(False),
     "workers": ApiOption(None),
-    "adaptive_workers": ApiOption(False),
+    "adaptive_workers": ApiOption(True),
     "max_adaptive_workers": ApiOption(None),
     "continue_downloads": ApiOption(False),
     "downloads": ApiOption(1),

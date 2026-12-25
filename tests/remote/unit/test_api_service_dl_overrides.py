@@ -12,6 +12,7 @@ from unshackle.core.api import handlers, job_admission
 from unshackle.core.api.errors import APIError
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
 from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.run_plan import api_plan
 
 pytestmark = pytest.mark.unit
 
@@ -58,6 +59,22 @@ def test_request_value_beats_service_dl(env):
 
 def test_service_dl_beats_serve(env):
     assert env(dl={"workers": 7}, serve={"workers": 5})["workers"] == 7
+
+
+@pytest.mark.parametrize(
+    ("body", "service_dl", "serve", "adaptive"),
+    [
+        ({}, {}, {}, True),
+        ({"adaptive_workers": None}, {}, {}, True),
+        ({"adaptive_workers": False}, {}, {}, False),
+        ({}, {}, {"adaptive_workers": False}, False),
+        ({}, {"adaptive_workers": False}, {}, False),
+        ({"adaptive_workers": True}, {"adaptive_workers": False}, {"adaptive_workers": False}, True),
+    ],
+)
+def test_a_job_adapts_its_workers_unless_the_request_or_the_config_turns_it_off(env, body, service_dl, serve, adaptive):
+    params = env(body=body, dl=service_dl, serve=serve)
+    assert api_plan(params, dm.client_sent_keys(params)).params["adaptive_workers"] is adaptive
 
 
 def test_routing_and_unknown_keys_are_ignored(env):
