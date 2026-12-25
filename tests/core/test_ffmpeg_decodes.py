@@ -8,6 +8,7 @@ decrypt with a wrong key, which writes noise in place of the encrypted samples.
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from uuid import UUID
 
@@ -129,3 +130,35 @@ def test_wrong_key_passes_the_clear_lead(encrypted: tuple[KidMap, Path, Path]) -
 
 def test_wrong_key_fails_fallback(encrypted: tuple[KidMap, Path, Path]) -> None:
     assert not ffmpeg_decodes(encrypted[2])
+
+
+INTERRUPTED = """
+import os, signal, sys
+from pathlib import Path
+from unshackle.core import binaries
+from unshackle.core.utils.subprocess import ffmpeg_decodes
+signal.signal(signal.SIGINT, lambda *_: None)
+os.environ["RUN_GROUP"] = str(os.getpgrp())
+binaries.FFMPEG = Path(sys.argv[1])
+print(ffmpeg_decodes(Path(sys.argv[1]), start=float(sys.argv[2]) if sys.argv[2:] else None))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX process group")
+@pytest.mark.parametrize("start", [(), ("0",)], ids=["whole-file", "window"])
+def test_a_ctrl_c_during_the_check_is_no_wrong_key(tmp_path: Path, start: tuple[str, ...]) -> None:
+    """The terminal sends Ctrl+C to the process group of the run, here from the stub that stands for FFmpeg."""
+    stub = tmp_path / "ffmpeg"
+    stub.write_text(
+        '#!/bin/sh\ncase "$*" in *pipe:1*) exit 0;; esac\nkill -s INT -- "-$RUN_GROUP"\nsleep 0.2\nexit 0\n'
+    )
+    stub.chmod(0o755)
+    run = subprocess.run(
+        [sys.executable, "-c", INTERRUPTED, str(stub), *start],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=True,
+    )
+    assert run.stdout.split() == ["True"], run.stderr

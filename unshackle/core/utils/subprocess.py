@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Sequence
@@ -134,6 +135,10 @@ FFMPEG_MISSING_REFERENCE = (
     "could not find ref with poc",
 )
 FFMPEG_CHECK_TIMEOUT = 120
+if sys.platform == "win32":
+    OWN_GROUP: dict[str, Any] = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+else:
+    OWN_GROUP: dict[str, Any] = {"start_new_session": True}
 FFMPEG_CHECK_TAIL = 8  # seconds
 
 
@@ -156,7 +161,8 @@ def ffmpeg_decodes(path: Path, start: float | None = None, seconds: float = 3, v
     pass.
 
     A file this FFmpeg build cannot judge counts as a pass, never as a wrong key, and so
-    does a check that does not finish in time.
+    does a check that does not finish in time. FFmpeg runs in a process group of its own,
+    because its exit from a Ctrl+C would count as a wrong key.
     """
     if not binaries.FFMPEG:
         raise OSError('FFmpeg executable "ffmpeg" not found but is required.')
@@ -176,6 +182,7 @@ def ffmpeg_decodes(path: Path, start: float | None = None, seconds: float = 3, v
                     encoding="utf-8",
                     errors="replace",
                     timeout=FFMPEG_CHECK_TIMEOUT,
+                    **OWN_GROUP,
                 )
             else:
                 # -ignore_editlist: the windows come from tfdt, and an elst would shift FFmpeg's clock off them
@@ -184,6 +191,7 @@ def ffmpeg_decodes(path: Path, start: float | None = None, seconds: float = 3, v
                     + ["-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "nut", "pipe:1"],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
+                    **OWN_GROUP,
                 )
                 ff = subprocess.run(
                     [*check, "-i", "pipe:", "-f", "null", "-"],
@@ -193,6 +201,7 @@ def ffmpeg_decodes(path: Path, start: float | None = None, seconds: float = 3, v
                     encoding="utf-8",
                     errors="replace",
                     timeout=FFMPEG_CHECK_TIMEOUT,
+                    **OWN_GROUP,
                 )
         except subprocess.TimeoutExpired:
             return True
