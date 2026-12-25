@@ -51,7 +51,8 @@ class DownloadMode:
     """The final download mode of a track: what the resume verdict reads."""
 
     segment_keys: Sequence[str] = ()
-    """The KID:KEY pairs that decrypt each segment as it lands; empty when the segments stay encrypted."""
+    """The `SegmentPool.track_keys` or `Engine.keys` that decrypt each segment as it lands; empty when the segments stay
+    encrypted. When it is not empty, `SegmentStore.merging` removes each segment that a .clear file replaces."""
     rolling_merge: bool = False
     stateful_merge: bool = False
     """The rolling merge carries state from one segment to the next, so it cannot restart at a checkpoint."""

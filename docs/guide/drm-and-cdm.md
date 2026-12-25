@@ -493,9 +493,11 @@ fastest: it decrypts on all CPU cores and changes no byte offset of the file. Wh
 cannot decrypt a track with certainty, it refuses the track and leaves the encrypted file as it was,
 and unshackle decrypts that track with shaka-packager (or mp4decrypt) instead.
 
-!!! note "ClearKey (HLS) does not use these tools"
-    unshackle decrypts an HLS AES-128 ClearKey title in-process with AES-CBC, and
-    ignores the `decryption` setting entirely. You do not need to configure anything.
+!!! note "ClearKey (HLS) needs no external tool"
+    unshackle decrypts an HLS AES-128 ClearKey title in-process with AES-CBC. With `boltcutter`,
+    boltcutter can decrypt the segments during the download instead: see
+    [`decrypt_segments`](../reference/configuration/drm.md#decrypt_segments). You do not need to
+    configure anything.
 
 ## ClearKey
 

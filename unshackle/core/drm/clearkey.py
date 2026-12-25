@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import logging
+import shutil
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -22,6 +23,9 @@ SYNC_BYTE = 0x47
 TS_PACKET_SIZE = 188
 # Consecutive packet boundaries that must carry the sync byte to call a segment clear MPEG-TS.
 TS_SYNC_CHECKS = 4
+
+CHUNK = 1024 * 1024
+"""The bytes that a decrypt holds at a time, a multiple of the AES block."""
 
 
 class ClearKey:
@@ -54,66 +58,75 @@ class ClearKey:
     def warn_clear(self, reason: str) -> None:
         """Warn once per track that unshackle passed a segment through undecrypted."""
         if not self._warned_clear:
-            log.warning("ClearKey: manifest signaled AES-128 encryption but %s; passing segment through.", reason)
             self._warned_clear = True
+            log.warning("ClearKey: manifest signaled AES-128 encryption but %s; passing segment through.", reason)
 
     def warn_unpad(self, name: str) -> None:
         """Warn once per track that a decrypted segment has no valid PKCS7 padding, which a wrong key gives."""
         if not self._warned_unpad:
-            log.warning("ClearKey: PKCS7 unpad failed for %s, the key may be wrong.", name)
             self._warned_unpad = True
+            log.warning("ClearKey: PKCS7 unpad failed for %s, the key may be wrong.", name)
 
     def decrypt(self, path: Path) -> None:
-        """Decrypt a Track with AES-128 ClearKey (HLS) DRM.
-
-        A segment that fails the PKCS7 unpad is kept as decrypted: some streams are block aligned with no padding.
-        """
+        """Decrypt a segment file in place with the IV of the cipher."""
         if not path or not path.exists():
             raise ValueError("Tried to decrypt a file that does not exist.")
 
-        data = path.read_bytes()
-        if not data:
-            return
-
-        # Mislabeled-clear guard: plaintext MPEG-TS the manifest wrongly tags AES-128. Require the
-        # 0x47 sync byte at 4 consecutive packet boundaries plus an exact packet-count length, so
-        # real CBC ciphertext matching all of these is negligible (~1/256^4).
-        if (
-            len(data) % TS_PACKET_SIZE == 0
-            and len(data) >= TS_PACKET_SIZE * TS_SYNC_CHECKS
-            and all(data[i * TS_PACKET_SIZE] == SYNC_BYTE for i in range(TS_SYNC_CHECKS))
-        ):
-            self.warn_clear("the segment is clear MPEG-TS")
-            return
-
-        # Valid AES-128-CBC ciphertext is always a 16-byte multiple; anything else is not
-        # ciphertext (truncated/clear/SAMPLE-AES). Decrypting would raise, so pass it through.
-        if len(data) % AES.block_size != 0:
-            self.warn_clear(f"the segment length ({len(data)} bytes) is not a multiple of {AES.block_size}")
-            return
-
-        log_event(
-            "drm_decrypt",
-            level="DEBUG",
-            message=f"Decrypting {path.name} with AES-CBC",
-            drm_type="ClearKey",
-            file=path.name,
-        )
-
-        decrypted = AES.new(self.key, AES.MODE_CBC, self.iv).decrypt(data)
-
-        try:
-            decrypted = unpad(decrypted, AES.block_size)
-        except ValueError:
-            self.warn_unpad(path.name)
-
         decrypted_path = path.with_suffix(f".decrypted{path.suffix}")
         try:
-            decrypted_path.write_bytes(decrypted)
+            self.decrypt_to(path, decrypted_path, self.iv)
             decrypted_path.replace(path)
         finally:
             with contextlib.suppress(OSError):
                 decrypted_path.unlink(missing_ok=True)
+
+    def decrypt_to(self, path: Path, output: Path, iv: bytes) -> None:
+        """Decrypt a segment file into ``output`` with ``iv``, in chunks, because one segment can be a whole file.
+
+        A segment that is no ciphertext is copied. One that fails the PKCS7 unpad is kept as decrypted: some streams
+        are block aligned with no padding.
+        """
+        with open(path, "rb") as src, open(output, "wb") as dst:
+            size = path.stat().st_size
+            head = src.read(TS_PACKET_SIZE * TS_SYNC_CHECKS)
+            src.seek(0)
+
+            # Mislabeled-clear guard: plaintext MPEG-TS the manifest wrongly tags AES-128. Require the
+            # 0x47 sync byte at 4 consecutive packet boundaries plus an exact packet-count length, so
+            # real CBC ciphertext matching all of these is negligible (~1/256^4).
+            clear = ""
+            if (
+                size % TS_PACKET_SIZE == 0
+                and len(head) == TS_PACKET_SIZE * TS_SYNC_CHECKS
+                and all(head[i * TS_PACKET_SIZE] == SYNC_BYTE for i in range(TS_SYNC_CHECKS))
+            ):
+                clear = "the segment is clear MPEG-TS"
+            # Valid AES-128-CBC ciphertext is always a 16-byte multiple; anything else is not
+            # ciphertext (truncated/clear/SAMPLE-AES). Decrypting would raise, so pass it through.
+            elif size % AES.block_size != 0:
+                clear = f"the segment length ({size} bytes) is not a multiple of {AES.block_size}"
+            if clear:
+                self.warn_clear(clear)
+                shutil.copyfileobj(src, dst, CHUNK)
+                return
+
+            log_event(
+                "drm_decrypt",
+                level="DEBUG",
+                message=f"Decrypting {path.name} with AES-CBC",
+                drm_type="ClearKey",
+                file=path.name,
+            )
+
+            cipher = AES.new(self.key, AES.MODE_CBC, iv)
+            while data := src.read(CHUNK):
+                data = cipher.decrypt(data)
+                if src.tell() == size:
+                    try:
+                        data = unpad(data, AES.block_size)
+                    except ValueError:
+                        self.warn_unpad(path.name)
+                dst.write(data)
 
     @classmethod
     def from_m3u_key(cls, m3u_key: Key, session: AnySession | None = None) -> ClearKey:

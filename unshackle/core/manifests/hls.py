@@ -7,12 +7,14 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from fractions import Fraction
 from functools import partial
-from itertools import accumulate, pairwise
+from itertools import accumulate, chain, pairwise
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 from urllib.parse import urljoin, urlparse
@@ -45,7 +47,13 @@ from unshackle.core.drm.cenc import (
     key_system,
 )
 from unshackle.core.drm.sample_aes import SampleAES, id3_size
-from unshackle.core.drm.segment_decrypt import SampleAESDecrypter, SegmentPool, can_use, make_decrypter
+from unshackle.core.drm.segment_decrypt import (
+    AES128Decrypter,
+    SampleAESDecrypter,
+    SegmentPool,
+    can_use,
+    make_decrypter,
+)
 from unshackle.core.drm.verify import (
     audio_entry_config,
     clear_header,
@@ -142,10 +150,15 @@ def ts_spans(path: Path) -> tuple[Fraction, dict[str, tuple[Fraction, Fraction]]
 
     The duration in the header ends up to 0.15 s early, as the last PES can hold several AAC frames, so the end comes
     from the packets. It reads them all: with `-read_intervals`, FFprobe on Windows sometimes leaves the last ones out.
+    A long block has more than 100,000 packets, so each row is dropped once it is read.
     """
     entries = "format=format_name,start_time:stream=codec_type,start_time,duration"
+    ends: dict[str, Fraction] = {}
+    streams: list[dict[str, str]] = []
+    container: dict[str, str] = {}
     try:
-        run = subprocess.run(  # nosec B603
+        timeout = 60 + path.stat().st_size // (5 * 1024 * 1024)
+        with subprocess.Popen(  # nosec B603
             [
                 str(binaries.FFProbe),
                 "-v",
@@ -153,32 +166,44 @@ def ts_spans(path: Path) -> tuple[Fraction, dict[str, tuple[Fraction, Fraction]]
                 "-show_entries",
                 f"{entries}:packet=codec_type,pts_time,duration_time",
             ]
-            + ["-of", "json", str(path)],
-            capture_output=True,
-            check=True,
-            timeout=60 + path.stat().st_size // (5 * 1024 * 1024),
+            + ["-of", "compact", str(path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             errors="replace",
-        )
-        found = json.loads(run.stdout)
-        if found["format"]["format_name"] != "mpegts":
+        ) as run:
+            assert run.stdout is not None
+            timer = threading.Timer(timeout, run.kill)
+            timer.start()
+            try:
+                for line in run.stdout:
+                    # FFprobe before 5.1 prints no separator before the side_data section of a packet
+                    section, *fields = line.rstrip("\n").replace("side_data", "").split("|")
+                    row = {name: value for name, _, value in (f.partition("=") for f in fields) if value != "N/A"}
+                    if section == "packet" and "pts_time" in row:
+                        kind, end = row["codec_type"], Fraction(row["pts_time"]) + Fraction(row.get("duration_time", 0))
+                        ends[kind] = max(end, ends.get(kind, end))
+                    elif section == "stream":
+                        streams.append(row)
+                    elif section == "format":
+                        container = row
+                run.wait()
+            finally:
+                timer.cancel()
+                run.kill()
+        if run.returncode or container["format_name"] != "mpegts":
             return None
         spans: dict[str, tuple[Fraction, Fraction]] = {}
-        for stream in found["streams"]:
-            kind = stream.get("codec_type")
+        for stream in streams:
+            kind = stream.get("codec_type", "")
             if kind in ("video", "audio"):
                 start = Fraction(stream["start_time"])
-                end = start + Fraction(stream["duration"])
+                end = max(start + Fraction(stream["duration"]), ends.get(kind, start))
                 known = spans.get(kind, (start, end))
                 spans[kind] = min(start, known[0]), max(end, known[1])
-        for packet in found["packets"]:
-            kind = packet.get("codec_type")
-            if kind in spans and "pts_time" in packet:
-                end = Fraction(packet["pts_time"]) + Fraction(packet.get("duration_time", 0))
-                spans[kind] = spans[kind][0], max(end, spans[kind][1])
-        return Fraction(found["format"]["start_time"]), spans
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, KeyError, ValueError, TypeError):
+        return Fraction(container["start_time"]), spans
+    except (OSError, KeyError, ValueError):
         return None
 
 
@@ -187,16 +212,17 @@ def ts_lengths(blocks: list[Path]) -> list[Fraction | None]:
 
     The concat demuxer starts each next file at the latest end of the file, so the audio that starts before the video
     at each cut would count twice. The duration is the latest end, of the video and the audio that both blocks hold,
-    in this block less its start in the next, each from the start time of its block.
+    in this block less its start in the next, each from the start time of its block. The blocks are probed in parallel,
+    and an unreadable one drops the probes that still wait.
     """
     if not binaries.FFProbe:
         return [None] * len(blocks)
     probes = []
-    for block in blocks:
-        found = ts_spans(block)
-        if not found:
-            return [None] * len(blocks)
-        probes.append(found)
+    with ThreadPoolExecutor(min(len(blocks), os.cpu_count() or 4)) as pool:
+        for found in pool.map(ts_spans, blocks):
+            if not found:
+                return [None] * len(blocks)
+            probes.append(found)
     lengths: list[Fraction | None] = []
     for (first, this), (then, after) in pairwise(probes):
         common = [this[kind][1] - first - (after[kind][0] - then) for kind in this if kind in after]
@@ -965,9 +991,8 @@ class HLS:
                 use_segment_decrypt = False
             else:
                 engine = None
-        elif aes_engine:
-            [runs] = merge_blocks(wanted_segments, splits, plan.keys)
-            engine = HLS.aes_engine(plan, ctx, map_data, runs, segment_iv)
+        elif aes_engine and (pairs := HLS.aes_pairs(plan, ctx, wanted_segments, splits, segment_iv)):
+            engine = Engine(map_data[1] if map_data else None, aes=[pair for pair in pairs if pair])
 
         segment_decrypter: SegmentPool | None = None
         if use_segment_decrypt:
@@ -978,6 +1003,16 @@ class HLS:
                 else []
             )
             segment_decrypter = make_decrypter(session_drm, init, save_dir.parent, ctx.max_workers, ivs)
+        elif (
+            engine is None
+            and config.decrypt_segments
+            and not packed
+            and not isinstance(track, Subtitle)
+            and any(plan.keys.values())
+            and all(key is None or key.method == "AES-128" for key in plan.keys.values())
+            and (pairs := HLS.aes_pairs(plan, ctx, wanted_segments, splits, segment_iv))
+        ):
+            segment_decrypter = AES128Decrypter(pairs, ctx.max_workers)
 
         store = SegmentStore(track, save_dir, save_path)
         store.open(
@@ -1275,29 +1310,25 @@ class HLS:
         )
 
     @staticmethod
-    def aes_engine(
+    def aes_pairs(
         plan: Any,
         ctx: DownloadContext,
-        map_data: tuple[m3u8.model.InitializationSection, bytes] | None,
-        runs: list[Run],
+        wanted_segments: list[Any],
+        splits: list[int],
         segment_iv: Callable[[ClearKey, m3u8.Key | None, int], bytes],
-    ) -> Engine | None:
-        """The engine that decrypts each AES-128 segment with the content key of its run, which this fetches now.
+    ) -> list[tuple[ClearKey, bytes] | None] | None:
+        """The content key and the IV of each wanted segment, None for a clear one; this fetches the content keys now.
 
         None when a content key is no 16-byte AES-128 ClearKey: the segments then go to the decrypt after the download.
         """
         plan.fetch_keys(ctx)
-        drms = [plan.switch(ctx, run.key, None, map_data) for run in runs]
-        if any(type(drm) is not ClearKey or len(drm.key) != 16 for drm in drms):
-            return None
-        aes = [
-            (drm, segment_iv(drm, run.key, i))
-            for run, drm in zip(runs, drms, strict=True)
-            for i in range(run.start, run.end)
-        ]
-        if any(len(iv) != 16 for _, iv in aes):
-            return None
-        return Engine(map_data[1] if map_data else None, aes=aes)
+        pairs: list[tuple[ClearKey, bytes] | None] = []
+        for run in chain.from_iterable(merge_blocks(wanted_segments, splits, plan.keys)):
+            drm = plan.switch(ctx, run.key, None, None) if run.key else None
+            if drm and (type(drm) is not ClearKey or len(drm.key) != 16):
+                return None
+            pairs += [(drm, segment_iv(drm, run.key, i)) if drm else None for i in range(run.start, run.end)]
+        return None if any(pair and len(pair[1]) != 16 for pair in pairs) else pairs
 
     @staticmethod
     def discontinuity_starts(wanted_segments: list[Any], starts: list[int]) -> list[float]:

@@ -20,6 +20,7 @@ from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.drm import CustomDRM, own_cipher, real_kids
+from unshackle.core.drm.clearkey import ClearKey
 from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
 from unshackle.core.drm.decrypters import decrypt_own_kids, misread_kids
 from unshackle.core.drm.key_args import _hex
@@ -64,9 +65,13 @@ def can_use(drm: Any, decryption: str, init: bytes | None = None, engine: bool =
 class SegmentPool:
     """Decrypts segments on a thread pool as they arrive; a subclass decrypts one segment file into another."""
 
-    drm: Any
+    drm: Any = None
+    """The DRM that decrypts every segment; None when each segment has its own."""
+
     track_keys: list[str]
-    """The KID:KEY pairs that decrypt the segments: a resume reuses a decrypted segment only with the same pairs."""
+    """An entry for each content key that decrypts the segments, KID:KEY for CENC. A resume reuses a decrypted segment
+    only with the same entries, and a list that is not empty makes the segment store remove each segment file that a
+    .clear file replaces."""
 
     kids: CipherKids | None = None
     """The KIDs of each ciphertext segment, for a decrypter that reads them."""
@@ -97,7 +102,7 @@ class SegmentPool:
             self.write(segment, partial)
             os.replace(partial, output)
         except Exception as e:
-            if not own_cipher(self.drm) and (error := not_mp4(segment, segment.name)):
+            if self.drm and not own_cipher(self.drm) and (error := not_mp4(segment, segment.name)):
                 raise error from e
             raise
         finally:
@@ -250,6 +255,35 @@ class SegmentDecrypter(SegmentPool):
         if not output.exists() or not output.stat().st_size:
             error = f"mp4decrypt failed on {args[-2]}: output file {output.name} is missing or empty"
             raise coded(RuntimeError(error), APIErrorCode.DRM_ERROR)
+
+
+class AES128Decrypter(SegmentPool):
+    """Decrypts HLS AES-128 segments: segment i with the content key and IV at i of ``pairs``, None for a clear one.
+
+    The track never resumes, but ``track_keys`` still tells the segment store that .clear files replace segment files.
+    """
+
+    def __init__(self, pairs: Sequence[tuple[ClearKey, bytes] | None], workers: int | None = None) -> None:
+        super().__init__(workers)
+        self.pairs = pairs
+        self.track_keys = [f"{i}:{pair[0].key.hex()}:{pair[1].hex()}" for i, pair in enumerate(pairs) if pair]
+
+    def submit(self, segment: Path, output: Path) -> Future:
+        """Queue one downloaded segment as the other pools do; a clear segment stays the file it is."""
+        if self.pairs[int(segment.stem)]:
+            return super().submit(segment, output)
+        clear: Future[Path] = Future()
+        clear.set_result(segment)
+        return clear
+
+    def write(self, segment: Path, output: Path) -> None:
+        pair = self.pairs[int(segment.stem)]
+        assert pair is not None
+        drm, iv = pair
+        drm.decrypt_to(segment, output, iv)
+
+    def init_bytes(self) -> bytes:
+        return b""
 
 
 class PluginSegmentDecrypter(SegmentPool):

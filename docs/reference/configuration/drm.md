@@ -315,7 +315,7 @@ With `mp4decrypt`, each segment starts one process. A 4K track with large segmen
 track with many small segments can get slower. On Windows, 901 segments of 64 KB took 2 s longer.
 
 This works with `mp4decrypt` and `boltcutter`. Set [`decryption`](#decryption) to one of them
-for the service (or as the default); with `shaka` the option has no effect, because
+for the service (or as the default); with `shaka` the option has no effect on a CENC track, because
 shaka-packager cannot decrypt a segment without its init segment. `boltcutter` decrypts the
 segments only when [`merge_segments`](download.md#merge_segments) is on too: the segments then
 go into the output decrypted, with no segment file and no "Decrypting" step. A segment that it
@@ -328,6 +328,11 @@ when its first fragment gives a base data offset in its `tfhd` or has a `trun` w
 offset, because boltcutter cannot place such samples in one segment. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
 cannot key by KID when no content key has that KID.
+
+HLS AES-128 also decrypts each segment as it arrives. When boltcutter does not decrypt the track (for example, because
+it has an `EXT-X-DISCONTINUITY`), unshackle decrypts the segments in-process, on up to 16 threads, whatever
+`decryption` says. That applies to video, and to audio with an init segment, when each `EXT-X-KEY` in use is AES-128
+or `NONE`. Every other AES-128 track decrypts after the download, one segment at a time.
 
 SAMPLE-AES over HLS ([MPEG-TS and packed audio](../../guide/drm-and-cdm.md#sample-aes-over-hls)) also decrypts
 each segment as it arrives, with no tool and whatever `decryption` says, on a track with one `EXT-X-KEY` and no
