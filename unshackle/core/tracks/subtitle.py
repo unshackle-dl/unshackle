@@ -2,31 +2,30 @@ from __future__ import annotations
 
 import logging
 import re
+import struct
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from enum import Enum
 from functools import partial
-from io import BytesIO
 from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import click
 import pycaption
-from construct import Container
 from langcodes import Language
 from pycaption import Caption, CaptionList, CaptionNode, WebVTTReader
 from pycaption.base import DEFAULT_LANGUAGE_CODE
 from pycaption.geometry import Layout
-from pymp4.parser import MP4
 from subby import CommonIssuesFixer, SAMIConverter, SDHStripper
 from subtitle_filter import Subtitles
 
 from unshackle.core import binaries
 from unshackle.core.config import config
+from unshackle.core.drm.verify import children, walk
 from unshackle.core.session import AnySession
 from unshackle.core.tracks.track import Track
-from unshackle.core.utilities import PYMP4_LOCK, try_ensure_utf8, with_script
+from unshackle.core.utilities import try_ensure_utf8, with_script
 from unshackle.core.utils.subprocess import run_tool
 from unshackle.core.utils.webvtt import merge_segmented_webvtt, rebase_webvtt, trim_webvtt
 
@@ -74,6 +73,69 @@ class TtmlReader(pycaption.DFXPReader):
         if caption_set.is_empty():
             raise pycaption.exceptions.CaptionReadNoCaptions("empty caption file")
         return caption_set
+
+
+def segment_boxes(data: bytes) -> Iterator[tuple[bytes, Any]]:
+    """Yield (type, fields) for each box of a fragmented MP4 file that holds subtitle data or its timing, in file order.
+
+    Stops at a cut or malformed box, so the segments before it stay usable. A box that overruns its container ends only
+    that container. The composition offset of a trun is signed from version 1.
+    """
+    log = logging.getLogger("Subtitle")
+    read = 0
+    try:
+        for kind, start, end in walk(data):
+            body = data[start:end]
+            if kind == b"mdhd":
+                timescale, packed = struct.unpack_from(">20xI8xH" if body[:1] == b"\x01" else ">12xI4xH", body)
+                yield kind, (timescale, "".join(chr(0x60 + (packed >> shift & 0x1F)) for shift in (10, 5, 0)))
+            elif kind == b"stsd":
+                yield kind, [entry for entry, _, _ in children(body, 8)]
+            elif kind == b"trex":
+                yield kind, struct.unpack_from(">12xII", body)
+            elif kind == b"tfhd":
+                (flags,) = struct.unpack_from(">I", body)
+                pos = 8 + (8 if flags & 0x1 else 0) + (4 if flags & 0x2 else 0)
+                fields = struct.unpack_from(">" + "I" * (flags & 0x18).bit_count(), body, pos)
+                yield kind, (fields[0] if flags & 0x8 else 0, fields[-1] if flags & 0x10 else 0)
+            elif kind == b"tfdt":
+                yield kind, struct.unpack_from(">4xQ" if body[:1] == b"\x01" else ">4xI", body)[0]
+            elif kind == b"trun":
+                flags, count = struct.unpack_from(">II", body)
+                pos = 8 + (4 if flags & 0x1 else 0) + (4 if flags & 0x4 else 0)
+                present = [bit for bit in (0x100, 0x200, 0x400, 0x800) if flags & bit]
+                row = struct.Struct(">" + "".join("i" if bit == 0x800 and body[0] else "I" for bit in present))
+                samples = []
+                for index in range(count):
+                    sample = dict(zip(present, row.unpack_from(body, pos + index * row.size), strict=True))
+                    samples.append((sample.get(0x100, 0), sample.get(0x200, 0), sample.get(0x800, 0)))
+                yield kind, samples
+            elif kind in (b"styp", b"mdat"):
+                yield kind, body
+            read = max(read, end)
+    except struct.error as e:
+        log.debug(f"Subtitle MP4 has a malformed box: {e}")
+    if read < len(data):
+        log.debug(f"Subtitle MP4 read up to byte {read} of {len(data)}")
+
+
+def cue_boxes(data: bytes) -> list[list[tuple[bytes, str]]]:
+    """The (type, text) of the payl and sttg boxes in each box of WebVTT sample data, none for a box that is not a cue.
+
+    Stops at a malformed box or at text that is not UTF-8, and keeps what comes before it.
+    """
+    cues: list[list[tuple[bytes, str]]] = []
+    try:
+        for kind, start, end in children(data):
+            cue: list[tuple[bytes, str]] = []
+            cues.append(cue)
+            if kind == b"vttc":
+                for name, text_start, text_end in children(data, start, end):
+                    if name in (b"payl", b"sttg"):
+                        cue.append((name, data[text_start:text_end].decode("utf8")))
+    except (struct.error, UnicodeDecodeError) as e:
+        logging.getLogger("Subtitle").debug(f"WebVTT sample has a malformed box: {e}")
+    return cues
 
 
 class Subtitle(Track):
@@ -406,9 +468,7 @@ class Subtitle(Track):
     @staticmethod
     def mdat_payloads(data: bytes) -> list[bytes]:
         """The payload of every mdat box in a fragmented MP4 file, in file order."""
-        with PYMP4_LOCK:
-            boxes = MP4.parse_stream(BytesIO(data))
-        return [box.data for box in boxes if box.type == b"mdat"]
+        return [body for kind, body in segment_boxes(data) if kind == b"mdat"]
 
     @staticmethod
     def append_cue(kept: CaptionList, caption: Caption) -> None:
@@ -1098,8 +1158,7 @@ class Subtitle(Track):
         Also returns an ISO 639-2 alpha-3 language tag if available.
 
         Code ported originally by xhlove to Python from shaka-player.
-        rlaphoenix has since improved it with pymp4 and
-        pycaption functions.
+        rlaphoenix has since improved it with pycaption functions.
         """
         captions = CaptionList()
 
@@ -1118,55 +1177,40 @@ class Subtitle(Track):
         base_time = 0
         # > trun
         saw_trun_box = False
-        samples: list[Any] = []
+        samples: list[tuple[int, int, int]] = []
 
-        def flatten_boxes(box: Container) -> Iterable[Container]:
-            for child in box:
-                if hasattr(child, "children"):
-                    yield from flatten_boxes(child.children)
-                    del child["children"]
-                if hasattr(child, "entries"):
-                    yield from flatten_boxes(child.entries)
-                    del child["entries"]
-                # some boxes (mainly within 'entries') uses format not type
-                child["type"] = child.get("type") or child.get("format")
-                yield child
-
-        with PYMP4_LOCK:
-            boxes = MP4.parse_stream(BytesIO(data))
-        for box in flatten_boxes(boxes):
+        for kind, fields in segment_boxes(data):
             # init
-            if box.type == b"mdhd":
-                timescale = box.timescale
-                language = box.language
+            if kind == b"mdhd":
+                timescale, language = fields
 
-            if box.type == b"wvtt":
+            if kind == b"stsd" and b"wvtt" in fields:
                 saw_wvtt_box = True
 
-            if box.type == b"trex":
-                trex_duration, trex_size = box.default_sample_duration, box.default_sample_size
+            if kind == b"trex":
+                trex_duration, trex_size = fields
 
             # media
-            if box.type == b"styp":
+            if kind == b"styp":
                 # styp opens a new segment, so reset per-segment fragment state
                 saw_tfdt_box = False
                 base_time = 0
                 saw_trun_box = False
                 samples = []
 
-            if box.type == b"tfhd":
-                default_duration = box.default_sample_duration or trex_duration
-                default_size = box.default_sample_size or trex_size
+            if kind == b"tfhd":
+                default_duration = fields[0] or trex_duration
+                default_size = fields[1] or trex_size
 
-            if box.type == b"tfdt":
+            if kind == b"tfdt":
                 saw_tfdt_box = True
-                base_time = box.baseMediaDecodeTime
+                base_time = fields
 
-            if box.type == b"trun":
+            if kind == b"trun":
                 saw_trun_box = True
-                samples = box.sample_info
+                samples = fields
 
-            if box.type == b"mdat":
+            if kind == b"mdat":
                 if not timescale:
                     raise ValueError("Timescale was not found in the Segmented WebVTT.")
                 if not saw_wvtt_box:
@@ -1176,37 +1220,32 @@ class Subtitle(Track):
                 if not saw_trun_box:
                     raise ValueError("The TRUN box was not found in the Segmented WebVTT.")
 
-                sizes = [sample.sample_size or default_size or 0 for sample in samples]
-                with PYMP4_LOCK:
-                    if all(sizes) and sum(sizes) == len(box.data):
-                        sample_boxes = [
-                            list(MP4.parse_stream(BytesIO(box.data[start : start + size])))
-                            for start, size in zip(accumulate(sizes, initial=0), sizes, strict=False)
-                        ]
-                    else:
-                        sample_boxes = [[vttc] for vttc in MP4.parse_stream(BytesIO(box.data))]
+                sizes = [size or default_size or 0 for _, size, _ in samples]
+                if all(sizes) and sum(sizes) == len(fields):
+                    sample_cues = [
+                        cue_boxes(fields[start : start + size])
+                        for start, size in zip(accumulate(sizes, initial=0), sizes, strict=False)
+                    ]
+                else:
+                    sample_cues = [[cue] for cue in cue_boxes(fields)]
                 decode_time = base_time + period_start
 
-                for sample, vttc_boxes in zip(samples, sample_boxes, strict=False):
-                    duration = sample.sample_duration or default_duration or 0
-                    start_time = decode_time + (sample.sample_composition_time_offsets or 0)
+                for (sample_duration, _, composition_offset), cues in zip(samples, sample_cues, strict=False):
+                    duration = sample_duration or default_duration or 0
+                    start_time = decode_time + composition_offset
                     end_time = start_time + duration
                     decode_time += duration
-                    for vttc_box in vttc_boxes:
-                        if vttc_box.type != b"vttc":
-                            continue
+                    for cue in cues:
                         layout: Layout | None = None
                         nodes: list[CaptionNode] = []
-                        for cue_box in vttc_box.children:
-                            if cue_box.type == b"vsid":
-                                continue
-                            if cue_box.type == b"sttg":
-                                layout = Layout(webvtt_positioning=cue_box.settings)
-                            elif cue_box.type == b"payl":
+                        for name, text in cue:
+                            if name == b"sttg":
+                                layout = Layout(webvtt_positioning=text)
+                            else:
                                 nodes.extend(
                                     [
                                         node
-                                        for line in cue_box.cue_text.split("\n")
+                                        for line in text.split("\n")
                                         for node in [
                                             CaptionNode.create_text(WebVTTReader()._decode(line)),
                                             CaptionNode.create_break(),

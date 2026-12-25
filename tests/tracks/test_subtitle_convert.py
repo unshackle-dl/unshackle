@@ -16,16 +16,19 @@ import pathlib
 import re
 import struct
 import warnings
+from io import BytesIO
 
 import pycaption
 import pytest
 from bs4 import XMLParsedAsHTMLWarning
+from pymp4.parser import MP4
 
 from unshackle.core import binaries
 from unshackle.core.manifests.ism_init import box, full_box
 from unshackle.core.tracks import subtitle_convert as sc
-from unshackle.core.tracks.subtitle import Subtitle
+from unshackle.core.tracks.subtitle import Subtitle, cue_boxes, segment_boxes
 from unshackle.core.tracks.track import Track
+from unshackle.core.utilities import PYMP4_LOCK
 
 Codec = Subtitle.Codec
 
@@ -759,6 +762,210 @@ def test_segmented_fvtt_without_trun_sizes_reads_one_cue_per_sample(sizes):
     captions, _ = Subtitle.merge_segmented_wvtt(data)
 
     assert cue_times(captions) == [(0, 1000, "A"), (1000, 2000, "B")]
+
+
+def u32(*values: int) -> bytes:
+    return struct.pack(f">{len(values)}I", *values)
+
+
+def wvtt_init(mdhd: bytes, trex: tuple[int, int] = (0, 0)) -> bytes:
+    """An fVTT init segment; trex is the default sample duration and size."""
+    entry = box(b"wvtt", bytes(6) + b"\x00\x01" + box(b"vttC", b"WEBVTT"))
+    minf = box(b"minf", box(b"stbl", full_box(b"stsd", 0, 0, u32(1) + entry)))
+    mvex = box(b"mvex", full_box(b"trex", 0, 0, u32(1, 1, *trex, 0)))
+    return box(b"moov", box(b"trak", box(b"mdia", mdhd + minf)) + mvex)
+
+
+def wvtt_fragment(texts: str, trun: bytes, tfhd: bytes | None = None, tfdt: bytes | None = None) -> bytes:
+    """A segment with one cue of CUE_SIZE bytes for each letter of texts."""
+    tfhd = tfhd or full_box(b"tfhd", 0, 0x020000, u32(1))
+    tfdt = tfdt or full_box(b"tfdt", 0, 0, u32(0))
+    moof = box(b"moof", full_box(b"mfhd", 0, 0, u32(1)) + box(b"traf", tfhd + tfdt + trun))
+    mdat = box(b"mdat", b"".join(box(b"vttc", box(b"payl", text.encode())) for text in texts))
+    return box(b"styp", b"msdh" + u32(0)) + moof + mdat
+
+
+def pymp4_boxes(data: bytes) -> list[tuple]:
+    """What segment_boxes gives, read with pymp4."""
+
+    def flatten(boxes):
+        for found in boxes:
+            yield from flatten(found.get("children") or [])
+            yield found
+
+    with PYMP4_LOCK:
+        boxes = MP4.parse_stream(BytesIO(data))
+    fields = {
+        b"mdhd": lambda b: (b.timescale, b.language),
+        b"stsd": lambda b: [entry.format for entry in b.entries],
+        b"trex": lambda b: (b.default_sample_duration, b.default_sample_size),
+        b"tfhd": lambda b: (b.default_sample_duration or 0, b.default_sample_size or 0),
+        b"tfdt": lambda b: b.baseMediaDecodeTime,
+        b"trun": lambda b: [
+            (s.sample_duration or 0, s.sample_size or 0, s.sample_composition_time_offsets or 0) for s in b.sample_info
+        ],
+        b"mdat": lambda b: b.data,
+    }
+    return [(b.type, fields[b.type](b)) for b in flatten(boxes) if b.type in fields]
+
+
+MDHD = full_box(b"mdhd", 0, 0, u32(1, 2, 1000, 3) + b"\x15\xc7\x00\x00")
+MDHD_64 = full_box(b"mdhd", 1, 0, struct.pack(">QQIQ", 1, 2, 90000, 3) + b"\x15\xc7\x00\x00")
+CUE_SIZE = 17
+PLAIN_TRUN = full_box(b"trun", 0, 0x300, u32(1, 1000, CUE_SIZE))
+
+
+@pytest.mark.parametrize(
+    "init, fragment, cues",
+    [
+        pytest.param(
+            wvtt_init(MDHD_64),
+            wvtt_fragment("A", full_box(b"trun", 0, 0x300, u32(1, 90000, CUE_SIZE))),
+            [(0, 1000, "A")],
+            id="mdhd-version-1",
+        ),
+        pytest.param(
+            wvtt_init(MDHD, trex=(3000, 2 * CUE_SIZE)),
+            wvtt_fragment("ABCD", full_box(b"trun", 0, 0, u32(2))),
+            [(0, 3000, "A"), (0, 3000, "B"), (3000, 6000, "C"), (3000, 6000, "D")],
+            id="trex-defaults",
+        ),
+        pytest.param(
+            wvtt_init(MDHD, trex=(3000, 1)),
+            wvtt_fragment(
+                "ABCD",
+                full_box(b"trun", 0, 0x805, u32(2, 100, 0, 10, 20)),
+                full_box(b"tfhd", 0, 0x3B, struct.pack(">IQIIII", 1, 77, 1, 2000, 2 * CUE_SIZE, 0)),
+            ),
+            [(10, 2010, "A"), (10, 2010, "B"), (2020, 4020, "C"), (2020, 4020, "D")],
+            id="tfhd-defaults-after-every-optional-field",
+        ),
+        pytest.param(
+            wvtt_init(MDHD, trex=(3000, CUE_SIZE)),
+            wvtt_fragment("A", full_box(b"trun", 0, 0, u32(1)), full_box(b"tfhd", 0, 0x18, u32(1, 0, 0))),
+            [(0, 3000, "A")],
+            id="zero-in-tfhd-takes-trex",
+        ),
+        pytest.param(
+            wvtt_init(MDHD, trex=(0, 5)),
+            wvtt_fragment("A", full_box(b"trun", 0, 0, u32(1)), full_box(b"tfhd", 0, 0x10, u32(1, CUE_SIZE))),
+            [(0, 0, "A")],
+            id="tfhd-with-a-size-only",
+        ),
+        pytest.param(
+            wvtt_init(MDHD),
+            wvtt_fragment(
+                "AB",
+                full_box(b"trun", 1, 0xF01, u32(2, 100, 1000, CUE_SIZE, 7, 0xFFFFFF9C, 500, CUE_SIZE, 7, 50)),
+                tfdt=full_box(b"tfdt", 1, 0, struct.pack(">Q", 2**32)),
+            ),
+            [(2**32 - 100, 2**32 + 900, "A"), (2**32 + 1050, 2**32 + 1550, "B")],
+            id="trun-version-1-and-64-bit-decode-time",
+        ),
+        pytest.param(
+            wvtt_init(MDHD),
+            wvtt_fragment("A", full_box(b"trun", 0, 0xB00, u32(1, 1000, CUE_SIZE, 0x80000000))),
+            [(2**31, 2**31 + 1000, "A")],
+            id="trun-version-0-offset-is-unsigned",
+        ),
+    ],
+)
+def test_segmented_fvtt_reads_the_box_fields_as_pymp4_does(init, fragment, cues):
+    captions, language = Subtitle.merge_segmented_wvtt(init + fragment)
+
+    assert cue_times(captions) == cues
+    assert language == "eng"
+    assert [found for found in segment_boxes(init + fragment) if found[0] != b"styp"] == pymp4_boxes(init + fragment)
+
+
+def test_a_cut_fvtt_file_keeps_the_cues_of_its_whole_segments():
+    init = wvtt_init(MDHD)
+    segments = [
+        wvtt_fragment(text, PLAIN_TRUN, tfdt=full_box(b"tfdt", 0, 0, u32(index * 1000)))
+        for index, text in enumerate("ABC")
+    ]
+    data = init + b"".join(segments)
+
+    for cut in range(len(data) + 1):
+        captions, _ = Subtitle.merge_segmented_wvtt(data[:cut])
+        whole = max(cut - len(init), 0) // len(segments[0])
+        assert [text for *_, text in cue_times(captions)] == list("ABC")[:whole], cut
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        b"junk",
+        b"<html>not found</html>",
+        bytes(40),
+        b"\x00\x00\x00\x01mdat",
+        b"\x00\x00\x00\x01mdat\x00\x00",
+        b"\x00\x00\x00\x07mdat",
+        full_box(b"trun", 0, 0x300, u32(9, 1000)),
+    ],
+    ids=["text", "html", "zeros", "64-bit-header-cut", "64-bit-size-cut", "size-below-the-header", "trun-too-short"],
+)
+def test_segmented_fvtt_ignores_bytes_after_the_last_segment_that_are_not_a_box(tail):
+    captions, _ = Subtitle.merge_segmented_wvtt(wvtt_init(MDHD) + wvtt_fragment("A", PLAIN_TRUN) + tail)
+
+    assert cue_times(captions) == [(0, 1000, "A")]
+
+
+@pytest.mark.parametrize(
+    "header", [u32(0) + b"mdat", u32(1) + b"mdat" + struct.pack(">Q", 16 + CUE_SIZE)], ids=["open", "64-bit"]
+)
+def test_segmented_fvtt_reads_an_mdat_with_an_open_or_a_64_bit_size(header):
+    fragment = wvtt_fragment("A", PLAIN_TRUN).replace(u32(8 + CUE_SIZE) + b"mdat", header)
+
+    captions, _ = Subtitle.merge_segmented_wvtt(wvtt_init(MDHD) + fragment)
+
+    assert cue_times(captions) == [(0, 1000, "A")]
+
+
+def test_a_cue_that_is_not_utf8_drops_the_rest_of_its_sample_only():
+    texts = [b"A", b"\xff", b"C", b"D"]
+    payload = b"".join(box(b"vttc", box(b"payl", text)) for text in texts)
+    trun = full_box(b"trun", 0, 0x300, u32(2, 1000, 3 * CUE_SIZE, 1000, CUE_SIZE))
+    fragment = wvtt_fragment("ABCD", trun)
+    data = wvtt_init(MDHD) + fragment[: -len(payload)] + payload
+
+    captions, _ = Subtitle.merge_segmented_wvtt(data)
+
+    assert cue_times(captions) == [(0, 1000, "A"), (1000, 2000, "D")]
+
+
+def test_segmented_fvtt_keeps_the_position_of_each_cue():
+    cues = [box(b"sttg", b"line:10%") + box(b"payl", b"A"), box(b"payl", b"B") + box(b"sttg", b"align:start")]
+    payload = b"".join(box(b"vttc", cue) for cue in [*cues, box(b"payl", b"C")])
+    fragment = wvtt_fragment("", full_box(b"trun", 0, 0x300, u32(1, 1000, len(payload))))[:-8] + box(b"mdat", payload)
+
+    captions, _ = Subtitle.merge_segmented_wvtt(wvtt_init(MDHD) + fragment)
+
+    positions = [caption.layout_info and caption.layout_info.webvtt_positioning for caption in captions]
+    assert [text for *_, text in cue_times(captions)] == ["A", "B", "C"]
+    assert positions == ["line:10%", "align:start", None]
+
+
+def test_segmented_fvtt_without_a_wvtt_sample_entry_is_an_error():
+    init = wvtt_init(MDHD).replace(b"wvtt", b"stpp")
+
+    with pytest.raises(ValueError, match="The WVTT box was not found"):
+        Subtitle.merge_segmented_wvtt(init + wvtt_fragment("A", PLAIN_TRUN))
+
+
+def test_a_payload_outside_a_cue_box_is_not_a_cue():
+    assert cue_boxes(box(b"vttx", box(b"payl", b"note")) + box(b"vtte", b"")) == [[], []]
+
+
+def test_sample_data_that_ends_in_a_cut_box_keeps_the_cues_before_it():
+    assert cue_boxes(box(b"vttc", box(b"payl", b"A")) + u32(1) + b"vttc") == [[(b"payl", "A")]]
+
+
+def test_mdat_payloads_gives_the_whole_fragments_of_a_cut_file():
+    data = build_stpp_mp4("one", "two")
+
+    assert Subtitle.mdat_payloads(data) == [b"one", b"two"]
+    assert Subtitle.mdat_payloads(data[:-1]) == [b"one"]
 
 
 def test_segmented_fvtt_download_keeps_overlapping_cues(tmp_path, monkeypatch):
