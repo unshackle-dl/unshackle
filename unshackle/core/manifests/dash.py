@@ -266,7 +266,7 @@ def kind_and_lang(adaptation_set: Element) -> tuple[str | None, str]:
 
 
 LONGEST_SEGMENT = 30.0
-"""Seconds. A period with one longer segment holds one whole file, which boltcutter would keep in memory to decrypt."""
+"""Seconds. boltcutter would keep each encrypted segment in memory to decrypt it, up to a whole file per period."""
 
 SPAN_MEDIA = (b"styp", b"moof", b"emsg", b"prft")
 """The top-level boxes that start the media of a decrypted span; the boxes before the first of them are its head."""
@@ -809,7 +809,7 @@ class DASH:
         spans: list[PeriodSpan] = []
         period_inits: dict[Any, tuple[bytes | None, UUID | None, Any]] = {}
         manifest_kids: tuple[UUID, ...] = ()
-        whole_file = False
+        long_segments = False
 
         content_periods = [p for p in all_periods if DASH.is_content_period(p, filtered_period_ids)]
         period_count = len(content_periods)
@@ -873,7 +873,8 @@ class DASH:
                 known = (p_init, kid or single, DASH.span_shape(p_init, named, manifest_kids))
                 period_inits.setdefault(named, known)
 
-            whole_file |= len(p_segments) == 1 and (content_timing[period_idx][1] or 0) > LONGEST_SEGMENT
+            # the mean length: p_durations holds start times for a SegmentTimeline
+            long_segments |= 0 < len(p_segments) * LONGEST_SEGMENT < (content_timing[period_idx][1] or 0)
             first_segment = len(segments)
             for seg in p_segments:
                 if seg not in seen_segments:
@@ -971,7 +972,7 @@ class DASH:
         merges = (
             use_rolling_merge
             and not isinstance(drm, CustomDRM)
-            and not (rebase and drm and whole_file)
+            and not (rebase and drm and long_segments)
             and engine_merges(track)
         )
         use_segment_decrypt = (

@@ -311,15 +311,26 @@ def test_a_vault_key_is_proved_on_segments_that_cross_a_period_join(
     assert {server.hits[path] for path in server.routes if path.endswith(".m4s")} == {1}
 
 
-def test_an_encrypted_period_of_one_whole_file_stays_out_of_the_memory_of_boltcutter(
-    server: Any, media: Media, tmp_path: Path
+@pytest.mark.parametrize(
+    "duration, count, engine_decrypts",
+    [
+        pytest.param(40, 1, False, id="one-whole-file"),
+        pytest.param(80, 2, False, id="two-long-segments"),
+        pytest.param(40, 2, True, id="two-short-segments"),
+    ],
+)
+def test_long_encrypted_segments_stay_out_of_the_memory_of_boltcutter(
+    server: Any, media: Media, tmp_path: Path, duration: int, count: int, engine_decrypts: bool
 ) -> None:
     init, segments = media
-    periods = [(40, 0, [b"".join(at_zero(segments[i : i + 2]))]) for i in (0, 2, 4)]
+    periods = []
+    for i in (0, 2, 4):
+        pair = at_zero(segments[i : i + 2])
+        periods.append((duration, 0, pair if count == 2 else [b"".join(pair)]))
     whole = download(DASH, lambda: period_track(server, init, periods), tmp_path, "whole.mp4", merge=False)
     ctx = download(DASH, lambda: period_track(server, init, periods), tmp_path, "track.mp4")
     assert ctx.save_path.read_bytes() == whole.save_path.read_bytes()
-    assert "Merging" not in ctx.statuses and "Decrypting" in ctx.statuses
+    assert "Merging" not in ctx.statuses and ("Decrypting" not in ctx.statuses) is engine_decrypts
 
 
 def test_a_fragment_that_the_trim_drops_whole_takes_its_kids_with_it(

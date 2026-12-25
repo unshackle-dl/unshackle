@@ -309,7 +309,8 @@ service reads each segment file as it arrives, when the downloader is not the on
 when boltcutter does not decrypt an encrypted ISM track, or when boltcutter refuses to decrypt a
 segment in the middle of the track. That last track downloads again. boltcutter also merges a DASH
 track with more than one period when its content key does not change at a period, and unshackle then
-moves the decode times of its periods in the finished file. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
+moves the decode times of its periods in the finished file. Such a track keeps the merge of
+unshackle when it is encrypted and a period has segments longer than 30 seconds on average. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
 appended after its decryption completes, never before.
 
 This option is on by default. On an SSD and a local server, a clear DASH track of 934 MB took 0.48 s
