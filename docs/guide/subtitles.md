@@ -274,7 +274,9 @@ unshackle dl --sub-format original EXAMPLE 'https://www.example.com/...'
 ```
 
 Conversion only runs when the source format differs from the target, so
-`--sub-format srt` on a track that is already SRT is a no-op.
+`--sub-format srt` on a track that is already SRT is a no-op. With SubtitleEdit, unshackle
+converts up to eight subtitles of a title at a time, or one for each CPU core on a machine with
+fewer than eight. The other converters take turns.
 
 When unshackle converts SSA/ASS to a format that is not SSA/ASS, it writes the cues in
 start-time order. SSA/ASS files often list layered sign events out of time order. The
@@ -618,7 +620,9 @@ knowing when working with subtitle tracks in code:
   the backend chain in `subtitle_convert.run_conversion`. `forced=True` (what
   `--sub-format` sets) is the only way to permit lossy styled down-converts such as
   ASS→SRT. Raises `NotImplementedError` if no backend supports the pair and
-  `RuntimeError` if all attempts fail.
+  `RuntimeError` if all attempts fail. `dl` converts the tracks of a title on several
+  threads, so the `OnConverted` callback of one track can run at the same time as that of
+  another.
 - **`strip_hearing_impaired()`**: removes SDH cues using the engine selected by
   `config.subtitle["sdh_method"]`.
 - **`parse(data, codec)`**: the central parser, returning a `pycaption.CaptionSet`. It

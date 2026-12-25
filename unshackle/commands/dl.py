@@ -8,8 +8,9 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -250,6 +251,55 @@ def prepare_strip(tracks: Tracks, subtitles: Iterable[Subtitle], strip_sdh: bool
     return add_stripped_copies(tracks, subtitles) if strip_sdh else []
 
 
+def convert_to_format(
+    subtitle: Subtitle, sub_format: Subtitle.Codec | str | None, after: Future | None = None
+) -> list[tuple[str, str]]:
+    """Convert a subtitle to sub_format and return the source and target codec name of each conversion it took.
+
+    With no format to convert to, only SCC and TTML convert. ``after`` is a conversion that has to end first.
+    """
+    if after:
+        after.result()
+    done: list[tuple[str, str]] = []
+    if subtitle.codec == Subtitle.Codec.SCC:
+        done.append(("SCC", convert_scc(subtitle, sub_format).name))
+    if sub_format == "original":
+        return done
+    if isinstance(sub_format, Subtitle.Codec):
+        if subtitle.codec != sub_format:
+            src = getattr(subtitle.codec, "name", str(subtitle.codec))
+            subtitle.convert(sub_format, forced=True)
+            done.append((src, sub_format.name))
+    elif subtitle.codec == Subtitle.Codec.TimedTextMarkupLang:
+        # MKV does not support TTML, VTT is the next best option
+        src = subtitle.codec.name
+        subtitle.convert(Subtitle.Codec.WebVTT)
+        done.append((src, Subtitle.Codec.WebVTT.name))
+    return done
+
+
+def convert_subtitles(
+    subtitles: Iterable[Subtitle], sub_format: Subtitle.Codec | str | None
+) -> Counter[tuple[str, str]]:
+    """Convert the subtitles in parallel and count the conversions, in track order.
+
+    Subtitles whose files differ only in the suffix can write the same output, so they convert one after the other.
+    A failure is raised once no conversion runs any more, because the caller then deletes the temp folder.
+    """
+    jobs: list[Future[list[tuple[str, str]]]] = []
+    last: dict[Path | None, Future] = {}
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        try:
+            for subtitle in subtitles:
+                name = subtitle.path.with_suffix("") if subtitle.path else None
+                last[name] = pool.submit(convert_to_format, subtitle, sub_format, last.get(name))
+                jobs.append(last[name])
+            return Counter(conversion for job in jobs for conversion in job.result())
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
+
+
 def prepare_subtitles(
     tracks: Tracks,
     *,
@@ -274,26 +324,7 @@ def prepare_subtitles(
                 originals[subtitle.id] = original_path
 
     set_subtitle_look(tracks.subtitles, ass_style, tracks.videos)
-    sub_conversions: dict[tuple[str, str], int] = {}
-    for subtitle in tracks.subtitles:
-        if subtitle.codec == Subtitle.Codec.SCC:
-            scc_dst = convert_scc(subtitle, sub_format).name
-            sub_conversions[("SCC", scc_dst)] = sub_conversions.get(("SCC", scc_dst), 0) + 1
-        if sub_format == "original":
-            continue
-        if isinstance(sub_format, Subtitle.Codec):
-            if subtitle.codec != sub_format:
-                src = getattr(subtitle.codec, "name", str(subtitle.codec))
-                dst = getattr(sub_format, "name", str(sub_format))
-                subtitle.convert(sub_format, forced=True)
-                sub_conversions[(src, dst)] = sub_conversions.get((src, dst), 0) + 1
-        elif subtitle.codec == Subtitle.Codec.TimedTextMarkupLang:
-            # MKV does not support TTML, VTT is the next best option
-            src = getattr(subtitle.codec, "name", str(subtitle.codec))
-            subtitle.convert(Subtitle.Codec.WebVTT)
-            sub_conversions[(src, Subtitle.Codec.WebVTT.name)] = (
-                sub_conversions.get((src, Subtitle.Codec.WebVTT.name), 0) + 1
-            )
+    sub_conversions = convert_subtitles(tracks.subtitles, sub_format)
     if sample:
         for subtitle in tracks.subtitles:
             if subtitle.path and subtitle.path.exists():

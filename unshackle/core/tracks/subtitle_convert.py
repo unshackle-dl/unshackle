@@ -19,8 +19,10 @@ import logging
 import math
 import re
 from collections.abc import Mapping
+from contextlib import nullcontext
 from itertools import pairwise, product
 from pathlib import Path
+from threading import Lock
 from typing import Any, Protocol
 
 import pycaption
@@ -518,6 +520,9 @@ def time_sorted_copy(src: Path) -> Path | None:
     return copy
 
 
+PYTHON_BACKEND_LOCK = Lock()
+
+
 def run_conversion(sub: Subtitle, target: Codec, *, pin: str | None = None, forced: bool = False) -> Path:
     """
     Convert ``sub`` to ``target`` using the best available backend, falling back through the
@@ -525,6 +530,9 @@ def run_conversion(sub: Subtitle, target: Codec, *, pin: str | None = None, forc
 
     ``forced`` is True only for explicit user requests (``--sub-format``). unshackle skips
     lossy downconverts (styled SubStation -> SRT) unless ``forced`` is True.
+
+    Several threads can convert at a time, but only SubtitleEdit runs in parallel. The Python backends take turns: the
+    GIL makes them slower together, and the TTML writer of pysubs2 changes the xml.etree prefixes of the whole process.
     """
     if sub.path is None or not sub.path.exists():
         raise ValueError("You must download the subtitle track first.")
@@ -552,7 +560,8 @@ def run_conversion(sub: Subtitle, target: Codec, *, pin: str | None = None, forc
     try:
         for backend in chain:
             try:
-                backend.convert(source, sorted_src or src, target, out)
+                with nullcontext() if isinstance(backend, SubtitleEditBackend) else PYTHON_BACKEND_LOCK:
+                    backend.convert(source, sorted_src or src, target, out)
             except Exception as e:
                 last_exc = e
                 log.debug(f"Subtitle backend {backend.name} failed ({source.name}->{target.name}): {e}")

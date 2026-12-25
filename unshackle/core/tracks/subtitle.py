@@ -235,7 +235,7 @@ class Subtitle(Track):
         self.ass_style: pysubs2.SSAStyle | None = None
         self.ass_video_size: tuple[int, int] | None = None
 
-        # Called after Track has been converted to another format
+        # Called after Track has been converted to another format, on the thread that converted it
         self.OnConverted: Callable[[Subtitle.Codec], None] | None = None
 
     @property
