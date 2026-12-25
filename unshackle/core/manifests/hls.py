@@ -55,6 +55,7 @@ from unshackle.core.drm.segment_decrypt import (
     make_decrypter,
 )
 from unshackle.core.drm.verify import (
+    CipherKids,
     audio_entry_config,
     clear_header,
     decrypt_track,
@@ -68,6 +69,7 @@ from unshackle.core.drm.verify import (
 )
 from unshackle.core.events import events
 from unshackle.core.manifests.dash import (
+    LONGEST_SEGMENT,
     PeriodRebase,
     append_span,
     first_moof,
@@ -75,6 +77,7 @@ from unshackle.core.manifests.dash import (
     missing_language,
     rebase_webvtt_files,
 )
+from unshackle.core.manifests.hls_block_times import join_or_cut
 from unshackle.core.manifests.hls_keys import (
     InitAt,
     KeySpan,
@@ -905,12 +908,23 @@ class HLS:
 
         single_init = plan.single_init(wanted_segments)
         splits = block_starts(wanted_segments, plan.keys, read_init)
-        merges = engine_merges(track) and not isinstance(track, Subtitle) and not packed and not splits
-        cenc_engine = merges and single_init and (session_drm is None or isinstance(session_drm, (Widevine, PlayReady)))
+        cenc = isinstance(session_drm, (Widevine, PlayReady))
+        short = all((segment.duration or 0) <= LONGEST_SEGMENT for segment in wanted_segments)
+        joins = (
+            bool(splits)
+            and isinstance(track, Video)
+            and not config.continue_downloads
+            and plan.single_init(wanted_segments, blocks=True)
+            and (session_drm is None or (cenc and short and str(config.decryption).lower() == "boltcutter"))
+            and engine_merges(track)
+            and len(CipherKids(init_bytes(wanted_segments[0].init_section)).moov.timescales) == 1
+        )
+        merges = engine_merges(track) and not isinstance(track, Subtitle) and not packed and (joins or not splits)
+        cenc_engine = merges and (single_init or joins) and (session_drm is None or cenc)
         use_segment_decrypt = (
             isinstance(session_drm, (Widevine, PlayReady, CustomDRM, SampleAES))
             and can_use(session_drm, config.decryption, engine=cenc_engine)
-            and single_init
+            and (single_init or joins)
         )
         use_rolling_merge = (
             config.merge_segments
@@ -960,7 +974,7 @@ class HLS:
 
         map_data: tuple[m3u8.model.InitializationSection, bytes] | None = None
         init_section = (
-            wanted_segments[0].init_section if use_segment_decrypt or use_rolling_merge or aes_engine else None
+            wanted_segments[0].init_section if use_segment_decrypt or use_rolling_merge or aes_engine or joins else None
         )
         if init_section:
             init_content = init_bytes(init_section)
@@ -984,7 +998,8 @@ class HLS:
             durations = [segment.duration or 0.0 for segment in wanted_segments]
             prove_first(track, ctx, session, session_drm, map_data[1], urls, filename, first, durations)
 
-        engine = Engine(map_data[1] if map_data else None) if cenc_engine else None
+        retime = partial(join_or_cut, starts=splits, folder=segment_save_dir) if joins else None
+        engine = Engine(map_data[1] if map_data else None, retime=retime) if cenc_engine else None
         if engine and use_segment_decrypt:
             if str(config.decryption).lower() == "boltcutter":
                 engine.drm = session_drm
@@ -1053,7 +1068,7 @@ class HLS:
             segment_save_dir,
             filename,
             store,
-            rolling=use_rolling_merge or bool(engine),
+            rolling=use_rolling_merge,
             init=map_data[1] if map_data else None,
             append=append_packed_audio if packed else None,
             decrypter=segment_decrypter,
@@ -1095,12 +1110,15 @@ class HLS:
 
         name_len = len(str(total_segments))
         files = {index: path for path in segment_save_dir.iterdir() if (index := segment_index(path)) is not None}
+        if engine and engine.cut:
+            files = {index: segment_save_dir / f"{index}.mp4" for index in range(total_segments)}
 
         keep: Append = partial(append_segment, is_text_subtitle=False)
         plain: Append = append_packed_audio if packed else keep
         if isinstance(track, Subtitle) and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML):
             plain = partial(append_segment, is_text_subtitle=True)
         sample_pool: SampleAESDecrypter | None = None
+        cleared = segment_decrypter or (engine if engine and engine.cut and engine.decrypts else None)
 
         def merge(to: Path, parts: list[tuple[Path, Append]], head: bytes = b"") -> None:
             """Write `head` and then each part with its append to `to`, and remove the parts."""
@@ -1137,13 +1155,13 @@ class HLS:
                 licence = ctx.span_licence(track, plan.span_drms(drm))
                 merge(merged, [(path, keep) for path in paths], init)
                 check_boxes(track, ctx, merged, drm)
-                kids = segment_decrypter.kids if segment_decrypter else None
+                kids = cleared.kids if cleared else None
                 cipher_map = kids.kid_map(merged, range(run.start, run.end)) if kids else None
                 decrypt_track(
                     drm,
                     merged,
                     licence,
-                    decrypt=not segment_decrypter,
+                    decrypt=not cleared,
                     track=track,
                     cipher_map=cipher_map,
                 )

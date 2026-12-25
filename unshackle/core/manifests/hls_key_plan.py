@@ -622,14 +622,16 @@ class HlsKeyPlan:
         claim = next((held for held in self.claimed.values() if self.first_init in held.inits), None)
         return claimed_kid(self.track, self.first_init, claim, self.read_init)
 
-    def single_init(self, wanted_segments: list[Any]) -> bool:
+    def single_init(self, wanted_segments: list[Any], blocks: bool = False) -> bool:
         """Whether every wanted segment shares one init segment and one EXT-X-KEY tag, with no discontinuity.
+
+        With `blocks` a discontinuity is no reason against it.
 
         Only then does the track merge into a single file with one init segment and one set of content keys, which
         segment-by-segment decryption needs. A cipher that is not CENC decrypts every segment alike, so it needs neither
         an init segment nor an EXT-X-KEY tag.
         """
-        if len(self.spans) != 1 or any(segment.discontinuity for segment in wanted_segments[1:]):
+        if len(self.spans) != 1 or (not blocks and any(segment.discontinuity for segment in wanted_segments[1:])):
             return False
         span = self.spans[0]
         return own_cipher(self.drm) or (bool(span.init_section) and (not span.keys or self.first is not None))

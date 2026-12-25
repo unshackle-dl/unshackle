@@ -430,6 +430,8 @@ least one and no track is left.
   blocks have other parameter sets, unshackle first remuxes each block with its parameter sets in
   band. Before the mux, such a track that goes to the Dolby Vision fixup or a hybrid loses the
   parameter sets of its `hvcC` box, so its raw H.265 stream keeps every frame of an open GOP. A
+  video whose blocks share one init segment and one `EXT-X-KEY` needs no FFmpeg join when
+  [`merge_segments`](../reference/configuration/download.md#merge_segments) merges it during the download. A
   video join keeps the Dolby Vision configuration box (`dvcC` or `dvvC`) of the first block. A
   join without re-encoding cannot repair an audio block with another codec configuration,
   so unshackle logs a warning for that track. When a block does not start at time 0, unshackle

@@ -310,7 +310,9 @@ when boltcutter does not decrypt an encrypted ISM track, or when boltcutter refu
 segment in the middle of the track. That last track downloads again. boltcutter also merges a DASH
 track with more than one period when its content key does not change at a period, and unshackle then
 moves the decode times of its periods in the finished file. Such a track keeps the merge of
-unshackle when it is encrypted and a period has segments longer than 30 seconds on average. With [`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
+unshackle when it is encrypted and a period has segments longer than 30 seconds on average. An HLS
+video with `EXT-X-DISCONTINUITY` gets the same treatment, as the next paragraphs say. With
+[`decrypt_segments`](drm.md#decrypt_segments) also on, each segment is
 appended after its decryption completes, never before.
 
 This option is on by default. On an SSD and a local server, a clear DASH track of 934 MB took 0.48 s
@@ -324,9 +326,22 @@ decrypts each segment needs no init segment and no `EXT-X-KEY`, only no `EXT-X-D
 An HLS AES-128 track qualifies when [`decrypt_segments`](drm.md#decrypt_segments) is on,
 [`decryption`](drm.md#decryption) is `boltcutter`, and every segment uses AES-128 with one init
 segment or none. boltcutter then decrypts it during the download. A track with more than one
-content key qualifies only with no init segment. Other AES-128 tracks, tracks with
+content key qualifies only with no init segment. Other AES-128 tracks, other tracks with
 discontinuities, and subtitle tracks keep the merge after the download. The segments of such an AES-128 track can still
 [decrypt during the download](drm.md#decrypt_segments).
+
+A fragmented MP4 video with `EXT-X-DISCONTINUITY` qualifies when all of these are true:
+
+- Every segment shares one init segment, which holds one track, and one `EXT-X-KEY` or none.
+- The track is clear, or it has Widevine or PlayReady, [`decryption`](drm.md#decryption) is
+  `boltcutter`, and no segment is longer than 30 seconds.
+- [`continue_downloads`](#continue_downloads) is off.
+
+unshackle then moves the decode times in the finished file, so that each part starts where the part
+before it ends. When it cannot do that, for example because media is missing inside a part or a part
+has H.264 parameter sets of its own, it cuts the file back into its segments and joins the parts with
+FFmpeg, with no second download. A track downloads again when boltcutter refuses a segment, or when
+the server sends gzip segments with no `Content-Encoding` header.
 
 An ISM track merges during the download. With [`decrypt_segments`](drm.md#decrypt_segments)
 on and [`decryption`](drm.md#decryption) set to `boltcutter`, boltcutter also decrypts it
@@ -524,8 +539,8 @@ A title uses it only when all of these are true:
 - The title makes one output file, and its subtitles are SRT or ASS (`sub_format: srt` or `ass`).
 
 A `--sample` run, `-r HYBRID`, a Dolby Vision track that needs the fixup, 3D video, closed captions
-in the video, a DASH track with more than one period and a missing FFmpeg, FFprobe or mkvpropedit
-use mkvmerge. Also, the mux uses mkvmerge
+in the video, a DASH track with more than one period, an HLS track with `EXT-X-DISCONTINUITY` and a
+missing FFmpeg, FFprobe or mkvpropedit use mkvmerge. Also, the mux uses mkvmerge
 after the download when a track or subtitle file changed after FFmpeg read it, a track file holds a
 second track (for example closed captions), a track failed its checks, FFmpeg or mkvpropedit failed,
 FFmpeg left out the Dolby Vision configuration, the title or the track list did not fit at the start

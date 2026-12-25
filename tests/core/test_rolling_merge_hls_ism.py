@@ -3,8 +3,9 @@
 Same localhost-server shape as the DASH collapse test. Each parser downloads one unencrypted
 track twice, with ``merge_segments`` off and on, and the two output files must be byte
 identical with no segment directory left behind, and the rolling run must report no Merging
-phase (the post-download run must). A second HLS case with a discontinuity checks that an
-ineligible playlist keeps the post-download merge and still produces the same bytes. The shared
+phase (the post-download run must). A second HLS case with a discontinuity checks that a
+playlist whose init segment names no track keeps the post-download merge and still produces the same
+bytes; test_hls_discontinuity_engine holds the playlists that do not. The shared
 download, rolling merge and decrypt hand-off are tested on their own in test_segment_pipeline.
 The last test runs Track.download for each descriptor and counts the TRACK_DOWNLOADED events.
 """

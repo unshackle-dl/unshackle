@@ -141,8 +141,13 @@ class Engine:
     drm: DRM_T | None = None
     aes: list[tuple[ClearKey, bytes]] = field(default_factory=list)
     piff: int | None = None
-    retime: Callable[[Path, list[int]], None] | None = None
-    """Moves decode times in place in the finished output, which gets the ``offsets`` of the segments."""
+    retime: Callable[[Path, list[int]], bytes | None] | None = None
+    """Moves decode times in place in the finished output, which gets the ``offsets`` of the segments.
+
+    It returns the init segment when it cut the output back into the segment files instead.
+    """
+    cut: bytes | None = None
+    """What ``retime`` returned: the segment files then wait for the merge after the download."""
     sizes: dict[int, int] = field(default_factory=dict)
     """The bytes of each segment, as the file events of boltcutter report them."""
 
@@ -338,15 +343,17 @@ def fetch_segments(
     failure closes the decrypter, and a rolling output stays for the next run only when the store records
     its checkpoint. The returned init is the decrypter's decrypted init, else init.
 
-    With rolling and an engine, boltcutter merges instead (``engine_merges``); when it refuses a segment, the
-    download starts over on the merge of unshackle, with no decrypter. ctx.on_merge hears False when boltcutter
-    does not merge.
+    With an engine, boltcutter merges instead (``engine_merges``); when it refuses a segment, the download starts
+    over on the merge of unshackle, with no decrypter: the rolling merge, or with no rolling the one after the
+    download. An output that the engine cut back into its segment files gives no merge, and its own init. ctx.on_merge
+    hears False when boltcutter does not merge.
     """
-    if rolling and engine is not None:
+    if engine is not None:
         from unshackle.core.downloaders.helper import MergeRefused
 
         try:
-            return engine_merge(track, ctx, session, label, urls, output_dir, filename, store, engine), engine.init
+            merge = engine_merge(track, ctx, session, label, urls, output_dir, filename, store, engine)
+            return (None, engine.cut) if engine.cut else (merge, engine.init)
         except MergeRefused as e:
             store.merge_refused()
             if engine.aes:
@@ -490,7 +497,7 @@ def engine_merge(
         if engine.retime and merged.cursor == len(urls):
             offsets = engine.offsets(ctx.save_path, len(urls))
             store.rewriting()
-            engine.retime(ctx.save_path, offsets)
+            engine.cut = engine.retime(ctx.save_path, offsets)
     except MergeRefused:
         if ctx.on_merge:
             ctx.on_merge(track, ctx.save_path, False)
@@ -501,7 +508,7 @@ def engine_merge(
         store.merge_failed(e, merged.cursor, merged.length, synced=True)
         raise
     if ctx.on_merge:
-        ctx.on_merge(track, ctx.save_path, merged.cursor == len(urls))
+        ctx.on_merge(track, ctx.save_path, merged.cursor == len(urls) and not engine.cut)
     return merged
 
 
