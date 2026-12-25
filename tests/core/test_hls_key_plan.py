@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Iterator
+from hashlib import md5
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import m3u8
 import pytest
+import requests
 
+from tests.core.test_clearkey import encrypt
 from tests.core.test_hls_kid_from_init import keyed_segment, no_kid_pssh, playlist
 from tests.core.test_hls_service_drm_keys import KID, OTHER_KID, SKD_KEY, encrypted_init
 from unshackle.core.cdm.detect import cdm_type_stub
+from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import CustomDRM, PlayReady, Widevine, cenc
 from unshackle.core.manifests.hls import HLS
-from unshackle.core.manifests.hls_key_plan import HlsKeyPlan
+from unshackle.core.manifests.hls_key_plan import HlsKeyPlan, host_down
+from unshackle.core.session import MaxRetriesError, RnetSession
 from unshackle.core.tracks import Video
 from unshackle.core.tracks.track import DownloadContext, Track
 
@@ -229,3 +238,233 @@ def test_a_key_tag_unshackle_cannot_use_is_refused_when_the_plan_is_built() -> N
 
     with pytest.raises(NotImplementedError, match="com.apple.streamingkeydelivery"):
         plan_of(text, cdm_type_stub("playready"))
+
+
+ROTATIONS = 40
+
+
+class KeyServer(ThreadingHTTPServer):
+    """Serves a different key at each /k<n>, a playlist and its segments, and records the key requests."""
+
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), KeyHandler)
+        self.base = f"http://127.0.0.1:{self.server_address[1]}"
+        self.lock = threading.Lock()
+        self.routes: dict[str, bytes] = {}
+        self.refused: dict[str, float] = {}
+        self.requested: list[str] = []
+        self.running = self.most = self.running_after_first = 0
+        self.first_done = False
+        self.limit = 8
+        self.refusal = 403
+
+
+class KeyHandler(BaseHTTPRequestHandler):
+    server: KeyServer
+
+    def do_GET(self) -> None:
+        server, name = self.server, self.path[1:]
+        body = server.routes.get(name)
+        if name.startswith("k"):
+            with server.lock:
+                server.requested.append(name)
+                server.running += 1
+                refused = name in server.refused or server.running > server.limit
+                server.most = max(server.most, server.running)
+                if len(server.requested) > 1 and not server.first_done:
+                    server.running_after_first += 1
+            time.sleep(server.refused.get(name, 0.02))
+            with server.lock:
+                server.running -= 1
+                server.first_done = True
+            body = None if refused else key_bytes(name)
+        self.send_response(200 if body is not None else server.refusal)
+        self.send_header("Content-Length", str(len(body or b"")))
+        self.end_headers()
+        self.wfile.write(body or b"")
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+@pytest.fixture
+def key_server() -> Iterator[KeyServer]:
+    server = KeyServer()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+    DOWNLOAD_CANCELLED.clear()
+
+
+def key_bytes(name: str) -> bytes:
+    return md5(name.encode(), usedforsecurity=False).digest()
+
+
+def rotating(names: list[str]) -> str:
+    """A playlist with one MPEG-TS segment under the AES-128 key of each of `names`."""
+    segments = "".join(
+        f'#EXT-X-KEY:METHOD=AES-128,URI="{name}"\n#EXTINF:6.0,\ns{i}.ts\n' for i, name in enumerate(names)
+    )
+    return f"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:6\n{segments}#EXT-X-ENDLIST\n"
+
+
+def rotating_plan(server: KeyServer, names: list[str], session: Any = None) -> HlsKeyPlan:
+    url = f"{server.base}/media.m3u8"
+    manifest = m3u8.loads(rotating(names), uri=url)
+    track = Video(url=url, language="en", descriptor=Track.Descriptor.HLS, codec=Video.Codec.AVC)
+    return HlsKeyPlan.build(
+        manifest, manifest.segments, track, None, False, lambda _: None, session or requests.Session()
+    )
+
+
+@pytest.mark.parametrize("session", [requests.Session, RnetSession])
+@pytest.mark.parametrize("licensed", [True, False], ids=["after-the-licence-step", "alone"])
+def test_each_rotating_key_is_fetched_once_after_the_first_and_at_most_eight_at_once(
+    key_server: KeyServer, tmp_path: Path, session: Any, licensed: bool
+) -> None:
+    names = [f"k{i}" for i in range(ROTATIONS)]
+    plan = rotating_plan(key_server, [*names, "k0", "k7"], session())
+    ctx = licences(tmp_path, [])
+    if licensed:
+        plan.license(ctx)
+
+    plan.fetch_keys(ctx)
+
+    assert sorted(key_server.requested) == sorted(names) and key_server.requested[0] == "k0"
+    assert not key_server.running_after_first and 1 < key_server.most <= 8
+    assert [drm.key for drm in switch_all(plan, ctx)] == [key_bytes(name) for name in [*names, "k0", "k7"]]
+    assert len(key_server.requested) == ROTATIONS
+
+
+def test_two_tracks_share_the_limit_of_key_requests(key_server: KeyServer, tmp_path: Path) -> None:
+    ctx = licences(tmp_path, [])
+    plans = [rotating_plan(key_server, [f"k{track}-{i}" for i in range(ROTATIONS)]) for track in range(2)]
+    for plan in plans:
+        plan.license(ctx)
+    threads = [threading.Thread(target=plan.fetch_keys, args=(ctx,)) for plan in plans]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert [len(plan.drms) for plan in plans] == [ROTATIONS, ROTATIONS]
+    assert len(key_server.requested) == 2 * ROTATIONS and key_server.most <= 8
+
+
+def test_a_refused_first_key_costs_one_request(key_server: KeyServer, tmp_path: Path) -> None:
+    key_server.refused["k0"] = 0
+
+    with pytest.raises(requests.HTTPError, match="403.*/k0"):
+        rotating_plan(key_server, [f"k{i}" for i in range(ROTATIONS)]).fetch_keys(licences(tmp_path, []))
+
+    assert key_server.requested == ["k0"] and DOWNLOAD_CANCELLED.is_set()
+
+
+def switch_all(plan: HlsKeyPlan, ctx: DownloadContext) -> list[Any]:
+    return [plan.switch(ctx, key, None, None) for key in plan.keys.values() if key]
+
+
+def test_a_refused_later_key_stops_the_queue_and_the_switch_raises_the_error_of_the_serial_fetch(
+    key_server: KeyServer, tmp_path: Path
+) -> None:
+    """k5 fails before k3 does, and the error is still the one of k3."""
+    key_server.refused |= {"k3": 0.1, "k5": 0}
+    names = [f"k{i}" for i in range(ROTATIONS)]
+    ctx = licences(tmp_path, [])
+    serial, parallel = rotating_plan(key_server, names), rotating_plan(key_server, names)
+    with pytest.raises(requests.HTTPError) as expected:
+        switch_all(serial, ctx)
+    key_server.requested.clear()
+    DOWNLOAD_CANCELLED.clear()
+
+    parallel.fetch_keys(ctx)
+
+    assert len(key_server.requested) < ROTATIONS and not DOWNLOAD_CANCELLED.is_set()
+    with pytest.raises(requests.HTTPError) as raised:
+        switch_all(parallel, ctx)
+    assert str(raised.value) == str(expected.value) and "/k3" in str(raised.value)
+    assert DOWNLOAD_CANCELLED.is_set()
+
+
+def test_a_key_server_that_refuses_parallel_requests_still_gives_each_key(
+    key_server: KeyServer, tmp_path: Path
+) -> None:
+    key_server.limit = 2
+    names = [f"k{i}" for i in range(ROTATIONS)]
+    plan = rotating_plan(key_server, names)
+    ctx = licences(tmp_path, [])
+
+    plan.fetch_keys(ctx)
+
+    assert len(plan.drms) < ROTATIONS
+    assert [drm.key for drm in switch_all(plan, ctx)] == [key_bytes(name) for name in names]
+
+
+@pytest.mark.parametrize("session", [requests.Session, RnetSession])
+def test_a_key_server_that_goes_down_fails_the_track_without_a_second_round_of_requests(
+    key_server: KeyServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: Any
+) -> None:
+    monkeypatch.setattr("unshackle.core.session.time.sleep", lambda seconds: None)
+    names = [f"k{i}" for i in range(ROTATIONS)]
+    key_server.refused |= dict.fromkeys(names[3:], 0.0)
+    key_server.refusal = 503
+
+    with pytest.raises(Exception, match="503"):
+        rotating_plan(key_server, names, session()).fetch_keys(licences(tmp_path, []))
+
+    assert DOWNLOAD_CANCELLED.is_set() and key_server.requested.count("k39") == 0
+
+
+@pytest.mark.parametrize(
+    ("error", "down"),
+    [
+        (requests.exceptions.RetryError("too many 503 error responses"), True),
+        (requests.exceptions.RetryError("too many 429 error responses"), False),
+        (requests.ConnectionError("refused"), True),
+        (MaxRetriesError("failed", requests.ConnectionError("refused")), True),
+        (EOFError("Unexpected Length of Key"), False),
+        (RuntimeError("an adapter that no thread can share"), False),
+    ],
+    ids=lambda value: value if isinstance(value, bool) else str(value)[:20],
+)
+def test_only_a_server_or_network_error_means_that_the_host_is_down(error: Exception, down: bool) -> None:
+    assert host_down(error) is down
+
+
+def test_only_aes_128_keys_with_a_url_are_fetched_ahead(key_server: KeyServer, tmp_path: Path) -> None:
+    plan = rotating_plan(key_server, ["k0", "data:;base64,AAAAAAAAAAAAAAAAAAAAAA==", "k1", "k2"])
+    key = plan.keys[2]
+    assert key
+    key.method = "SAMPLE-AES"
+
+    plan.fetch_keys(licences(tmp_path, []))
+
+    assert key_server.requested == ["k0", "k2"] and len(plan.drms) == 2
+
+
+def test_a_download_with_rotating_keys_gives_the_plaintext(
+    key_server: KeyServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in (("merge_segments", True), ("decrypt_segments", True), ("decryption", "boltcutter")):
+        monkeypatch.setattr(config, name, value)
+    names = [f"k{i}" for i in range(ROTATIONS)]
+    plain = [bytes([i]) * (700 + i) for i in range(ROTATIONS)]
+    key_server.routes["media.m3u8"] = rotating(names).encode()
+    for i, name in enumerate(names):
+        key_server.routes[f"s{i}.ts"] = encrypt(plain[i], key_bytes(name), i.to_bytes(16, "big"))
+    track = Video(
+        url=f"{key_server.base}/media.m3u8",
+        language="en",
+        descriptor=Track.Descriptor.HLS,
+        codec=Video.Codec.AVC,
+    )
+    ctx = licences(tmp_path, [])
+
+    HLS.download_track(track, ctx)
+
+    assert ctx.save_path.read_bytes() == b"".join(plain)
+    assert sorted(key_server.requested) == sorted(names) and 1 < key_server.most <= 8

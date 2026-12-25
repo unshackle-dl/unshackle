@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, TypeGuard
 from urllib.parse import urljoin
@@ -11,6 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 import click
 import m3u8
+import requests
 from m3u8 import M3U8
 
 from unshackle.core import plugins
@@ -25,9 +27,34 @@ from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.hls_keys import KeySpan, ReadInit, identity_sample_aes, key_spans, keyformat, uri_key
 from unshackle.core.manifests.segment_pipeline import license_drm, licensing
 from unshackle.core.remote_protocol import APIErrorCode, coded
+from unshackle.core.session import NETWORK_ERRORS, failure_reason, failure_response
 from unshackle.core.tracks.track import DownloadContext, Track
 
 log = logging.getLogger("HLS")
+
+KEY_FETCHES = ThreadPoolExecutor(8, thread_name_prefix="hls-key")
+"""One pool for all tracks: the host of the keys is no CDN, so it gets at most 8 requests at the same time."""
+
+
+def host_down(error: BaseException) -> bool:
+    """Whether a content key request failed on a server error or on the network, not on a refusal such as 403 or 429."""
+    status = getattr(failure_response(error), "status_code", None)
+    if status is not None:
+        return status >= 500
+    # a requests RetryError has no response, only the status in its text
+    network = isinstance(error.__cause__ or error, (requests.RequestException, *NETWORK_ERRORS))
+    return network and "too many 429" not in str(error)
+
+
+TagAt = tuple[str, str | None, tuple[tuple[str, Any], ...], UUID | None]
+
+
+def tag_at(key: m3u8.model.Key, kid: UUID | None) -> TagAt:
+    """The pair of tag and Key ID by which a plan holds a DRM.
+
+    It reads the extra attributes too: `str(key)` leaves out KEYID, and an m3u8 tag object is not hashable.
+    """
+    return str(key), key.base_uri, tuple(sorted(key._extra_params.items())), kid
 
 
 def segment_key(
@@ -249,9 +276,7 @@ class HlsKeyPlan:
     keys: dict[int, m3u8.model.Key | None]
     drm: DRM_T | None
     first_init: m3u8.model.InitializationSection | None = None
-    drms: dict[tuple[str, str | None, tuple[tuple[str, Any], ...], UUID | None], list[DRM_T]] = field(
-        default_factory=dict
-    )
+    drms: dict[TagAt, list[DRM_T]] = field(default_factory=dict)
     """The DRM of each pair of tag and init Key ID, then under --all-drm the one that its span offers of the other system."""
     ciphers: dict[UUID, SampleAES] = field(default_factory=dict)
     claimed: dict[str, ClaimedTag] = field(default_factory=dict)
@@ -373,11 +398,10 @@ class HlsKeyPlan:
         """The DRM of `key` with the Key ID `kid` of `init_section`, and whether this call built it.
 
         A tag whose keys-only DRM the server licensed gets that DRM, with the tag URI in its data for the export, and a
-        tag that a DRM plugin claims its `claimed_drm`. The cache reads the extra attributes of the tag too: `str(key)`
-        leaves out KEYID, and an m3u8 tag object is not hashable.
+        tag that a DRM plugin claims its `claimed_drm`.
         Under --all-drm the tags of the other system in the same span give its alternate.
         """
-        at = (str(key), key.base_uri, tuple(sorted(key._extra_params.items())), kid)
+        at = tag_at(key, kid)
         if at in self.drms:
             return self.drms[at][0], False
         if kid is not None and kid in self.served:
@@ -397,6 +421,36 @@ class HlsKeyPlan:
             tags = [tag for span in spans for tag in span.keys]
             self.drms[at] += HLS.alternate_drm(tags, drm, self.session, kid)
         return drm, True
+
+    def fetch_keys(self, ctx: DownloadContext) -> None:
+        """Fetch the content key of each AES-128 tag that has a key URL, so that `key_drm` finds it in the cache.
+
+        The first key goes alone, so a refused token costs one request and the HTTP session has its default
+        User-Agent before the threads read it. An error of a later key drops the keys that still wait. `switch`
+        then fetches each missing key on its own, because a host can refuse only the parallel requests. A host that is
+        down fails the track here, so that it does not get the retries of each content key again.
+        """
+        tags = {
+            tag_at(key, None): key
+            for key in self.keys.values()
+            if key
+            and key.method == "AES-128"
+            and key.uri
+            and not key.uri.startswith("data:")
+            and not claimed_plugin(key)
+        }
+        if tags:
+            with licensing(ctx):
+                self.key_drm(next(iter(tags.values())), None)
+        fetches = [KEY_FETCHES.submit(self.key_drm, key, None) for at, key in tags.items() if at not in self.drms]
+        wait(fetches, return_when=FIRST_EXCEPTION)
+        wait([fetch for fetch in reversed(fetches) if not fetch.cancel()])
+        errors = [error for fetch in fetches if not fetch.cancelled() and (error := fetch.exception())]
+        if errors:
+            log.debug(f"{len(errors)} of {len(fetches)} parallel key requests failed: {failure_reason(errors[0])}")
+            if host_down(errors[0]):
+                with licensing(ctx):
+                    raise errors[0]
 
     def span_drms(self, drm: DRM_T) -> list[DRM_T] | None:
         """The DRM objects that are alternatives for the span of `drm`, `drm` first; None when no EXT-X-KEY tag gave it."""

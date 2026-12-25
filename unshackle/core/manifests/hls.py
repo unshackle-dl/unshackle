@@ -1286,6 +1286,7 @@ class HLS:
 
         None when a content key is no 16-byte AES-128 ClearKey: the segments then go to the decrypt after the download.
         """
+        plan.fetch_keys(ctx)
         drms = [plan.switch(ctx, run.key, None, map_data) for run in runs]
         if any(type(drm) is not ClearKey or len(drm.key) != 16 for drm in drms):
             return None

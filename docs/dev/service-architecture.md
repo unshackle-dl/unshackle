@@ -456,7 +456,9 @@ least one and no track is left.
   before the first media segment, with a message that names the period.
 - **HLS** re-fetches the media playlist at download time, recovers `SUPPLEMENTAL-CODECS`
   from raw text (python-m3u8 drops it) to detect Dolby Vision composite streams, and uses
-  the media-sequence-number IV for AES-128 keys that have no explicit IV.
+  the media-sequence-number IV for AES-128 keys that have no explicit IV. For a track that boltcutter decrypts during
+  the download, it fetches each content key before the first media segment, through the HTTP session of the track. The
+  first content key goes alone, and the others go up to 8 at a time.
 - **Segments** of each format: unshackle inflates a segment body that is one whole gzip member
   before the merge, up to a size limit. A CDN can send such a body with no `Content-Encoding`
   header. Any other body stays as it is, such as AES-128 ciphertext that starts with the gzip magic.
