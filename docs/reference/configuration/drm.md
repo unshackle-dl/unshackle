@@ -325,7 +325,20 @@ applies to an HLS video with `EXT-X-DISCONTINUITY` that [`merge_segments`](downl
 during the download.
 A multi-period DASH track whose content key changes at a period keeps the whole-file decryption for each
 run of periods with one content key.
-It applies to ISM tracks with `boltcutter` only. An ISM track keeps the whole-file decryption
+A DASH track that is one MP4 file with a `SegmentBase@indexRange` also decrypts during the download with
+`boltcutter`. unshackle reads the `sidx` box and requests the file in ranges of about 16 MiB. Each range is a
+segment file on disk until boltcutter decrypts it into the output, so the disk writes the track twice, as with the
+whole-file decryption. The track keeps to `--workers`, also with `--adaptive-workers`. When a range fails on the
+network after its retries, or boltcutter refuses to decrypt it, the track downloads again in one pass. These tracks download in one pass and keep the
+whole-file decryption:
+
+- a file smaller than 64 MiB, or with fewer ranges than workers
+- a file whose `sidx` box does not cover it to its end, points at more `sidx` boxes, or has a subsegment of
+  more than 64 MiB
+- a file whose first fragment gives a base data offset in its `tfhd` or has a `trun` with no data offset
+- each track of a run with `--workers 1` or a [speed limit](download.md#dl)
+
+The option applies to ISM tracks with `boltcutter` only. An ISM track keeps the whole-file decryption
 when its first fragment gives a base data offset in its `tfhd` or has a `trun` with no data
 offset, because boltcutter cannot place such samples in one segment. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt

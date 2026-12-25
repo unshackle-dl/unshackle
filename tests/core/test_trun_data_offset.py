@@ -10,7 +10,7 @@ import pytest
 
 from tests.core.test_kid_windows import box, full
 from unshackle.core.config import config
-from unshackle.core.drm.verify import decrypter_for, offsets_not_moof_relative
+from unshackle.core.drm.verify import decrypter_for, moves_whole, offsets_not_moof_relative
 
 KID = UUID("11223344556677889900aabbccddeeff")
 KEY = "00112233445566778899aabbccddeeff"
@@ -56,6 +56,29 @@ def fragment(*truns: bytes, tfhd: bytes = MOOF_BASE) -> bytes:
 def test_offsets_not_moof_relative(tmp_path: Path, data: bytes, expected: bool) -> None:
     (path := tmp_path / "track.mp4").write_bytes(data)
     assert offsets_not_moof_relative(path) is expected
+
+
+WHOLE = fragment(trun(0xA05))
+LARGE = b"\x00\x00\x00\x01moof" + (len(ABSOLUTE) + 24).to_bytes(8, "big") + box(b"traf", ABSOLUTE)
+
+
+@pytest.mark.parametrize(
+    ("segment", "expected"),
+    [
+        pytest.param(WHOLE, True, id="offset"),
+        pytest.param(box(b"styp") + WHOLE + fragment(trun(0xA04)), True, id="first-moof"),
+        pytest.param(fragment(trun(0xA04)), False, id="no-offset"),
+        pytest.param(fragment(trun(0xA05), tfhd=ABSOLUTE), False, id="base-and-offset"),
+        pytest.param(LARGE, False, id="base-in-a-64-bit-moof"),
+        pytest.param(WHOLE[:30], False, id="cut-moof"),
+        pytest.param(box(b"moof", b"\x00\x00\x00\x01traf\x00"), False, id="cut-largesize"),
+        pytest.param(b"\x00\x00\x00\x01moof", False, id="cut-header"),
+        pytest.param(box(b"mdat", bytes(16)), False, id="no-moof"),
+        pytest.param(b"", False, id="empty"),
+    ],
+)
+def test_only_a_whole_moof_that_places_its_samples_itself_moves(segment: bytes, expected: bool) -> None:
+    assert moves_whole(segment) is expected
 
 
 def test_decrypter_for_routes_only_the_shaka_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

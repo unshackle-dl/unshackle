@@ -430,6 +430,9 @@ class DownloadContext:
     proxy: str | None = None
     max_workers: int | None = None
     adaptive_workers: bool = False
+    again: bool = False
+    """A batch of the track that fails on the network or that boltcutter refuses to merge raises DownloadAgain and leaves
+    the other tracks running."""
     license_widevine: Callable | None = None
     cdm: object | None = None
     on_segments: Callable[["Track", list[Any]], None] | None = None
@@ -880,7 +883,8 @@ class Track:
                     try:
                         manifest_parsers[self.descriptor].download_track(track=self, ctx=ctx)
                         break
-                    except DownloadAgain:
+                    except DownloadAgain as e:
+                        logging.getLogger("track").debug(f"Downloading {save_path.name} again: {e}")
                         # a stream mux holds the bytes of the failed content key, and the disk check has the track
                         if ctx.on_merge:
                             ctx.on_merge(self, save_path, False)

@@ -1165,11 +1165,13 @@ def requests(
     adaptive: bool = False,
     default_workers: bool = False,
     merge: dict[str, Any] | None = None,
+    again: bool = False,
 ) -> Generator[dict[str, Any], None, None]:
     """A batch through the helper, with the events of requests(); each item has url and save_path.
 
     default_workers tells boltcutter that max_workers is the default, not a cap the user gave. A segmented batch ends
-    with its average speed. A MergeRefused does not stop the other batches: the track downloads again on its own.
+    with its average speed. A MergeRefused, or with again a network failure (raised as DownloadAgain), does not stop the
+    other batches, because the track downloads again on its own.
     """
     if DOWNLOAD_CANCELLED.is_set():
         raise DownloadCancelled()
@@ -1181,7 +1183,11 @@ def requests(
             yield event
     except MergeRefused:
         raise
-    except Exception:
+    except Exception as e:
+        if again and dl.network_failure(e) and not DOWNLOAD_CANCELLED.is_set():
+            from unshackle.core.drm.verify import DownloadAgain
+
+            raise DownloadAgain(str(e)) from e
         # a failed batch stops its siblings, a single file only fails itself
         if segmented:
             DOWNLOAD_CANCELLED.set()

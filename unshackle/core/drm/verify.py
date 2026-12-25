@@ -47,7 +47,8 @@ class KidMap(NamedTuple):
 
 
 class DownloadAgain(Exception):
-    """A content key that decrypted the segments of a track did not decode, and another key replaced it."""
+    """The track must download again: another content key replaced one that did not decode, or its ranges failed on the
+    network or in boltcutter (``DownloadContext.again``)."""
 
 
 def decrypt_track(
@@ -479,14 +480,32 @@ def has_second_view(path: Path) -> bool:
         return False
 
 
+def moof_not_self_relative(moof: bytes) -> bool:
+    """True if a moof box has a tfhd base data offset, or a trun with no data offset."""
+    flags = {(kind, moof[body + 3] & 0x01) for kind, body, end in walk(moof) if end - body >= 4}
+    return (b"tfhd", 1) in flags or (b"trun", 0) in flags
+
+
 def offsets_not_moof_relative(path: Path) -> bool:
-    """True if the MP4's first moof has a tfhd base data offset, or a trun with no data offset."""
+    """`moof_not_self_relative` of the first moof of an MP4 file."""
     try:
-        moof = read_top_level_box(path, b"moof") or b""
-        flags = {(kind, moof[body + 3] & 0x01) for kind, body, end in walk(moof) if end - body >= 4}
+        return moof_not_self_relative(read_top_level_box(path, b"moof") or b"")
     except (OSError, struct.error, RecursionError):
         return False
-    return (b"tfhd", 1) in flags or (b"trun", 0) in flags
+
+
+FIRST_MOOF_LIMIT = 256 * 1024
+"""The bytes to read of the first segment of a track for `moves_whole`: more than the moof of a long fragment takes."""
+
+
+def moves_whole(segment: bytes) -> bool:
+    """Whether the samples of a fragment stay readable at another place in the file: the first moof in `segment` is whole
+    and gives their place from itself. False for bytes that cannot be read."""
+    try:
+        moof = next((segment[body:end] for kind, body, end in children(segment) if kind == b"moof"), None)
+        return moof is not None and not moof_not_self_relative(moof)
+    except (struct.error, RecursionError):
+        return False
 
 
 def decrypter_for(path: Path) -> str:

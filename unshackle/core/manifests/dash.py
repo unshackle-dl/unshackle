@@ -39,10 +39,12 @@ from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, c
 from unshackle.core.drm.key_args import zero_kid_key
 from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import (
+    FIRST_MOOF_LIMIT,
     CipherKids,
     decrypt_track,
     has_encrypted_entry,
     has_encrypted_sample_entry,
+    moves_whole,
     protection_boxes,
     read_top_level_box,
     walk,
@@ -69,7 +71,13 @@ from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import RnetSession, unrecorded
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore, segment_index
-from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, iter_top_level_boxes, parse_sidx
+from unshackle.core.tracks.track import (
+    DRM_PREFERENCE_TYPES,
+    SAMPLE_PROBE_LIMIT,
+    Track,
+    iter_top_level_boxes,
+    parse_sidx,
+)
 from unshackle.core.utilities import is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.bitrate import ranged_get
@@ -928,13 +936,24 @@ class DASH:
             progress(downloaded="[yellow]SKIPPED")
             return
 
+        grouped = None
+        if init_data and drm and splits and not multi and not config.sample:
+            grouped = DASH.index_groups(track, ctx, session, drm, init_data, segments)
+        if grouped:
+            init_data, segment_timescale, groups = grouped
+            segments = [(segments[0][0], f"{first_byte}-{last_byte}") for _, first_byte, last_byte in groups]
+            segment_durations = [after - start for (start, _, _), (after, _, _) in pairwise(groups)]
+            log.debug(f"Merging and decrypting the indexed file {save_path.name} in {len(groups)} ranges")
+            # a host can cut each range, where the parts of the collapse resume and get smaller
+            ctx = dataclasses.replace(ctx, adaptive_workers=False, again=True)
+
         progress(total=len(segments))
 
         # A parent resource that is itself a valid MP4 downloads in one pass to save_path,
         # replacing the per-segment files, init write and merge pass.
         collapse_span = (
             DASH.collapsible_single_url(isinstance(track, Subtitle), segments, len(init_data))
-            if init_data is not None and not config.sample and not multi
+            if init_data is not None and not config.sample and not multi and not grouped
             else None
         )
         if collapse_span and init_data:
@@ -1230,19 +1249,93 @@ class DASH:
         span: tuple[int, int],
         init_data: bytes,
     ) -> bool:
+        """Whether single_url_index proves that the resource at url is init_data, an optional index and span."""
+        return DASH.single_url_index(session, url, span, init_data) is not None
+
+    @staticmethod
+    def single_url_index(
+        session: Session | RnetSession,
+        url: str,
+        span: tuple[int, int],
+        init_data: bytes,
+    ) -> tuple[bytes, int, list[tuple[int, int, int]]] | None:
         """
-        Whether the resource at url starts with init_data and, when bytes sit between the init
-        and the first byte of span, whether they are one sidx that indexes exactly span.
-        Fetches the resource up to the start of span.
+        The bytes of the resource at url before span, and the timescale and subsegments (see parse_sidx) of
+        the sidx that follows init_data there, with no subsegments when span follows init_data.
+
+        None unless the resource starts with init_data and the sidx indexes exactly span.
         """
         first_start, last_end = span
         head = ranged_get(url, session, f"bytes=0-{first_start - 1}")
         if not head or len(head) != first_start or not head.startswith(init_data):
-            return False
+            return None
         if first_start == len(init_data):
-            return True
-        _, subsegments = parse_sidx(head[len(init_data) :], len(init_data))
-        return bool(subsegments) and subsegments[0][1] == first_start and subsegments[-1][2] == last_end
+            return head, 0, []
+        timescale, subsegments = parse_sidx(head[len(init_data) :], len(init_data))
+        if not subsegments or subsegments[0][1] != first_start or subsegments[-1][2] != last_end:
+            return None
+        return head, timescale, subsegments
+
+    @staticmethod
+    def index_groups(
+        track: AnyTrack,
+        ctx: DownloadContext,
+        session: Session | RnetSession,
+        drm: DRM_T,
+        init_data: bytes,
+        segments: list[tuple[str, str | None]],
+    ) -> tuple[bytes, int, list[tuple[int, int, int]]] | None:
+        """
+        The init with the sidx of an encrypted SegmentBase file, the timescale and the subsegments in groups of about
+        one ranged part, so that boltcutter merges and decrypts the file while it downloads. The sidx stays because a
+        fragment can hold offsets from the start of the file.
+
+        None keeps the collapse: when boltcutter does not decrypt the track as it downloads, when the collapse uses
+        one connection or more connections than there are groups, when single_url_index does not prove the index, when a
+        subsegment is too large to decrypt in memory, and when boltcutter cannot place the samples of a fragment on its
+        own. A track gets groups once, so that a run after DownloadAgain takes the collapse.
+        """
+        from unshackle.core.downloaders.requests import (
+            MERGE_MEMORY,
+            RANGE_PARALLEL_MIN_SIZE,
+            RANGE_PARALLEL_PART_SIZE,
+            default_max_workers,
+            speed_limiter,
+        )
+
+        adaptation_set, representation = track.data["dash"]["adaptation_set"], track.data["dash"]["representation"]
+        base = DASH.find_segment_element("SegmentBase", adaptation_set, representation)
+        index = re.fullmatch(r"\s*(\d+)-(\d+)\s*", base.get("indexRange") or "") if base is not None else None
+        span = DASH.collapsible_single_url(False, segments, len(init_data)) if len(segments) == 1 else None
+        workers = ctx.max_workers or default_max_workers()
+        if (
+            track.data["dash"].get("grouped")
+            or not (index and int(index[2]) < SAMPLE_PROBE_LIMIT)
+            or not (span and span[0] == len(init_data) and span[1] + 1 >= RANGE_PARALLEL_MIN_SIZE)
+            or workers < 2
+            or speed_limiter is not None
+            or isinstance(drm, CustomDRM)
+            or str(config.decryption).lower() != "boltcutter"
+            or not can_use(drm, config.decryption, init_data, engine_merges(track))
+        ):
+            return None
+
+        indexed = DASH.single_url_index(session, segments[0][0], (int(index[2]) + 1, span[1]), init_data)
+        groups: list[tuple[int, int, int]] = []
+        for start, first, last in indexed[2] if indexed else ():
+            if groups and last - groups[-1][1] < RANGE_PARALLEL_PART_SIZE:
+                groups[-1] = (*groups[-1][:2], last)
+            else:
+                groups.append((start, first, last))
+        moof = b""
+        if len(groups) >= workers and all(0 <= last - first < MERGE_MEMORY for _, first, last in groups):
+            first = groups[0][1]
+            moof = ranged_get(segments[0][0], session, f"bytes={first}-{first + FIRST_MOOF_LIMIT - 1}") or b""
+        if not indexed or not moves_whole(moof):
+            logging.getLogger("DASH").debug(f"No usable ranges for {ctx.save_path.name}, downloading it in one pass")
+            return None
+        track.data["dash"]["grouped"] = True
+        return *indexed[:2], groups
 
     @staticmethod
     def is_content_period(period: Element, filtered_period_ids: Collection[str]) -> bool:

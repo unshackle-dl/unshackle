@@ -245,6 +245,11 @@ def permanent_status(exc: BaseException) -> int | None:
     return None
 
 
+def network_failure(exc: BaseException) -> bool:
+    """Whether ``exc`` is a failed transfer, and not a full disk or an answer such as 403 or 404 (``permanent_status``)."""
+    return isinstance(exc, OSError) and exc.errno not in LOCAL_DISK_ERRNOS and permanent_status(exc) is None
+
+
 def retries_exhausted(exc: BaseException) -> bool:
     """Whether ``exc`` is the error of a request that spent every attempt."""
     return any(str(note).startswith(GAVE_UP_NOTE) for note in getattr(exc, "__notes__", ()))
@@ -317,6 +322,7 @@ def requests(
     adaptive: bool = False,
     skip: Collection[int] = frozenset(),
     merge: dict[str, Any] | None = None,
+    again: bool = False,
 ) -> Generator[dict[str, Any], None, None]:
     """
     Download files through boltcutter.
@@ -363,6 +369,8 @@ def requests(
             no request for them and counts them as done in one {advance: n}, never as file_downloaded.
         merge: The merge job of boltcutter (see segment_pipeline.Engine.job): it merges the files into one output as
             they download and yields {merged: (cursor, length)} in place of file_downloaded.
+        again: The caller can download the files in another way. A network failure then raises DownloadAgain and does not
+            stop the other batches.
 
     Raises helper.Uncopyable when the HTTP session has a setting that boltcutter cannot send.
     """
@@ -403,6 +411,7 @@ def requests(
         max_workers = default_max_workers()
 
     from unshackle.core.downloaders import helper
+    from unshackle.core.drm.verify import DownloadAgain
 
     # only resolve each URL's extension when the template actually references {ext};
     # DASH/ISM use "{i}.mp4" (no ext), so this skips a urlparse per segment for them
@@ -447,8 +456,10 @@ def requests(
         )
 
     try:
-        yield from helper.requests(urls, spec, max_workers, given > 1 or bool(merge), adaptive, default_workers, merge)
-    except (DownloadCancelled, helper.MergeRefused):
+        yield from helper.requests(
+            urls, spec, max_workers, given > 1 or bool(merge), adaptive, default_workers, merge, again
+        )
+    except (DownloadCancelled, DownloadAgain, helper.MergeRefused):
         raise
     except Exception as failure:
         if given > 1:

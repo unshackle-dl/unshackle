@@ -241,9 +241,11 @@ def engine_merges(track: AnyTrack) -> bool:
 
 @contextmanager
 def licensing(ctx: DownloadContext) -> Iterator[None]:
-    """Show FAILED and cancel the pending track downloads when the body raises."""
+    """Show FAILED and cancel the pending track downloads when the body raises anything but DownloadAgain."""
     try:
         yield
+    except verify.DownloadAgain:
+        raise
     except Exception:
         DOWNLOAD_CANCELLED.set()
         ctx.progress(downloaded="[red]FAILED")
@@ -345,8 +347,8 @@ def fetch_segments(
 
     With an engine, boltcutter merges instead (``engine_merges``); when it refuses a segment, the download starts
     over on the merge of unshackle, with no decrypter: the rolling merge, or with no rolling the one after the
-    download. An output that the engine cut back into its segment files gives no merge, and its own init. ctx.on_merge
-    hears False when boltcutter does not merge.
+    download. With ctx.again it raises DownloadAgain instead. An output that the engine cut back into its segment files
+    gives no merge, and its own init. ctx.on_merge hears False when boltcutter does not merge.
     """
     if engine is not None:
         from unshackle.core.downloaders.helper import MergeRefused
@@ -356,6 +358,8 @@ def fetch_segments(
             return (None, engine.cut) if engine.cut else (merge, engine.init)
         except MergeRefused as e:
             store.merge_refused()
+            if ctx.again:
+                raise verify.DownloadAgain(f"boltcutter refused to merge: {e}") from e
             if engine.aes:
                 # only a CENC merge has a fallback: the rolling merge below would join AES-128 ciphertext
                 with licensing(ctx):
@@ -472,6 +476,7 @@ def engine_merge(
         adaptive=ctx.adaptive_workers,
         skip=range(store.cursor),
         merge=engine.job(store, ctx.save_path),
+        again=ctx.again,
     )
     try:
         with closing(stream):
@@ -566,6 +571,7 @@ def prove_first(
     landed: dict[int, Path] = {}
     staged = first_count(durations, len(urls))
     first_round: Future[None] | None = None
+    again: dict[str, Any] = {"again": True} if ctx.again else {}
 
     def fetch(count: int, adaptive: bool, skip: range = range(0)) -> None:
         for event in track.downloader(
@@ -579,6 +585,7 @@ def prove_first(
             session=session,
             adaptive=adaptive,
             skip=skip,
+            **again,
         ):
             if (path := event.get("file_downloaded")) and (index := segment_index(Path(path))) is not None:
                 landed[index] = Path(path)
