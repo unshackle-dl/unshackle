@@ -53,6 +53,7 @@ def make_hybrid() -> Hybrid:
     obj = Hybrid.__new__(Hybrid)
     obj.log = logging.getLogger("hybrid-test")
     obj.rpu_file = "RPU.bin"
+    obj.base_path = config.directories.temp / "base.mp4"
     return obj
 
 
@@ -83,8 +84,8 @@ def test_probe_reads_mastering_display_and_light_level(monkeypatch: pytest.Monke
     calls = patch_probe_run(monkeypatch, FakeCompleted(0, probe_output(MASTERING, CLL)))
 
     assert make_hybrid().probe_hdr_metadata() == (1000, 50, 588, 148)
-    assert "-show_frames" in calls[0]
-    assert "frame_side_data_list" in calls[0]
+    assert "-show_frames" in calls[1]
+    assert "frame_side_data_list" in calls[1]
 
 
 def test_probe_min_luminance_uses_integer_math(monkeypatch: pytest.MonkeyPatch) -> None:

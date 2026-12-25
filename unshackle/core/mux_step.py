@@ -353,8 +353,9 @@ def mux_title(
                         )
 
                         hybrid_filename = f"HDR10-DV-{resolution}p.hevc"
-                        hybrid_output_path = config.directories.temp / hybrid_filename
-                        hybrid_temp_paths.append(hybrid_output_path)
+                        raw_output = config.directories.temp / hybrid_filename
+                        mp4_output = raw_output.with_suffix(".mp4")
+                        hybrid_temp_paths += [raw_output, mp4_output]
 
                         release = readers.release_once(v.path for v in resolution_tracks)
                         step_error = hybrid_step_error(
@@ -372,9 +373,10 @@ def mux_title(
 
                         hybrid_track = deepcopy(hdr10_track)
                         hybrid_track.id = f"hybrid_{hdr10_track.id}_{resolution}"
-                        hybrid_track.path = hybrid_output_path
+                        hybrid_track.path = mp4_output if mp4_output.is_file() else raw_output
                         hybrid_track.range = Video.Range.DV
-                        hybrid_track.needs_duration_fix = True
+                        # raw H.265 has no timestamps; the MP4 keeps those of the base
+                        hybrid_track.needs_duration_fix = hybrid_track.path == raw_output
                         title.tracks.add(hybrid_track)
                         task_tracks.videos = [hybrid_track]
 
@@ -455,7 +457,7 @@ def mux_title(
     finally:
         if stream_mux:
             stream_mux.cancel("the mux did not take it")
-        # Hybrid() writes a temp HEVC per resolution, so delete each one here.
+        # Hybrid() writes a temp file per resolution, so delete each one here.
         for temp_path in hybrid_temp_paths:
             try:
                 temp_path.unlink(missing_ok=True)

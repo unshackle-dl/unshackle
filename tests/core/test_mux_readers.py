@@ -164,6 +164,46 @@ def test_a_failed_hybrid_step_keeps_its_sources(tmp_path: Path, monkeypatch: pyt
     assert (tmp_path / "base.mp4").exists() and (tmp_path / "dv.mp4").exists()
 
 
+@pytest.mark.parametrize(("made", "fix"), [("HDR10-DV-0p.mp4", False), ("HDR10-DV-0p.hevc", True)])
+def test_the_mux_takes_the_file_that_the_hybrid_step_made_and_deletes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, made: str, fix: bool
+) -> None:
+    """Only raw H.265 takes the frame rate of the manifest, because an MP4 has timestamps."""
+    base = video(tmp_path, "base", Video.Range.HDR10, hybrid_ingredient=True, hybrid_base_only=True)
+    dv = video(tmp_path, "dv", Video.Range.DV, rpu_source=True, hybrid_base_only=True)
+    seen: list[tuple[str, bool]] = []
+
+    def hybrid(tracks: list[Any], sources_read: Callable[[], None]) -> None:
+        (tmp_path / made).write_bytes(b"hybrid")
+
+    def mux(videos: list[Video]) -> int:
+        seen.extend((v.path.name, v.needs_duration_fix) for v in videos if v.path)
+        return 0
+
+    run(tmp_path, monkeypatch, [base, dv], [Video.Range.HYBRID], mux, hybrid)
+
+    assert seen == [(made, fix)]
+    assert not any((tmp_path / f"HDR10-DV-0p.{suffix}").exists() for suffix in ("mp4", "hevc"))
+
+
+def test_a_failed_mux_deletes_the_hybrid_mp4(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = video(tmp_path, "base", Video.Range.HDR10, hybrid_ingredient=True, hybrid_base_only=True)
+    dv = video(tmp_path, "dv", Video.Range.DV, rpu_source=True, hybrid_base_only=True)
+    made = tmp_path / "HDR10-DV-0p.mp4"
+
+    with pytest.raises(RunStopped):
+        run(
+            tmp_path,
+            monkeypatch,
+            [base, dv],
+            [Video.Range.HYBRID],
+            lambda videos: 2,
+            lambda tracks, sources_read: made.write_bytes(b"hybrid") and None,
+        )
+
+    assert not made.exists()
+
+
 def test_split_audio_keeps_the_video_until_its_last_mux_even_when_the_first_ends_before_the_next_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

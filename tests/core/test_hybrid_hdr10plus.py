@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -193,6 +194,8 @@ def make_hybrid() -> Hybrid:
     obj.log = logging.getLogger("hybrid-test")
     obj.rpu_file = "RPU.bin"
     obj.hdr10plus_file = "HDR10Plus.json"
+    obj.base_path = config.directories.temp / "base.mp4"
+    obj.raw_base = None
     return obj
 
 
@@ -413,8 +416,7 @@ def test_a_vivid_base_makes_a_hybrid_only_on_pq(
     monkeypatch.setattr(Hybrid, "extract_stream", lambda self, path, type_: extracted.append(type_))
     base = hybrid_track(path, Video.Range.VIVID, transfer)
     if transfer == "smpte2084":
-        hybrid = Hybrid([base], "TEST")
-        assert (hybrid.hdr_type, extracted) == ("VIVID", ["HDR10"])
+        assert Hybrid([base], "TEST").hdr_type == "VIVID"
     else:
         with pytest.raises(ValueError, match="needs a PQ base"):
             Hybrid([base], "TEST")
@@ -518,6 +520,7 @@ def test_measured_light_levels_fill_only_what_the_stream_does_not_state(
     frames = [(0, 100.0, peak, False)]
     written = capture_generate(monkeypatch)
     hybrid = make_hybrid()
+    monkeypatch.setattr(Hybrid, "extract_stream", lambda self, *a: None)
     monkeypatch.setattr(Hybrid, "measure_frames", lambda self, path, crop: (frames, 400 * 65535 / 10000))
     monkeypatch.setattr(Hybrid, "dropped_leading_frames", lambda self, path: 0)
     monkeypatch.setattr(Hybrid, "probe_hdr_metadata", lambda self: (1000, 1, *stream))
@@ -536,6 +539,7 @@ def test_leading_frames_the_decoder_dropped_go_to_the_first_shot(
     """dovi_tool pads a short RPU at its end, which would put every cut early."""
     frames = [(10, 100.0, 1000, False)] * 12 + [(20, 200.0, 2000, True)]
     written = capture_generate(monkeypatch)
+    monkeypatch.setattr(Hybrid, "extract_stream", lambda self, *a: None)
     monkeypatch.setattr(Hybrid, "measure_frames", lambda self, path, crop: (frames, 0.0))
     monkeypatch.setattr(Hybrid, "dropped_leading_frames", lambda self, path: 2)
     monkeypatch.setattr(Hybrid, "probe_hdr_metadata", lambda self: (1000, 1, 800, 200))
@@ -604,7 +608,8 @@ def test_a_base_range_with_the_flag_runs_as_a_hybrid_of_that_base_alone() -> Non
 def test_the_sources_go_after_the_area_is_read_and_level_5_uses_it(
     quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, area: Any
 ) -> None:
-    """Without an area, level_5 does not run, so the Level 5 of the DV source stays."""
+    """Without an area, level_5 does not run, so the Level 5 of the DV source stays. The injection reads the base, and
+    this base is no MP4, so dovi_tool gets its raw stream."""
     steps: list[Any] = []
     for name in ("base.mkv", "dv.mkv"):
         (tmp_path / name).write_bytes(b"")
@@ -616,8 +621,8 @@ def test_the_sources_go_after_the_area_is_read_and_level_5_uses_it(
 
     monkeypatch.setattr(Hybrid, "detect_active_area", detect_active_area)
     monkeypatch.setattr(Hybrid, "extract_rpu", lambda self, dv: (tmp_path / "RPU.bin").write_bytes(b"x"))
-    for name in ("level_6", "injecting"):
-        monkeypatch.setattr(Hybrid, name, lambda self, _n=name: steps.append(_n))
+    monkeypatch.setattr(Hybrid, "level_6", lambda self: steps.append("level_6"))
+    monkeypatch.setattr(hybrid_mod.dovi, "inject_rpu", lambda *a, **k: steps.append("inject"))
     monkeypatch.setattr(Hybrid, "level_5", lambda self, crop: steps.append(("level_5", crop)))
     monkeypatch.setattr(hybrid_mod.console, "print", lambda *a, **k: None)
 
@@ -630,7 +635,90 @@ def test_the_sources_go_after_the_area_is_read_and_level_5_uses_it(
     Hybrid(videos, "TEST", sources_read=sources_read)
 
     level_5 = [("level_5", area[0])] if area else []
-    assert steps == ["stream", ("area", True), "released", "level_6", *level_5, "injecting"]
+    assert steps == [("area", True), "level_6", *level_5, "stream", "released", "inject"]
+
+
+@pytest.mark.parametrize("error", [ValueError("corrupt"), RuntimeError("dovi_tool")], ids=["value", "runtime"])
+def test_a_failed_rpu_extraction_beside_the_crop_detection_reaches_the_caller(
+    quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception
+) -> None:
+    def failed_extract(self: Hybrid, dv: Any) -> None:
+        raise error
+
+    stub_hybrid_steps(monkeypatch, "level_6")
+    monkeypatch.setattr(Hybrid, "extract_rpu", failed_extract)
+    for name in ("base.mkv", "dv.mkv"):
+        (tmp_path / name).write_bytes(b"")
+    videos = [hybrid_track(tmp_path / "base.mkv", Video.Range.HDR10), hybrid_track(tmp_path / "dv.mkv", Video.Range.DV)]
+
+    with pytest.raises(type(error)) as raised:
+        Hybrid(videos, "TEST")
+    assert raised.value is error
+
+
+def test_an_interrupt_reaches_the_rpu_extraction_in_the_main_thread(
+    quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Python raises KeyboardInterrupt in the main thread only, and the tools of the extraction must stop on it."""
+    threads: dict[str, threading.Thread] = {}
+
+    def interrupted(self: Hybrid, dv: Any) -> None:
+        threads["rpu"] = threading.current_thread()
+        raise KeyboardInterrupt
+
+    stub_hybrid_steps(monkeypatch, "level_6")
+    monkeypatch.setattr(Hybrid, "extract_rpu", interrupted)
+    monkeypatch.setattr(
+        Hybrid, "detect_active_area", lambda self, path: threads.update(area=threading.current_thread())
+    )
+    for name in ("base.mkv", "dv.mkv"):
+        (tmp_path / name).write_bytes(b"")
+    videos = [hybrid_track(tmp_path / "base.mkv", Video.Range.HDR10), hybrid_track(tmp_path / "dv.mkv", Video.Range.DV)]
+
+    with pytest.raises(KeyboardInterrupt):
+        Hybrid(videos, "TEST")
+    assert threads["rpu"] is threading.main_thread() and threads["area"] is not threads["rpu"]
+
+
+def test_a_refusal_during_the_write_makes_the_raw_stream_of_the_base_again(
+    quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """--generate-dv measured the raw stream, and the injection deletes it before it writes."""
+    hybrid = make_hybrid()
+    hybrid.output, hybrid.sources_read, hybrid.hdr_type = tmp_path / "out.hevc", None, "HDR10"
+    stream = tmp_path / "HDR10.hevc"
+    made: list[bool] = []
+    read: list[bool] = []
+
+    def extract(self: Hybrid, path: Path, type_: str) -> None:
+        made.append(stream.exists())
+        stream.write_bytes(b"hevc")
+
+    def refused(output: Path) -> None:
+        raise ValueError("a sample with no picture")
+
+    monkeypatch.setattr(Hybrid, "extract_stream", extract)
+    monkeypatch.setattr(hybrid_mod, "RpuInjection", lambda base, rpu: SimpleNamespace(write=refused))
+    monkeypatch.setattr(hybrid_mod.RpuInjection, "UNREADABLE", (ValueError,), raising=False)
+    monkeypatch.setattr(hybrid_mod.dovi, "inject_rpu", lambda source, *a, **k: read.append(source.exists()))
+    assert hybrid.base_stream() == hybrid.base_stream() == stream
+
+    hybrid.injecting()
+
+    assert made == [False, False] and read == [True]
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".hevc"])
+def test_a_finished_output_of_either_kind_is_taken_again(
+    quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, suffix: str
+) -> None:
+    stub_hybrid_steps(monkeypatch)
+    monkeypatch.setattr(Hybrid, "extract_rpu", lambda self, dv: pytest.fail("the RPU was extracted again"))
+    for name in ("base.mkv", "dv.mkv", f"HDR10-DV-2160p{suffix}"):
+        (tmp_path / name).write_bytes(b"")
+    videos = [hybrid_track(tmp_path / "base.mkv", Video.Range.HDR10), hybrid_track(tmp_path / "dv.mkv", Video.Range.DV)]
+
+    assert Hybrid(videos, "TEST", "HDR10-DV-2160p.hevc").output == tmp_path / f"HDR10-DV-2160p{suffix}"
 
 
 def test_a_failed_resolution_removes_its_crop_edits_and_keeps_the_dv_files(
@@ -683,6 +771,7 @@ def test_an_empty_hdr10plus_file_is_removed_before_the_error(
 ) -> None:
     """The next resolution returns early on a metadata file it finds, so an empty one must not stay."""
     monkeypatch.setattr(hybrid_mod, "HDR10PlusTool", "hdr10plus_tool")
+    monkeypatch.setattr(Hybrid, "extract_stream", lambda self, *a: None)
     monkeypatch.setattr(hybrid_mod, "run_step", lambda *a, output, **k: output.write_bytes(b""))
 
     with pytest.raises(ValueError, match="No HDR10\\+ metadata"):

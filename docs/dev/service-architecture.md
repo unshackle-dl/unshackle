@@ -694,6 +694,10 @@ extracts the RPU with `dovi_tool`, and injects it onto the base layer, to make a
 track that carries both the base metadata and the DV RPU. Both are automatic once the
 pipeline selects the right tracks. A service only needs to give accurate ranges.
 
+unshackle puts the RPU straight into the samples of a base that is a fragmented MP4, and that file
+keeps the timestamps of the base. For any other base, FFmpeg writes a raw H.265 file, and
+`dovi_tool` injects the RPU into it.
+
 The fixup replaces the track file with a raw HEVC file. A raw HEVC file has no duration and
 FFmpeg cannot seek in it. When a hybrid base also gets the fixup, the pipeline keeps the
 container file of that track until its hybrid step is complete, and the hybrid step reads

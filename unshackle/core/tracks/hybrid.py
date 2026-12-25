@@ -20,6 +20,7 @@ from unshackle.core.binaries import FFMPEG, FFProbe, HDR10PlusTool
 from unshackle.core.config import config
 from unshackle.core.console import console
 from unshackle.core.temp import low_free_space
+from unshackle.core.tracks.rpu_inject import RpuInjection
 from unshackle.core.utilities import log_event, standard_resolution
 from unshackle.core.utils import dovi
 from unshackle.core.utils.subprocess import run_step, tool_reason
@@ -235,6 +236,7 @@ class Hybrid:
             If no DV track is available, it makes the DV from the HDR10+ metadata, or from the
             decoded video when there is no HDR10+ or no hdr10plus_tool.
             It calls sources_read once it has read the last byte of the files of videos.
+            The attribute output is the path of the file it made: an MP4, or raw H.265 from dovi_tool.
             """
         global directories
         from unshackle.core.tracks.video import HYBRID_BASE_RANGES, Video
@@ -243,7 +245,8 @@ class Hybrid:
         self.source = source
         self.rpu_file = "RPU.bin"
         self.hdr_type = "HDR10"
-        self.hevc_file = output_name or f"{self.hdr_type}-DV.hevc"
+        self.output = config.directories.temp / (output_name or f"{self.hdr_type}-DV.hevc")
+        self.sources_read = sources_read
         self.hdr10plus_to_dv = False
         self.hdr10plus_file = "HDR10Plus.json"
 
@@ -279,6 +282,9 @@ class Hybrid:
 
         if not base_video:
             raise ValueError("No HDR10, HDR10+ or VIVID track available for hybrid processing.")
+        assert base_video.path, "checked above"
+        self.base_path = Path(base_video.path)
+        self.raw_base: Path | None = None
         self.check_base(base_video, dv_video)
 
         if not has_dv:
@@ -286,21 +292,21 @@ class Hybrid:
             if has_hdr10p and not self.hdr10plus_to_dv:
                 self.log.warning("hdr10plus_tool not found, measuring the decoded video instead of HDR10+")
 
-        if os.path.isfile(config.directories.temp / self.hevc_file):
-            console.status("Already Injected")
-            return
+        for made in (self.output.with_suffix(".mp4"), self.output):
+            if made.is_file():
+                self.output = made
+                console.status("Already Injected")
+                return
 
+        self.hdr_type = "HDR10+" if base_video.range == Video.Range.HDR10P else base_video.range.name
         try:
-            for video in videos:
-                save_path = video.path
-                if not save_path or not os.path.exists(save_path):
-                    raise ValueError(f"Video track {video.id} was not downloaded or path not found: {save_path}")
-
-                if video.range in HYBRID_BASE_RANGES:
-                    self.extract_stream(save_path, "HDR10")
-                    self.hdr_type = "HDR10+" if video.range == Video.Range.HDR10P else video.range.name
-
-            area = self.detect_active_area(base_video.path) if base_video.path else None
+            status = "Extracting RPU from Dolby Vision stream" if dv_video else "Detecting active area (crop detection)"
+            with console.status(f"{status}...", spinner="dots"), futures.ThreadPoolExecutor(1) as pool:
+                crop = pool.submit(self.detect_active_area, self.base_path)
+                if dv_video:
+                    # an interrupt reaches the main thread only, and there it stops the tools of this long step
+                    self.extract_rpu(dv_video)
+                area = crop.result()
 
             if not has_dv:
                 # a base that failed earlier in this title can leave its edited RPUs, which level_5/level_6 reuse
@@ -316,7 +322,6 @@ class Hybrid:
                 else:
                     self.convert_hdr10plus_to_dv(area[1] if area else 1.0)
             if dv_video:
-                self.extract_rpu(dv_video)
                 if os.path.isfile(config.directories.temp / "RPU_UNT.bin"):
                     self.rpu_file = "RPU_UNT.bin"
                     # Mode 3 conversion already done during extraction when not untouched
@@ -326,8 +331,6 @@ class Hybrid:
             elif not self.hdr10plus_to_dv:
                 self.measure_dv(area[0] if area else None)
 
-            if sources_read:
-                sources_read()
             self.level_6()
             if dv_video:
                 self.align_rpu(base_video, dv_video)
@@ -358,7 +361,7 @@ class Hybrid:
                 "hdr10plus_to_dv": self.hdr10plus_to_dv,
                 "measured_dv": not has_dv and not self.hdr10plus_to_dv,
                 "rpu_file": self.rpu_file,
-                "output_file": self.hevc_file,
+                "output_file": self.output.name,
             },
         )
         self.log.info("✓ Injection Completed")
@@ -389,6 +392,13 @@ class Hybrid:
         if not any(same_frame_rate(a, b) for a in base_rates for b in dv_rates):
             raise ValueError(f"The base has {base_rates[0]:g} fps and the Dolby Vision track {dv_rates[0]:g} fps")
 
+    def base_stream(self) -> Path:
+        """The base as a raw H.265 file, which dovi_tool and hdr10plus_tool need; the first call makes it."""
+        if not self.raw_base:
+            self.extract_stream(self.base_path, "HDR10")
+            self.raw_base = config.directories.temp / "HDR10.hevc"
+        return self.raw_base
+
     def extract_stream(self, save_path: Path, type_: str) -> None:
         output = Path(config.directories.temp / f"{type_}.hevc")
         try:
@@ -416,7 +426,10 @@ class Hybrid:
         )
 
     def extract_rpu(self, video: "Video", untouched: bool = False) -> None:
-        """Extract the RPU of the DV track once per title, through a pipe from FFmpeg, so there is no raw copy."""
+        """Extract the RPU of the DV track once per title, through a pipe from FFmpeg, so there is no raw copy.
+
+        It runs beside the crop detection, so the caller shows the status.
+        """
         if os.path.isfile(config.directories.temp / "RPU.bin") or os.path.isfile(
             config.directories.temp / "RPU_UNT.bin"
         ):
@@ -424,7 +437,6 @@ class Hybrid:
 
         rpu_name = "RPU_UNT" if untouched else "RPU"
         rpu_path = config.directories.temp / f"{rpu_name}.bin"
-        spinner = f"Extracting{' untouched ' if untouched else ' '}RPU from Dolby Vision stream..."
 
         max_pq = "MAX_PQ_LUMINANCE"
         assert video.path, "checked in __init__"
@@ -434,7 +446,7 @@ class Hybrid:
                 None,
                 rpu_path,
                 mode=None if untouched else 3,
-                status=spinner,
+                status=None,
                 handled=() if untouched else (max_pq,),
                 feed=feed,
             )
@@ -560,55 +572,99 @@ class Hybrid:
     def detect_active_area(self, input_video: Path) -> tuple[tuple[int, int, int, int], float] | None:
         """The picture's crop as (left, top, right, bottom) and its share of the frame, or None.
 
+        It runs in a thread beside the RPU extraction, so the caller shows the status.
         None also when the picture is under 40% of the frame: cropdetect on dark samples can report a tiny
         picture, which would be wrong in L5 and would divide the HDR10+ conversion's mean by a tiny share.
         """
         ffprobe_bin = str(FFProbe) if FFProbe else "ffprobe"
         ffmpeg_bin = str(FFMPEG) if FFMPEG else "ffmpeg"
 
-        with console.status("Detecting active area (crop detection)...", spinner="dots"):
-            result_duration = subprocess.run(
-                [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(input_video)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+        result_duration = subprocess.run(
+            [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(input_video)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+        if result_duration.returncode != 0:
+            log_event(
+                "hybrid_level5",
+                level="WARNING",
+                message="Could not probe video duration",
+                context={"returncode": result_duration.returncode, "stderr": (result_duration.stderr or "")},
             )
+            self.log.warning("Could not probe video duration, skipping crop detection")
+            return None
 
-            if result_duration.returncode != 0:
-                log_event(
-                    "hybrid_level5",
-                    level="WARNING",
-                    message="Could not probe video duration",
-                    context={"returncode": result_duration.returncode, "stderr": (result_duration.stderr or "")},
-                )
-                self.log.warning("Could not probe video duration, skipping crop detection")
-                return None
+        duration_value = json.loads(result_duration.stdout).get("format", {}).get("duration")
+        if duration_value is None:
+            log_event(
+                "hybrid_level5",
+                level="WARNING",
+                message="Video has no container duration; RPU keeps the active area of the DV track",
+                context={"input": str(input_video)},
+            )
+            self.log.warning("Video has no container duration, skipping crop detection")
+            return None
+        duration = float(duration_value)
 
-            duration_value = json.loads(result_duration.stdout).get("format", {}).get("duration")
-            if duration_value is None:
-                log_event(
-                    "hybrid_level5",
-                    level="WARNING",
-                    message="Video has no container duration; RPU keeps the active area of the DV track",
-                    context={"input": str(input_video)},
-                )
-                self.log.warning("Video has no container duration, skipping crop detection")
-                return None
-            duration = float(duration_value)
+        result_streams = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "json",
+                str(input_video),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
 
-            result_streams = subprocess.run(
+        if result_streams.returncode != 0:
+            log_event(
+                "hybrid_level5",
+                level="WARNING",
+                message="Could not probe video resolution",
+                context={"returncode": result_streams.returncode, "stderr": (result_streams.stderr or "")},
+            )
+            self.log.warning("Could not probe video resolution, skipping crop detection")
+            return None
+
+        stream_info = json.loads(result_streams.stdout)
+        original_width = int(stream_info["streams"][0]["width"])
+        original_height = int(stream_info["streams"][0]["height"])
+
+        sample_times = [duration * (i + 0.5) / 10 for i in range(10)]
+
+        def sample_crop(t: float) -> tuple[int, int, int, int] | None:
+            result_cropdetect = subprocess.run(
                 [
-                    ffprobe_bin,
-                    "-v",
-                    "error",
-                    "-select_streams",
-                    "v:0",
-                    "-show_entries",
-                    "stream=width,height",
-                    "-of",
-                    "json",
+                    ffmpeg_bin,
+                    "-y",
+                    "-nostdin",
+                    "-loglevel",
+                    "info",
+                    "-ss",
+                    f"{t:.2f}",
+                    "-i",
                     str(input_video),
+                    "-vf",
+                    "cropdetect=round=2",
+                    # cropdetect skips its first 2 frames and only ever grows the picture, so 12 frames
+                    # give each sample 10 evaluated ones
+                    "-vframes",
+                    "12",
+                    "-f",
+                    "null",
+                    "-",
                 ],
                 capture_output=True,
                 text=True,
@@ -616,62 +672,18 @@ class Hybrid:
                 errors="replace",
             )
 
-            if result_streams.returncode != 0:
-                log_event(
-                    "hybrid_level5",
-                    level="WARNING",
-                    message="Could not probe video resolution",
-                    context={"returncode": result_streams.returncode, "stderr": (result_streams.stderr or "")},
-                )
-                self.log.warning("Could not probe video resolution, skipping crop detection")
+            # cropdetect prints crop=w:h:x:y per frame and settles over the frames, so the last line counts
+            crop_matches = re.findall(
+                r"crop=(\d+):(\d+):(\d+):(\d+)",
+                (result_cropdetect.stdout or "") + (result_cropdetect.stderr or ""),
+            )
+            if not crop_matches:
                 return None
+            w, h, x, y = map(int, crop_matches[-1])
+            return (x, y, original_width - w - x, original_height - h - y)
 
-            stream_info = json.loads(result_streams.stdout)
-            original_width = int(stream_info["streams"][0]["width"])
-            original_height = int(stream_info["streams"][0]["height"])
-
-            sample_times = [duration * (i + 0.5) / 10 for i in range(10)]
-
-            def sample_crop(t: float) -> tuple[int, int, int, int] | None:
-                result_cropdetect = subprocess.run(
-                    [
-                        ffmpeg_bin,
-                        "-y",
-                        "-nostdin",
-                        "-loglevel",
-                        "info",
-                        "-ss",
-                        f"{t:.2f}",
-                        "-i",
-                        str(input_video),
-                        "-vf",
-                        "cropdetect=round=2",
-                        # cropdetect skips its first 2 frames and only ever grows the picture, so 12 frames
-                        # give each sample 10 evaluated ones
-                        "-vframes",
-                        "12",
-                        "-f",
-                        "null",
-                        "-",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                )
-
-                # cropdetect prints crop=w:h:x:y per frame and settles over the frames, so the last line counts
-                crop_matches = re.findall(
-                    r"crop=(\d+):(\d+):(\d+):(\d+)",
-                    (result_cropdetect.stdout or "") + (result_cropdetect.stderr or ""),
-                )
-                if not crop_matches:
-                    return None
-                w, h, x, y = map(int, crop_matches[-1])
-                return (x, y, original_width - w - x, original_height - h - y)
-
-            with futures.ThreadPoolExecutor(max_workers=len(sample_times)) as pool:
-                crop_results = [crop for crop in pool.map(sample_crop, sample_times) if crop]
+        with futures.ThreadPoolExecutor(max_workers=len(sample_times)) as pool:
+            crop_results = [crop for crop in pool.map(sample_crop, sample_times) if crop]
 
         if not crop_results:
             log_event(
@@ -829,14 +841,55 @@ class Hybrid:
         self.rpu_file = "RPU_L6.bin"
 
     def injecting(self) -> None:
-        if os.path.isfile(config.directories.temp / self.hevc_file):
-            return
+        """Put the RPU into the samples of the base MP4, or with dovi_tool into its raw stream when `RpuInjection`
+        refuses the file."""
+        rpu = config.directories.temp / self.rpu_file
+        output = self.output.with_suffix(".mp4")
+        try:
+            with console.status(f"Injecting Dolby Vision metadata into {self.hdr_type} stream...", spinner="dots"):
+                injection = RpuInjection(self.base_path, rpu)
+                # --generate-dv made the raw stream, and a third copy of the video can fill the temp volume
+                Path.unlink(config.directories.temp / "HDR10.hevc", missing_ok=True)
+                self.raw_base = None
+                injection.write(output)
+        except RpuInjection.UNREADABLE as e:
+            log_event(
+                "hybrid_inject_rpu",
+                level="DEBUG",
+                message="Injecting with dovi_tool, because the base is not an MP4 that takes the RPU",
+                context={"base": str(self.base_path), "reason": str(e) or type(e).__name__},
+            )
+            self.inject_raw(rpu)
+        else:
+            self.output = output
+            self.release_sources()
 
+        log_event(
+            "hybrid_inject_rpu",
+            level="DEBUG",
+            message=f"Injected Dolby Vision metadata into {self.hdr_type} stream",
+            context={
+                "hdr_type": self.hdr_type,
+                "rpu_file": self.rpu_file,
+                "output": self.output.name,
+            },
+            success=True,
+        )
+
+    def release_sources(self) -> None:
+        """Tell the caller that nothing reads the files of the tracks any more."""
+        if self.sources_read:
+            self.sources_read()
+
+    def inject_raw(self, rpu: Path) -> None:
+        """Inject the RPU with dovi_tool, from the raw stream of the base into a raw H.265 file."""
+        stream = self.base_stream()
+        self.release_sources()
         try:
             dovi.inject_rpu(
-                config.directories.temp / "HDR10.hevc",
-                config.directories.temp / self.rpu_file,
-                config.directories.temp / self.hevc_file,
+                stream,
+                rpu,
+                self.output,
                 status=f"Injecting Dolby Vision metadata into {self.hdr_type} stream...",
                 label="dovi_tool inject-rpu",
             )
@@ -848,18 +901,6 @@ class Hybrid:
                 context={"error": str(e)},
             )
             raise ValueError("Failed injecting Dolby Vision metadata into HDR10 stream") from None
-
-        log_event(
-            "hybrid_inject_rpu",
-            level="DEBUG",
-            message=f"Injected Dolby Vision metadata into {self.hdr_type} stream",
-            context={
-                "hdr_type": self.hdr_type,
-                "rpu_file": self.rpu_file,
-                "output": self.hevc_file,
-            },
-            success=True,
-        )
 
     def extract_hdr10plus(self, video: "Video") -> None:
         """Extract HDR10+ metadata from the video track"""
@@ -875,7 +916,7 @@ class Hybrid:
                 [
                     HDR10PlusTool,
                     "extract",
-                    config.directories.temp / "HDR10.hevc",
+                    self.base_stream(),
                     "-o",
                     config.directories.temp / self.hdr10plus_file,
                 ],
@@ -918,17 +959,27 @@ class Hybrid:
     def probe_hdr_metadata(self) -> tuple[int, int, int, int]:
         """Extract mastering display and Content Light Level metadata from the HDR10 track with FFprobe.
 
+        FFprobe reads the first frame as raw H.265, so it reports what the video states and not the MP4 boxes.
+
         Returns (max_mdl, min_mdl, max_cll, max_fall) in dovi_tool level6 units:
         - max_mdl: nits (integer)
         - min_mdl: 0.0001 nit units (integer)
         - max_cll / max_fall: nits (integer)
         """
+        ffmpeg_bin = str(FFMPEG) if FFMPEG else "ffmpeg"
         ffprobe_bin = str(FFProbe) if FFProbe else "ffprobe"
+        first_frame = subprocess.run(
+            [ffmpeg_bin, "-nostdin", "-v", "error", "-i", str(self.base_path)]
+            + ["-c:v", "copy", "-frames:v", "1", "-f", "hevc", "-"],
+            capture_output=True,
+        ).stdout
         result = subprocess.run(
             [
                 ffprobe_bin,
                 "-v",
                 "error",
+                "-f",
+                "hevc",
                 "-select_streams",
                 "v:0",
                 "-read_intervals",
@@ -938,12 +989,10 @@ class Hybrid:
                 "frame_side_data_list",
                 "-of",
                 "json",
-                str(config.directories.temp / "HDR10.hevc"),
+                "-",
             ],
+            input=first_frame,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
         )
 
         max_mdl = 1000
@@ -1184,11 +1233,11 @@ class Hybrid:
     def measure_dv(self, crop: tuple[int, int, int, int] | None = None) -> None:
         """Generate a Dolby Vision RPU with L1 measured from the decoded video, one shot per scene cut.
 
-        It measures HDR10.hevc, the file that gets the RPU, so the shots count the same frames. The first
-        shot takes the leading frames that the decoder drops.
+        It measures the raw stream of the base, which has the frames that get the RPU. The first shot takes the
+        leading frames that the decoder drops.
         """
         mode = generate_dv_mode()
-        stream = config.directories.temp / "HDR10.hevc"
+        stream = self.base_stream()
         frames, max_linear = self.measure_frames(stream, crop)
         dropped = self.dropped_leading_frames(stream)
         frames = [(*frames[0][:3], False)] * dropped + frames
