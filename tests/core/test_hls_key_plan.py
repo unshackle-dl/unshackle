@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import wait
 from hashlib import md5
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -388,6 +389,19 @@ def test_a_refused_later_key_stops_the_queue_and_the_switch_raises_the_error_of_
         switch_all(parallel, ctx)
     assert str(raised.value) == str(expected.value) and "/k3" in str(raised.value)
     assert DOWNLOAD_CANCELLED.is_set()
+
+
+def test_no_key_request_starts_after_one_has_failed(
+    key_server: KeyServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread that cancels the queue wakes too late here, so only the pool threads can stop it."""
+    monkeypatch.setattr("unshackle.core.manifests.hls_key_plan.wait", lambda fetches, **_: wait(fetches))
+    names = [f"k{i}" for i in range(ROTATIONS)]
+    key_server.refused |= dict.fromkeys(names[3:], 0.0)
+
+    rotating_plan(key_server, names).fetch_keys(licences(tmp_path, []))
+
+    assert len(key_server.requested) <= 3 + 8
 
 
 def test_a_key_server_that_refuses_parallel_requests_still_gives_each_key(

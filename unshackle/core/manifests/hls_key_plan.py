@@ -6,6 +6,7 @@ import logging
 from collections.abc import Iterable, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from threading import Event
 from typing import Any, TypeGuard
 from urllib.parse import urljoin
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -426,9 +427,10 @@ class HlsKeyPlan:
         """Fetch the content key of each AES-128 tag that has a key URL, so that `key_drm` finds it in the cache.
 
         The first key goes alone, so a refused token costs one request and the HTTP session has its default
-        User-Agent before the threads read it. An error of a later key drops the keys that still wait. `switch`
-        then fetches each missing key on its own, because a host can refuse only the parallel requests. A host that is
-        down fails the track here, so that it does not get the retries of each content key again.
+        User-Agent before the threads read it. An error of a later key drops the keys that still wait, and
+        `failed` drops the one that a pool thread takes before this thread can cancel it. `switch` then fetches each
+        missing key on its own, because a host can refuse only the parallel requests. A host that is down fails the
+        track here, so that it does not get the retries of each content key again.
         """
         tags = {
             tag_at(key, None): key
@@ -442,7 +444,18 @@ class HlsKeyPlan:
         if tags:
             with licensing(ctx):
                 self.key_drm(next(iter(tags.values())), None)
-        fetches = [KEY_FETCHES.submit(self.key_drm, key, None) for at, key in tags.items() if at not in self.drms]
+        failed = Event()
+
+        def fetch_key(key: m3u8.model.Key) -> None:
+            if failed.is_set():
+                return
+            try:
+                self.key_drm(key, None)
+            except Exception:
+                failed.set()
+                raise
+
+        fetches = [KEY_FETCHES.submit(fetch_key, key) for at, key in tags.items() if at not in self.drms]
         wait(fetches, return_when=FIRST_EXCEPTION)
         wait([fetch for fetch in reversed(fetches) if not fetch.cancel()])
         errors = [error for fetch in fetches if not fetch.cancelled() and (error := fetch.exception())]
