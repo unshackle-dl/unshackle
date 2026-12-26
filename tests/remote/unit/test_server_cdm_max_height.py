@@ -9,7 +9,7 @@ from uuid import UUID
 
 import click
 import pytest
-import pywidevine.pssh as wv_pssh_mod
+import pywidevine as wv_pssh_mod
 
 import unshackle.core.drm as drm_mod
 from tests.core.key_resolver import key_table, resolver

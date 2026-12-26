@@ -16,9 +16,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 from uuid import UUID
 
-from pywidevine import DeviceTypes
-from pywidevine.key import Key
-from pywidevine.pssh import PSSH
+from pywidevine import PSSH, DeviceTypes, Key
 
 from unshackle.core.cdm.detect import is_playready_cdm
 

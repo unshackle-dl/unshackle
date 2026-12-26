@@ -216,6 +216,8 @@ def strip_or_drop(tracks: Tracks, subtitles: Iterable[Subtitle], log: logging.Lo
     for subtitle in [s for s in subtitles if s in tracks.subtitles]:
         try:
             subtitle.strip_hearing_impaired()
+        except ImportError:
+            raise
         except Exception as e:  # noqa: BLE001
             tracks.subtitles.remove(subtitle)
             if subtitle.path:

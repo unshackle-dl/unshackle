@@ -12,16 +12,15 @@ import base64
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from pyplayready.system.wrmheader import WRMHeader
-from pywidevine.cdm import Cdm as WidevineCdm
-from pywidevine.device import DeviceTypes
-from pywidevine.key import Key
 from requests import RequestException, Session
 
 from unshackle.core.cdm.loader import system_of
+
+if TYPE_CHECKING:
+    from pywidevine import DeviceTypes, Key
 
 
 def kid_uuid(kid: str | UUID) -> UUID:
@@ -114,6 +113,8 @@ class HttpCdm(ABC):
 
     def get_device_type_enum(self, device_type: str) -> DeviceTypes:
         """Convert device type string to enum for compatibility."""
+        from pywidevine import DeviceTypes
+
         return DeviceTypes.ANDROID if device_type.upper() == "ANDROID" else DeviceTypes.CHROME
 
     @property
@@ -147,6 +148,8 @@ class HttpCdm(ABC):
         if self.is_playready:
             if pssh_b64:
                 return pssh_b64
+            from pyplayready import WRMHeader
+
             if isinstance(pssh, str) and pssh.lstrip().startswith("<"):
                 pssh = WRMHeader(pssh)
             if isinstance(pssh, WRMHeader):
@@ -183,6 +186,8 @@ class HttpCdm(ABC):
     def _default_certificate(self) -> bytes | None:
         """The common privacy certificate for a Widevine device in ``privacy_cert_devices``, else None."""
         if not self._is_playready and self.device_name in self.privacy_cert_devices:
+            from pywidevine import Cdm as WidevineCdm
+
             return base64.b64decode(WidevineCdm.common_privacy_cert)
         return None
 
@@ -331,6 +336,8 @@ class HttpCdm(ABC):
 
     def get_keys(self, session_id: bytes, type_: str | None = None) -> list[Key]:
         """The keys of a CDM session; only the keys of type ``type_`` when it is set."""
+        from pywidevine import Key
+
         keys = [
             Key(
                 k.get("type", "CONTENT"),

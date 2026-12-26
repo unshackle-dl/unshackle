@@ -566,7 +566,7 @@ def handle_single_server_cdm(
             licence=licence,
         )
     elif drm_type == "widevine":
-        from pywidevine.pssh import PSSH as WvPSSH
+        from pywidevine import PSSH as WvPSSH
 
         from unshackle.core.drm import Widevine
 

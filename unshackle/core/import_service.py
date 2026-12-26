@@ -108,6 +108,8 @@ def hls_playlist_kids(track: Any, session: requests.Session | None = None) -> se
     for key in keys:
         try:
             kids.update(real_kids(HLS.get_drm_or_probe(key, playlist, track, probe_session=http)))
+        except ImportError:
+            raise
         except Exception as e:
             log.debug(f"Skipping HLS key {key.keyformat or key.method} of {track.id}: {e!r}")
     return kids if keys else None

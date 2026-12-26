@@ -3669,7 +3669,7 @@ def handle_proxy_license(
             challenge: bytes | str
             relayed: dict[str, Any]
             if drm_type == "widevine":
-                from pywidevine.pssh import PSSH
+                from pywidevine import PSSH
 
                 challenge = challenge_bytes
                 relayed = {"pssh": PSSH(pssh_b64)} if pssh_b64 else {}

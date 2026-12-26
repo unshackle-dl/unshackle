@@ -2,19 +2,21 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import click
 from construct import Container
 from pymp4.parser import Box
-from pywidevine.cdm import Cdm as WidevineCdm
-from pywidevine.pssh import PSSH
 
 from unshackle.core.cdm.http_cdm import HttpCdm
 from unshackle.core.drm.cenc import PLACEHOLDER_KIDS, WIDEVINE_ID, CencDrm, as_kid
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.utilities import call_licence, log_event
+
+if TYPE_CHECKING:
+    from pywidevine import PSSH
+    from pywidevine import Cdm as WidevineCdm
 
 
 class Widevine(CencDrm):
@@ -25,6 +27,8 @@ class Widevine(CencDrm):
     PLACEHOLDER_KIDS = PLACEHOLDER_KIDS
 
     def __init__(self, pssh: PSSH, kid: UUID | str | bytes | None = None, **kwargs: Any) -> None:
+        from pywidevine import PSSH
+
         if not pssh:
             raise ValueError("Provided PSSH is empty.")
         if not isinstance(pssh, PSSH):
@@ -55,7 +59,8 @@ class Widevine(CencDrm):
 
         pywidevine's own conversion fails on a bare WRMHEADER and byte-swaps PlayReady KIDs.
         """
-        from pyplayready.misc.exceptions import InvalidPssh
+        from pyplayready import InvalidPssh
+        from pywidevine import PSSH
 
         from unshackle.core.drm.playready import PlayReady
 
@@ -73,6 +78,8 @@ class Widevine(CencDrm):
     @classmethod
     def from_pssh_box(cls, box: Container, kid: UUID | None) -> Widevine:
         """Make the DRM from a parsed Widevine pssh box and the track's own KID."""
+        from pywidevine import PSSH
+
         return cls(pssh=PSSH(box), kid=kid)
 
     @property

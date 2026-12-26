@@ -13,7 +13,6 @@ from uuid import UUID
 import requests
 from langcodes import Language, tag_is_valid
 from lxml.etree import Element
-from pywidevine.pssh import PSSH
 from requests import Session
 
 from unshackle.core.config import config
@@ -119,6 +118,8 @@ class ISM:
             if not data:
                 continue
             if system_id == "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed":
+                from pywidevine import PSSH
+
                 try:
                     pssh = PSSH(base64.b64decode(data))
                 # a dropped header can leave the track with no DRM, so never skip silently
@@ -130,6 +131,8 @@ class ISM:
             elif system_id == "9a04f079-9840-4286-ab92-e65be0885f95":
                 try:
                     drm.append(PlayReady.from_pssh_b64(data))
+                except ImportError:
+                    raise
                 except Exception as e:
                     logging.getLogger("ISM").warning(f"Skipping unparseable PlayReady ProtectionHeader: {e!r}")
         return drm

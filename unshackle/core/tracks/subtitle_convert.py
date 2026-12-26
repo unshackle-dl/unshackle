@@ -23,16 +23,15 @@ from contextlib import nullcontext
 from itertools import pairwise, product
 from pathlib import Path
 from threading import Lock
-from typing import Any, Protocol
-
-import pycaption
-import pysubs2
-from pycaption.geometry import Layout, UnitEnum, VerticalAlignmentEnum
-from subby import CommonIssuesFixer, SAMIConverter, WebVTTConverter
+from typing import TYPE_CHECKING, Any, Protocol
 
 from unshackle.core import binaries
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.utils.subprocess import run_tool
+
+if TYPE_CHECKING:
+    import pysubs2
+    from pycaption import CaptionSet
 
 log = logging.getLogger("subtitle")
 
@@ -51,33 +50,8 @@ SUBTITLE_EDIT_FORMATS: dict[Codec, str] = {
 }
 
 
-class WebVTTWriter(pycaption.WebVTTWriter):
-    """A WebVTTWriter that leaves a cue of a bottom-aligned region that ends in the lower half at the bottom.
-
-    pycaption puts a cue at the top of its region whatever tts:displayAlign says, and reads a missing one as bottom.
-    """
-
-    def _convert_positioning(self, layout: Layout | None) -> str:
-        origin, extent = (layout.origin, layout.extent) if layout else (None, None)
-        if (
-            layout
-            and origin
-            and extent
-            and layout.alignment
-            and layout.alignment.vertical == VerticalAlignmentEnum.BOTTOM
-            and origin.y.unit == extent.vertical.unit == UnitEnum.PERCENT
-            and origin.y.value + extent.vertical.value > 50
-        ):
-            layout = Layout(extent=extent, padding=layout.padding, alignment=layout.alignment)
-        return str(super()._convert_positioning(layout))
-
-
 # pycaption can only WRITE these three formats.
-PYCAPTION_WRITERS = {
-    Codec.SubRip: pycaption.SRTWriter,
-    Codec.TimedTextMarkupLang: pycaption.DFXPWriter,
-    Codec.WebVTT: WebVTTWriter,
-}
+PYCAPTION_WRITERS = frozenset({Codec.SubRip, Codec.TimedTextMarkupLang, Codec.WebVTT})
 
 PYSUBS2_FORMATS: dict[Codec, str] = {
     Codec.SubRip: "srt",
@@ -90,6 +64,16 @@ PYSUBS2_FORMATS: dict[Codec, str] = {
     Codec.MPL2: "mpl2",
     Codec.TMP: "tmp",
 }
+
+
+def write_captions(caption_set: CaptionSet, target: Codec) -> str:
+    """The text of ``caption_set`` in ``target``, a codec of ``PYCAPTION_WRITERS``."""
+    from pycaption import DFXPWriter, SRTWriter
+
+    from unshackle.core.tracks.captions import WebVTTWriter
+
+    writers = {Codec.SubRip: SRTWriter, Codec.TimedTextMarkupLang: DFXPWriter, Codec.WebVTT: WebVTTWriter}
+    return str(writers[target]().write(caption_set))
 
 
 def is_seconv(binary: object) -> bool:
@@ -219,6 +203,8 @@ class Pysubs2Backend:
         return 1 if source in SUBSTATION else 2
 
     def convert(self, source: Codec, src: Path, target: Codec, out: Path) -> None:
+        import pysubs2
+
         subs = pysubs2.load(str(src), encoding="utf-8-sig")
         subs.save(str(out), format_=PYSUBS2_FORMATS[target], encoding="utf-8")
 
@@ -230,13 +216,9 @@ class SubbyBackend:
     """
 
     name = "subby"
-    converters = {
-        Codec.WebVTT: WebVTTConverter,
-        Codec.SAMI: SAMIConverter,
-    }
-    reads = frozenset(converters)
+    reads = frozenset({Codec.WebVTT, Codec.SAMI})
     # Native SRT output; non-SRT targets re-encoded from the SRT intermediate via pycaption.
-    writes = frozenset({Codec.SubRip, Codec.TimedTextMarkupLang, Codec.WebVTT})
+    writes = PYCAPTION_WRITERS
 
     def is_available(self) -> bool:
         return True
@@ -249,7 +231,10 @@ class SubbyBackend:
         return 1 if target == Codec.SubRip else 5
 
     def convert(self, source: Codec, src: Path, target: Codec, out: Path) -> None:
-        srt_subtitles = self.converters[source]().from_file(src)
+        from subby import CommonIssuesFixer, SAMIConverter, WebVTTConverter
+
+        converter = WebVTTConverter if source == Codec.WebVTT else SAMIConverter
+        srt_subtitles = converter().from_file(src)
         fixed_srt, _ = CommonIssuesFixer().from_srt(srt_subtitles)
         if target == Codec.SubRip:
             fixed_srt.save(out, encoding="utf8")
@@ -259,7 +244,7 @@ class SubbyBackend:
         try:
             caption_set = Subtitle.parse(temp_srt.read_bytes(), Codec.SubRip)
             Subtitle.merge_same_cues(caption_set)
-            out.write_text(PYCAPTION_WRITERS[target]().write(caption_set), encoding="utf8")
+            out.write_text(write_captions(caption_set, target), encoding="utf8")
         finally:
             temp_srt.unlink(missing_ok=True)
 
@@ -271,7 +256,7 @@ class PycaptionBackend:
     reads = frozenset(
         {Codec.SubRip, Codec.TimedTextMarkupLang, Codec.WebVTT, Codec.SAMI, Codec.SCC, Codec.fTTML, Codec.fVTT}
     )
-    writes = frozenset(PYCAPTION_WRITERS)
+    writes = PYCAPTION_WRITERS
 
     def is_available(self) -> bool:
         return True
@@ -291,7 +276,7 @@ class PycaptionBackend:
         Subtitle.merge_same_cues(caption_set)
         if target == Codec.WebVTT:
             Subtitle.filter_unwanted_cues(caption_set)
-        return str(PYCAPTION_WRITERS[target]().write(caption_set))
+        return write_captions(caption_set, target)
 
 
 class SrtRouteBackend:
@@ -322,9 +307,13 @@ class SrtRouteBackend:
             text = PycaptionBackend.write(source, src, Codec.WebVTT)
         else:
             text = src.read_text(encoding="utf-8-sig")
+        from subby import WebVTTConverter
+
         if target == Codec.SubRip:
             WebVTTConverter().from_string(text).save(out, encoding="utf8")
             return
+        import pysubs2
+
         text = re.sub(r"<(/?)([bu])>", lambda m: f"{{\\{m[2]}{0 if m[1] else 1}}}", text)
         srt = WebVTTConverter().from_string(text).export()
         subs = pysubs2.SSAFile.from_string(srt, format_="srt", keep_unknown_html_tags=True)
@@ -400,6 +389,8 @@ NON_NEGATIVE_STYLE_FIELDS = frozenset({"fontsize", "outline", "shadow", "scalex"
 
 def ass_color(text: str) -> pysubs2.Color:
     """Read an ``&HAABBGGRR`` colour, the form an ASS style line uses."""
+    import pysubs2
+
     value = int(text.strip().upper().removeprefix("&H").rstrip("&"), 16)
     if not 0 <= value <= 0xFFFFFFFF:
         raise ValueError(f"{text!r} is not an &HAABBGGRR colour")
@@ -408,6 +399,8 @@ def ass_color(text: str) -> pysubs2.Color:
 
 def style_field_value(name: str, current: Any, value: Any) -> Any:
     """``value`` as the type of the style field that holds ``current``; ValueError or TypeError when it does not fit."""
+    import pysubs2
+
     if isinstance(current, pysubs2.Color):
         if not isinstance(value, str):
             raise ValueError
@@ -436,6 +429,8 @@ def build_ass_style(fields: Mapping[str, Any]) -> pysubs2.SSAStyle:
     A field is a pysubs2 name (``primarycolor``) or an ASS one (``PrimaryColour``). Sizes and margins are for a
     1080-line canvas. A value that does not fit its field raises ValueError.
     """
+    import pysubs2
+
     style = pysubs2.SSAStyle()
     for name, value in {**ASS_STYLE_DEFAULTS, **fields}.items():
         field = str(name).lower().replace("colour", "color")
@@ -454,6 +449,8 @@ def style_substation(path: Path, style: pysubs2.SSAStyle, video_size: tuple[int,
     A file with no PlayResY gets a 1080-line canvas in the shape of the video. A file with one keeps it, so positions
     a converter wrote stay put, and the style scales to it. Each style keeps its own alignment and italic flag.
     """
+    import pysubs2
+
     try:
         subs = pysubs2.load(str(path), encoding="utf-8-sig")
     except (pysubs2.exceptions.Pysubs2Error, UnicodeDecodeError, ValueError) as e:
@@ -507,6 +504,8 @@ def time_sorted_copy(src: Path) -> Path | None:
     Layered sign events are often out of time order, and SubtitleEdit and the pysubs2 SRT writer keep file order.
     The source stays as it is, because ASS draws the events of one layer in file order.
     """
+    import pysubs2
+
     try:
         subs = pysubs2.load(str(src), encoding="utf-8-sig")
     except (pysubs2.exceptions.Pysubs2Error, UnicodeDecodeError, ValueError) as e:
@@ -562,6 +561,8 @@ def run_conversion(sub: Subtitle, target: Codec, *, pin: str | None = None, forc
             try:
                 with nullcontext() if isinstance(backend, SubtitleEditBackend) else PYTHON_BACKEND_LOCK:
                     backend.convert(source, sorted_src or src, target, out)
+            except ImportError:
+                raise
             except Exception as e:
                 last_exc = e
                 log.debug(f"Subtitle backend {backend.name} failed ({source.name}->{target.name}): {e}")

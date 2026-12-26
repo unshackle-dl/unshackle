@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import base64
 import logging
+import sys
+from collections.abc import Callable
+from types import SimpleNamespace
 from uuid import UUID
 
 import m3u8
@@ -17,10 +20,11 @@ from pywidevine.pssh import PSSH as WV_PSSH
 
 from unshackle.core.api.server_keys import pssh_kids
 from unshackle.core.drm import PlayReady, Widevine
+from unshackle.core.drm.discovery import drm_from_init_segment
 from unshackle.core.manifests.dash import DASH
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.ism import ISM
-from unshackle.core.wire import drm_from_dict, pssh_drm
+from unshackle.core.wire import drm_from_dict, pssh_drm, reconstruct_drm
 
 KID = UUID("00112233-4455-6677-8899-aabbccddeeff")
 PR_URN = "urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95"
@@ -113,13 +117,35 @@ def test_hls_loads_a_bare_header() -> None:
     assert KID in drm.kids
 
 
-def test_ism_loads_a_bare_header() -> None:
-    header = etree.fromstring(f'<ProtectionHeader SystemID="{PR_URN[9:]}">{bare_header("4.0.0.0")}</ProtectionHeader>')
+def ism_header() -> etree._Element:
+    return etree.fromstring(f'<ProtectionHeader SystemID="{PR_URN[9:]}">{bare_header("4.0.0.0")}</ProtectionHeader>')
 
-    drm = ISM.get_drm([header])
+
+def test_ism_loads_a_bare_header() -> None:
+    drm = ISM.get_drm([ism_header()])
 
     assert len(drm) == 1
     assert KID in drm[0].kids
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda: DASH.get_drm([pr_protection("mspr:pro", bare_header("4.0.0.0"))]),
+        lambda: ISM.get_drm([ism_header()]),
+        lambda: reconstruct_drm([{"type": "playready", "pssh": bare_header("4.0.0.0")}]),
+        lambda: drm_from_init_segment(
+            SimpleNamespace(id="v"), init_data=base64.b64decode(pr_box(base64.b64decode(bare_header("4.0.0.0"))))
+        ),
+    ],
+    ids=["dash", "ism", "wire", "init"],
+)
+def test_a_pyplayready_that_cannot_be_imported_is_not_a_bad_header(
+    read: Callable[[], object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "pyplayready", None)
+    with pytest.raises(ImportError, match="pyplayready"):
+        read()
 
 
 def pr_box(header: bytes, box_kids: tuple[UUID, ...] = ()) -> str:

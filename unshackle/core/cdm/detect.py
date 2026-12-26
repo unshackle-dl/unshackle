@@ -50,13 +50,15 @@ def cdm_system(cdm: Any) -> str | None:
     if isinstance(playready, bool):
         return "playready" if playready else "widevine"
 
-    from pyplayready.cdm import Cdm as PlayReadyCdm
-    from pywidevine.cdm import Cdm as WidevineCdm
+    from pywidevine import Cdm as WidevineCdm
+
+    if isinstance(cdm, WidevineCdm):
+        return "widevine"
+
+    from pyplayready import Cdm as PlayReadyCdm
 
     if isinstance(cdm, PlayReadyCdm):
         return "playready"
-    if isinstance(cdm, WidevineCdm):
-        return "widevine"
     return None
 
 
@@ -82,10 +84,16 @@ def is_remote_cdm(cdm: Any) -> bool:
     if getattr(cdm, "is_remote_cdm", False):
         return True
 
-    from pyplayready.remote.remotecdm import RemoteCdm as PlayReadyRemoteCdm
-    from pywidevine.remotecdm import RemoteCdm as WidevineRemoteCdm
+    from pywidevine import RemoteCdm as WidevineRemoteCdm
 
-    return isinstance(cdm, (PlayReadyRemoteCdm, WidevineRemoteCdm))
+    if isinstance(cdm, WidevineRemoteCdm):
+        return True
+    if is_widevine_cdm(cdm):
+        return False
+
+    from pyplayready import RemoteCdm as PlayReadyRemoteCdm
+
+    return isinstance(cdm, PlayReadyRemoteCdm)
 
 
 def is_remote_playready_cdm(cdm: Any) -> bool:

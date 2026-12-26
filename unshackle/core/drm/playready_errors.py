@@ -5,7 +5,7 @@ _LOCAL holds the codes that DrmResult lacks or writes one digit short (0x8004DFF
 
 from __future__ import annotations
 
-from pyplayready.misc.drmresults import DrmResult
+from pyplayready import DrmResult
 
 _LOCAL: dict[int, tuple[str, str]] = {
     0x80041100: ("DRM_E_CH_BASECODE", ""),

@@ -15,6 +15,7 @@ from __future__ import annotations
 import pathlib
 import re
 import struct
+import sys
 import warnings
 from io import BytesIO
 
@@ -125,6 +126,13 @@ def test_fallback_runs_when_first_backend_fails(tmp_path, monkeypatch):
     out = sub.convert(Codec.SubRip, forced=True)
     assert sub.codec == Codec.SubRip
     assert cue_count(out) == 2
+
+
+def test_a_library_that_cannot_be_imported_stops_the_conversion(tmp_path, monkeypatch):
+    sub = make_sub(tmp_path, "x.vtt", VTT_SAMPLE, Codec.WebVTT)
+    monkeypatch.setitem(sys.modules, "subby", None)
+    with pytest.raises(ImportError, match="subby"):
+        sub.convert(Codec.SubRip)
 
 
 def test_no_backend_for_unsupported_target_raises(tmp_path):

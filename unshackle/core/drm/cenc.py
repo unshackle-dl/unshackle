@@ -12,9 +12,6 @@ from uuid import UUID
 import m3u8
 from construct import ConstructError, Container
 from pymp4.parser import Box
-from pyplayready.system.pssh import PSSH as PR_PSSH
-from pywidevine.cdm import Cdm as WidevineCdm
-from pywidevine.pssh import PSSH as WV_PSSH
 
 from unshackle.core.config import config
 from unshackle.core.constants import AnyTrack
@@ -32,11 +29,11 @@ if TYPE_CHECKING:
     from unshackle.core.drm.playready import PlayReady
     from unshackle.core.drm.widevine import Widevine
 
-WIDEVINE_ID: UUID = WV_PSSH.SystemId.Widevine
-PLAYREADY_ID: UUID = PR_PSSH.SYSTEM_ID
+WIDEVINE_ID = UUID("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
+PLAYREADY_ID = UUID("9a04f079-9840-4286-ab92-e65be0885f95")
 COMMON_ID = UUID("1077efec-c0b2-4d02-ace3-3c1e52e2fb4b")
 KEYFORMATS = {
-    WidevineCdm.urn: WIDEVINE_ID,
+    f"urn:uuid:{WIDEVINE_ID}": WIDEVINE_ID,
     f"urn:uuid:{PLAYREADY_ID}": PLAYREADY_ID,
     "com.microsoft.playready": PLAYREADY_ID,
 }
@@ -141,9 +138,11 @@ def hls_key_drm(key: Any, kid: UUID | None = None) -> Widevine | PlayReady | Non
         return PlayReady.from_pssh_b64(key_data(key))
     if system != WIDEVINE_ID:
         return None
+    from pywidevine import PSSH
+
     extra_params = dict(key._extra_params)
     extra_params.pop("pssh", None)
-    pssh = WV_PSSH(key_data(key))
+    pssh = PSSH(key_data(key))
     if kid in PLACEHOLDER_KIDS or any(k not in PLACEHOLDER_KIDS for k in pssh.key_ids):
         kid = None
     keyid, kid_attr = extra_params.pop("keyid", None), extra_params.pop("kid", None)
@@ -162,8 +161,10 @@ def drm_stub(drm_type: str, kid_hexes: list[str]) -> Widevine | PlayReady:
 
     kids = [UUID(hex=k) for k in kid_hexes]
     if drm_type != "playready":
+        from pywidevine import PSSH
+
         # no kid: the stub names several KIDs, and the first is not the track's own
-        return Widevine(pssh=WV_PSSH.new(system_id=WIDEVINE_ID, key_ids=[*kids]))
+        return Widevine(pssh=PSSH.new(system_id=WIDEVINE_ID, key_ids=[*kids]))
     wrm_header = (
         '<WRMHEADER xmlns="http://schemas.microsoft.com/DRM/2007/03/PlayReadyHeader" version="4.0.0.0">'
         "<DATA><PROTECTINFO><KEYLEN>16</KEYLEN><ALGID>AESCTR</ALGID></PROTECTINFO>"

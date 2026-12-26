@@ -181,14 +181,14 @@ def load_local_cdm(name: str, device: Device) -> Any:
         return cdm
     assert isinstance(path, Path)
     if device.system == "playready":
-        from pyplayready.cdm import Cdm as PlayReadyCdm
-        from pyplayready.device import Device as PlayReadyDevice
+        from pyplayready import Cdm as PlayReadyCdm
+        from pyplayready import Device as PlayReadyDevice
 
         return PlayReadyCdm.from_device(PlayReadyDevice.load(path))
 
     from construct import ConstError
-    from pywidevine.cdm import Cdm as WidevineCdm
-    from pywidevine.device import Device as WidevineDevice
+    from pywidevine import Cdm as WidevineCdm
+    from pywidevine import Device as WidevineDevice
 
     try:
         wvd = WidevineDevice.load(path)

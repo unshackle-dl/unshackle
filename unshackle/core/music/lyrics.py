@@ -2,8 +2,6 @@
 
 import re
 
-import pysubs2
-
 LRC_LINE = re.compile(r"^\[(?P<min>\d+):(?P<sec>\d+(?:\.\d+)?)\]\s*(?P<text>.*)$")
 
 
@@ -41,6 +39,8 @@ def lrc_to_cues(lrc_text: str) -> list[tuple[int, int, str]]:
 
 def cues_to_srt(cues: list[tuple[int, int, str]]) -> str:
     """SRT text with one subtitle per cue."""
+    import pysubs2
+
     subs = pysubs2.SSAFile()
     subs.events = [pysubs2.SSAEvent(start=start, end=end, text=text) for start, end, text in cues]
     return subs.to_string("srt")

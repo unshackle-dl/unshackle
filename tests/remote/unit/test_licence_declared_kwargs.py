@@ -15,7 +15,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-import pywidevine.pssh as wv_pssh_mod
+import pywidevine as wv_pssh_mod
 
 import unshackle.core.cdm as cdm_mod
 import unshackle.core.cdm.detect as detect_mod

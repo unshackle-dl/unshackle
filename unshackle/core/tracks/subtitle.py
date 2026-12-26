@@ -12,13 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import click
-import pycaption
 from langcodes import Language
-from pycaption import Caption, CaptionList, CaptionNode, WebVTTReader
-from pycaption.base import DEFAULT_LANGUAGE_CODE
-from pycaption.geometry import Layout
-from subby import CommonIssuesFixer, SAMIConverter, SDHStripper
-from subtitle_filter import Subtitles
 
 from unshackle.core import binaries
 from unshackle.core.config import config
@@ -30,7 +24,9 @@ from unshackle.core.utils.subprocess import run_tool
 from unshackle.core.utils.webvtt import merge_segmented_webvtt, rebase_webvtt, trim_webvtt
 
 if TYPE_CHECKING:
+    import pycaption
     import pysubs2
+    from pycaption import Caption, CaptionList
 
 ASS_STYLE_COLUMNS = (
     "name",
@@ -48,31 +44,6 @@ ASS_EVENT_COLUMNS = ("layer", "start", "end", "style", "name", "marginl", "margi
 
 # silence srt library INFO logging
 logging.getLogger("srt").setLevel(logging.ERROR)
-
-
-class TtmlReader(pycaption.DFXPReader):
-    """A DFXPReader that keeps the cues of every div in time order; pycaption keeps only the last div of a language."""
-
-    def read(self, content: str) -> pycaption.CaptionSet:
-        document = self._get_dfxp_parser_class()(content, read_invalid_positioning=self.read_invalid_positioning)
-        captions: dict[str, CaptionList] = {}
-        for p in document.find_all("p"):
-            div = p.find_parent("div")
-            if div and p.get_text().strip() and (caption := self._convert_p_tag_to_caption(p)):
-                lang = next((e["xml:lang"] for e in p.parents if e.has_attr("xml:lang")), DEFAULT_LANGUAGE_CODE)
-                captions.setdefault(lang, CaptionList(layout_info=div.layout_info)).append(caption)
-        for caption_list in captions.values():
-            caption_list.sort(key=lambda c: c.start)
-        styles = {
-            id_: self._convert_style(style)
-            for style in document.find_all("style")
-            if (id_ := style.attrs.get("xml:id") or style.attrs.get("id"))
-            and "region" not in [parent.name for parent in style.parents]
-        }
-        caption_set = pycaption.CaptionSet(captions, styles=styles)
-        if caption_set.is_empty():
-            raise pycaption.exceptions.CaptionReadNoCaptions("empty caption file")
-        return caption_set
 
 
 def segment_boxes(data: bytes) -> Iterator[tuple[bytes, Any]]:
@@ -402,6 +373,8 @@ class Subtitle(Track):
             if preserve_formatting:
                 self.path.write_text(text, encoding="utf8")
             else:
+                import pycaption
+
                 try:
                     caption_set = pycaption.WebVTTReader().read(text)
                     Subtitle.merge_same_cues(caption_set)
@@ -450,6 +423,8 @@ class Subtitle(Track):
         """
         if offset_ms <= 0 or not self.path:
             return
+        from pycaption import CaptionList, DFXPWriter
+
         caption_set = Subtitle.parse(self.path.read_bytes(), Subtitle.Codec.TimedTextMarkupLang)
         offset_us = offset_ms * 1000
         first = Subtitle.first_cue_start(caption_set)
@@ -463,7 +438,7 @@ class Subtitle(Track):
                 if caption.end > 0:
                     kept.append(caption)
             caption_set.set_captions(language, kept)
-        self.path.write_text(pycaption.DFXPWriter().write(caption_set), encoding="utf8")
+        self.path.write_text(DFXPWriter().write(caption_set), encoding="utf8")
 
     @staticmethod
     def mdat_payloads(data: bytes) -> list[bytes]:
@@ -498,6 +473,8 @@ class Subtitle(Track):
         Smooth Streaming packagers often time the cues of a fragment from that fragment's start. A cue
         that starts before the previous fragment does marks the stream as timed that way.
         """
+        from pycaption import CaptionList, CaptionSet, DFXPWriter
+
         from unshackle.core.tracks.subtitle_convert import finalize
 
         if not self.path:
@@ -528,10 +505,10 @@ class Subtitle(Track):
             self.convert(Subtitle.Codec.TimedTextMarkupLang)
             return
 
-        caption_set = pycaption.CaptionSet(captions)
+        caption_set = CaptionSet(captions)
         Subtitle.merge_same_cues(caption_set)
         out = self.path.with_suffix(f".{Subtitle.Codec.TimedTextMarkupLang.value.lower()}")
-        out.write_text(pycaption.DFXPWriter().write(caption_set), encoding="utf8")
+        out.write_text(DFXPWriter().write(caption_set), encoding="utf8")
         finalize(self, Subtitle.Codec.TimedTextMarkupLang, out)
 
     @staticmethod
@@ -928,6 +905,8 @@ class Subtitle(Track):
         if not isinstance(data, bytes):
             raise ValueError(f"Subtitle data must be parsed as bytes data, not {type(data).__name__}")
 
+        import pycaption
+
         try:
             if codec == Subtitle.Codec.SubRip:
                 text = try_ensure_utf8(data).decode("utf8")
@@ -956,6 +935,8 @@ class Subtitle(Track):
                     ),
                     text,
                 )
+                from unshackle.core.tracks.captions import TtmlReader
+
                 caption_set = TtmlReader().read(Subtitle.ttml_times_to_ms(text))
             elif codec == Subtitle.Codec.fVTT:
                 caption_lists = defaultdict(pycaption.CaptionList)
@@ -969,6 +950,8 @@ class Subtitle(Track):
                 caption_set = pycaption.WebVTTReader().read(text)
             elif codec == Subtitle.Codec.SAMI:
                 # Use subby for SAMI parsing
+                from subby import SAMIConverter
+
                 converter = SAMIConverter()
                 srt_subtitles = converter.from_bytes(data)
                 # Convert SRT back to CaptionSet for compatibility
@@ -1111,6 +1094,8 @@ class Subtitle(Track):
     @staticmethod
     def merge_same_cues(caption_set: pycaption.CaptionSet) -> None:
         """Merge captions with the same timecodes and text as one in-place."""
+        import pycaption
+
         for lang in caption_set.get_languages():
             captions = caption_set.get_captions(lang)
             last_caption = None
@@ -1138,6 +1123,8 @@ class Subtitle(Track):
         """
         Filter out subtitle cues containing only &nbsp; or whitespace.
         """
+        import pycaption
+
         for lang in caption_set.get_languages():
             captions = caption_set.get_captions(lang)
             filtered_captions = pycaption.CaptionList()
@@ -1160,6 +1147,9 @@ class Subtitle(Track):
         Code ported originally by xhlove to Python from shaka-player.
         rlaphoenix has since improved it with pycaption functions.
         """
+        from pycaption import Caption, CaptionList, CaptionNode, WebVTTReader
+        from pycaption.geometry import Layout
+
         captions = CaptionList()
 
         # init:
@@ -1331,6 +1321,8 @@ class Subtitle(Track):
             try:
                 self.strip_with_subby()
                 return
+            except ImportError:
+                raise
             except Exception as e:  # Fall through to other methods
                 logging.getLogger("Subtitle").debug(f"subby SDH strip failed, falling back: {e!r}")
 
@@ -1362,6 +1354,8 @@ class Subtitle(Track):
             if sdh_method in ("auto", "subby") and not was_srt and self.codec == Subtitle.Codec.SubRip:
                 try:
                     self.strip_with_subby()
+                except ImportError:
+                    raise
                 except Exception as e:
                     logging.getLogger("Subtitle").debug(f"subby SDH strip failed, falling back: {e!r}")
                     self.strip_with_filter_subs()
@@ -1372,6 +1366,8 @@ class Subtitle(Track):
 
     def strip_with_subby(self) -> None:
         """Strip SDH from this SRT file with subby."""
+        from subby import CommonIssuesFixer, SDHStripper
+
         assert self.path is not None
         srt, _ = CommonIssuesFixer().from_file(self.path)
         stripped, status = SDHStripper().from_srt(srt)
@@ -1380,6 +1376,8 @@ class Subtitle(Track):
 
     def strip_with_filter_subs(self) -> None:
         """Strip SDH from this SRT file with filter-subs, which also removes speaker names."""
+        from subtitle_filter import Subtitles
+
         assert self.path is not None
         try:
             sub = Subtitles(self.path)

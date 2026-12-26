@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -65,6 +66,25 @@ main.get_command(click.Context(main), "serve")
 print(*(m for m in sys.argv[1:] if m not in sys.modules))
 """
 
+JOB_LOADS = """\
+import sys
+
+import unshackle.core.api.download_worker
+import unshackle.commands.dl
+
+def loaded():
+    return sorted({m.split(".")[0] for m in sys.modules} & set(sys.argv[1:]))
+
+
+print("START", *loaded())
+
+from pywidevine import Cdm
+from unshackle.core.cdm.detect import is_remote_cdm
+
+assert not is_remote_cdm(Cdm.__new__(Cdm))
+print("WIDEVINE", *loaded())
+"""
+
 GOOD = """\
 import click
 
@@ -113,6 +133,19 @@ def fresh_python(source: str, *args: str) -> subprocess.CompletedProcess[str]:
 def test_a_run_imports_only_its_own_command(args: list[str]) -> None:
     run = fresh_python(RECORD_COMMAND_FILES, *args)
     assert run.stdout.splitlines()[-1:] == [f"RAN {args[0].replace('-', '_')}"], run.stderr
+
+
+def test_dl_and_a_rest_job_load_no_subtitle_or_cdm_library_before_they_need_it() -> None:
+    libraries = ["pycaption", "subby", "pysubs2", "subtitle_filter", "pywidevine", "pyplayready"]
+    run = fresh_python(JOB_LOADS, *libraries)
+    assert run.stdout.splitlines()[-2:] == ["START", "WIDEVINE pywidevine"], run.stderr
+
+
+def test_core_imports_the_cdm_libraries_by_their_top_package() -> None:
+    """In two threads, a first import of a submodule and one of its package wait for each other and one of them fails."""
+    submodule = re.compile(r"^\s*(?:from|import) (?:pywidevine|pyplayready)\.(?!license_protocol_pb2)", re.M)
+    core = Path(commands.__file__).parent
+    assert [f.name for f in core.rglob("*.py") if submodule.search(f.read_text("utf-8"))] == []
 
 
 def test_a_download_does_not_import_the_rest_server(tmp_path: Path) -> None:
@@ -190,3 +223,13 @@ def test_the_cli_help_lists_every_command_file() -> None:
     assert main.list_commands(click.Context(main)) == sorted(names - {"--init--"})
     assert all(f" {name} " in result.output for name in names - {"--init--"})
     assert "failed to import" not in result.output
+
+
+def test_a_library_that_a_command_cannot_import_gives_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run() -> None:
+        raise ModuleNotFoundError("No module named 'pywidevine'")
+
+    monkeypatch.setitem(commands.LOADED, "kv", click.Command("kv", callback=run))
+    error = CliRunner().invoke(main, ["kv"], standalone_mode=False).exception
+    assert isinstance(error, click.ClickException)
+    assert error.message == "kv: failed to import - ModuleNotFoundError: No module named 'pywidevine'"

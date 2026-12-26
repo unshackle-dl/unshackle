@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import base64
+import sys
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import m3u8
 import pytest
 import requests
 from pymp4.parser import Box
+from pyplayready.system.pssh import PSSH as PlayReadyPSSH
 from pyplayready.system.wrmheader import WRMHeader
+from pywidevine.cdm import Cdm
 from pywidevine.pssh import PSSH
 
 from tests.core.test_hls_kid_from_init import KEY_LINE, key_of, no_kid_pssh
@@ -18,7 +22,8 @@ from tests.core.test_kid_windows import box, encv
 from unshackle.core import binaries
 from unshackle.core.drm import PlayReady, Widevine, cenc
 from unshackle.core.drm.verify import PIFF_TENC
-from unshackle.core.manifests import HLS
+from unshackle.core.import_service import hls_playlist_kids
+from unshackle.core.manifests import HLS, dash
 from unshackle.core.tracks import Video
 from unshackle.core.utils import subprocess as subprocess_utils
 
@@ -46,6 +51,11 @@ def playready_box(kid: UUID) -> bytes:
 
 def init(*boxes: bytes) -> bytes:
     return box(b"moov", box(b"trak", *boxes))
+
+
+def test_the_system_ids_are_those_of_the_cdm_libraries() -> None:
+    assert (cenc.WIDEVINE_ID, cenc.PLAYREADY_ID) == (PSSH.SystemId.Widevine, PlayReadyPSSH.SYSTEM_ID)
+    assert (dash.WIDEVINE_URN, cenc.KEYFORMATS[Cdm.urn]) == (Cdm.urn, cenc.WIDEVINE_ID)
 
 
 def test_init_kid_reads_the_first_real_tenc() -> None:
@@ -204,6 +214,7 @@ def playlist_track(text: str, init_data: bytes = b"") -> Video:
     track.data = {}
     track.from_file = None
     track.needs_drm_loading = True
+    track._drm_preference = None
     track.session = RouteSession({"video.m3u8": text.encode(), "init.mp4": init_data})
     return track
 
@@ -261,6 +272,35 @@ def test_load_drm_from_playlist_raises_when_every_key_fails() -> None:
 
     with pytest.raises(ValueError, match="Failed to load DRM from playlist"):
         track.load_drm_from_playlist()
+
+
+@pytest.mark.parametrize("reader", ["playlist", "export", "alternate", "init", "stitched", "add"])
+def test_a_pyplayready_that_cannot_be_imported_is_not_a_bad_key(reader: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    pr_box = playready_box(OTHER_KID)
+    init_data = init(encv(UUID(int=0)), pr_box)
+    widevine = KEY_LINE.format(pssh=kid_pssh(TRACK_KID))
+    playready = KEY_LINE.format(pssh=base64.b64encode(pr_box).decode()).replace(
+        str(cenc.WIDEVINE_ID), str(cenc.PLAYREADY_ID)
+    )
+    track = playlist_track(f"#EXTM3U\n{widevine}\n{playready}\n#EXTINF:6.0,\na.m4s\n#EXT-X-ENDLIST\n")
+    keys = m3u8.loads(track.playlist_text(track.session)).keys
+    held = Widevine(PSSH(kid_pssh(TRACK_KID)))
+    monkeypatch.setitem(sys.modules, "pyplayready", None)
+
+    with pytest.raises(ImportError, match="pyplayready"):
+        if reader == "playlist":
+            track.load_drm_from_playlist()
+        elif reader == "export":
+            hls_playlist_kids(track, track.session)
+        elif reader == "alternate":
+            HLS.alternate_drm(keys, held)
+        elif reader == "init":
+            HLS.get_track_kid_from_init(track, lambda _: init_data, None, pssh=True)
+        elif reader == "stitched":
+            HLS.get_stitched_kids([SimpleNamespace(uri="init.mp4")], track, lambda _: init_data)
+        else:
+            track.drm = [held]
+            track.add_init_drm(init_data, None)
 
 
 def test_load_drm_from_playlist_uses_the_given_session_when_the_track_has_none() -> None:

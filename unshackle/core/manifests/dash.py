@@ -26,8 +26,6 @@ import click
 import requests
 from langcodes import Language, tag_is_valid
 from lxml.etree import Element, ElementTree, XMLSyntaxError
-from pywidevine.cdm import Cdm as WidevineCdm
-from pywidevine.pssh import PSSH
 from requests import Session
 
 from unshackle.core import binaries
@@ -35,7 +33,7 @@ from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.downloaders.ranges import answered_range
 from unshackle.core.drm import DRM_T, ClearKeyCENC, CustomDRM, PlayReady, Widevine, own_kids, real_kids
-from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, common_pssh_kids
+from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, WIDEVINE_ID, common_pssh_kids
 from unshackle.core.drm.key_args import zero_kid_key
 from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import (
@@ -86,8 +84,9 @@ from unshackle.core.utils.redact import safe_display_url
 from unshackle.core.utils.webvtt import shift_webvtt, webvtt_block_offsets
 from unshackle.core.utils.xml import load_xml
 
+WIDEVINE_URN = f"urn:uuid:{WIDEVINE_ID}"
 PLAYREADY_URNS = (f"urn:uuid:{PLAYREADY_ID}", "urn:microsoft:playready")
-LICENSABLE_URNS = {WidevineCdm.urn, *PLAYREADY_URNS, ClearKeyCENC.urn, f"urn:uuid:{COMMON_ID}"}
+LICENSABLE_URNS = {WIDEVINE_URN, *PLAYREADY_URNS, ClearKeyCENC.urn, f"urn:uuid:{COMMON_ID}"}
 DOLBY_CHANNEL_SCHEMES = (
     "tag:dolby.com,2014:dash:audio_channel_configuration:2011",
     "urn:dolby:dash:audio_channel_configuration:2011",
@@ -1954,10 +1953,12 @@ class DASH:
         for protection in protections:
             urn = (protection.get("schemeIdUri") or "").lower()
 
-            if urn == WidevineCdm.urn:
+            if urn == WIDEVINE_URN:
                 pssh_text = protection.findtext("pssh") or protection.findtext("{urn:mpeg:cenc:2013}pssh")
                 if not pssh_text:
                     continue
+                from pywidevine import PSSH
+
                 pssh = PSSH(pssh_text)
                 kid_attr = protection.get("kid") or protection.get("{urn:mpeg:cenc:2013}kid")
                 kid = UUID(bytes=base64.b64decode(kid_attr)) if kid_attr else None
@@ -2002,6 +2003,8 @@ class DASH:
 
                 try:
                     drm.append(PlayReady.from_pssh_b64(pr_pssh_b64, kid=kid))
+                except ImportError:
+                    raise
                 except Exception as e:
                     logging.getLogger("DASH").warning(f"Skipping unparseable PlayReady ContentProtection: {e!r}")
 

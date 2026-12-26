@@ -13,11 +13,11 @@ from typing import Any
 
 import requests
 from Crypto.PublicKey import RSA
-from pyplayready.cdm import Cdm as PlayReadyCdm
-from pyplayready.remote.remotecdm import RemoteCdm as PlayReadyRemoteCdm
-from pywidevine.cdm import Cdm as WidevineCdm
+from pyplayready import Cdm as PlayReadyCdm
+from pyplayready import RemoteCdm as PlayReadyRemoteCdm
+from pywidevine import Cdm as WidevineCdm
+from pywidevine import RemoteCdm as WidevineRemoteCdm
 from pywidevine.license_protocol_pb2 import ClientIdentification
-from pywidevine.remotecdm import RemoteCdm as WidevineRemoteCdm
 
 
 class SecretSession(requests.Session):

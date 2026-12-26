@@ -50,6 +50,15 @@ class Main(Commands):
         print_banner()
         super().format_help(ctx, formatter)
 
+    def invoke(self, ctx: click.Context) -> object:
+        """Run the command. A library that it cannot import gives one line, as a command that fails to load does."""
+        try:
+            return super().invoke(ctx)
+        except ImportError as e:
+            logging.getLogger("main").debug("Failed to import a library", exc_info=e)
+            command = ctx.invoked_subcommand
+            raise click.ClickException(f"{command}: failed to import - {type(e).__name__}: {e}") from e
+
 
 @click.command(cls=Main, invoke_without_command=True, context_settings=context_settings)
 @click.option("-v", "--version", is_flag=True, default=False, help="Print version information.")

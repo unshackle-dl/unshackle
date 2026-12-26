@@ -4,22 +4,23 @@ import base64
 import re
 from collections.abc import Callable
 from threading import Lock
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import click
 from construct import Container
 from pymp4.parser import Box
-from pyplayready.cdm import Cdm as PlayReadyCdm
-from pyplayready.misc.exceptions import InvalidPssh
-from pyplayready.system.pssh import PSSH
-from pyplayready.system.wrmheader import WRMHeader
 
 from unshackle.core.cdm.http_cdm import HttpCdm
 from unshackle.core.constants import DownloadCancelled
 from unshackle.core.drm.cenc import PLAYREADY_ID, CencDrm, as_kid
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.utilities import call_licence, log_event
+
+if TYPE_CHECKING:
+    from pyplayready import PSSH
+    from pyplayready import Cdm as PlayReadyCdm
+    from pyplayready import WRMHeader
 
 
 class PlayReady(CencDrm):
@@ -37,6 +38,8 @@ class PlayReady(CencDrm):
         pssh_b64: str | None = None,
         **kwargs: Any,
     ) -> None:
+        from pyplayready import PSSH
+
         if not pssh:
             raise ValueError("Provided PSSH is empty.")
         if not isinstance(pssh, PSSH):
@@ -69,6 +72,8 @@ class PlayReady(CencDrm):
         It wraps a bare WRMHEADER in a PlayReady Object and keeps that as `pssh_b64`, so remote CDMs and
         the REST API can parse it again.
         """
+        from pyplayready import PSSH, InvalidPssh, WRMHeader
+
         try:
             pssh = PSSH(pssh_b64)
         except InvalidPssh:
@@ -85,8 +90,7 @@ class PlayReady(CencDrm):
     @classmethod
     def from_pssh_box(cls, box: Container, kid: UUID | None) -> PlayReady:
         """Make the DRM from a parsed PlayReady pssh box and the track's own KID."""
-        pssh_bytes = Box.build(box)
-        return cls(pssh=PSSH(pssh_bytes), kid=kid, pssh_b64=base64.b64encode(pssh_bytes).decode())
+        return cls.from_pssh_b64(base64.b64encode(Box.build(box)).decode(), kid)
 
     @property
     def pssh(self) -> PSSH:
@@ -164,6 +168,8 @@ class PlayReady(CencDrm):
         Remote CDMs send the value given to set_pssh_b64 rather than the header passed
         to get_license_challenge, so a per-header challenge needs a per-header PRO.
         """
+        from pyplayready import PSSH
+
         record = header.dumps().encode("utf-16-le")
         pro = PSSH.PlayreadyHeader.build(
             {"length": 10 + len(record), "records": [{"type": 1, "length": len(record), "data": record}]}

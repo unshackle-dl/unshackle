@@ -26,7 +26,6 @@ import m3u8
 import requests
 from langcodes import Language, tag_is_valid
 from m3u8 import M3U8
-from pywidevine.pssh import PSSH as WV_PSSH
 from requests import Session
 
 from unshackle.core import binaries, plugins
@@ -1632,6 +1631,8 @@ class HLS:
             return []
         try:
             return [HLS.get_drm(other_keys[0], session, **({"kid": kid} if kid else {}))]
+        except ImportError:
+            raise
         except Exception as e:
             logging.getLogger("HLS").warning(f"Could not read the {system} EXT-X-KEY entry: {e}")
             return []
@@ -1655,6 +1656,8 @@ class HLS:
             if pssh and (kid is None or kid.int == 0):
                 return init_pssh_kid(init_data)
             return kid
+        except ImportError:
+            raise
         except Exception as e:
             logging.getLogger("HLS").debug(f"Init map key-id probe failed for {init_section.uri}: {e!r}")
         return None
@@ -1801,6 +1804,8 @@ class HLS:
                     kid = init_pssh_kid(init_data)
                 elif found is None:
                     return [kid, *HLS.get_later_kids(init_sections[i + 1 :], track, read_init)]
+            except ImportError:
+                raise
             except Exception as e:
                 logging.getLogger("HLS").debug(f"Init map key-id probe failed for {init_section.uri}: {e!r}")
                 return []
@@ -1905,7 +1910,9 @@ class HLS:
         if key.method == "AES-128":
             drm = ClearKey.from_m3u_key(key, session)
         elif key.method == "ISO-23001-7":
-            drm = Widevine(pssh=WV_PSSH.new(key_ids=[key_data(key)], system_id=WV_PSSH.SystemId.Widevine))
+            from pywidevine import PSSH
+
+            drm = Widevine(pssh=PSSH.new(key_ids=[key_data(key)], system_id=PSSH.SystemId.Widevine))
         elif cenc_drm := hls_key_drm(key, kid):
             drm = cenc_drm
         else:

@@ -756,6 +756,8 @@ class Track:
                 held.append(system.from_init_data(init_data))
             except (PlayReady.Exceptions.PSSHNotFound, Widevine.Exceptions.PSSHNotFound):
                 continue
+            except ImportError:
+                raise
             except Exception as e:
                 if not held:
                     raise
@@ -1165,6 +1167,8 @@ class Track:
                 continue
             try:
                 drm_list.append(HLS.get_drm_or_probe(key, playlist, self, probe_session=session))
+            except ImportError:
+                raise
             except Exception as e:
                 logging.getLogger("track").debug(f"Skipping HLS key {key} of track {self.id}: {e!r}")
                 error = e

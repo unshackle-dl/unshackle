@@ -85,6 +85,8 @@ def drm_from_init_segment(track: Any, session: Any = None, init_data: bytes | No
     for drm_cls in (Widevine, PlayReady):
         try:
             drms.append(drm_cls.from_init_data(init_data))
+        except ImportError:
+            raise
         except Exception as e:
             log.debug(f"No usable {drm_cls.__name__} PSSH in the init segment of {track.id}: {e!r}")
     return drms

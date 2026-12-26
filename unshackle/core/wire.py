@@ -26,7 +26,6 @@ from uuid import UUID
 import click
 import requests
 from langcodes import Language
-from pywidevine.pssh import PSSH as WidevinePSSH
 
 from unshackle.core import plugins
 from unshackle.core.config import config
@@ -448,6 +447,8 @@ def reconstruct_drm(drm_list: list | None) -> list:
                 result.append(ctr_from_dict(drm_info))
             elif drm_type in ("widevine", "playready"):
                 result.append(pssh_drm(drm_type, pssh_str, drm_info.get("kids")))
+        except ImportError:
+            raise
         # a dropped entry can leave the track with no DRM, so never skip silently
         except Exception as e:
             client_log.warning(f"Skipping unparseable {drm_type} DRM entry from server: {e!r}")
@@ -462,7 +463,9 @@ def pssh_drm(system: str, pssh_b64: str, kids: list[str] | None) -> Widevine | P
     """
     if system == "playready":
         return PlayReady.from_pssh_b64(pssh_b64)
-    wv_pssh = WidevinePSSH(pssh_b64)
+    from pywidevine import PSSH
+
+    wv_pssh = PSSH(pssh_b64)
     return Widevine(pssh=wv_pssh, kid=kids[0] if kids and not wv_pssh.key_ids else None)
 
 

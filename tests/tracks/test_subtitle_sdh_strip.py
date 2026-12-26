@@ -7,10 +7,17 @@ nonexistent ``self.log``).
 
 from __future__ import annotations
 
-import pytest
+import logging
+import sys
 
+import pytest
+import subby
+import subtitle_filter
+
+from unshackle.commands.dl import strip_or_drop
 from unshackle.core import binaries
 from unshackle.core.config import config
+from unshackle.core.tracks import Tracks
 from unshackle.core.tracks.subtitle import Subtitle
 
 SRT_SAMPLE = """1
@@ -29,20 +36,18 @@ def srt_track(tmp_path):
 
 
 def test_invalid_subtitle_warns_and_continues(srt_track, monkeypatch, caplog):
-    import unshackle.core.tracks.subtitle as subtitle_mod
-
     monkeypatch.setattr(binaries, "SubtitleEdit", None)
     monkeypatch.setattr(config, "subtitle", {"sdh_method": "auto"}, raising=False)
 
     def broken(*args, **kwargs):
         raise RuntimeError("subby unavailable")
 
-    monkeypatch.setattr(subtitle_mod, "CommonIssuesFixer", broken)
+    monkeypatch.setattr(subby, "CommonIssuesFixer", broken)
 
     def invalid(path):
         raise OSError(f"{path} is not valid subtitle file")
 
-    monkeypatch.setattr(subtitle_mod, "Subtitles", invalid)
+    monkeypatch.setattr(subtitle_filter, "Subtitles", invalid)
 
     with caplog.at_level("WARNING", logger="Subtitle"):
         srt_track.strip_hearing_impaired()
@@ -51,20 +56,18 @@ def test_invalid_subtitle_warns_and_continues(srt_track, monkeypatch, caplog):
 
 
 def test_other_oserror_still_raises(srt_track, monkeypatch):
-    import unshackle.core.tracks.subtitle as subtitle_mod
-
     monkeypatch.setattr(binaries, "SubtitleEdit", None)
     monkeypatch.setattr(config, "subtitle", {"sdh_method": "auto"}, raising=False)
 
     def broken(*args, **kwargs):
         raise RuntimeError("subby unavailable")
 
-    monkeypatch.setattr(subtitle_mod, "CommonIssuesFixer", broken)
+    monkeypatch.setattr(subby, "CommonIssuesFixer", broken)
 
     def denied(path):
         raise PermissionError("permission denied")
 
-    monkeypatch.setattr(subtitle_mod, "Subtitles", denied)
+    monkeypatch.setattr(subtitle_filter, "Subtitles", denied)
 
     with pytest.raises(PermissionError):
         srt_track.strip_hearing_impaired()
@@ -135,18 +138,42 @@ def test_subby_strips_a_non_srt_track_and_keeps_the_dialogue(vtt_track, monkeypa
 
 
 def test_auto_falls_back_to_filter_subs_when_subby_fails(vtt_track, monkeypatch):
-    import unshackle.core.tracks.subtitle as subtitle_mod
-
     calls = []
 
     def broken(*args, **kwargs):
         calls.append(args)
         raise RuntimeError("subby unavailable")
 
-    monkeypatch.setattr(subtitle_mod, "CommonIssuesFixer", broken)
+    monkeypatch.setattr(subby, "SDHStripper", broken)
     vtt_track.path.write_text(
         "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n[MUSIC]\n\n00:00:03.000 --> 00:00:04.000\nPlain line.\n",
         encoding="utf-8",
     )
     vtt_track.strip_hearing_impaired()
     assert (len(calls), cue_texts(vtt_track)) == (1, ["Plain line."])
+
+
+@pytest.mark.parametrize("track", ["srt_track", "vtt_track"])
+def test_a_subby_that_cannot_be_imported_stops_the_strip(track, monkeypatch, request):
+    sub = request.getfixturevalue(track)
+    monkeypatch.setattr(binaries, "SubtitleEdit", None)
+    monkeypatch.setattr(config, "subtitle", {"sdh_method": "auto"}, raising=False)
+
+    def broken(self):
+        raise ImportError("subby")
+
+    monkeypatch.setattr(Subtitle, "strip_with_subby", broken)
+    with pytest.raises(ImportError, match="subby"):
+        sub.strip_hearing_impaired()
+
+
+def test_a_subby_that_cannot_be_imported_keeps_the_subtitle(srt_track, monkeypatch):
+    monkeypatch.setattr(binaries, "SubtitleEdit", None)
+    monkeypatch.setattr(config, "subtitle", {"sdh_method": "auto"}, raising=False)
+    monkeypatch.setitem(sys.modules, "subby", None)
+    tracks = Tracks([srt_track])
+
+    with pytest.raises(ImportError, match="subby"):
+        strip_or_drop(tracks, [srt_track], logging.getLogger("test"))
+    assert tracks.subtitles == [srt_track]
+    assert srt_track.path.exists()

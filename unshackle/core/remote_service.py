@@ -109,7 +109,7 @@ from unshackle.core.utils.service_params import service_options
 from unshackle.core.wire import apply_tracks_reply, build_chapters, build_music, build_title
 
 if TYPE_CHECKING:
-    from pywidevine.pssh import PSSH
+    from pywidevine import PSSH
 
     from unshackle.core.remote_channel import WebSocketChannel
     from unshackle.core.remote_lifetime import RemoteSessionLifetime
