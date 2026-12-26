@@ -1197,7 +1197,10 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
         else:
             exited = worker.close()
     if error is not None:
-        raise error
+        try:
+            raise error
+        finally:
+            error = None
     if DOWNLOAD_CANCELLED.is_set():
         return
     if ok is None:

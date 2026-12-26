@@ -279,6 +279,9 @@ class TitleSource(metaclass=ABCMeta):
     def get_chapters(self, title: Title_T) -> Chapters:
         """The chapters of ``title``."""
 
+    def release_tracks(self, title: Title_T) -> None:
+        """Let go of the tracks that this source keeps for ``title``, once dl is done with them."""
+
     def close(self) -> None:
         """Release what the source holds open once dl has finished every title."""
 

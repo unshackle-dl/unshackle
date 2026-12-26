@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from copy import copy
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -191,6 +192,14 @@ def move_export(current: Path, name: str) -> Path:
     return target
 
 
+def without_data(track: AnyTrack) -> AnyTrack:
+    """A copy of ``track`` with an empty ``data``, and with no ``resolve_url``, which can refer to ``track``."""
+    bare = copy(track)
+    bare.data = {}
+    bare.resolve_url = None
+    return bare
+
+
 class ExportNamer:
     """The state of one run's export: its titles, tracks, and the current file path."""
 
@@ -205,9 +214,14 @@ class ExportNamer:
         """Record ``track`` and the video and audio tracks selected for ``title``.
 
         The first write of a title is often a subtitle, and a name from that track alone would
-        leave out the quality of the title.
+        leave out the quality of the title. A new title turns the tracks of the titles before it into copies without
+        ``data``, which holds their parsed manifests.
         """
-        self.titles.setdefault(str(title.id), title)
+        if str(title.id) not in self.titles:
+            self.titles[str(title.id)] = title
+            for key, held in self.tracks.items():
+                if held.data or held.resolve_url:
+                    self.tracks[key] = without_data(held)
         for t in [track, *title.tracks.videos, *title.tracks.audio]:
             self.tracks.setdefault(f"{title.id}/{t.id}", t)
 

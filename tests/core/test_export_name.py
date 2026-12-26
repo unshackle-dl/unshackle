@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import time
+import weakref
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -17,7 +20,7 @@ from unshackle.core.config import config
 from unshackle.core.export_name import export_name, move_export, quality_parts, season_episodes, working_path
 from unshackle.core.export_writer import ExportWriter
 from unshackle.core.titles import Episode, Movie, Song
-from unshackle.core.tracks import Audio, Subtitle, Video
+from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.utilities import claim_path
 
 KID = UUID(hex="00000000000000000000000000000001")
@@ -249,6 +252,27 @@ def test_export_is_renamed_as_titles_arrive_and_stays_valid(tmp_path: Path) -> N
     final = tmp_path / "Example.Show.S01.1080p.h264.sdr.dash-EXAMPLE.json"
     assert [p.name for p in tmp_path.iterdir()] == [final.name]
     assert [e.id for e in mediaexport.read(final).titles] == ["ep-1-1", "ep-1-2"]
+
+
+def test_the_namer_keeps_no_manifest_of_the_titles_before(tmp_path: Path) -> None:
+    class Manifest:
+        pass
+
+    writer = make_writer(tmp_path)
+    first, second = episode(1, 1), episode(1, 2)
+    first.tracks.add(video("v1", height=2160, width=3840))
+    second.tracks.add(video("v2"))
+    first.tracks.videos[0].data["dash"] = {"manifest": (manifest := Manifest())}
+    first.tracks.videos[0].resolve_url = partial(str, first.tracks.videos[0])
+    held = weakref.ref(first.tracks.videos[0]), weakref.ref(manifest)
+    del manifest
+    for title in (first, second):
+        writer.record(title, title.tracks.videos[0])
+        title.tracks = Tracks()
+
+    gc.collect()
+    assert [ref() for ref in held] == [None, None]
+    assert [p.name for p in tmp_path.iterdir()] == ["Example.Show.S01E01-E02.2160p.1080p.h264.sdr.dash-EXAMPLE.json"]
 
 
 def test_two_runs_that_start_in_the_same_second_write_two_exports(

@@ -600,6 +600,9 @@ class ImportService(TitleSource):
         self.tracks_by_title[title_id] = tracks
         return tracks
 
+    def release_tracks(self, title: Title_T) -> None:
+        self.tracks_by_title.pop(str(title.id), None)
+
     def sideloaded_tracks(self, title_id: str, skip: set[str]) -> list[AnyTrack]:
         """Tracks for the ``tracks[]`` rows with a ``url``, except the ids in ``skip``.
 

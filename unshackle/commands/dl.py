@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
@@ -2302,7 +2302,7 @@ class dl:
                 header_music = None
 
         downloaded = 0
-        for i, title in enumerate(titles):
+        for i, title in enumerate(self.title_turns(titles, service)):
             if not title_wanted(title, wanted):
                 continue
             if max_downloads and downloaded >= max_downloads:
@@ -3082,6 +3082,14 @@ class dl:
 
         console.print(Padding(f"Processed all titles in [progress.elapsed]{dl_time}", (0, 5, 1, 5)))
         return self.outcome()
+
+    def title_turns(self, titles: Iterable[Any], service: TitleSource) -> Iterator[Any]:
+        """Yield each title, and free its tracks, with their parsed manifests, when the loop asks for the next one."""
+        for title in titles:
+            yield title
+            title.tracks = Tracks()
+            service.release_tracks(title)
+            self.keys.first_windows.clear()
 
     def select_licensable(self, selection: TrackSelection, title: Title_T, service: TitleSource) -> Kept | Skip:
         """Select the tracks of ``title`` and load their deferred DRM.

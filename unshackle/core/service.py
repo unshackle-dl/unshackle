@@ -388,6 +388,7 @@ class Service(TitleSource):
                     if hdr_error:
                         if self.track_request.best_available:
                             self.log.warning(f" - HDR10 not available for HYBRID, skipping ({hdr_error})")
+                            hdr_error = None
                             continue
                         raise hdr_error
                     merge(hdr_tracks)

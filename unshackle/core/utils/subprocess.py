@@ -99,23 +99,23 @@ def run_tool(
 ) -> subprocess.CompletedProcess:
     """Run args with its output captured as bytes, log a tool_run entry under label, and raise ToolFailed on a non-zero exit.
 
-    A failure that ``handled`` names (an exit code or a stderr text) still raises, but logs at DEBUG.
+    A failure that ``handled`` names (an exit code or a stderr text) still raises, but logs at DEBUG. No local holds
+    the error, because a cycle through its traceback would keep the track of the caller in memory.
     """
     start = time.monotonic()
     p = subprocess.run(args, capture_output=True)
-    error = ToolFailed(tool, p.returncode, args, p.stdout, p.stderr) if p.returncode else None
-    if error:
-        context["reason"] = error.reason
+    if p.returncode:
+        context["reason"] = tool_reason(p.stderr) or tool_reason(p.stdout)
     log_tool_run(
         label,
         tool,
         p.returncode,
         duration_ms=round((time.monotonic() - start) * 1000, 1),
-        handled=bool(error) and is_handled(p.returncode, p.stderr, handled),
+        handled=bool(p.returncode) and is_handled(p.returncode, p.stderr, handled),
         **context,
     )
-    if error:
-        raise error
+    if p.returncode:
+        raise ToolFailed(tool, p.returncode, args, p.stdout, p.stderr)
     return p
 
 

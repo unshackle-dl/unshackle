@@ -1386,6 +1386,7 @@ class RemoteService(TitleSource):
             if not _mute.quiet():
                 log.error(lost.message)
             raise lost
+        del lost
         require_run()
         return call(self.live_session_id())
 
@@ -1586,6 +1587,9 @@ class RemoteService(TitleSource):
         self._chapters_by_title[title_id] = result.get("chapters", [])
 
         return tracks
+
+    def release_tracks(self, title: Title_T) -> None:
+        self._tracks_by_title.pop(str(title.id), None)
 
     def remote_segment_filter(self, track_id: str) -> Callable[[Any], bool]:
         """The server's ``OnSegmentFilter`` result for one HLS track, fetched on first use.

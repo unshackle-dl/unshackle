@@ -1149,7 +1149,7 @@ class Track:
             raise ValueError(f"Failed to load DRM from playlist for track {self.id}: {e}")  # noqa: B904
 
         drm_list: list[DRM_T] = []
-        error: Exception | None = None
+        error: str | None = None
         keys = playlist.keys or []
         preferred = next(
             (
@@ -1171,8 +1171,8 @@ class Track:
                 raise
             except Exception as e:
                 logging.getLogger("track").debug(f"Skipping HLS key {key} of track {self.id}: {e!r}")
-                error = e
-        if error and not drm_list:
+                error = str(e)
+        if error is not None and not drm_list:
             raise ValueError(f"Failed to load DRM from playlist for track {self.id}: {error}")
         claimed = preferred or (
             None if drm_list else next((key for key in keys if key and keyformat(key) in claims), None)

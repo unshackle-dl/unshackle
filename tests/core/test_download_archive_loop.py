@@ -1,7 +1,9 @@
 """Exercise the real selection, publication and completion loop with an in-memory service."""
 
+import gc
 import inspect
 import logging
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
 from unshackle.core.download_archive import DownloadArchive
+from unshackle.core.drm import verify
 from unshackle.core.title_source import TitleSource
 from unshackle.core.titles import Episode, Series
 from unshackle.core.tracks import Audio, Tracks, Video
@@ -230,6 +233,64 @@ def test_an_archived_title_drops_the_kept_playlists(monkeypatch, run):
     monkeypatch.setattr(EXAMPLE, "get_tracks", kept)
     assert run().already_present
     assert [track._kept_playlist for track in listed] == [None, None]
+
+
+@pytest.fixture
+def living_tracks(monkeypatch, run):
+    """The numbers of the titles that still have a track in memory, taken when each title loads its tracks and at the end.
+
+    The source keeps the tracks of each title, as a remote source does, and the key resolver holds a first window of each.
+    """
+    get_tracks = EXAMPLE.get_tracks
+    held = {}
+    refs = []
+    snapshots = []
+
+    def snapshot():
+        run.muxes.clear()
+        snapshots.append({number for number, ref in refs if ref() is not None})
+        return snapshots
+
+    def load(self, title):
+        snapshot()
+        tracks = held[title.id] = get_tracks(self, title)
+        for track in tracks:
+            refs.append((title.number, weakref.ref(track)))
+            verify.EARLY_HOOK.__self__.first_windows[id(track)] = track
+        if title.number == 1:
+            tracks.audio[0].language = "ko"
+        return tracks
+
+    monkeypatch.setattr(EXAMPLE, "get_tracks", load)
+    monkeypatch.setattr(EXAMPLE, "release_tracks", lambda self, title: held.pop(title.id), raising=False)
+    gc.disable()
+    yield snapshot
+    gc.enable()
+
+
+@pytest.mark.parametrize("flags", [{}, {"skip_dl": True}, {"list_": True}, {"no_mux": True}], ids=str)
+def test_a_title_has_no_track_in_memory_when_the_second_title_after_it_starts(run, living_tracks, flags):
+    run(count=4, lang=["all"], skip_existing=False, **flags)
+    seen = living_tracks()
+    assert seen[2] <= {2} and seen[3] <= {3} and seen[4] <= {4}
+
+
+def test_a_skipped_title_and_the_title_before_a_failed_one_leave_no_track_in_memory(monkeypatch, run, living_tracks):
+    import unshackle.commands.dl as module
+
+    download = module.download_tracks_in_passes
+
+    def fail_on_third(tracks, *a, **k):
+        if tracks.videos[0].id == "v-3":
+            raise RuntimeError("test download failure")
+        download(tracks, *a, **k)
+
+    monkeypatch.setattr(module, "download_tracks_in_passes", fail_on_third)
+    ran = run(count=3, require_audio=["en"], skip_missing=True, skip_existing=False)
+    seen = living_tracks()
+    assert [title["title"] for title in ran.skipped_titles] == ["Example S01E01"]
+    assert ran.download_error is not None and len(ran.completed_files) == 1
+    assert seen[2] <= {2} and seen[3] <= {3}
 
 
 def test_failed_publication_does_not_record(monkeypatch, run):

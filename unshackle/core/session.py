@@ -1229,6 +1229,9 @@ class RnetSession:
         retried. With max_retries=0 the caller owns the retries and the code. A record_request=False kwarg keeps
         this call out of the debug_requests debug-log entries.
 
+        No local keeps a caught error past its attempt, because a cycle through its traceback would keep the track of
+        the caller in memory.
+
         The hooks in hooks["response"] run once on the response that this method returns, in order and with no
         keyword arguments, as requests runs them; a hook that returns a response replaces it. rnet follows redirects
         inside the client, so a hook sees only the final response.
@@ -1280,10 +1283,10 @@ class RnetSession:
             once = self.send_attempt(client, rnet_method, method_upper, url, 1, record, read, sent, kwargs)
             return dispatch_hook("response", self.hooks, once)
 
-        last_exception: Exception | None = None
         response: RnetResponse | None = None
 
         for attempt in range(max_retries + 1):
+            last_exception: Exception | None = None
             try:
                 response = self.send_attempt(
                     client, rnet_method, method_upper, url, attempt + 1, record, read, sent, kwargs
@@ -1314,7 +1317,10 @@ class RnetSession:
             f"{method_upper} {parsed_origin.hostname} failed{attempts}: {failure}", cause=last_exception
         )
         code = failure_code(last_exception) if max_retries and last_exception else None
-        raise coded(error, code) if code else error
+        try:
+            raise coded(error, code) if code else error
+        finally:
+            del error, last_exception
 
     def retries(self, method: str, status: int) -> bool:
         """Whether request() retries a response of this method and status, so its hooks do not see it."""

@@ -51,6 +51,7 @@ def make_service() -> RemoteService:
     service._reopen_lock = Lock()
     service._segment_filters = {}
     service._tracks_by_title = {}
+    service._chapters_by_title = {}
     service._titles = None
     service._title_alias = {}
     service._track_alias = {}
@@ -409,7 +410,6 @@ def test_a_call_inside_a_reopen_whose_session_is_gone_sends_nothing():
 @responses.activate
 def test_a_drain_that_starts_during_a_reopen_waits_for_the_next_title(monkeypatch):
     service = make_service()
-    service._chapters_by_title = {}
     service.session = requests.Session()  # type: ignore[assignment]
     episode = {"type": "episode", "id": "ep3-aaaa", "season": 1, "number": 3}
     title = build_title(episode, "TEST", "x")
@@ -441,3 +441,18 @@ def test_a_drain_that_starts_during_a_reopen_waits_for_the_next_title(monkeypatc
     assert in_thread(call_then_next_title)() == {"license": "AA=="}
     assert len(logins) == 1
     assert drained == [True]
+
+
+@responses.activate
+def test_a_released_title_keeps_no_tracks_and_loads_again():
+    service = make_service()
+    service.session = requests.Session()  # type: ignore[assignment]
+    title = build_title({"type": "episode", "id": "ep3-aaaa", "season": 1, "number": 3}, "TEST", "x")
+    route = responses.add(
+        responses.POST, f"{SERVER}/api/session/s1/tracks", json={"video": [], "audio": [], "subtitles": []}
+    )
+    assert service.get_tracks(title) is service.get_tracks(title)
+    service.release_tracks(title)
+    assert not service._tracks_by_title
+    service.get_tracks(title)
+    assert route.call_count == 2

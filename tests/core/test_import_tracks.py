@@ -124,6 +124,13 @@ def test_original_language_track_gives_the_title_language(tmp_path: Path) -> Non
     assert str(next(iter(service.get_titles())).language) == "de"
 
 
+def test_a_released_title_keeps_no_tracks(tmp_path: Path) -> None:
+    service = make_service(tmp_path, language="ja")
+    get_tracks(service, MPD_WITH_LANG)
+    service.release_tracks(next(iter(service.get_titles())))
+    assert not service.tracks_by_title
+
+
 def test_direct_url_subtitles_win_over_every_manifest_one(tmp_path: Path) -> None:
     """One side-loaded subtitle condemns the whole re-parsed set, including other languages."""
     manifest_sub = {
