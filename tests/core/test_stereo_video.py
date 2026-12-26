@@ -145,6 +145,30 @@ def test_a_3d_mp4_mux_writes_quicktime_chapters(tmp_path: Path, mp4box_commands:
         assert flag in mp4box_commands[-1] and ({"-chap", "-chapqt"} - {flag}).isdisjoint(mp4box_commands[-1])
 
 
+@pytest.mark.parametrize(
+    ("line", "is_error"),
+    [
+        ("Saving {output}: 0.500 secs Interleaving", False),
+        ("IsoMedia import {source.name} - track ID 1 - Video (size 64 x 64)", False),
+        ('[Importer] No valid track to import in input file "{source}"', False),
+        ("Error importing {source}:lang=en: Requested URL is not valid", True),
+        ("Failure while importing {source}: Feature Not Supported", True),
+        ("Saving {output}: Error: I/O Error", True),
+    ],
+)
+def test_an_mp4_mux_ignores_its_own_paths_when_it_looks_for_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mp4box_commands: list[list[str]], line: str, is_error: bool
+) -> None:
+    (folder := tmp_path / "terror [x").mkdir()
+    video = stereo_video(folder, stereo=False)
+    video.path = source = video.path.rename(folder / "error not supported.mp4")
+    line = line.format(source=source, output=folder / "out.mp4")
+    process = SimpleNamespace(stdout=io.StringIO(f"{line}\n"), wait=lambda: 0)
+    monkeypatch.setattr(tracks_module.subprocess, "Popen", lambda *args, **kwargs: process)
+    _, returncode, errors = Tracks(video)._mux_mp4(title="Film", output_path=folder / "out.mkv")
+    assert (returncode, errors) == (0, [line] if is_error else [])
+
+
 def test_2d_ranks_over_3d_at_one_resolution_and_the_signatures_differ(tmp_path: Path) -> None:
     flat = stereo_video(tmp_path, stereo=False, height=1080, bitrate=5_000_000)
     layered = stereo_video(tmp_path, stereo=True, height=1080, bitrate=9_000_000)

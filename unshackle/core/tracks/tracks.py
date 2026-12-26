@@ -865,6 +865,7 @@ class Tracks:
         cl = [str(mp4box), "-for-test"]
         sample_base = self.sample_base
         names: list[str] = []
+        sources: list[Path] = []
         cleaned: list[Path] = []
         track_id = 0
 
@@ -883,6 +884,7 @@ class Tracks:
 
             candidate = config.directories.temp / f"mp4mux_{track.id}_{os.getpid()}_{threading.get_ident()}.mp4"
             source = prepare_for_mp4box(track.path, candidate, track.id)
+            sources.append(source)
             if source == candidate:
                 cleaned.append(candidate)
 
@@ -937,6 +939,7 @@ class Tracks:
             output_path = output_path.with_suffix(".mp4")
 
         full_command = [*cl, "-new", str(output_path)]
+        own_paths = re.compile("|".join(re.escape(str(p)) for p in (output_path, *sources, *(s.name for s in sources))))
 
         log_event(
             "mux_start",
@@ -973,7 +976,7 @@ class Tracks:
                 percent = MP4BOX_PROGRESS.search(line)
                 if percent:
                     progress(total=100, completed=int(percent.group(1)))
-                elif "error" in line.lower() or "not supported" in line.lower():
+                elif "error" in (text := own_paths.sub("", line).lower()) or "not supported" in text:
                     errors.append(line)
 
             returncode = p.wait()
