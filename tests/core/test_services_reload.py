@@ -54,6 +54,15 @@ def test_reload_picks_up_new_code_and_removal(service_dir: Path):
     assert "FOO" not in services.Services.get_tags()
 
 
+def test_a_new_clone_loads_every_service_in_it(service_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    write_service(service_dir, 2)
+    monkeypatch.setattr(services, "repo_specs", lambda: ["example/repo"])
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: (service_dir, ["cloned (new)"]))
+
+    services.refresh_and_reload()
+    assert services.MODULES["FOO"].VERSION == 2
+
+
 def test_busy_service_is_staged_then_applied(service_dir: Path, monkeypatch: pytest.MonkeyPatch):
     write_service(service_dir, 2)
     monkeypatch.setattr(services, "repo_specs", lambda: ["example/repo"])

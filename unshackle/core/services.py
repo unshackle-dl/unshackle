@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import platform
 import re
 import sys
 import threading
 import time
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from typing import Any, cast
@@ -29,10 +31,30 @@ log = logging.getLogger("services")
 
 DIRTY_REPOS: list[str] = []
 SHADOWED: list[str] = []
+SLOW_CHECK_SECONDS = 0.0001
+
+
+def service_paths(service_dir: Path) -> list[Path]:
+    """Every ``TAG/__init__.py`` in a directory, in directory order; none when the directory cannot be read.
+
+    Checks that take ``SLOW_CHECK_SECONDS`` each, after a small allowance, continue on threads: on a network or
+    WSL mount each one is a round trip, while on a local disk a pool costs more than the checks.
+    """
+    try:
+        paths = [os.path.join(service_dir, name, "__init__.py") for name in os.listdir(service_dir)]
+    except OSError:
+        return []
+    found: list[bool] = []
+    start = time.perf_counter()
+    while len(found) < len(paths) and time.perf_counter() - start < (len(found) + 20) * SLOW_CHECK_SECONDS:
+        found.append(os.path.lexists(paths[len(found)]))
+    with ThreadPoolExecutor(8) as pool:
+        found.extend(pool.map(os.path.lexists, paths[len(found) :]))
+    return [Path(path) for path, exists in zip(paths, found, strict=True) if exists]
 
 
 def discover_services() -> tuple[list[Path], list[str]]:
-    """Resolve the configured service dirs and glob every ``TAG/__init__.py``.
+    """Resolve the configured service dirs and find every ``TAG/__init__.py``.
 
     Priority IS list order: the first source to define a tag is the source, and discovery
     shadows a later source (local or repo) with the same tag. List local last to make it a
@@ -60,7 +82,7 @@ def discover_services() -> tuple[list[Path], list[str]]:
     seen: dict[str, Path] = {}
     shadowed: list[str] = []
     for service_dir in service_dirs:
-        for path in service_dir.glob("*/__init__.py"):
+        for path in service_paths(service_dir):
             tag = path.parent.stem
             if tag in seen:
                 shadowed.append(
@@ -266,7 +288,7 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
         dest, changes = refresh_repo(spec)
         tags = {line[1:] for line in changes if line[:1] in "+~-!"}
         if dest and "cloned (new)" in changes:
-            tags.update(p.parent.stem for p in dest.glob("*/__init__.py"))
+            tags.update(p.parent.stem for p in service_paths(dest))
         deferred = sorted(tags & busy)
         PENDING.update(deferred)
         now = time.time()
