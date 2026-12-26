@@ -394,6 +394,11 @@ DASH and HLS `to_tracks` skip a Representation or variant whose codec unshackle 
 know, and log one warning with its codec string. They raise `ValueError` only when they skip at
 least one and no track is left.
 
+An HLS master can list one rendition in several audio groups. `to_tracks` makes one track from it, and
+`track.data["hls"]["media"]` holds the entry of the group with the lowest variant `BANDWIDTH`. If you
+read a bitrate from its `group_id`, the value can be lower than the real one, because the master does
+not say for which group the file was encoded.
+
 ### Segment-filtering hooks
 
 - **HLS**: set `track.OnSegmentFilter(segment)` to drop unwanted segments (ads/bumpers).
