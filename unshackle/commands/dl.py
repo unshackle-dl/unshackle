@@ -88,7 +88,7 @@ from unshackle.core.proxies.resolve import (
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.run_plan import PlanError, RunOutcome, RunStopped, bitrate_range, check_options
 from unshackle.core.service import grow_session_pool
-from unshackle.core.services import ROUTING_PARAMS, Services
+from unshackle.core.services import ROUTING_PARAMS, Services, help_run
 from unshackle.core.stream_mux import StreamMux, streamable
 from unshackle.core.temp import low_free_space, temp_root, with_task_temp
 from unshackle.core.title_metadata import Enrichment, TitleMetadata, apply_enrich
@@ -140,7 +140,7 @@ from unshackle.core.utils.post_scripts import NO_POST_SCRIPTS, build_context, di
 from unshackle.core.utils.redact import mask_proxy
 from unshackle.core.utils.selector import select_multiple
 from unshackle.core.utils.subprocess import ffprobe
-from unshackle.core.vaults import Vaults, load_config_vaults
+from unshackle.core.vaults import Vaults, load_run_vaults
 
 if TYPE_CHECKING:
     import pysubs2
@@ -1648,6 +1648,9 @@ class dl:
                         )
             config.filename_replacements = check_filename_replacements(config.filename_replacements)
 
+        if help_run():
+            return
+
         self.cdm_override = ctx.params.get("cdm_name")
         cdm_only = ctx.params.get("cdm_only")
 
@@ -1662,20 +1665,7 @@ class dl:
             )
         else:
             with console.status("Loading Key Vaults...", spinner="dots"):
-                self.vaults, failed_vaults = load_config_vaults(self.vault_service, critical={"sqlite"})
-                total_vaults = len(config.key_vaults)
-
-                loaded_count = len(self.vaults)
-                if failed_vaults:
-                    self.log.warning(f"Failed to load {len(failed_vaults)} vault(s): {', '.join(failed_vaults)}")
-                self.log.info(f"Loaded {loaded_count}/{total_vaults} Vaults")
-
-                # Debug: Show detailed vault status
-                if loaded_count > 0:
-                    vault_names = [vault.name for vault in self.vaults]
-                    self.log.debug(f"Active vaults: {', '.join(vault_names)}")
-                else:
-                    self.log.debug("No vaults are currently active")
+                self.vaults = load_run_vaults(self.vault_service, critical={"sqlite"})
 
         with console.status("Loading DRM CDM...", spinner="dots"):
             self.cdm = self.load_run_cdm()
@@ -2068,6 +2058,7 @@ class dl:
             self.export.namer.seasons = season_episodes(titles)
 
         if select_titles and isinstance(titles, Movies) and len(titles) > 1:
+            self.vaults.wait_loaded()
             console.print(Padding(Rule("[rule.text]Select Titles"), (1, 2)))
 
             selection_start = time.monotonic()
@@ -2091,6 +2082,7 @@ class dl:
 
         # Enables manual selection for Series when --select-titles is set
         if select_titles and isinstance(titles, Series):
+            self.vaults.wait_loaded()
             console.print(Padding(Rule("[rule.text]Select Titles"), (1, 2)))
 
             selection_titles = []

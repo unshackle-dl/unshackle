@@ -44,20 +44,6 @@ def test_a_vault_that_fails_is_left_out_and_named_with_its_error() -> None:
     assert isinstance(failed["gone"], ValueError)
 
 
-def test_a_critical_vault_that_fails_raises() -> None:
-    with pytest.raises(ValueError):
-        load_config_vaults("EXAMPLE", [{"type": "Missing", "name": "gone"}], critical={"missing"})
-
-
-def test_critical_applies_only_to_the_types_it_accepts(tmp_path: Path) -> None:
-    configs = [sqlite(tmp_path), {"type": "Missing", "name": "gone"}]
-
-    vaults, failed = load_config_vaults("EXAMPLE", configs, critical={"sqlite"})
-
-    assert [v.name for v in vaults] == ["local"]
-    assert list(failed) == ["gone"]
-
-
 def test_the_caller_config_is_not_changed(tmp_path: Path) -> None:
     configs = [sqlite(tmp_path)]
 

@@ -5,7 +5,8 @@ import logging
 import threading
 import uuid
 from collections import deque
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
@@ -348,6 +349,19 @@ def client_sent_keys(params: dict[str, Any]) -> set[str] | None:
     return keys
 
 
+@contextmanager
+def vault_load_stderr() -> Iterator[None]:
+    """Write the vault load warnings to the present stderr, also when the block captures the stderr of the run."""
+    from unshackle.core.vaults import load_log
+
+    handler = logging.StreamHandler()
+    load_log.addHandler(handler)
+    try:
+        yield
+    finally:
+        load_log.removeHandler(handler)
+
+
 def perform_download(
     job_id: str,
     service: str,
@@ -434,7 +448,7 @@ def perform_download(
     # progress_sink (dl.build_job_progress_callables) owns percentage; terminal status
     # (success/failure) is reported by the worker's result file.
     try:
-        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
+        with vault_load_stderr(), redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
             outcome = dl_instance.result(
                 service=service_instance,
                 **{**ctx.params, "select_titles": False, "list_": False, "list_titles": False},

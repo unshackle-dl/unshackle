@@ -6,11 +6,12 @@ import time
 from collections.abc import Collection, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from functools import partial
-from threading import Lock
+from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import UUID
 
 from unshackle.core.config import config
+from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.utilities import get_debug_logger, import_module_by_path
 from unshackle.core.vault import UNREACHABLE, RateLimited, Refused, Vault, brief, is_null_key
 
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from unshackle.core.remote_service import ServerVault
 
 log = logging.getLogger(__name__)
+load_log = logging.getLogger(f"{__name__}.load")
 download_log = logging.getLogger("download")
 
 VAULTS = sorted(
@@ -51,7 +53,9 @@ class Vaults:
 
     def __init__(self, service: str | None = None) -> None:
         self.service = service or ""
-        self.vaults: list[Vault] = []
+        self._vaults: list[Vault] = []
+        self.loaded = Event()
+        self.loaded.set()
         self.sources: dict[UUID | str, tuple[str, KeySource]] = {}
         self.flagged: set[tuple[UUID | str, str]] = set()
         self.candidates: dict[UUID | str, list[tuple[str, KeySource]]] = {}
@@ -62,21 +66,41 @@ class Vaults:
         self.tally: tuple[set[UUID], int] | None = None
         self.lock = Lock()
 
+    def wait_loaded(self, cancellable: bool = False) -> None:
+        """Block until a background load has ended, or with ``cancellable`` raise DownloadCancelled on a cancel.
+
+        A menu that reads the terminal in raw mode calls it first, because the log line of the load breaks its screen.
+        The wait has a timeout because Windows holds Ctrl+C back during a wait with none.
+        """
+        while not self.loaded.wait(0.5):
+            if cancellable and DOWNLOAD_CANCELLED.is_set():
+                raise DownloadCancelled()
+
+    @property
+    def vaults(self) -> list[Vault]:
+        """The vaults in config order, once a background load has ended."""
+        self.wait_loaded()
+        return self._vaults
+
+    @vaults.setter
+    def vaults(self, vaults: list[Vault]) -> None:
+        self._vaults = vaults
+
     def __iter__(self) -> Iterator[Vault]:
         return iter(self.vaults)
 
     def __len__(self) -> int:
         return len(self.vaults)
 
-    def load(self, type_: str, **kwargs: Any) -> None:
-        """Load a Vault into the vaults list, or raise when it cannot be built."""
-        module = MODULES.get(type_)
-        if not module:
-            raise ValueError(f"Unable to find vault command by the name '{type_}'.")
-        # only pass the global default to vaults that declare a timeout param (per-vault config still wins)
-        if "timeout" not in kwargs and "timeout" in inspect.signature(module).parameters:
-            kwargs["timeout"] = config.vault_timeout
-        self.vaults.append(module(**kwargs))
+    def settle(self, loads: Iterable[tuple[str, Vault | BaseException]]) -> dict[str, BaseException]:
+        """Take the loaded vaults of ``loads``, and return the ones that failed by name with their error."""
+        failed: dict[str, BaseException] = {}
+        for name, load in loads:
+            if isinstance(load, BaseException):
+                failed[name] = load
+            else:
+                self._vaults.append(load)
+        return failed
 
     def get_key(self, kid: UUID | str) -> tuple[str | None, KeySource | None]:
         """Get Key from the first Vault it can by KID (Key ID) and Service.
@@ -84,8 +108,9 @@ class Vaults:
         Local vaults go first, one at a time: a hit there costs nothing and skips the network.
         A remote answer kept from an earlier call comes next, so a retry after a flagged pair
         reuses it instead of querying again. The remaining vaults then run at the same time,
-        and the first one with the content key wins.
+        and the first one with the content key wins. A cancel ends the wait for a background load.
         """
+        self.wait_loaded(cancellable=True)
         local = [v for v in self.vaults if v.local]
         remote = [v for v in self._live() if not v.local]
         for vault in local:
@@ -464,7 +489,7 @@ class Vaults:
             return True
 
 
-__all__ = ("KeySource", "Vaults", "flag_stores", "load_config_vaults")
+__all__ = ("KeySource", "Vaults", "flag_stores", "load_config_vaults", "load_run_vaults")
 
 
 def flag_stores(configs: Iterable[dict[str, Any]]) -> list[str]:
@@ -476,36 +501,94 @@ def flag_stores(configs: Iterable[dict[str, Any]]) -> list[str]:
     ]
 
 
+def build_vault(type_: str, **kwargs: Any) -> Vault:
+    """Build one vault, or raise when it cannot be built."""
+    module = MODULES.get(type_)
+    if not module:
+        raise ValueError(f"Unable to find vault command by the name '{type_}'.")
+    # only pass the global default to vaults that declare a timeout param (per-vault config still wins)
+    if "timeout" not in kwargs and "timeout" in inspect.signature(module).parameters:
+        kwargs["timeout"] = config.vault_timeout
+    return module(**kwargs)
+
+
+def load_vault(vault_config: dict[str, Any]) -> tuple[str, Vault | BaseException]:
+    """The name of one vault config with its vault, or with the error that stopped it.
+
+    A DecryptLabs API vault with no token of its own takes the global ``decrypt_labs_api_key``.
+    """
+    cfg = dict(vault_config)
+    type_ = str(cfg.pop("type", ""))
+    name = str(cfg.get("name") or type_)
+    if type_.lower() == "api" and "decrypt_labs" in name.lower() and not cfg.get("token"):
+        if config.decrypt_labs_api_key:
+            cfg["token"] = config.decrypt_labs_api_key
+        else:
+            load_log.warning(f"No token for DecryptLabs vault '{name}' and no global decrypt_labs_api_key")
+    try:
+        vault = build_vault(type_, **cfg)
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:
+        log.debug(f"Failed to load vault: {name} ({type_}): {brief(e)}")
+        return name, e
+    log.debug(f"Successfully loaded vault: {name} ({type_})")
+    return name, vault
+
+
 def load_config_vaults(
     service: str | None = None,
     configs: Iterable[dict[str, Any]] | None = None,
-    critical: Collection[str] = (),
 ) -> tuple[Vaults, dict[str, BaseException]]:
     """Load vault configs (the config's ``key_vaults`` by default) into one Vaults for a service.
 
-    A vault whose lower-case type is in ``critical`` raises when it fails to load; any other vault
-    that fails is left out and returned by name with its error. A DecryptLabs API vault with no
-    token of its own takes the global ``decrypt_labs_api_key``.
+    A vault that fails to load is left out and returned by name with its error.
     """
     vaults = Vaults(service)
-    failed: dict[str, BaseException] = {}
-    for vault_config in config.key_vaults if configs is None else configs:
-        cfg = dict(vault_config)
-        type_ = str(cfg.pop("type", ""))
-        name = str(cfg.get("name") or type_)
-        if type_.lower() == "api" and "decrypt_labs" in name.lower() and not cfg.get("token"):
-            if config.decrypt_labs_api_key:
-                cfg["token"] = config.decrypt_labs_api_key
-            else:
-                log.warning(f"No token for DecryptLabs vault '{name}' and no global decrypt_labs_api_key")
-        try:
-            vaults.load(type_, **cfg)
-        except (Exception, SystemExit) as e:
-            if type_.lower() in critical:
-                log.error(f"vault failure: {name} ({type_}) - {e}")
-                raise
-            failed[name] = e
-            log.debug(f"Failed to load vault: {name} ({type_}): {e!r}")
-        else:
-            log.debug(f"Successfully loaded vault: {name} ({type_})")
+    failed = vaults.settle(load_vault(cfg) for cfg in (config.key_vaults if configs is None else configs))
     return vaults, failed
+
+
+def load_run_vaults(service: str, critical: Collection[str]) -> Vaults:
+    """The config's vaults for a dl run, which waits only for a vault whose lower-case type is in ``critical``.
+
+    A critical vault that fails to load raises. Each other vault loads on its own daemon thread, so a dead one never
+    holds the exit. A reader of the vaults waits for the whole load, whose result goes to the log when it ends.
+    """
+    vaults = Vaults(service)
+    configs = list(config.key_vaults)
+    loads: dict[int, tuple[str, Vault | BaseException]] = {}
+    for i, cfg in enumerate(configs):
+        if str(cfg.get("type", "")).lower() in critical:
+            name, vault = loads[i] = load_vault(cfg)
+            if isinstance(vault, BaseException):
+                log.error(f"vault failure: {name} ({cfg['type']}) - {brief(vault)}")
+                raise vault
+
+    def load(i: int) -> None:
+        loads[i] = load_vault(configs[i])
+
+    threads = [
+        Thread(target=load, args=(i,), name="vault-load", daemon=True) for i in range(len(configs)) if i not in loads
+    ]
+
+    def finish() -> None:
+        try:
+            for thread in threads:
+                thread.join()
+            failed = vaults.settle(loads[i] for i in range(len(configs)))
+            if failed:
+                load_log.warning(f"Failed to load {len(failed)} vault(s): {', '.join(failed)}")
+            load_log.info(f"Loaded {len(vaults._vaults)}/{len(configs)} Vaults")
+            load_log.debug(f"Active vaults: {', '.join(vault.name for vault in vaults._vaults) or 'none'}")
+        finally:
+            vaults.loaded.set()
+
+    if threads:
+        vaults.loaded.clear()
+        for thread in threads:
+            thread.start()
+        Thread(target=finish, name="vault-load", daemon=True).start()
+    else:
+        finish()
+    return vaults

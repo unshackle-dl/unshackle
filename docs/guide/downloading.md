@@ -48,7 +48,8 @@ When you start a download, `dl` moves through the pipeline below. The order tell
 why, for example, `--list` stops early, and why unshackle fetches the content keys even
 with `--skip-dl`.
 
-1. **Setup**: load the DRM CDM, key vaults, proxy providers, cookies, and credentials.
+1. **Setup**: load the DRM CDM, key vaults, proxy providers, cookies, and credentials. The remote
+   vaults [connect in the background](../reference/configuration/vaults.md#key_vaults).
 2. **Authenticate**: sign in to the service with your profile's cookies/credentials.
 3. **Fetch titles**: retrieve the movie, episode list, or album (cached unless
    `--no-cache`/`--reset-cache`).
