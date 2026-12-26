@@ -846,6 +846,18 @@ def test_a_grant_is_a_tenth_of_a_second_within_its_bounds() -> None:
     assert [helper.grant_size(rate) for rate in (1e3, 1e6, 1e9)] == [16 << 10, 100_000, 1 << 20]
 
 
+@pytest.mark.parametrize(("rate", "fan_bytes"), [(None, 1 << 20), (1e9, 1 << 20), (2e7, 312_500), (10, 0)])
+def test_the_fan_out_under_a_speed_limit_keeps_a_quarter_second_of_it_in_flight(
+    rate: float | None, fan_bytes: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(helper.dl, "speed_limiter", Ledger(rate) if rate else None)
+    monkeypatch.setattr(helper.dl, "default_max_workers", lambda: 16)
+    items = [dict(url=f"https://cdn.example/{i}", save_path=tmp_path / str(i)) for i in range(2)]
+    jobs = [helper.build_job(items, dict(headers={}), workers, True) for workers in (1, 16)]
+    assert jobs[0]["tuning"] == jobs[1]["tuning"], "a job of another tuning gets new connections"
+    assert jobs[0]["tuning"]["fan_bytes"] == fan_bytes
+
+
 @pytest.mark.usefixtures("native")
 def test_a_cancel_stops_the_helper_while_it_waits_for_a_grant(
     server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

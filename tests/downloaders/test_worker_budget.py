@@ -64,13 +64,18 @@ def test_the_remainder_goes_to_the_oldest_and_no_batch_gets_more_than_it_can_use
         (dict(segmented=True, grant=0, adaptive=True, default_workers=False, hooks=False, ceiling=40, workers=8), 32),
         (dict(segmented=True, grant=0, adaptive=False, default_workers=True, hooks=False, ceiling=64, workers=16), 48),
         (dict(segmented=True, grant=0, adaptive=False, default_workers=False, hooks=False, ceiling=8, workers=8), 0),
-        (dict(segmented=True, grant=4096, adaptive=True, default_workers=True, hooks=False, ceiling=64, workers=16), 0),
-        (dict(segmented=True, grant=0, adaptive=False, default_workers=True, hooks=True, ceiling=64, workers=16), 0),
-        (dict(segmented=True, grant=0, adaptive=True, default_workers=True, hooks=True, ceiling=64, workers=16), 48),
+        (
+            dict(segmented=True, grant=4096, adaptive=False, default_workers=True, hooks=False, ceiling=64, workers=16),
+            48,
+        ),
+        (dict(segmented=True, grant=4096, adaptive=True, default_workers=False, hooks=False, ceiling=40, workers=8), 0),
+        (dict(segmented=True, grant=0, adaptive=False, default_workers=True, hooks=True, ceiling=64, workers=16), 48),
         (dict(segmented=False, grant=0, adaptive=True, default_workers=True, hooks=False, ceiling=64, workers=16), 0),
     ],
 )
-def test_only_a_batch_that_adapts_or_fans_out_without_a_speed_limit_shares(job: dict[str, Any], spare: int) -> None:
+def test_only_a_batch_that_fans_out_or_that_adapts_without_a_speed_limit_shares(
+    job: dict[str, Any], spare: int
+) -> None:
     assert helper.spare(job) == spare
 
 

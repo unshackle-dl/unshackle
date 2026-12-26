@@ -474,6 +474,10 @@ def build_job(
         base, segments = rnet_segments(items, spec)
         logins = {}
     limiter = dl.speed_limiter
+    if limiter is not None:
+        # at most a quarter second of the limit in flight per batch, as the bodies arrive ahead of the grants; not
+        # divided by workers, as boltcutter keeps its connections only for a job of equal tuning
+        tune["fan_bytes"] = min(tune["fan_bytes"], int(limiter.rate / dl.default_max_workers() / 4))
     first = items[0]
     ranged = (
         len(items) == 1
@@ -954,10 +958,10 @@ budget_lock = threading.Lock()
 
 
 def spare(job: dict[str, Any]) -> int:
-    """The connections a job may run above its workers: none for a single file, under a speed limit, or for a batch
-    that neither adapts nor fans out. It mirrors Job::fans and Job::adapts of boltcutter."""
-    fans = job["default_workers"] and not job["hooks"]
-    if not job["segmented"] or job["grant"] or not (job["adaptive"] or fans):
+    """The connections a job may run above its workers: none for a single file, or for a batch that neither fans out
+    nor adapts. It mirrors Job::fans and Job::adapts of boltcutter."""
+    adapts = job["adaptive"] and not job["grant"]
+    if not job["segmented"] or not (job["default_workers"] or adapts):
         return 0
     return int(job["ceiling"]) - int(job["workers"])
 

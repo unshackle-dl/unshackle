@@ -59,7 +59,8 @@ HEDGE_STALL_WAIT = 1.0
 # A small segment costs a round trip for few bytes. With the default worker count, each worker runs more requests at
 # once while the finished segments are small: enough to keep FAN_BYTES in flight per worker, as a 1 MiB segment does.
 # Over HTTP/2 they share the connection of the worker, at most FAN_MAX_H2 streams; over HTTP/1 each takes a connection,
-# at most FAN_MAX_H1 per worker. A 429, a burst of failures or two in a row of one segment end it for the batch.
+# at most FAN_MAX_H1 per worker. A 429, a burst of failures, two in a row of one segment or a response that waits
+# HEDGE_STALL_WAIT for its hooks end it for the batch.
 FAN_BYTES = 1024 * 1024
 FAN_MAX_H2 = 16
 FAN_MAX_H1 = 4
