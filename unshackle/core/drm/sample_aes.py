@@ -105,13 +105,20 @@ def decrypt_nal(nal: bytes, key: bytes, iv: bytes) -> bytes:
     return bytes(out)
 
 
-def decrypt_video(es: bytes, key: bytes, iv: bytes) -> bytes:
-    """Decrypt each slice NAL unit (type 1 or 5) of the H.264 elementary stream ``es``; other bytes stay as they are."""
+def decrypt_video(es: bytes, key: bytes, iv: bytes, *, pad: bool = False) -> bytes:
+    """Decrypt each slice NAL unit (type 1 or 5) of the H.264 elementary stream ``es``; other bytes stay as they are.
+
+    ``pad`` restores a decrypted slice to its encrypted length with trailing zero bytes, so PES packet boundaries keep
+    their offsets and timestamps.
+    """
     pieces = es.split(b"\x00\x00\x01")
     for n, piece in enumerate(pieces[1:], 1):
         nal = piece.rstrip(b"\x00")
         if nal and nal[0] & 0x1F in (1, 5):
-            pieces[n] = decrypt_nal(nal, key, iv) + piece[len(nal) :]
+            clear = decrypt_nal(nal, key, iv)
+            if pad and len(clear) < len(nal):
+                clear += bytes(len(nal) - len(clear))
+            pieces[n] = clear + piece[len(nal) :]
     return b"\x00\x00\x01".join(pieces)
 
 
@@ -135,11 +142,19 @@ def stuffed(packet: bytes, start: int, chunk: bytes) -> bytes:
     return head + bytes([room]) + field + b"\xff" * (room - len(field)) + chunk
 
 
-def write_pes(out: bytearray, slots: list[tuple[int, int]], stream_type: int, key: bytes, iv: bytes) -> None:
+def write_pes(
+    out: bytearray,
+    slots: list[tuple[int, int]],
+    stream_type: int,
+    key: bytes,
+    iv: bytes,
+    clear: bytes | None = None,
+) -> None:
     """Decrypt the PES packet in the payloads of ``slots`` (packet offset, payload offset) and write it back over them.
 
     The packets keep their place, header, continuity counter and adaptation field. A NAL unit can lose escape bytes, so
     the PES length goes down by as much and adaptation-field stuffing takes the bytes it frees from the last packets.
+    ``clear`` replaces the decrypted elementary stream when a caller has already decrypted it across a PES boundary.
     """
     payload = b"".join(out[start : at + TS_PACKET_SIZE] for at, start in slots)
     if len(payload) < 9 or payload[:3] != b"\x00\x00\x01":
@@ -148,7 +163,8 @@ def write_pes(out: bytearray, slots: list[tuple[int, int]], stream_type: int, ke
     length = payload[4] << 8 | payload[5]
     end = 6 + length if length else len(payload)
     es = payload[head:end]
-    clear = (decrypt_video if stream_type == H264 else decrypt_packed_audio)(es, key, iv)
+    if clear is None:
+        clear = (decrypt_video if stream_type == H264 else decrypt_packed_audio)(es, key, iv)
     shrink = len(es) - len(clear)
     pes = bytearray(payload[:head] + clear + payload[end:])
     if length:
@@ -171,6 +187,50 @@ def write_pes(out: bytearray, slots: list[tuple[int, int]], stream_type: int, ke
         pos += size
 
 
+def write_stream(out: bytearray, groups: list[list[tuple[int, int]]], stream_type: int, key: bytes, iv: bytes) -> None:
+    """Decrypt the PES groups of one PID, joining the stream when a NAL or audio frame crosses a PES boundary."""
+    parsed = []
+    for slots in groups:
+        payload = b"".join(out[start : at + TS_PACKET_SIZE] for at, start in slots)
+        if len(payload) < 9 or payload[:3] != b"\x00\x00\x01":
+            raise ValueError(f"No PES start code at byte {slots[0][1]}")
+        head = 9 + payload[8]
+        length = payload[4] << 8 | payload[5]
+        end = 6 + length if length else len(payload)
+        parsed.append((slots, payload[head:end]))
+
+    def aligned(es: bytes) -> bool:
+        if not es:
+            return True
+        if stream_type == H264:
+            return es.startswith((b"\x00\x00\x01", b"\x00\x00\x00\x01"))
+        return bool(frame_at(es, 0) or id3_size(es, 0))
+
+    if all(aligned(es) for _, es in parsed):
+        for slots, _ in parsed:
+            write_pes(out, slots, stream_type, key, iv)
+        return
+    stream = b"".join(es for _, es in parsed)
+    if stream_type == H264:
+        clear = decrypt_video(stream, key, iv, pad=True)
+    else:
+        clear = decrypt_packed_audio(stream, key, iv)
+    lengths = [len(es) for _, es in parsed]
+    shrink = len(stream) - len(clear)
+    for n in reversed(range(len(lengths))):
+        take = min(shrink, lengths[n])
+        lengths[n] -= take
+        shrink -= take
+        if not shrink:
+            break
+    if shrink:
+        raise ValueError("The decrypted stream lost more bytes than its PES packets can stuff")
+    pos = 0
+    for (slots, _), size in zip(parsed, lengths, strict=True):
+        write_pes(out, slots, stream_type, key, iv, clear[pos : pos + size])
+        pos += size
+
+
 def decrypt_ts(data: bytes, key: bytes, iv: bytes) -> bytes:
     """Decrypt the H.264, AAC, AC-3 and E-AC-3 PES packets of the MPEG-TS segment ``data``, the last one too, and write
     the clear ``stream_type`` of each in the PMT.
@@ -182,7 +242,7 @@ def decrypt_ts(data: bytes, key: bytes, iv: bytes) -> bytes:
     pmts: set[int] = set()
     seen: set[int] = set()
     streams: dict[int, int] = {}
-    pes: dict[int, list[tuple[int, int]]] = {}
+    pes: dict[int, list[list[tuple[int, int]]]] = {}
     for at in range(0, len(data) - TS_PACKET_SIZE + 1, TS_PACKET_SIZE):
         if data[at] != SYNC_BYTE:
             raise ValueError(f"No MPEG-TS sync byte at byte {at}")
@@ -194,11 +254,9 @@ def decrypt_ts(data: bytes, key: bytes, iv: bytes) -> bytes:
         unit_start = data[at + 1] & 0x40
         if pid in streams:
             if unit_start:
-                if pid in pes:
-                    write_pes(out, pes[pid], streams[pid], key, iv)
-                pes[pid] = []
+                pes.setdefault(pid, []).append([])
             if pid in pes:
-                pes[pid].append((at, start))
+                pes[pid][-1].append((at, start))
             continue
         if not unit_start or (pid and pid not in pmts):
             continue
@@ -219,8 +277,8 @@ def decrypt_ts(data: bytes, key: bytes, iv: bytes) -> bytes:
                 out[i] = CLEAR_TYPES[data[i]]
             i += 5 + ((data[i + 3] & 0x0F) << 8 | data[i + 4])
         out[crc : crc + 4] = mpeg_crc(out[table:crc]).to_bytes(4, "big")
-    for pid, slots in pes.items():
-        write_pes(out, slots, streams[pid], key, iv)
+    for pid, groups in pes.items():
+        write_stream(out, groups, streams[pid], key, iv)
     if not streams:
         types = ", ".join(f"0x{kind:02x}" for kind in sorted(seen)) or "none"
         raise ValueError(f"The MPEG-TS segment holds no SAMPLE-AES stream (stream types: {types})")

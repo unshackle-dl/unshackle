@@ -31,6 +31,7 @@ from tests.core.test_sample_aes_download import (
     clear,
     eac3,
     encrypt_frame,
+    encrypt_h264,
     encrypt_nal,
     encrypt_packed,
     encrypt_ts,
@@ -360,6 +361,47 @@ def test_a_slice_whose_ciphertext_needed_escape_bytes_decrypts_to_the_clear_pes_
     assert len(encrypted) == len(decrypted) and len(encrypted_pes) > len(clear_pes) and decrypted_pes == clear_pes
     assert counters == list(range(len(counters))) and decrypted[: 2 * 188] == clear_ts[: 2 * 188]
     assert decrypted[2 * 188 + 5 : 2 * 188 + 5 + len(pcr)] == pcr
+
+
+def test_a_slice_split_over_two_pes_packets_decrypts_across_the_boundary() -> None:
+    """A slice NAL can run over a PES packet boundary, so the decryptor joins the stream of a PID first.
+    Its decrypted NAL is zero-padded to its encrypted length, keeping every PES boundary and timestamp in place."""
+    block = AES.new(KEY, AES.MODE_ECB).decrypt(bytes(3) + bytes(range(1, 14)))
+    first_block = bytes(a ^ b for a, b in zip(block, TAG_IV, strict=True))
+    nal = b"\x65" + bytes(range(1, 32)) + first_block + bytes(n % 251 + 1 for n in range(500))
+    assert escape(nal) == nal
+    es = b"\0\0\0\1\x09\xf0\0\0\0\1" + nal + b"\0\0\0\1\x41\x9a"
+    encrypted_es = encrypt_h264(es, KEY, TAG_IV)
+    padding = len(encrypted_es) - len(es)
+    assert padding > 0
+    # The cut falls inside the first encrypted block of the slice, after the clear part.
+    cut = 50
+    chunks = (encrypted_es[:cut], encrypted_es[cut:])
+
+    def pes(chunk: bytes) -> bytes:
+        return b"\0\0\1\xe0" + (len(chunk) + 8).to_bytes(2, "big") + b"\x80\x80\x05\x21\0\1\0\1" + chunk
+
+    pat = psi(0, bytes([0x00, 0xB0, 13, 0, 1, 0xC1, 0, 0, 0, 1, 0xF0, 0x00]))
+    pmt = psi(0x1000, bytes([0x02, 0xB0, 18, 0, 1, 0xC1, 0, 0, 0xE1, 0x00, 0xF0, 0, 0xDB, 0xE1, 0x00, 0xF0, 0]))
+    clear_pmt = psi(0x1000, bytes([0x02, 0xB0, 18, 0, 1, 0xC1, 0, 0, 0xE1, 0x00, 0xF0, 0, 0x1B, 0xE1, 0x00, 0xF0, 0]))
+    pes_parts = (pes(chunks[0]), pes(chunks[1]))
+    first, cc = packetize(0x100, pes_parts[0], None, 0)
+    second, _ = packetize(0x100, pes_parts[1], None, cc)
+    encrypted = pat + pmt + first + second
+
+    decrypted = decrypt_ts(encrypted, KEY, TAG_IV)
+
+    [one, two], counters = pes_packets(decrypted, 0x100)
+    assert len(one) == len(pes_parts[0]) and one[:14] == pes_parts[0][:14]
+    assert len(two) == len(pes_parts[1]) and two[:14] == pes_parts[1][:14]
+    clear_es = b""
+    for packet in (one, two):
+        head = 9 + packet[8]
+        length = packet[4] << 8 | packet[5]
+        clear_es += packet[head : 6 + length if length else len(packet)]
+    assert clear_es == es[:10] + nal + bytes(padding) + es[10 + len(nal) :]
+    assert decrypted[: len(pat) + len(clear_pmt)] == pat + clear_pmt
+    assert len(decrypted) == len(encrypted) and counters == list(range(len(counters)))
 
 
 def test_a_psi_table_that_does_not_fit_its_packet_is_refused() -> None:
