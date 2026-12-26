@@ -59,6 +59,7 @@ except ImportError:  # pragma: no cover - optional tagging dependency
 log = logging.getLogger("MUSIC_TAGGER")
 
 TagValues = dict[str, str | list[str]]
+LAST_COVER: dict[str, tuple[bytes, str]] = {}
 MAX_COVER_BYTES = 2**24 - 1  # a FLAC metadata block length is 24 bits
 
 
@@ -329,8 +330,11 @@ def write_mp4_tags(path: Path, tags: TagValues, cover_data: bytes | None, mime_t
 
 
 def download_cover(session: AnySession | None, artwork_url: str) -> tuple[bytes | None, str]:
+    """The image and MIME type at ``artwork_url``; the last one is kept, so the songs of an album share one download."""
     if not session or not artwork_url:
         return None, ""
+    if kept := LAST_COVER.get(artwork_url):
+        return kept
     try:
         with session.get(artwork_url, timeout=20) as response:
             response.raise_for_status()
@@ -338,7 +342,11 @@ def download_cover(session: AnySession | None, artwork_url: str) -> tuple[bytes 
             if not data:
                 return None, ""
             content_type = str(response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            return data, mime_from_bytes(data) or content_type or "image/jpeg"
+            image_type = mime_from_bytes(data)
+            LAST_COVER.clear()
+            if image_type and len(data) <= MAX_COVER_BYTES:
+                LAST_COVER[artwork_url] = data, image_type
+            return data, image_type or content_type or "image/jpeg"
     except Exception as error:
         log.debug("Music cover download failed for %s: %s", artwork_url, error)
         return None, ""

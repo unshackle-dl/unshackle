@@ -17,7 +17,8 @@ from unshackle.core import session as http_session
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, RunCancel
 from unshackle.core.drm import verify
-from unshackle.core.providers import anilist
+from unshackle.core.music import tagger
+from unshackle.core.providers import ADAPTER, ANSWERS, anilist
 from unshackle.core.proxies.proxy import CATALOGUES
 from unshackle.core.update_checker import UpdateChecker
 
@@ -60,6 +61,14 @@ def no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_anime_id_map(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the AniList ID map download and its cache file out of every test."""
     monkeypatch.setattr(anilist, "western_id_map", dict)
+
+
+@pytest.fixture(autouse=True)
+def no_remembered_metadata() -> None:
+    """Drop the metadata answers, the provider connections and the album cover that an earlier test left."""
+    ADAPTER.close()
+    ANSWERS.clear()
+    tagger.LAST_COVER.clear()
 
 
 @pytest.fixture(autouse=True)

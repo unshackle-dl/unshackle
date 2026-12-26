@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import unicodedata
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter, Retry
@@ -13,6 +15,7 @@ from requests.adapters import HTTPAdapter, Retry
 log = logging.getLogger("METADATA")
 
 HEADERS = {"User-Agent": "unshackle-tags/1.0"}
+IDLE_SECONDS = 10
 
 LATIN_ACCENT_RE = re.compile(r"[\u0300-\u036f]")
 YEAR_RE = re.compile(r"\s*\(?[12][0-9]{3}\)?$")
@@ -43,6 +46,51 @@ class MetadataResult:
     names: tuple[str, ...] = ()
 
 
+def is_answer(response: requests.Response) -> bool:
+    """Whether a metadata provider answered: valid JSON with no error in it, or that it does not have the title."""
+    if response.status_code == 404:
+        return True
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    error = (body.get("errors") or body.get("Error")) if isinstance(body, dict) else None
+    return response.ok and (not error or str(error).endswith("not found!"))
+
+
+class ProviderAdapter(HTTPAdapter):
+    """Counts the requests that got no answer, so that no lookup with a failed part is remembered.
+
+    It opens a new connection after a pause, because a request on a connection that died in a long download hangs.
+    """
+
+    failures = 0
+    last_used = 0.0
+
+    def send(self, *args: Any, **kwargs: Any) -> requests.Response:
+        if time.monotonic() - self.last_used > IDLE_SECONDS:
+            self.close()
+        self.last_used = time.monotonic()
+        answered = False
+        try:
+            response = super().send(*args, **kwargs)
+            answered = is_answer(response)
+            return response
+        finally:
+            self.failures += not answered
+
+
+ADAPTER = ProviderAdapter(
+    max_retries=Retry(
+        total=3,
+        backoff_factor=1,
+        status_forcelist=[500, 502, 503, 504],
+        allowed_methods=["GET", "POST"],
+        respect_retry_after_header=False,
+    )
+)
+
+
 class MetadataProvider(metaclass=ABCMeta):
     """Abstract base for metadata providers."""
 
@@ -56,19 +104,12 @@ class MetadataProvider(metaclass=ABCMeta):
 
     @property
     def session(self) -> requests.Session:
+        """The HTTP session of this object. All metadata providers share the connections behind it."""
         if self._session is None:
             self._session = requests.Session()
             self._session.headers.update(HEADERS)
-            retry = Retry(
-                total=3,
-                backoff_factor=1,
-                status_forcelist=[500, 502, 503, 504],
-                allowed_methods=["GET", "POST"],
-                respect_retry_after_header=False,
-            )
-            adapter = HTTPAdapter(max_retries=retry)
-            self._session.mount("https://", adapter)
-            self._session.mount("http://", adapter)
+            self._session.mount("https://", ADAPTER)
+            self._session.mount("http://", ADAPTER)
         return self._session
 
     @abstractmethod

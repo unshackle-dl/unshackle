@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import functools
+from collections.abc import Callable, Hashable
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 import requests
 
 from unshackle.core.providers._base import (
+    ADAPTER,
     ExternalIds,
     MetadataProvider,
     MetadataResult,
@@ -29,6 +32,12 @@ from unshackle.core.utilities import spoken_language
 if TYPE_CHECKING:
     from unshackle.core.title_cacher import TitleCacher
 
+P = ParamSpec("P")
+R = TypeVar("R")
+
+MAX_ANSWERS = 32
+ANSWERS: dict[Hashable, Any] = {}
+
 REGISTRY: dict[str, type[MetadataProvider]] = {
     cls.NAME: cls for cls in (AniListProvider, IMDBProvider, OMDBProvider, SimklProvider, TMDBProvider, TVDBProvider)
 }
@@ -39,6 +48,31 @@ ALIASES: dict[str, str] = {"imdbapi": "imdb"}
 # used when `metadata_providers` is unset; anilist answers for anime only, so it costs
 # nothing at the end of the order
 DEFAULT_ORDER: tuple[str, ...] = ("imdb", "omdb", "simkl", "tmdb", "tvdb", "anilist")
+
+
+def remember(found: Callable[[Any], bool]) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """Keep the answers of a lookup in memory, by its arguments. The callers share the object and must not change it.
+
+    An answer that ``found`` refuses, or that a failed request can have left incomplete, is not kept.
+    """
+
+    def decorate(lookup: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(lookup)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            key = (lookup, args, frozenset(kwargs.items()))
+            if (kept := ANSWERS.get(key)) is not None:
+                return kept
+            failures = ADAPTER.failures
+            answer = lookup(*args, **kwargs)
+            if found(answer) and ADAPTER.failures == failures:
+                if len(ANSWERS) >= MAX_ANSWERS:
+                    ANSWERS.clear()
+                ANSWERS[key] = answer
+            return answer
+
+        return wrapper
+
+    return decorate
 
 
 def provider_name(name: object) -> str:
@@ -237,6 +271,7 @@ def get_year_by_id(
     return result.year
 
 
+@remember(found=lambda ids: bool(ids.imdb_id or ids.tvdb_id))
 def fetch_external_ids(
     tmdb_id: int,
     kind: str,
@@ -284,6 +319,7 @@ def fetch_external_ids(
     return ext
 
 
+@remember(found=lambda result: bool(result and result.source))
 def resolve_by_ids(
     tmdb_id: int | None = None,
     imdb_id: str | None = None,
