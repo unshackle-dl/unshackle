@@ -2421,8 +2421,9 @@ async def dashboard_events_handler(request: web.Request) -> web.StreamResponse:
     """Server-wide SSE event stream: `log`, `session` and `job` events, plus `stats` every 5 s (also the keep-alive).
 
     Every frame carries `id: <seq>`; a reconnecting EventSource sends Last-Event-ID, and the
-    server replays the missed events from the bus history. With `?since=<seq>` the same missed
-    events come back as one JSON burst instead of an event stream, for clients that poll.
+    server replays the missed events from the bus history, which keeps only the newest `progress`
+    event of each job. With `?since=<seq>` the same missed events come back as one JSON burst
+    instead of an event stream, for clients that poll.
     """
     from unshackle.core.api.events import bus
 

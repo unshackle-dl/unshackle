@@ -3552,6 +3552,7 @@ async def dashboard_events(request: web.Request) -> web.StreamResponse:
         description: >
           Poll mode. Return the events after this seq as one JSON burst
           ({seq, stats, events}) instead of opening an event stream. Use seq 0 on first call.
+          Of each job, only the newest `progress` event is kept.
     responses:
       '200':
         description: text/event-stream, or JSON for a request that carries `since`

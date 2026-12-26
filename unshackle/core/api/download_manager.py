@@ -153,6 +153,8 @@ class DownloadJob(JobProgress):
     # X-Secret-Key that created the job; scopes per-caller access, never serialized into to_dict().
     owner_key: str | None = None
 
+    last_progress: dict[str, Any] | None = field(default=None, repr=False, compare=False)
+
     def to_dict(self, include_full_details: bool = False) -> dict[str, Any]:
         """Convert job to dictionary for JSON response."""
         result: dict[str, Any] = {
@@ -573,9 +575,15 @@ class DownloadQueueManager:
             del self._subscribers[job_id]
 
     def publish(self, job: DownloadJob, event: str) -> None:
-        """Fan an event carrying the job's full detail dict out to every listener."""
+        """Fan an event carrying the job's full detail dict out to every listener.
+
+        The event history keeps only the newest progress event of a job.
+        """
         data = job.to_dict(include_full_details=True)
-        bus.publish("job", {"event": event, **data})
+        if event == "progress":
+            job.last_progress = bus.publish("job", {"event": event, **data}, replaces=job.last_progress)
+        else:
+            bus.publish("job", {"event": event, **data})
         queues = self._subscribers.get(job.job_id)
         if not queues:
             return
@@ -586,6 +594,7 @@ class DownloadQueueManager:
     def publish_terminal(self, job: DownloadJob) -> None:
         """Publish a job's final state, close every listener's event stream, then apply staged service reloads."""
         self.publish(job, job.status.value)
+        job.last_progress = None
         for queue in self._subscribers.pop(job.job_id, []):
             put_latest(queue, None)
         self.schedule_pending_reload()

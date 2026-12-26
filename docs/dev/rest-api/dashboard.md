@@ -58,7 +58,7 @@ All are `GET`, except the two `drain` routes.
 | `/api/dashboard/keys` | Every configured API key: what it may do and what it has done. One row per key in `serve.users`, plus `serve.api_secret` when it is set. |
 | `/api/dashboard/services` | Every service configured on this server, its load state and its catalogue entry, including the services that failed to import. See [Services](#services) for what configured means. |
 | `/api/dashboard/health` | Preflight: whether this instance could finish a download. Cached 30 seconds. |
-| `/api/dashboard/events` | Server-Sent Events stream. With `?since=<seq>` it returns `{"seq", "stats", "events": [...]}` instead: every event after `seq` (the server keeps the last 20000, log records included, so a poll every few seconds is safe) as one JSON burst, so a UI that polls every few seconds still sees a remote session that opened and closed in between. |
+| `/api/dashboard/events` | Server-Sent Events stream. With `?since=<seq>` it returns `{"seq", "stats", "events": [...]}` instead: every event after `seq` (the server keeps the last 20000, log records included, and of each job only the newest `progress` event, so a poll every few seconds is safe) as one JSON burst, so a UI that polls every few seconds still sees a remote session that opened and closed in between. |
 
 `errors` counts every structured error response since the server started, for example
 `{"EXAMPLE": {"SERVICE_ERROR": 4}, "-": {"SESSION_NOT_FOUND": 1}}`. The service is the one of
@@ -83,8 +83,8 @@ closes the connection when it stops. Between those it sends:
 | `service` | `action` (`staged`, `applied` or `failed`) and `tags`, the services it applies to. A `failed` action carries `errors` and an empty `tags`. Refetch `/api/dashboard/services` when one arrives, instead of polling for a reload. |
 
 Every frame carries an `id:` (the event seq). After a dropped connection an `EventSource`
-reconnects with `Last-Event-ID` and the server replays the events it missed. The connection
-never closes on its own.
+reconnects with `Last-Event-ID` and the server replays the events it missed, with only the newest
+`progress` event of each job. The connection never closes on its own.
 
 A browser `EventSource` cannot set headers, so this route also accepts the dashboard key as
 `?secret_key=`. The dashboard key then appears in proxy and access logs and in browser history, so

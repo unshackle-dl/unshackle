@@ -15,6 +15,7 @@ import pytest
 
 from unshackle.core.api import download_manager
 from unshackle.core.api.download_manager import DownloadJob, DownloadQueueManager, JobStatus
+from unshackle.core.api.events import EventBus
 from unshackle.core.config import config
 
 pytestmark = pytest.mark.unit
@@ -37,6 +38,43 @@ def test_to_dict_short_vs_full(manager: DownloadQueueManager) -> None:
     assert full["parameters"] == {"profile": "p"}
     assert "error_message" in full
     assert "output_files" in full
+
+
+async def test_the_event_history_keeps_only_the_newest_progress_event_of_a_job(
+    manager: DownloadQueueManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connected client still gets every event, and a poll with an old cursor gets the newest one."""
+    bus = EventBus()
+    monkeypatch.setattr(download_manager, "bus", bus)
+    live = bus.subscribe()
+    first, second = manager.create_job("EXAMPLE", "a"), manager.create_job("EXAMPLE", "b")
+    manager.publish(first, "status")
+    for progress in (1.0, 2.0, 3.0):
+        first.progress = second.progress = progress
+        manager.publish(first, "progress")
+        bus.publish("log", {"msg": progress})
+        manager.publish(second, "progress")
+    first.status = JobStatus.COMPLETED
+    manager.publish_terminal(first)
+    assert first.last_progress is None
+
+    def rows(items: list[dict[str, Any]]) -> list[tuple]:
+        return [(i["seq"], i["data"].get("event"), i["data"].get("title_id"), i["data"].get("progress")) for i in items]
+
+    kept = rows(bus.since(0))
+    assert kept == [
+        (1, "queued", "a", 0.0),
+        (2, "queued", "b", 0.0),
+        (3, "status", "a", 0.0),
+        (5, None, None, None),
+        (8, None, None, None),
+        (10, "progress", "a", 3.0),
+        (11, None, None, None),
+        (12, "progress", "b", 3.0),
+        (13, "completed", "a", 3.0),
+    ]
+    assert rows(bus.since(4)) == kept[3:]
+    assert [live.get_nowait()["seq"] for _ in range(live.qsize())] == list(range(1, 14))
 
 
 def test_cancel_queued_job_sets_cancelled_and_signals_event(manager: DownloadQueueManager) -> None:

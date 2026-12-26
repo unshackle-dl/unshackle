@@ -37,27 +37,32 @@ class EventBus:
             put_latest(queue, None)
 
     def since(self, seq: int) -> list[dict[str, Any]]:
-        """Return the history after ``seq``.
+        """Return the history after ``seq``, oldest first.
 
-        ``deque.copy()`` is one C call, so it is atomic against an append from another thread.
+        The history is newest first, so ``publish`` finds a replaced event near its start.
+        ``deque.copy()`` is one C call, so it is atomic against a change from another thread.
         Do not take the lock here: a finalizer that logs on the loop can then wait for the log
         handler's lock while a worker that holds it waits for this lock, and the server stops.
         """
-        return [item for item in self.history.copy() if item["seq"] > seq]
+        return [item for item in reversed(self.history.copy()) if item["seq"] > seq]
 
-    def publish(self, event: str, data: dict[str, Any]) -> None:
-        """Record and fan out one event; safe to call from any thread.
+    def publish(self, event: str, data: dict[str, Any], replaces: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Record and fan out one event, and return its history item; safe to call from any thread.
 
+        ``replaces`` is the item of an earlier event that leaves the history once this one is in it.
         The lock is re-entrant because a log call inside it publishes again. ``seq``
         moves only after the append, so a reader that sees it also finds the event in history.
         """
         with self._lock:
             seq = self.seq + 1
             item = {"seq": seq, "event": event, "data": data}
-            self.history.append(item)
+            self.history.appendleft(item)
             self.seq = seq
+            if replaces is not None:
+                with suppress(ValueError):
+                    self.history.remove(replaces)
         if not self._subs:
-            return
+            return item
         on_loop = self._loop is None or threading.current_thread() is self._loop_thread
         for queue in list(self._subs):
             if on_loop:
@@ -65,6 +70,7 @@ class EventBus:
             else:
                 assert self._loop is not None
                 self._loop.call_soon_threadsafe(_put_drop, queue, item)
+        return item
 
 
 def _put_drop(queue: asyncio.Queue, item: dict[str, Any]) -> None:

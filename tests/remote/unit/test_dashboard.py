@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 import uuid
+from collections import deque
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -102,6 +103,85 @@ def test_bus_publish_reenters_its_lock() -> None:
     assert [item["seq"] for item in local.since(0)] == [1]
 
 
+def test_a_poll_during_a_replacement_neither_waits_nor_misses_the_new_event() -> None:
+    removing, polled = threading.Event(), threading.Event()
+
+    class PausedDeque(deque):
+        def remove(self, value) -> None:
+            removing.set()
+            assert polled.wait(10)
+            super().remove(value)
+
+    local = EventBus()
+    local.history = PausedDeque(maxlen=10)
+    old = local.publish("job", {"n": 1})
+    writer = threading.Thread(target=local.publish, args=("job", {"n": 2}, old), daemon=True)
+    writer.start()
+    assert removing.wait(10)
+    polls: list = []
+    reader = threading.Thread(target=lambda: polls.append((local.seq, local.since(old["seq"]))), daemon=True)
+    reader.start()
+    reader.join(5)
+    waited = reader.is_alive()
+    polled.set()
+    writer.join(10)
+    assert not waited, "since() waited for the writer"
+    assert [(seq, [item["data"]["n"] for item in items]) for seq, items in polls] == [(2, [2])]
+    assert [item["data"]["n"] for item in local.since(0)] == [2]
+
+
+def test_polls_beside_a_writer_thread_get_each_other_event_once_and_in_order() -> None:
+    local = EventBus(history=5000)
+    started, done = threading.Event(), threading.Event()
+
+    def write() -> None:
+        try:
+            item = None
+            for n in range(4000):
+                item = local.publish("job", {"n": n}, item)
+                local.publish("log", {"n": n})
+                started.set()
+        finally:
+            done.set()
+
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    assert started.wait(10)
+    cursor, got, last = 0, [], False
+    while not last:
+        last = done.is_set()
+        before = local.seq
+        items = local.since(cursor)
+        cursor = max(cursor, handlers._poll_cursor(before, items))
+        got += items
+    seqs = [item["seq"] for item in got]
+    assert seqs == sorted(set(seqs))
+    assert [item["data"]["n"] for item in got if item["event"] == "log"] == list(range(4000))
+    assert [item["data"]["n"] for item in got if item["event"] == "job"][-1] == 3999
+    assert [item["event"] for item in local.since(0)].count("job") == 1
+
+
+def test_an_append_while_a_poll_filters_the_history_does_not_break_the_poll() -> None:
+    local = EventBus()
+
+    class Appending(dict):
+        def __getitem__(self, key: str):
+            local.history.appendleft({"seq": 3})
+            return super().__getitem__(key)
+
+    local.history.extendleft([Appending(seq=1), {"seq": 2}])
+    assert [item.get("seq") for item in local.since(0)] == [1, 2]
+
+
+def test_a_replaced_event_that_already_left_the_full_history_is_ignored() -> None:
+    local = EventBus(history=2)
+    old = local.publish("job", {"n": 1})
+    local.publish("log", {})
+    local.publish("log", {})
+    local.publish("job", {"n": 2}, old)
+    assert [item["seq"] for item in local.since(0)] == [3, 4]
+
+
 def test_ring_masks_host_paths_and_secrets_in_records() -> None:
     """The ring feeds both /api/logs and the SSE stream, so it must mask on the way in."""
     from pathlib import Path
@@ -151,6 +231,24 @@ async def test_events_burst_mode(aiohttp_client, dashboard_cfg) -> None:
     body = await resp.json()
     assert body["seq"] == bus.seq and "stats" in body
     assert [e["data"]["action"] for e in body["events"] if e["event"] == "session"] == ["create", "delete"]
+
+
+async def test_a_reconnect_does_not_replay_a_replaced_event(aiohttp_client, dashboard_cfg, monkeypatch) -> None:
+    local = EventBus()
+    monkeypatch.setattr("unshackle.core.api.events.bus", local)
+    client = await aiohttp_client(make_app())
+    local.publish("session", {"action": "create"})
+    old = local.publish("job", {"progress": 1.0})
+    local.publish("session", {"action": "delete"})
+    local.publish("job", {"progress": 2.0}, old)
+    headers = {"X-Secret-Key": "dash-secret", "Last-Event-ID": "1"}
+    async with client.get("/api/dashboard/events", headers=headers) as resp:
+        frames = [await asyncio.wait_for(resp.content.readuntil(b"\n\n"), 10) for _ in range(3)]
+    assert frames[0].startswith(b"event: stats")
+    assert frames[1:] == [
+        b'id: 3\nevent: session\ndata: {"action":"delete"}\n\n',
+        b'id: 4\nevent: job\ndata: {"progress":2.0}\n\n',
+    ]
 
 
 def test_bus_close_ends_a_full_subscriber_queue() -> None:
