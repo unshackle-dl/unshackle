@@ -2449,7 +2449,11 @@ class dl:
             elif proxy_download:
                 console.log(f"Using a separate proxy for downloads: {mask_proxy(proxy_download)}")
 
+            listed = list(title.tracks)
             outcome = self.select_licensable(selection, title, service)
+            for track in listed:
+                if isinstance(outcome, Skip) or track not in title.tracks:
+                    track.take_playlist(None)
             if isinstance(outcome, Skip):
                 skip_title(title, outcome.reason, outcome.kind_only)
                 continue
@@ -2471,6 +2475,8 @@ class dl:
                     }
                 )
                 self.log.info(f"Already present in completion archive: {title}")
+                for track in title.tracks:
+                    track.take_playlist(None)
                 if progress_sink:
                     progress_sink({"already_present": list(self.already_present)})
                 settle_post_script_group(title)

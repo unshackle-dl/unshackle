@@ -10,6 +10,7 @@ import pytest
 from lxml import etree
 from pywidevine.pssh import PSSH
 
+from tests.core.key_resolver import fake_response
 from tests.core.test_hls_service_drm_keys import KID, SKD_KEY, WIDEVINE_KEY, playlist
 from tests.lang_selection import test_kind_only_selection as harness
 from unshackle.core.drm import Widevine, discovery
@@ -273,6 +274,15 @@ class Hybrid(Example):
         return tracks
 
 
+class HybridOrSdr(Hybrid):
+    """EXAMPLE whose HDR10 video a hybrid needs, with a 1080p SDR video."""
+
+    def get_tracks(self, title: Episode) -> Tracks:
+        tracks = super().get_tracks(title)
+        tracks.videos.append(video("1080", 1080, Track.Descriptor.HLS))
+        return tracks
+
+
 def test_a_hybrid_that_loses_its_dolby_vision_track_flags_the_base_as_if_it_had_none(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -292,3 +302,38 @@ def test_a_widevine_pssh_in_the_dash_init_segment_makes_the_track_licensable(mon
     monkeypatch.setattr(discovery, "drm_from_init_segment", lambda track, session=None: ["widevine"])
 
     assert not discovery.fairplay_only(video("v", 1080, Track.Descriptor.DASH, dash_data(MP4_CP, FAIRPLAY_CP)))
+
+
+@pytest.mark.parametrize(
+    "service, flags, chosen",
+    [
+        pytest.param(Example, {}, ["1080"], id="selected"),
+        pytest.param(FairPlayAudio, {}, [], id="skipped-title"),
+        pytest.param(
+            HybridOrSdr, {"range_": [Video.Range.HYBRID, Video.Range.SDR], "best_available": True}, ["1080"], id="again"
+        ),
+    ],
+)
+def test_only_a_selected_track_keeps_its_playlist(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    service: type[Example],
+    flags: dict[str, Any],
+    chosen: list[str],
+) -> None:
+    """A FairPlay-only track, each track of a skipped title and a track that a later pass leaves out drop it."""
+    harness.stub_hybrid(monkeypatch)
+    listed: list[Any] = []
+    get_tracks = service.get_tracks
+
+    def noted(self: Example, title: Episode) -> Tracks:
+        tracks = get_tracks(self, title)
+        listed.extend(tracks)
+        return tracks
+
+    monkeypatch.setattr(service, "get_tracks", noted)
+    monkeypatch.setattr(Playlists, "get", lambda self, url, **_: fake_response(body=PLAYLISTS[url].encode()))
+
+    run(monkeypatch, caplog, service(), **flags)
+
+    assert [track.id for track in listed if track._kept_playlist] == chosen

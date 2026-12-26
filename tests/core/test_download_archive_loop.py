@@ -215,6 +215,23 @@ def test_new_best_quality_downloads_instead_of_skipping(run):
     assert run(height=1080).already_present
 
 
+def test_an_archived_title_drops_the_kept_playlists(monkeypatch, run):
+    get_tracks = EXAMPLE.get_tracks
+    listed = []
+
+    def kept(self, title):
+        tracks = get_tracks(self, title)
+        for track in tracks:
+            track._kept_playlist = "#EXTINF", track.url, self.session, 0.0
+        listed.extend(tracks)
+        return tracks
+
+    run()
+    monkeypatch.setattr(EXAMPLE, "get_tracks", kept)
+    assert run().already_present
+    assert [track._kept_playlist for track in listed] == [None, None]
+
+
 def test_failed_publication_does_not_record(monkeypatch, run):
     import unshackle.commands.dl as module
 

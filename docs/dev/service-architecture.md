@@ -456,7 +456,8 @@ least one and no track is left.
   its own init segment and content keys, and joins the key spans in one file. A track with one
   key span takes the usual path. A period that unshackle cannot license stops the download
   before the first media segment, with a message that names the period.
-- **HLS** re-fetches the media playlist at download time, recovers `SUPPLEMENTAL-CODECS`
+- **HLS** reads the media playlist at download time: the text that the FairPlay check of the selection fetched, when it
+  is at most 60 seconds old and has the same URL and HTTP session, else a new fetch. It recovers `SUPPLEMENTAL-CODECS`
   from raw text (python-m3u8 drops it) to detect Dolby Vision composite streams, and uses
   the media-sequence-number IV for AES-128 keys that have no explicit IV. For an AES-128 track whose segments decrypt
   during the download, it fetches each content key before the first media segment, through the HTTP session of the

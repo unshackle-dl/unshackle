@@ -110,8 +110,10 @@ def fairplay_only(
         return False
     try:
         track.ensure_url()
-        playlist = m3u8.loads(track.playlist_text(track.session or session or run_proxy.fallback_session()), track.url)
+        http = track.session or session or run_proxy.fallback_session()
+        playlist = m3u8.loads(track.playlist_text(http, keep=True), track.url)
     except Exception as e:
+        track.take_playlist(None)
         log.debug(f"Could not read the playlist of {track.id} for its key tags: {e!r}")
         return False
     keys = [key for key in playlist.keys if key]

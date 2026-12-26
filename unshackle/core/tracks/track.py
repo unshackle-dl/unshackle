@@ -3,6 +3,7 @@ import re
 import shutil
 import struct
 import subprocess
+import time
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -17,7 +18,7 @@ from zlib import crc32
 
 import click
 from langcodes import Language
-from requests import Session
+from requests import Response, Session
 from requests.adapters import HTTPAdapter, Retry
 
 from unshackle.core import binaries, plugins
@@ -38,7 +39,7 @@ from unshackle.core.drm.verify import (
 )
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.session import MAX_BACKOFF, AnySession, RnetSession, unrecorded, utf8_text
+from unshackle.core.session import MAX_BACKOFF, AnySession, RnetResponse, RnetSession, unrecorded, utf8_text
 from unshackle.core.temp import low_free_space
 from unshackle.core.tracks.segment_store import SegmentStore
 from unshackle.core.utilities import language_name, log_event
@@ -51,6 +52,8 @@ DRM_PREFERENCE_TYPES: dict[str, type[Widevine] | type[PlayReady]] = {
     "pr": PlayReady,
     "playready": PlayReady,
 }
+PLAYLIST_FRESH_SECONDS = 60
+"""How long ``HLS.download_track`` can use a kept media playlist, whose segment URLs can be signed for a short time."""
 
 
 def direct_session(session: AnySession, proxy: str | None = None) -> Session:
@@ -481,6 +484,8 @@ class Track:
         ISM = 4  # https://learn.microsoft.com/en-us/silverlight/smooth-streaming
 
     sample_tail = 0
+    _kept_playlist: tuple[str, str, Any, float] | None = None
+    """The text, URL, HTTP session and fetch time of the media playlist that ``take_playlist`` gives."""
 
     def __init__(
         self,
@@ -644,8 +649,12 @@ class Track:
 
     def __repr__(self) -> str:
         return "{name}({items})".format(
-            name=self.__class__.__name__, items=", ".join([f"{k}={repr(v)}" for k, v in self.__dict__.items()])
+            name=self.__class__.__name__, items=", ".join([f"{k}={repr(v)}" for k, v in self.__getstate__().items()])
         )
+
+    def __getstate__(self) -> dict[str, Any]:
+        """The state of a copy, a pickle and the repr, without the kept media playlist."""
+        return {k: v for k, v in self.__dict__.items() if k != "_kept_playlist"}
 
     def __eq__(self, other: Any) -> bool:
         return isinstance(other, Track) and self.id == other.id
@@ -1080,16 +1089,36 @@ class Track:
             text = self.from_file.read_text(encoding="utf-8")
         return text
 
-    def playlist_text(self, session: Any, **kwargs: Any) -> str:
-        """The HLS media playlist text the track holds, else the one at its URL; a response that is not ok raises."""
+    def playlist_text(self, session: Any, keep: bool = False, **kwargs: Any) -> str:
+        """The HLS media playlist text the track holds, else the one at its URL; a response that is not ok raises.
+
+        With ``keep``, the track keeps a fetched text for the ``take_playlist`` of its download, when the text has
+        segments and an end tag, because a playlist with no end tag can still grow.
+        """
         text = self.held_playlist()
         if text is None:
             assert isinstance(self.url, str)
+            fetched_at = time.monotonic()
             response = session.get(self.url, **kwargs)
             if not getattr(response, "ok", True):
                 raise ValueError(f"Failed to request the media playlist of track {self.id}: {response.status_code}")
             text = utf8_text(response)
+            whole = "#EXTINF" in text and "#EXT-X-ENDLIST" in text
+            if keep and whole and isinstance(response, (Response, RnetResponse)):
+                self._kept_playlist = text, self.url, session, fetched_at
         return text
+
+    def take_playlist(self, session: Any) -> str | None:
+        """The kept media playlist text, given once, or None when it is stale or its URL or HTTP session differs.
+
+        A server can bind a signed segment URL to the exit IP, which another HTTP session can change.
+        """
+        kept, self._kept_playlist = self._kept_playlist, None
+        if kept is None:
+            return None
+        text, url, fetched_with, fetched_at = kept
+        fresh = time.monotonic() - fetched_at <= PLAYLIST_FRESH_SECONDS
+        return text if fresh and url == self.url and fetched_with is session else None
 
     def load_drm_from_playlist(self, session: Any = None, bridge: bool = False, claims: Collection[str] = ()) -> bool:
         """Load the Widevine and PlayReady DRM of the EXT-X-KEY and EXT-X-SESSION-KEY tags of this track's playlist.

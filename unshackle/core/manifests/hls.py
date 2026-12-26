@@ -850,7 +850,10 @@ class HLS:
         log = logging.getLogger("HLS")
         assert isinstance(track.url, str)
 
-        if (text := track.held_playlist()) is not None:
+        text = track.held_playlist()
+        if text is None:
+            text = track.take_playlist(session)
+        if text is not None:
             master = m3u8.loads(text, uri=track.url)
         else:
             response = session.get(track.url)
