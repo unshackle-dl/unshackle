@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
@@ -18,6 +18,7 @@ class MySQL(Vault):
     """Key Vault using a remotely-accessed mysql database connection."""
 
     bulk_writes = True
+    batch_lookup = True
     has_tables = True
 
     def __init__(
@@ -41,20 +42,25 @@ class MySQL(Vault):
             raise PermissionError(f"MySQL vault {self.slug} has no SELECT permission.")
 
     def get_key(self, kid: UUID | str, service: str) -> str | None:
-        if isinstance(kid, UUID):
-            kid = kid.hex
+        return self.find_keys([kid], service)[kid]
 
-        table = self.resolve_table(service)
+    def find_keys(self, kids: Iterable[UUID | str], service: str) -> dict[UUID | str, str | None]:
+        """Ask for every KID in one statement, because the lookups of one connection run one after another."""
+        names = {kid: kid.hex if isinstance(kid, UUID) else kid for kid in kids}
+        table = self.resolve_table(service) if names else None
         if not table:
-            return None
+            return dict.fromkeys(names)
 
         with self.conn_factory.cursor() as cursor:
             cursor.execute(
-                f"SELECT `id`, `key_` FROM `{table}` WHERE `kid`=%s AND `key_`!=%s",
-                (kid, "0" * 32),
+                f"SELECT `kid`, `key_` FROM `{table}` WHERE `key_`!=%s AND `kid` IN ({','.join(['%s'] * len(names))})",
+                ("0" * 32, *names.values()),
             )
-            cek = cursor.fetchone()
-        return cek["key_"] if cek else None
+            rows = cursor.fetchall()
+        found: dict[str, str] = {}
+        for row in rows:
+            found.setdefault(row["kid"].lower(), row["key_"])
+        return {kid: found.get(name.lower()) for kid, name in names.items()}
 
     def get_keys(self, service: str) -> Iterator[tuple[str, str]]:
         table = self.resolve_table(service)

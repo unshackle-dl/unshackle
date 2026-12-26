@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 from typing import Any
+from uuid import UUID
 
 import pymysql
 import pytest
@@ -27,6 +28,7 @@ class FakeServer:
         self.pings = 0
         self.active = 0
         self.overlaps = 0
+        self.lookups = 0
         self.down = False
         self.guard = threading.Lock()
 
@@ -79,10 +81,11 @@ class FakeCursor:
             if not match:
                 raise pymysql.err.ProgrammingError(1064, "You have an error in your SQL syntax")
             tables.setdefault(match.group(1), [])
-        elif sql.startswith("SELECT `id`, `key_`"):
-            self.rows = [{"id": 1, "key_": k} for kid, k in tables[table(sql)] if kid.lower() == args[0].lower()]
         elif sql.startswith("SELECT `kid`, `key_`"):
-            self.rows = [{"kid": kid, "key_": key} for kid, key in tables[table(sql)]]
+            self.server.lookups += 1
+            wanted = {a.lower() for a in args[1:]}
+            rows = [(kid, key) for kid, key in tables[table(sql)] if key != args[0]]
+            self.rows = [{"kid": kid, "key_": key} for kid, key in rows if kid.lower() in wanted or "IN" not in sql]
         elif sql.startswith("SELECT kid FROM"):
             wanted = {a.lower() for a in args}
             self.rows = [{"kid": kid} for kid, _ in tables[table(sql)] if kid.lower() in wanted]
@@ -154,6 +157,19 @@ def test_add_keys_skips_a_kid_stored_in_another_case(server: FakeServer) -> None
     vault = make_vault()
     assert vault.add_keys("EXAMPLE", {KID: KEY, "cd" * 16: "b" * 32, "CD" * 16: "B" * 32}) == 1
     assert server.tables["EXAMPLE"] == [(KID.upper(), KEY), ("CD" * 16, "B" * 32)]
+
+
+def test_one_statement_asks_for_every_kid_and_the_first_stored_key_wins(server: FakeServer) -> None:
+    vaults = Vaults("EXAMPLE")
+    vault = make_vault()
+    vaults.vaults.append(vault)
+    other, null, missing = UUID(int=1), UUID(int=2), UUID(int=3)
+    server.tables["EXAMPLE"] += [(KID, "b" * 32), (other.hex, "c" * 32), (null.hex, "0" * 32)]
+
+    found = vaults.find_keys([missing, UUID(KID), null, other])
+
+    assert found == {UUID(KID): (KEY, vault), other: ("c" * 32, vault)}
+    assert server.lookups == 1
 
 
 def test_an_idle_connection_is_pinged_before_use(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> None:

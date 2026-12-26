@@ -102,8 +102,11 @@ on the server to skip duplicates.
 A host that answers with a body that is not a JSON object, for example a parked domain or a
 login page, is unreachable: unshackle logs one warning and skips the vault for the rest of the
 run, and the `serve` health check reports the vault as failed. In `json` mode, HTTP 404 to a
-lookup means that the vault has no entry. In `decrypt_labs` mode, an error status other than
-429 is a miss.
+lookup means that the vault has no entry. In `query` mode, an answer with no keys means that
+the vault has no entry, whatever its status, except HTTP 429. In `decrypt_labs` mode, HTTP 401,
+403, 408 or 500 and above is a failure of the vault: unshackle logs one warning, and asks the
+vault for that KID again for the next track. Each other error status except 429 means that the
+vault has no entry.
 
 ### `API` { #api }
 

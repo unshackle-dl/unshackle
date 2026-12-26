@@ -650,28 +650,28 @@ class ContentKeyResolver:
         the DRM names are looked up, each once, so sibling keys add no remote vault requests.
         The key tree names the client vault of a content key it holds, also when the server sent the same content key.
         """
-        looked_up: dict[UUID, tuple[str | None, Any]] = {}
-        for track in title.tracks:
-            for drm in vaulted_drms(track):
-                content_keys = getattr(drm, "content_keys", {})
-                named = set(real_kids(drm) or content_keys)
-                for kid, server_key in list(content_keys.items()):
-                    if kid not in named:
-                        continue
-                    if kid not in looked_up:
-                        looked_up[kid] = self.vaults.get_key(kid)
-                    vault_key, vault = looked_up[kid]
-                    if not vault_key:
-                        continue
-                    self.key_origins[(kid, vault_key)] = self._vault_origin(vault)
-                    if vault_key == server_key:
-                        continue
-                    drm.content_keys[kid] = vault_key
-                    if server_vault is not None and (kid, server_key) in vault_keys:
-                        self.vaults.offer(kid, server_key, server_vault)
-                    elif kid not in self.LICENSE_KEY_CACHE:
-                        self.LICENSE_KEY_CACHE[kid] = server_key
-                        self.vaults.licensed({kid: server_key})
+        drms = [drm for track in title.tracks for drm in vaulted_drms(track)]
+
+        def named_keys(drm: Any) -> dict[UUID, str]:
+            content_keys = getattr(drm, "content_keys", {})
+            named = set(real_kids(drm) or content_keys)
+            return {kid: key for kid, key in content_keys.items() if kid in named}
+
+        found = self.vaults.find_keys(kid for drm in drms for kid in named_keys(drm))
+        for drm in drms:
+            for kid, server_key in named_keys(drm).items():
+                if kid not in found:
+                    continue
+                vault_key, vault = found[kid]
+                self.key_origins[(kid, vault_key)] = self._vault_origin(vault)
+                if vault_key == server_key:
+                    continue
+                drm.content_keys[kid] = vault_key
+                if server_vault is not None and (kid, server_key) in vault_keys:
+                    self.vaults.offer(kid, server_key, server_vault)
+                elif kid not in self.LICENSE_KEY_CACHE:
+                    self.LICENSE_KEY_CACHE[kid] = server_key
+                    self.vaults.licensed({kid: server_key})
 
     def _cache_resolved_keys(self, title: Title_T, vault_keys: set[tuple[UUID, str]]) -> None:
         """Cache the keys a batch licence or an import put on the tracks.
@@ -762,14 +762,13 @@ class ContentKeyResolver:
         self,
         drm: ClearKeyCENC | Widevine | PlayReady | CustomDRM,
         kid: UUID,
+        key: str,
+        vault: KeySource,
         track: AnyTrack,
         track_kid: UUID | None,
         cek_tree: Tree | None,
-    ) -> bool:
-        """Give the DRM the content key a key vault holds for ``kid``, cache it for the run, and return whether one did."""
-        key, vault = self.vaults.get_key(kid)
-        if not key:
-            return False
+    ) -> None:
+        """Give the DRM the content key that ``vault`` holds for ``kid``, and cache it for the run."""
         drm.content_keys[kid] = key
         self.LICENSE_KEY_CACHE[kid] = key
         self.key_origins[(kid, key)] = self._vault_origin(vault)
@@ -788,7 +787,6 @@ class ContentKeyResolver:
                     "drm_type": drm_type_name(drm),
                 },
             )
-        return True
 
     @staticmethod
     def _with_track_kid(drm: Any, track_kid: UUID | None) -> list[UUID]:
@@ -811,8 +809,15 @@ class ContentKeyResolver:
     ) -> list[UUID]:
         """Give the DRM the content keys of ``kids`` the run cache or a key vault holds, and return the KIDs still missing.
 
-        ``stop_at_miss`` returns at the first miss, so no more vaults are asked for a run that fails anyway.
+        One lookup asks the vaults for every KID that the DRM and the run cache lack. ``stop_at_miss`` returns at the
+        first miss, as that run fails anyway.
         """
+        asked = [
+            kid
+            for kid in kids
+            if use_vaults and kid not in drm.content_keys and not (use_cache and self.LICENSE_KEY_CACHE.get(kid))
+        ]
+        found = self.vaults.find_keys(asked)
         missing = []
         for kid in kids:
             if kid in drm.content_keys:
@@ -821,7 +826,11 @@ class ContentKeyResolver:
                 continue
             if use_cache and self._take_cached_key(drm, kid, track, track_kid, cek_tree):
                 continue
-            if not (use_vaults and self._take_vault_key(drm, kid, track, track_kid, cek_tree)):
+            if use_vaults and kid not in asked:
+                found.update(self.vaults.find_keys([kid]))
+            if kid in found:
+                self._take_vault_key(drm, kid, *found[kid], track, track_kid, cek_tree)
+            else:
                 missing.append(kid)
                 if stop_at_miss:
                     break

@@ -66,13 +66,14 @@ class MemoryVault(Vault):
 
 
 class BrokenVault(MemoryVault):
-    """A memory vault whose every lookup and flag raises ``error``, and whose every push is recorded and then raises it."""
+    """A memory vault whose every lookup, push and flag raises ``error``, after it records a lookup or a push."""
 
     def __init__(self, error: Exception, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.error = error
 
     def get_key(self, kid: UUID | str, service: str) -> str | None:
+        self.asked.append(kid)
         raise self.error
 
     def add_keys(self, service: str, kid_keys: dict[UUID | str, str]) -> int:

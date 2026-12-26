@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import logging
 import time
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from functools import partial
@@ -50,6 +51,8 @@ class Vaults:
     """
 
     WRITER = ThreadPoolExecutor(1, thread_name_prefix="vault-writer")
+    LOOKUPS = 8
+    """The lookups at one time to one remote vault that takes one KID per request."""
 
     def __init__(self, service: str | None = None) -> None:
         self.service = service or ""
@@ -59,9 +62,13 @@ class Vaults:
         self.sources: dict[UUID | str, tuple[str, KeySource]] = {}
         self.flagged: set[tuple[UUID | str, str]] = set()
         self.candidates: dict[UUID | str, list[tuple[str, KeySource]]] = {}
+        self.missed: dict[UUID | str, bool] = {}
+        """The KIDs that no remote vault holds, as each one answered; False for a KID pushed in this run."""
         self.warned: set[tuple[str, UUID | str, str]] = set()
         self.failed: set[tuple[str, str]] = set()
         self.unreachable: set[Vault] = set()
+        self.turns: dict[Vault, Lock] = {}
+        """The lock of each remote vault that was still rate limited, held for one lookup."""
         self.unreported: dict[tuple[UUID | str, str], KeySource] = {}
         self.tally: tuple[set[UUID], int] | None = None
         self.lock = Lock()
@@ -103,49 +110,93 @@ class Vaults:
         return failed
 
     def get_key(self, kid: UUID | str) -> tuple[str | None, KeySource | None]:
-        """Get Key from the first Vault it can by KID (Key ID) and Service.
+        """The content key of one KID and its source, or None for both, as ``find_keys`` finds it."""
+        return self.find_keys([kid]).get(kid, (None, None))
 
-        Local vaults go first, one at a time: a hit there costs nothing and skips the network.
-        A remote answer kept from an earlier call comes next, so a retry after a flagged pair
-        reuses it instead of querying again. The remaining vaults then run at the same time,
-        and the first one with the content key wins. A cancel ends the wait for a background load.
+    def find_keys(self, kids: Iterable[UUID | str]) -> dict[UUID | str, tuple[str, KeySource]]:
+        """The content key and source of each of ``kids`` that a vault holds.
+
+        Local vaults go first, then a remote answer kept from an earlier call, then all remote vaults at the same time,
+        where the first content key of a KID wins. A KID that every remote vault answered with no content key is not
+        sent again in this run. A cancel ends the wait for a background load.
         """
+        kids = list(dict.fromkeys(kids))
+        if not kids:
+            return {}
         self.wait_loaded(cancellable=True)
-        local = [v for v in self.vaults if v.local]
+        found = {kid: held for kid in kids if (held := self._at_hand(kid))}
+        with self.lock:
+            ask = [kid for kid in kids if kid not in found and not self.missed.get(kid)]
         remote = [v for v in self._live() if not v.local]
-        for vault in local:
-            key = self._query_vault(vault, kid)
-            if key:
+        if not ask or not remote:
+            return found
+        no_key: Counter[UUID | str] = Counter()
+        pools = {vault: ThreadPoolExecutor(self.LOOKUPS) for vault in remote}
+        try:
+            futures = {
+                pool.submit(self._query_remote, vault, part, found): vault
+                for vault, pool in pools.items()
+                for part in ([ask] if vault.batch_lookup else [[kid] for kid in ask])
+            }
+            for future in as_completed(futures):
+                for kid, key in future.result().items():
+                    if key is None:
+                        no_key[kid] += 1
+                    elif kid not in found:
+                        found[kid] = self.supplied(kid, key, futures[future])
+                if found.keys() >= set(ask):
+                    break
+        finally:
+            # a slow vault must not hold up a content key another vault already returned; the
+            # ones already running still finish and land in candidates
+            for pool in pools.values():
+                pool.shutdown(wait=False, cancel_futures=True)
+        with self.lock:
+            for kid, answers in no_key.items():
+                if answers == len(remote):
+                    self.missed.setdefault(kid, True)
+        return found
+
+    def _at_hand(self, kid: UUID | str) -> tuple[str, KeySource] | None:
+        """The content key of ``kid`` and its source without a request: from a local vault, else a kept answer."""
+        for vault in self.vaults:
+            if vault.local and (key := self._query_vault(vault, [kid]).get(kid)):
                 return self.supplied(kid, key, vault)
         with self.lock:
             candidates = list(self.candidates.get(kid, []))
         for key, source in candidates:
             if not self.is_flagged(kid, key):
                 return self.supplied(kid, key, source)
-        if not remote:
-            return None, None
-        pool = ThreadPoolExecutor(len(remote))
-        try:
-            futures = {pool.submit(self._query_vault, vault, kid): vault for vault in remote}
-            for future, vault in futures.items():
-                future.add_done_callback(partial(self.remember_candidate, kid, vault))
-            for future in as_completed(futures):
-                key = future.result()
-                if key:
-                    return self.supplied(kid, key, futures[future])
-            return None, None
-        finally:
-            # a slow vault must not hold up a content key another vault already returned; the
-            # ones already running still finish and land in candidates through the callback
-            pool.shutdown(wait=False, cancel_futures=True)
+        return None
 
-    def remember_candidate(self, kid: UUID | str, vault: Vault, future: Future) -> None:
-        """Keep a remote answer for a later retry. Cancelled or failed queries leave nothing."""
-        if future.cancelled() or future.exception():
-            return
-        key = future.result()
-        if key:
-            self.offer(kid, key, vault)
+    def _query_remote(
+        self, vault: Vault, kids: list[UUID | str], found: dict[UUID | str, Any]
+    ) -> dict[UUID | str, str | None]:
+        """Ask one remote vault that is still in use, and keep each content key it gives for a later retry.
+
+        A vault that is still rate limited takes one lookup at a time from then on, and the run skips it only when it
+        refuses such a lookup too. A lookup that has not started when ``found`` holds each of its KIDs does not run.
+        """
+
+        def needed() -> bool:
+            return vault not in self.unreachable and not found.keys() >= set(kids)
+
+        answers: dict[UUID | str, str | None] = {}
+        turn = self.turns.get(vault)
+        if turn is None and needed():
+            try:
+                answers = self._query_vault(vault, kids, alone=False)
+            except RateLimited:
+                with self.lock:
+                    turn = self.turns.setdefault(vault, Lock())
+        if turn is not None:
+            with turn:
+                if needed() and not DOWNLOAD_CANCELLED.is_set():
+                    answers = self._query_vault(vault, kids)
+        for kid, key in answers.items():
+            if key:
+                self.offer(kid, key, vault)
+        return answers
 
     def offer(self, kid: UUID | str, key: str, source: KeySource) -> None:
         """Keep a content key ``source`` offered for ``kid``; ``get_key`` gives it after the local vaults miss."""
@@ -175,45 +226,55 @@ class Vaults:
         """True when a local vault has flagged the KID:KEY as wrong."""
         return any(v.is_bad_key(kid, key) for v in self.vaults if v.local)
 
-    def _query_vault(self, vault: Vault, kid: UUID | str) -> str | None:
-        """Ask one vault for a content key. A failure logs a warning and returns None.
+    def _query_vault(self, vault: Vault, kids: list[UUID | str], alone: bool = True) -> dict[UUID | str, str | None]:
+        """Ask one vault for content keys: each KID it answered, with None for no content key.
 
-        A flagged pair counts as no content key, so no vault can serve one again.
+        A failure logs a warning and answers no KID, but a refused query counts as no content key. A flagged pair
+        answers none, so no vault can serve one again and its KID does not count as a miss. A lookup that does not
+        run ``alone`` raises RateLimited.
         """
         dl = get_debug_logger()
         start = time.monotonic()
         try:
-            key = vault.get_key(kid, self.service)
+            keys = vault.find_keys(kids, self.service)
         except (PermissionError, NotImplementedError):
-            return None
+            return {}
         except Exception as e:
+            if isinstance(e, RateLimited) and not alone:
+                raise
             self.warn_failure(vault, "get key from", e)
             self.mark_unreachable(vault, e)
+            if dl:
+                for kid in kids:
+                    dl.log_vault_query(
+                        vault.name,
+                        "get_key",
+                        kid=str(kid),
+                        reachable=False,
+                        error=e,
+                        duration_ms=round((time.monotonic() - start) * 1000, 1),
+                    )
+            return dict.fromkeys(kids) if isinstance(e, Refused) else {}
+        duration = round((time.monotonic() - start) * 1000, 1)
+        answers: dict[UUID | str, str | None] = {}
+        for kid in kids:
+            key = keys.get(kid)
+            if is_null_key(key):
+                answers[kid] = None
+            elif key and not self.is_flagged(kid, key):
+                answers[kid] = key
+            elif self.first((vault.name, kid, key), self.warned):
+                log.warning(f"{key} from {vault.name} is flagged bad, skipping")
             if dl:
                 dl.log_vault_query(
                     vault.name,
                     "get_key",
                     kid=str(kid),
-                    reachable=False,
-                    error=e,
-                    duration_ms=round((time.monotonic() - start) * 1000, 1),
+                    key_found=bool(answers.get(kid)),
+                    reachable=True,
+                    duration_ms=duration,
                 )
-            return None
-        found = not is_null_key(key)
-        if found and key and self.is_flagged(kid, key):
-            found = False
-            if self.first((vault.name, kid, key), self.warned):
-                log.warning(f"{key} from {vault.name} is flagged bad, skipping")
-        if dl:
-            dl.log_vault_query(
-                vault.name,
-                "get_key",
-                kid=str(kid),
-                key_found=found,
-                reachable=True,
-                duration_ms=round((time.monotonic() - start) * 1000, 1),
-            )
-        return key if found else None
+        return answers
 
     def flag_bad_key(self, kid: UUID | str, key: str, licence: bool = False) -> None:
         """Flag a KID:KEY in every local vault. A failed decode is no proof, so the remote vault that
@@ -364,6 +425,11 @@ class Vaults:
             except Exception as e:
                 log.debug(f"Could not unflag {key} in Vault '{vault.name}': {brief(e)}")
 
+    def _ask_again(self, kids: Iterable[UUID | str]) -> None:
+        """Keep the KIDs of a push out of the misses, also the miss of a lookup that still runs."""
+        with self.lock:
+            self.missed.update(dict.fromkeys(kids, False))
+
     def add_key(self, kid: UUID | str, key: str, excluding: KeySource | None = None) -> int:
         """Add a KID:KEY to all Vaults, optionally with an exclusion.
 
@@ -373,6 +439,7 @@ class Vaults:
         vaults = [v for v in self._live() if v != excluding and not v.no_push]
         if not vaults:
             return 0
+        self._ask_again([kid])
         with ThreadPoolExecutor(len(vaults), thread_name_prefix="vault-push") as pool:
             return sum(pool.map(lambda vault: self.push_key(vault, kid, key), vaults))
 
@@ -408,6 +475,7 @@ class Vaults:
         vaults = [vault for vault in self._live() if not vault.no_push and local in (None, vault.local)]
         if not vaults or not kid_keys:
             return 0
+        self._ask_again(kid_keys)
         with ThreadPoolExecutor(len(vaults), thread_name_prefix="vault-push") as pool:
             return sum(pool.map(lambda vault: self._push_keys(vault, kid_keys), vaults))
 
@@ -429,7 +497,7 @@ class Vaults:
 
     def held_locally(self, kid: UUID | str, key: str) -> bool:
         """True when a local vault already holds this KID:KEY."""
-        return any(self._query_vault(vault, kid) == key for vault in self.vaults if vault.local)
+        return any(self._query_vault(vault, [kid]).get(kid) == key for vault in self.vaults if vault.local)
 
     def holds(self, kid: UUID | str) -> bool:
         """True when a local vault holds a content key for ``kid`` or cannot answer; a vault with no read access holds none.

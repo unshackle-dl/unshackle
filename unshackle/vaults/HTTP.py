@@ -121,6 +121,8 @@ class HTTP(Vault):
             response = self.session.post(self.url, json={"service": service.lower(), "kid": kid}, timeout=self.timeout)
             if response.status_code == 429:
                 raise RateLimited()
+            if response.status_code in (401, 403, 408) or response.status_code >= 500:
+                response.raise_for_status()
             if not response.ok:
                 return None
 

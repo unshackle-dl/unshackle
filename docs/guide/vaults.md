@@ -22,7 +22,11 @@ A null content key (empty or all zeroes) means "no key": a lookup skips it and n
 
 ## How lookups and caching work
 
-When unshackle needs a content key during a download, it asks each local SQLite vault first, one at a time in the order of your config. Then it asks the other vaults at the same time, and the first content key that a vault returns wins. unshackle skips a vault that raises a permission error or is unreachable. unshackle does not ask a remote vault again for the rest of the run when it is unreachable or answers with a body that is not a JSON object. It always asks a local SQLite vault. Each failure of a vault shows one warning with the host and the reason; the same failure again goes to the debug log.
+When unshackle needs a content key during a download, it asks each local SQLite vault first, one at a time in the order of your config. Then it asks the other vaults at the same time, and the first content key that a vault returns wins.
+
+When a DRM header names more than one KID, unshackle asks for all the KIDs it has no content key for in one round: a `MySQL` vault gets one query, and an `HTTP` or `API` vault gets at most eight requests at a time. When every remote vault answers that it holds no content key for a KID, unshackle does not ask them for that KID again in the run. A vault that refuses the service tag or the KID gives that answer too. Another failure of a vault is not an answer, so the next track asks again. A vault that is still rate limited after the retries gets one request at a time, and unshackle skips it for the rest of the run when that request is rate limited too.
+
+unshackle skips a vault that raises a permission error or is unreachable. unshackle does not ask a remote vault again for the rest of the run when it is unreachable or answers with a body that is not a JSON object. It always asks a local SQLite vault. Each failure of a vault shows one warning with the host and the reason; the same failure again goes to the debug log.
 
 A track needs no licence when a vault holds the content key of the KID that encrypts it. The DRM header of the track can name more KIDs, for example those of other tracks. Before the decrypt, unshackle reads the downloaded file, and licenses each of those KIDs that the file uses and no vault holds. When unshackle cannot read which KIDs the file uses, it licenses all of them.
 

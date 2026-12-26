@@ -95,12 +95,15 @@ def test_an_all_zero_licence_key_is_dropped(
 
 
 def test_vaults_only_stops_at_the_first_kid_no_vault_holds(licences: Licences) -> None:
-    empty = MemoryVault()
+    vault = MemoryVault({KID_A: KEYS[KID_A], KID_C: KEYS[KID_C]})
+    drm = widevine(KID_A, KID_B, KID_C)
 
-    with pytest.raises(Widevine.Exceptions.CEKNotFound, match=KID_A.hex):
-        prepare(resolver(vaults_of(empty), vaults_only=True), widevine(KID_A, KID_B), KID_A, key_table())
+    with pytest.raises(Widevine.Exceptions.CEKNotFound, match=KID_B.hex):
+        prepare(resolver(vaults_of(vault), vaults_only=True), drm, KID_A, key_table())
 
-    assert empty.asked == [KID_A]
+    assert vault.asked == [KID_A, KID_B, KID_C]
+    assert drm.content_keys == {KID_A: KEYS[KID_A]}
+    assert ContentKeyResolver.LICENSE_KEY_CACHE == {KID_A: KEYS[KID_A]}
     assert licences == []
 
 

@@ -1,6 +1,6 @@
 import re
 from abc import ABCMeta, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -93,9 +93,10 @@ class Refused(Exception):
 class Vault(metaclass=ABCMeta):
     """A key vault of KID:KEY pairs.
 
-    Its class flags tell kv what it can do: bulk_writes (add_keys takes a whole service in one call),
+    Its class flags tell kv and Vaults what it can do: bulk_writes (add_keys takes a whole service in one call),
     batch_insert (add_keys takes more than one content key; HTTP clears it when the server refuses
-    batches) and has_tables (one table per service, with resolve_table and create_table).
+    batches), batch_lookup (find_keys takes more than one KID in one request) and has_tables (one
+    table per service, with resolve_table and create_table).
     """
 
     # a vault on this machine; Vaults.get_key tries these first, before the network ones
@@ -104,6 +105,7 @@ class Vault(metaclass=ABCMeta):
     stores_flags: bool = False
     bulk_writes: bool = False
     batch_insert: bool = True
+    batch_lookup: bool = False
     has_tables: bool = False
 
     def __init__(self, name: str, no_push: bool = False) -> None:
@@ -125,7 +127,14 @@ class Vault(metaclass=ABCMeta):
         However, the KID never changes unless the video file itself has changed too, meaning the
         content key for the presumed-matching KID would not work, further proving matching by KID
         is superior.
+
+        None says that the Vault holds no content key for the KID, and the run does not ask for it again, so a
+        Vault that could not answer raises. Lookups run on more than one thread at a time.
         """
+
+    def find_keys(self, kids: Iterable[UUID | str], service: str) -> dict[UUID | str, str | None]:
+        """The content key of each KID, or None for a KID the vault holds no content key for."""
+        return {kid: self.get_key(kid, service) for kid in kids}
 
     @abstractmethod
     def get_keys(self, service: str) -> Iterator[tuple[str, str]]:
