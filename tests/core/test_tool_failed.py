@@ -124,7 +124,7 @@ def dovi_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode_3_error: str
         stub(
             tmp_path,
             "dovi_tool",
-            f'if [ "$1" = "-m" ]; then echo {mode_3_error!r} >&2; exit 1; fi\nprintf rpu > "$4"',
+            f'cat > /dev/null\nif [ "$1" = "-m" ]; then echo {mode_3_error!r} >&2; exit 1; fi\nprintf rpu > "$4"',
         ),
     )
     return SimpleNamespace(path=tmp_path / "dv.mkv")
