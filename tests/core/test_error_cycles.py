@@ -5,6 +5,7 @@ import gc
 import logging
 import weakref
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,10 +16,11 @@ from tests.core.test_cenc import KEY_LINE, TRACK_KID, kid_pssh, playlist_track
 from tests.core.test_tool_failed import exits
 from tests.downloaders.test_helper import BATCH, stand_in
 from unshackle.core.downloaders import helper
+from unshackle.core.early_subtitles import EarlySubtitles
 from unshackle.core.remote_service import RemoteError, RemoteService
 from unshackle.core.service import Service
 from unshackle.core.session import MaxRetriesError, RnetSession
-from unshackle.core.tracks import Tracks, Video
+from unshackle.core.tracks import Subtitle, Tracks, Video
 from unshackle.core.utils.subprocess import ToolFailed, run_tool
 
 pytestmark = pytest.mark.unit
@@ -84,9 +86,30 @@ def recovered_session(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:
     assert service.session_call(failing(1, RemoteError("SESSION_NOT_FOUND", "lost"))).status_code == 200
 
 
+def failed_subtitles(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:
+    def prepare() -> list[Path]:
+        raise ValueError(track.id)
+
+    subtitle = Subtitle(url="https://example.invalid/s", language="en", codec=Subtitle.Codec.WebVTT)
+    subtitle.path = Path("s.vtt")
+    early = EarlySubtitles([subtitle], prepare)
+    early.downloaded(subtitle)
+    with contextlib.suppress(ValueError):
+        early.finish()
+
+
 @pytest.mark.parametrize(
     "step",
-    [tool, retried_request, failed_request, failed_batch, skipped_hdr10, skipped_key_tag, recovered_session],
+    [
+        tool,
+        retried_request,
+        failed_request,
+        failed_batch,
+        skipped_hdr10,
+        skipped_key_tag,
+        recovered_session,
+        failed_subtitles,
+    ],
     ids=lambda step: step.__name__,
 )
 def test_a_handled_error_does_not_keep_the_track_of_the_caller(monkeypatch: pytest.MonkeyPatch, step: Any) -> None:

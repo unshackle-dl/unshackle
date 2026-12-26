@@ -8,14 +8,14 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from threading import Lock
+from threading import Lock, current_thread
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import click
@@ -53,6 +53,7 @@ from unshackle.core.constants import (
     DOWNLOAD_CANCELLED,
     DOWNLOAD_LICENCE_ONLY,
     AnyTrack,
+    DownloadCancelled,
     RunCancel,
     context_settings,
 )
@@ -70,6 +71,7 @@ from unshackle.core.drm import drm_type_name, held_key, own_cipher, verify
 from unshackle.core.drm.discovery import fairplay_only
 from unshackle.core.drm.key_resolution import ContentKeyResolver, no_cdm_source
 from unshackle.core.drm.verify import has_encrypted_sample_entry
+from unshackle.core.early_subtitles import EarlySubtitles
 from unshackle.core.events import events
 from unshackle.core.export_name import season_episodes, working_path
 from unshackle.core.export_writer import ExportWriter
@@ -99,7 +101,13 @@ from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.dv_fixup import settle_dv_box
 from unshackle.core.tracks.selection import Kept, Skip, TrackSelection, generated_dv_ranges
-from unshackle.core.tracks.subtitle_convert import PYCAPTION_WRITERS, SUBSTATION, build_ass_style
+from unshackle.core.tracks.subtitle_convert import (
+    PYCAPTION_WRITERS,
+    SUBSTATION,
+    batch_convert,
+    build_ass_style,
+    stop_if_cancelled,
+)
 from unshackle.core.tracks.track import Track, assert_fragments_decrypted, fix_data_reference_indexes
 from unshackle.core.utilities import (
     FONT_SUFFIXES,
@@ -215,8 +223,9 @@ def strip_or_drop(tracks: Tracks, subtitles: Iterable[Subtitle], log: logging.Lo
     """
     for subtitle in [s for s in subtitles if s in tracks.subtitles]:
         try:
+            stop_if_cancelled()
             subtitle.strip_hearing_impaired()
-        except ImportError:
+        except (ImportError, DownloadCancelled):
             raise
         except Exception as e:  # noqa: BLE001
             tracks.subtitles.remove(subtitle)
@@ -254,6 +263,14 @@ def prepare_strip(tracks: Tracks, subtitles: Iterable[Subtitle], strip_sdh: bool
     return add_stripped_copies(tracks, subtitles) if strip_sdh else []
 
 
+def target_format(subtitle: Subtitle, sub_format: Subtitle.Codec | str | None) -> Subtitle.Codec | None:
+    """The codec to convert a subtitle to, or None. MKV has no TTML, so with no format TTML goes to WebVTT."""
+    if isinstance(sub_format, Subtitle.Codec):
+        return sub_format if subtitle.codec != sub_format else None
+    ttml = sub_format is None and subtitle.codec == Subtitle.Codec.TimedTextMarkupLang
+    return Subtitle.Codec.WebVTT if ttml else None
+
+
 def convert_to_format(
     subtitle: Subtitle, sub_format: Subtitle.Codec | str | None, after: Future | None = None
 ) -> list[tuple[str, str]]:
@@ -266,33 +283,34 @@ def convert_to_format(
     done: list[tuple[str, str]] = []
     if subtitle.codec == Subtitle.Codec.SCC:
         done.append(("SCC", convert_scc(subtitle, sub_format).name))
-    if sub_format == "original":
-        return done
-    if isinstance(sub_format, Subtitle.Codec):
-        if subtitle.codec != sub_format:
-            src = getattr(subtitle.codec, "name", str(subtitle.codec))
-            subtitle.convert(sub_format, forced=True)
-            done.append((src, sub_format.name))
-    elif subtitle.codec == Subtitle.Codec.TimedTextMarkupLang:
-        # MKV does not support TTML, VTT is the next best option
-        src = subtitle.codec.name
-        subtitle.convert(Subtitle.Codec.WebVTT)
-        done.append((src, Subtitle.Codec.WebVTT.name))
+    if target := target_format(subtitle, sub_format):
+        src = getattr(subtitle.codec, "name", str(subtitle.codec))
+        subtitle.convert(target, forced=isinstance(sub_format, Subtitle.Codec))
+        done.append((src, target.name))
     return done
 
 
 def convert_subtitles(
-    subtitles: Iterable[Subtitle], sub_format: Subtitle.Codec | str | None
+    subtitles: Sequence[Subtitle], sub_format: Subtitle.Codec | str | None, *, beside_download: bool = False
 ) -> Counter[tuple[str, str]]:
     """Convert the subtitles in parallel and count the conversions, in track order.
 
     Subtitles whose files differ only in the suffix can write the same output, so they convert one after the other.
+    More subtitles of one format than threads go through one SubtitleEdit process first. ``beside_download`` does so from
+    two subtitles on: that takes a quarter of the CPU time, which the video download needs, and up to 1 s longer.
     A failure is raised once no conversion runs any more, because the caller then deletes the temp folder.
     """
     jobs: list[Future[list[tuple[str, str]]]] = []
     last: dict[Path | None, Future] = {}
-    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+    batches: defaultdict[tuple[Subtitle.Codec, Subtitle.Codec], list[Subtitle]] = defaultdict(list)
+    for subtitle in subtitles:
+        if subtitle.codec and (target := target_format(subtitle, sub_format)):
+            batches[subtitle.codec, target].append(subtitle)
+    threads = min(8, os.cpu_count() or 1)
+    fewest = 2 if beside_download else threads + 1
+    with ThreadPoolExecutor(threads, thread_name_prefix=current_thread().name) as pool:
         try:
+            list(pool.map(lambda key: batch_convert(batches[key], key[0], key[1], fewest), batches))
             for subtitle in subtitles:
                 name = subtitle.path.with_suffix("") if subtitle.path else None
                 last[name] = pool.submit(convert_to_format, subtitle, sub_format, last.get(name))
@@ -327,10 +345,12 @@ def prepare_subtitles(
                 originals[subtitle.id] = original_path
 
     set_subtitle_look(tracks.subtitles, ass_style, tracks.videos)
-    sub_conversions = convert_subtitles(tracks.subtitles, sub_format)
+    downloading = any(not track.path for track in (*tracks.videos, *tracks.audio))
+    sub_conversions = convert_subtitles(tracks.subtitles, sub_format, beside_download=downloading)
     if sample:
         for subtitle in tracks.subtitles:
             if subtitle.path and subtitle.path.exists():
+                stop_if_cancelled()
                 subtitle.trim(*sample)
     strip_or_drop(tracks, to_strip, log)
     for (src, dst), count in sub_conversions.items():
@@ -2596,15 +2616,18 @@ class dl:
             sidecar_output = subtitle_output_mode in ("sidecar", "both") and not no_mux
             sidecar_original_paths: dict[str, Path] = {}
             sidecar_files: dict[Path | None, list[Path]] = {}
-            prepare = partial(
-                prepare_subtitles,
-                title.tracks,
-                sub_format=sub_format,
-                sample=sample,
-                to_strip=to_strip,
-                ass_style=ass_style,
-                originals=sidecar_original_paths if sidecar_output and sidecar_format == "original" else None,
-                log=self.log,
+            early_subtitles = EarlySubtitles(
+                title.tracks.subtitles,
+                partial(
+                    prepare_subtitles,
+                    title.tracks,
+                    sub_format=sub_format,
+                    sample=sample,
+                    to_strip=to_strip,
+                    ass_style=ass_style,
+                    originals=sidecar_original_paths if sidecar_output and sidecar_format == "original" else None,
+                    log=self.log,
+                ),
             )
             stream_mux = None
             if (
@@ -2624,7 +2647,7 @@ class dl:
                     stream_mux = StreamMux(
                         [*title.tracks.videos, *title.tracks.audio],
                         [] if skip_subtitle_mux else title.tracks.subtitles,
-                        prepare,
+                        early_subtitles.files,
                     )
                 except OSError as e:
                     self.log.debug(f"Muxing with mkvmerge after the download: {e}")
@@ -2632,7 +2655,10 @@ class dl:
             dl_start_time = time.monotonic()
 
             try:
-                with SyncLive(Padding(download_table, (1, 5)), console=console, refresh_per_second=10):
+                with (
+                    early_subtitles,
+                    SyncLive(Padding(download_table, (1, 5)), console=console, refresh_per_second=10),
+                ):
 
                     def download_track(
                         track: AnyTrack,
@@ -2642,6 +2668,7 @@ class dl:
                         prepare_drm_for: Callable[[AnyTrack], partial],
                         progress_callables: list[partial],
                         disk_check: DiskCheck | None,
+                        early_subtitles: EarlySubtitles,
                         stream_mux: StreamMux | None,
                         licence_only: bool = False,
                     ) -> None:
@@ -2663,10 +2690,13 @@ class dl:
                             fairplay_bridge=service.fairplay_bridge() is not None,
                             on_merge=stream_mux.on_merge if stream_mux and not licence_only else None,
                         )
-                        if stream_mux and not licence_only:
-                            stream_mux.downloaded(track)
-                        if self.export and not licence_only:
+                        if licence_only:
+                            return
+                        if self.export:
                             self.export.record(title, track, held)
+                        early_subtitles.downloaded(track)
+                        if stream_mux:
+                            stream_mux.downloaded(track)
 
                     def on_subtitle_skipped(track: Subtitle, *, title: Title_T) -> None:
                         lang = str(track.language)
@@ -2685,6 +2715,7 @@ class dl:
                         prepare_drm_for=prepare_drm_for,
                         progress_callables=tracks_progress_callables,
                         disk_check=disk_check,
+                        early_subtitles=early_subtitles,
                         stream_mux=stream_mux,
                     )
                     if (license_first or service.LICENSE_FIRST) and not skip_dl:
@@ -2774,10 +2805,15 @@ class dl:
                 if self.export:
                     self.export.log_summary()
                 return self.outcome()
+            except BaseException:
+                if stream_mux:
+                    stream_mux.cancel("the download failed")
+                raise
 
-            self.keys.wait_vault_writes()
-            if self.export:
-                self.export.log_title(title)
+            with early_subtitles:
+                self.keys.wait_vault_writes()
+                if self.export:
+                    self.export.log_title(title)
 
             if skip_dl:
                 console.log("Skipped downloads as --skip-dl was used...")
@@ -2785,9 +2821,8 @@ class dl:
                 dl_time = time_elapsed_since(dl_start_time)
                 console.print(Padding(f"Track downloads finished in [progress.elapsed]{dl_time}[/]", (0, 5)))
 
-                if not (stream_mux and stream_mux.prepared):
-                    with console.status("Converting Subtitles..."):
-                        prepare()
+                with console.status("Converting Subtitles..."):
+                    early_subtitles.finish()
 
                 with console.status("Checking Subtitles for Fonts..."):
                     fonts: set[tuple[str, bool, bool]] = set()

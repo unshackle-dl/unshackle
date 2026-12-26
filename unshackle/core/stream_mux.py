@@ -243,7 +243,6 @@ class StreamMux:
         self.lock = threading.Lock()
         self.checked: set[str] = set()
         self.done = False
-        self.prepared = False
         for feeder in self.feeders.values():
             feeder.thread.start()
         if not self.waits:
@@ -281,10 +280,9 @@ class StreamMux:
             return
         try:
             self.subtitles = self.prepare()
-        except Exception as e:  # noqa: BLE001 - the step after the download runs it again and reports it
+        except Exception as e:  # noqa: BLE001 - the step after the download reports it
             self.cancel(f"the subtitles could not be prepared: {e}")
             return
-        self.prepared = True
         self.start()
 
     def start(self) -> None:

@@ -5,12 +5,14 @@ import sys
 import tempfile
 import time
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from unshackle.core import binaries
 from unshackle.core.console import console
+from unshackle.core.constants import DownloadCancelled
 from unshackle.core.utilities import get_debug_logger
 
 
@@ -94,16 +96,38 @@ def is_handled(returncode: int, stderr: bytes, handled: tuple[int | str, ...]) -
     return any(h == returncode if isinstance(h, int) else h.encode() in stderr for h in handled)
 
 
+def run_until(args: Sequence[str | Path], cancel: Event) -> subprocess.CompletedProcess:
+    """Run args as ``subprocess.run(args, capture_output=True)`` does; kill it and raise DownloadCancelled once ``cancel`` is set."""
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            while True:
+                if cancel.is_set():
+                    raise DownloadCancelled()
+                with suppress(subprocess.TimeoutExpired):
+                    stdout, stderr = process.communicate(timeout=0.2)
+                    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+        except BaseException:
+            process.kill()
+            raise
+
+
 def run_tool(
-    tool: str, args: Sequence[str | Path], label: str, *, handled: tuple[int | str, ...] = (), **context: object
+    tool: str,
+    args: Sequence[str | Path],
+    label: str,
+    *,
+    handled: tuple[int | str, ...] = (),
+    cancel: Event | None = None,
+    **context: object,
 ) -> subprocess.CompletedProcess:
     """Run args with its output captured as bytes, log a tool_run entry under label, and raise ToolFailed on a non-zero exit.
 
     A failure that ``handled`` names (an exit code or a stderr text) still raises, but logs at DEBUG. No local holds
-    the error, because a cycle through its traceback would keep the track of the caller in memory.
+    the error, because a cycle through its traceback would keep the track of the caller in memory. ``cancel`` kills
+    the tool while it runs and raises DownloadCancelled.
     """
     start = time.monotonic()
-    p = subprocess.run(args, capture_output=True)
+    p = run_until(args, cancel) if cancel else subprocess.run(args, capture_output=True)
     if p.returncode:
         context["reason"] = tool_reason(p.stderr) or tool_reason(p.stdout)
     log_tool_run(

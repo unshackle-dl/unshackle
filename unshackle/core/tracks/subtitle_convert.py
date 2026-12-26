@@ -18,16 +18,20 @@ import html
 import logging
 import math
 import re
-from collections.abc import Mapping
+import shutil
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from itertools import pairwise, product
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Protocol
 
 from unshackle.core import binaries
+from unshackle.core.config import config
+from unshackle.core.constants import SUBTITLES_CANCELLED, DownloadCancelled
 from unshackle.core.tracks.subtitle import Subtitle
-from unshackle.core.utils.subprocess import run_tool
+from unshackle.core.utils.subprocess import ToolFailed, run_tool
 
 if TYPE_CHECKING:
     import pysubs2
@@ -166,15 +170,27 @@ class SubtitleEditBackend:
             return 3
         return 0
 
-    def convert(self, source: Codec, src: Path, target: Codec, out: Path) -> None:
+    @staticmethod
+    def run(source: Codec, src: Path, target: Codec, folder: Path, label: str, *extra: str, **options: Any) -> None:
         args = subtitleedit_args(
             binaries.SubtitleEdit,
             src,
             SUBTITLE_EDIT_FORMATS[target],
-            output_folder=out.parent,
+            output_folder=folder,
             convert_colors=(target == Codec.SubRip),
         )
-        run_tool("SubtitleEdit", args, "SubtitleEdit convert", source=str(source), target=str(target))
+        run_tool(
+            "SubtitleEdit",
+            [*args, *extra],
+            label,
+            cancel=SUBTITLES_CANCELLED,
+            source=str(source),
+            target=str(target),
+            **options,
+        )
+
+    def convert(self, source: Codec, src: Path, target: Codec, out: Path) -> None:
+        self.run(source, src, target, out.parent, "SubtitleEdit convert")
         # SE5 names the output <input-stem>.<format-ext>, which may differ from our target
         # suffix (e.g. timedtext1.0 -> .ttml). Normalise it onto `out`.
         if not out.exists():
@@ -519,7 +535,68 @@ def time_sorted_copy(src: Path) -> Path | None:
     return copy
 
 
+BATCH_MARKS: dict[Codec, bytes] = {
+    Codec.WebVTT: b"-->",
+    Codec.SubRip: b"-->",
+    Codec.TimedTextMarkupLang: b"begin=",
+}
+"""What a file holds when it has a cue. seconv gives a file with no text the start of another file of the batch."""
+
+
+def batch_convert(subtitles: Sequence[Subtitle], source: Codec, target: Codec, fewest: int) -> None:
+    """Convert the ``source`` subtitles with one seconv process when ``fewest`` or more can take it.
+
+    The start of a process takes the CPU time of about ten conversions. The copies keep their names, which seconv
+    writes into SSA/ASS and SAMI. seconv exits 1 when some of the files failed, and the others are good.
+    ``run_conversion`` takes each ``batch_output``, and gives a subtitle that has none a process of its own.
+    """
+    mark = BATCH_MARKS.get(source)
+    if not mark or len(subtitles) < fewest or not is_seconv(binaries.SubtitleEdit):
+        return
+    batch: dict[str, Subtitle] = {}
+    for sub in subtitles:
+        first = next(iter(resolve_backends(source, target, pin=sub.conversion_pin)), None)
+        if isinstance(first, SubtitleEditBackend) and sub.path and sub.path.exists() and mark in sub.path.read_bytes():
+            batch.setdefault(sub.path.stem, sub)
+    if len(batch) < fewest:
+        return
+    try:
+        with TemporaryDirectory(prefix="seconv_", dir=config.directories.temp, ignore_cleanup_errors=True) as folder:
+            made = Path(folder, "out")
+            made.mkdir()
+            for sub in batch.values():
+                assert sub.path
+                shutil.copyfile(sub.path, Path(folder, sub.path.name))
+            try:
+                SubtitleEditBackend.run(
+                    source,
+                    Path("*.*"),
+                    target,
+                    made,
+                    "SubtitleEdit batch convert",
+                    f"--input-folder:{folder}",
+                    handled=(1,),
+                    files=len(batch),
+                )
+            except ToolFailed as e:
+                if e.returncode != 1:
+                    return
+            for out in made.iterdir():
+                if owner := batch.get(out.stem):
+                    if source == Codec.WebVTT and target in SUBSTATION:
+                        layer_zero(out)
+                    owner.batch_output = out.read_bytes()
+    except (OSError, UnicodeDecodeError) as e:
+        log.debug(f"SubtitleEdit batch convert of {len(batch)} files failed: {e}")
+
+
 PYTHON_BACKEND_LOCK = Lock()
+
+
+def stop_if_cancelled() -> None:
+    """Raise DownloadCancelled when the run no longer needs its subtitles."""
+    if SUBTITLES_CANCELLED.is_set():
+        raise DownloadCancelled()
 
 
 def run_conversion(sub: Subtitle, target: Codec, *, pin: str | None = None, forced: bool = False) -> Path:
@@ -556,12 +633,17 @@ def run_conversion(sub: Subtitle, target: Codec, *, pin: str | None = None, forc
     out = src.with_suffix(f".{target.value.lower()}")
     sorted_src = time_sorted_copy(src) if source in SUBSTATION and target not in SUBSTATION else None
     last_exc: Exception | None = None
+    made, sub.batch_output = sub.batch_output, None
     try:
         for backend in chain:
             try:
                 with nullcontext() if isinstance(backend, SubtitleEditBackend) else PYTHON_BACKEND_LOCK:
-                    backend.convert(source, sorted_src or src, target, out)
-            except ImportError:
+                    stop_if_cancelled()
+                    if made and backend is chain[0]:
+                        out.write_bytes(made)
+                    else:
+                        backend.convert(source, sorted_src or src, target, out)
+            except (ImportError, DownloadCancelled):
                 raise
             except Exception as e:
                 last_exc = e

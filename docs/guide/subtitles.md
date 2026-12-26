@@ -274,9 +274,13 @@ unshackle dl --sub-format original EXAMPLE 'https://www.example.com/...'
 ```
 
 Conversion only runs when the source format differs from the target, so
-`--sub-format srt` on a track that is already SRT is a no-op. With SubtitleEdit, unshackle
-converts up to eight subtitles of a title at a time, or one for each CPU core on a machine with
-fewer than eight. The other converters take turns.
+`--sub-format srt` on a track that is already SRT is a no-op. The conversion starts when the last
+subtitle of the title has downloaded, while the video and audio still download. A failed conversion
+stops the run after the download.
+
+SubtitleEdit 5 converts the subtitles of one format in one process during the download, or when a title
+has more than eight of them. In other cases, unshackle starts up to eight SubtitleEdit processes at a
+time, or one for each CPU core on a machine with fewer than eight. The other converters take turns.
 
 When unshackle converts SSA/ASS to a format that is not SSA/ASS, it writes the cues in
 start-time order. SSA/ASS files often list layered sign events out of time order. The

@@ -83,8 +83,8 @@ class Harness(dl):
         return None
 
 
-@pytest.fixture
-def run(monkeypatch, tmp_path):
+def patch_dl(monkeypatch, tmp_path):
+    """Cut the config folders, the metadata and the tagging of a dl run off from the machine."""
     import unshackle.commands.dl as module
 
     monkeypatch.setattr(config.directories, "cache", tmp_path / "cache")
@@ -103,6 +103,40 @@ def run(monkeypatch, tmp_path):
         lambda self, *a, folder=False, **k: "Example" if folder else f"Example.S01E{self.number:02}",
     )
     monkeypatch.setattr(module, "dispatch", lambda *a, **k: None)
+
+
+def run_dl(service, scope="cli", **flags):
+    """Run dl.result over ``service`` with the CLI defaults and ``flags``, and return its dl."""
+    cmd = Harness.__new__(Harness)
+    cmd.log = logging.getLogger("archive-test")
+    cmd.service = "EXAMPLE"
+    cmd.completed_files = []
+    cmd.already_present = []
+    cmd.skipped_titles = []
+    cmd.skipped_subtitles = []
+    cmd.archive_scope = scope
+    cmd.archive_cache = None
+    kwargs = {}
+    for name, param in inspect.signature(dl.result).parameters.items():
+        if name in DEFAULT_DOWNLOAD_PARAMS:
+            kwargs[name] = DEFAULT_DOWNLOAD_PARAMS[name]
+        elif name not in ("self", "service"):
+            kwargs[name] = None if param.default is inspect.Parameter.empty else param.default
+    kwargs.update(quality=[], vcodec=[], acodec=[], range_=[], wanted=[], cdm_only=None, downloads=1)
+    kwargs.update(flags)
+    try:
+        cmd.result(service, **kwargs)
+    finally:
+        DOWNLOAD_CANCELLED.clear()
+        DOWNLOAD_LICENCE_ONLY.clear()
+    return cmd
+
+
+@pytest.fixture
+def run(monkeypatch, tmp_path):
+    import unshackle.commands.dl as module
+
+    patch_dl(monkeypatch, tmp_path)
     downloads = []
     muxes = []
 
@@ -124,31 +158,7 @@ def run(monkeypatch, tmp_path):
     monkeypatch.setattr(Tracks, "mux", mux)
 
     def invoke(height=720, count=1, scope="cli", **flags):
-        cmd = Harness.__new__(Harness)
-        cmd.log = logging.getLogger("archive-test")
-        cmd.service = "EXAMPLE"
-        cmd.completed_files = []
-        cmd.already_present = []
-        cmd.skipped_titles = []
-        cmd.skipped_subtitles = []
-        cmd.archive_scope = scope
-        cmd.archive_cache = None
-        kwargs = {}
-        for name, param in inspect.signature(dl.result).parameters.items():
-            if name in DEFAULT_DOWNLOAD_PARAMS:
-                kwargs[name] = DEFAULT_DOWNLOAD_PARAMS[name]
-            elif name not in ("self", "service"):
-                kwargs[name] = None if param.default is inspect.Parameter.empty else param.default
-        kwargs.update(
-            quality=[], vcodec=[], acodec=[], range_=[], wanted=[], cdm_only=None, downloads=1, skip_existing=True
-        )
-        kwargs.update(flags)
-        try:
-            cmd.result(EXAMPLE(height, count), **kwargs)
-        finally:
-            DOWNLOAD_CANCELLED.clear()
-            DOWNLOAD_LICENCE_ONLY.clear()
-        return cmd
+        return run_dl(EXAMPLE(height, count), scope, **{"skip_existing": True, **flags})
 
     invoke.downloads = downloads
     invoke.muxes = muxes

@@ -6,6 +6,8 @@ if TYPE_CHECKING:
 
 DOWNLOAD_CANCELLED = Event()
 DOWNLOAD_LICENCE_ONLY = Event()
+SUBTITLES_CANCELLED = Event()
+"""Stops the subtitle conversion of a run whose download ended without a file (``EarlySubtitles.cancel``)."""
 
 DEFAULT_SAMPLE = (120, 180)
 MAX_INFLATE_BYTES = 64 * 1024 * 1024

@@ -63,7 +63,9 @@ with `--skip-dl`.
    `--downloads`, the subtitles beside them), merge them, and decrypt each track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
    segments with no container) loses the ID3 tag at the start of each segment in the merge, so that
    mkvmerge reads the audio track without a warning.
-9. **Post-process**: extract closed captions, convert subtitles, repack, mux with
+   The [subtitle conversion](subtitles.md#converting-subtitle-formats) starts after the last subtitle has
+   downloaded, while the video and audio still download.
+9. **Post-process**: extract closed captions, wait for the converted subtitles, repack, mux with
    `mkvmerge`, and move the finished file to your downloads directory.
 
 `--list` prints the tracks a title exposes and stops before selection. `--list-titles`

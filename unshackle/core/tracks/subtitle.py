@@ -16,6 +16,7 @@ from langcodes import Language
 
 from unshackle.core import binaries
 from unshackle.core.config import config
+from unshackle.core.constants import SUBTITLES_CANCELLED
 from unshackle.core.drm.verify import children, walk
 from unshackle.core.session import AnySession
 from unshackle.core.tracks.track import Track
@@ -267,6 +268,7 @@ class Subtitle(Track):
 
         self.ass_style: pysubs2.SSAStyle | None = None
         self.ass_video_size: tuple[int, int] | None = None
+        self.batch_output: bytes | None = None
 
         # Called after Track has been converted to another format, on the thread that converted it
         self.OnConverted: Callable[[Subtitle.Codec], None] | None = None
@@ -835,11 +837,13 @@ class Subtitle(Track):
         if not self.path or not self.path.exists():
             raise ValueError("You must download the subtitle track first.")
 
-        method = (
-            config.subtitle.get("conversion_method") or getattr(self, "preferred_conversion_method", None) or "auto"
-        )
-        pin = None if method == "auto" else method
-        return run_conversion(self, codec, pin=pin, forced=forced)
+        return run_conversion(self, codec, pin=self.conversion_pin, forced=forced)
+
+    @property
+    def conversion_pin(self) -> str | None:
+        """The name of the backend that the config or the service puts first, or None."""
+        method = config.subtitle.get("conversion_method") or getattr(self, "preferred_conversion_method", None)
+        return None if method == "auto" else method or None
 
     @staticmethod
     def used_fonts(text: str) -> set[tuple[str, bool, bool]]:
@@ -1342,6 +1346,7 @@ class Subtitle(Track):
                     binaries.SubtitleEdit, self.path, output_format, output_folder=self.path.parent, remove_hi=True
                 ),
                 "SubtitleEdit strip SDH",
+                cancel=SUBTITLES_CANCELLED,
                 format=output_format,
             )
         else:

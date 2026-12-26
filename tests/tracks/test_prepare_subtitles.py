@@ -13,9 +13,10 @@ import pytest
 from unshackle.commands import dl
 from unshackle.core import binaries
 from unshackle.core.config import config
-from unshackle.core.tracks import Tracks
+from unshackle.core.tracks import Tracks, Video, subtitle_convert
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.tracks.subtitle_convert import PYTHON_BACKEND_LOCK, Pysubs2Backend, SubtitleEditBackend
+from unshackle.core.utils.subprocess import ToolFailed
 
 Codec = Subtitle.Codec
 WAIT = 20
@@ -207,6 +208,107 @@ def test_the_sample_cut_and_the_sdh_strip_run_on_the_converted_file(tmp_path, mo
     assert steps == [("trim", "s0", Codec.SubRip), ("trim", "s1", Codec.SubRip), ("strip", "s1", Codec.SubRip)]
     assert {track_id: path.read_bytes() for track_id, path in originals.items()} == downloaded
     assert "Hello 0" in paths[0].read_text("utf8") and "World" not in paths[0].read_text("utf8")
+
+
+def fake_seconv(monkeypatch, fails=()) -> list[list[str]]:
+    """A seconv that writes the name of its target and the source text; the names in each run are in the list."""
+    runs: list[list[str]] = []
+
+    def run_tool(tool, args, label, **kwargs):
+        options = dict(arg.split(":", 1) for arg in map(str, args) if arg.startswith("--") and ":" in arg)
+        pattern, suffix = Path(args[1]), {"subrip": "srt", "advancedsubstationalpha": "ass"}[args[2]]
+        folder = Path(options.get("--input-folder", pattern.parent))
+        files = sorted(p for p in folder.glob(pattern.name) if p.is_file())
+        texts = {p: p.read_text("utf8") for p in files}
+        runs.append(list(texts.values()))
+        for path, text in texts.items():
+            if len(files) == 1 or not any(fail in text for fail in fails):
+                body = f"Dialogue: 5,{text}" if suffix == "ass" else f"{suffix} {text}"
+                Path(options["--output-folder"], f"{path.stem}.{suffix}").write_text(body, "utf8")
+        if len(files) > 1 and fails:
+            raise ToolFailed(tool, 1, args)
+
+    monkeypatch.setattr(binaries, "SubtitleEdit", "seconv")
+    monkeypatch.setattr(subtitle_convert, "run_tool", run_tool)
+    return runs
+
+
+def test_more_subtitles_than_threads_go_through_one_seconv_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.directories, "temp", tmp_path / "s")
+    runs = fake_seconv(monkeypatch)
+    tracks = make_tracks(tmp_path / "s", [Codec.WebVTT] * 9)
+    texts = [s.path.read_text("utf8") for s in tracks.subtitles]
+    paths = prepare(tracks, Codec.SubRip)
+    assert [len(run) for run in runs] == [9]
+    assert [p.read_text("utf8") for p in paths] == [f"srt {text}" for text in texts]
+    assert sorted(p.name for p in (tmp_path / "s").iterdir()) == sorted(p.name for p in paths)
+
+
+def test_two_subtitles_beside_a_video_go_through_one_seconv_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.directories, "temp", tmp_path / "s")
+    runs = fake_seconv(monkeypatch)
+    tracks = make_tracks(tmp_path / "s", [Codec.WebVTT] * 2)
+    tracks.videos.append(Video(id_="v", url="https://example.invalid/v", language="en", codec=Video.Codec.AVC))
+    prepare(tracks, Codec.SubRip)
+    assert [len(run) for run in runs] == [2]
+
+
+def test_a_subtitle_that_the_batch_lost_or_that_has_no_cue_takes_its_own_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.directories, "temp", tmp_path / "s")
+    runs = fake_seconv(monkeypatch, fails=["</i> 3"])
+    tracks = make_tracks(tmp_path / "s", [Codec.WebVTT] * 10)
+    tracks.subtitles[4].path.write_text("WEBVTT\n", "utf8")
+    texts = [s.path.read_text("utf8") for s in tracks.subtitles]
+    paths = prepare(tracks, Codec.SubRip)
+    assert len(runs[0]) == 9 and texts[4] not in runs[0]
+    assert sorted(runs[1:]) == sorted([[texts[3]], [texts[4]]])
+    assert [p.read_text("utf8") for p in paths] == [f"srt {text}" for text in texts]
+
+
+@pytest.mark.parametrize("case", ["few", "4.x", "pinned", "crash"])
+def test_a_batch_that_does_not_apply_leaves_one_process_for_each_subtitle(tmp_path, monkeypatch, case):
+    monkeypatch.setattr(config.directories, "temp", tmp_path / "s")
+    runs = fake_seconv(monkeypatch)
+    count = 8 if case == "few" else 9
+    if case == "4.x":
+        monkeypatch.setattr(subtitle_convert, "is_seconv", lambda binary: False)
+        monkeypatch.setattr(SubtitleEditBackend, "convert", lambda self, source, src, target, out: runs.append([src]))
+        monkeypatch.setattr(subtitle_convert, "decode_entities", lambda out: None)
+    if case == "pinned":
+        monkeypatch.setattr(config, "subtitle", {"conversion_method": "subby"})
+    if case == "crash":
+        single = subtitle_convert.run_tool
+
+        def crash(tool, args, label, **kwargs):
+            if any(str(arg).startswith("--input-folder") for arg in args):
+                raise ToolFailed(tool, -9, args)
+            single(tool, args, label, **kwargs)
+
+        monkeypatch.setattr(subtitle_convert, "run_tool", crash)
+    prepare(make_tracks(tmp_path / "s", [Codec.WebVTT] * count), Codec.SubRip)
+    assert [len(run) for run in runs] == ([] if case == "pinned" else [1] * count)
+
+
+def test_a_batch_takes_one_of_two_subtitles_with_the_same_file_stem(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.directories, "temp", tmp_path / "s")
+    runs = fake_seconv(monkeypatch)
+    tracks = make_tracks(tmp_path / "s", [Codec.WebVTT] * 10)
+    first, second = tracks.subtitles[0], tracks.subtitles[9]
+    second.path = second.path.rename(first.path.with_suffix(".webvtt"))
+    texts = [s.path.read_text("utf8") for s in tracks.subtitles]
+    made = []
+    second.OnConverted = lambda codec: made.append(second.path.read_text("utf8"))
+    prepare(tracks, Codec.SubRip)
+    assert [len(run) for run in runs] == [9, 1]
+    assert made == [f"srt {texts[9]}"]
+
+
+def test_a_batch_of_webvtt_to_ass_puts_each_line_on_layer_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.directories, "temp", tmp_path / "s")
+    runs = fake_seconv(monkeypatch)
+    paths = prepare(make_tracks(tmp_path / "s", [Codec.WebVTT] * 9), Codec.SubStationAlphav4)
+    assert [len(run) for run in runs] == [9]
+    assert all(p.read_text("utf8").startswith("Dialogue: 0,") for p in paths)
 
 
 def test_python_backends_take_turns_and_subtitleedit_does_not_wait(tmp_path, monkeypatch):

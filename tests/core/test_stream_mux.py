@@ -14,6 +14,7 @@ import pytest
 from unshackle.core import binaries
 from unshackle.core import stream_mux as stream_mux_module
 from unshackle.core.config import config
+from unshackle.core.early_subtitles import EarlySubtitles
 from unshackle.core.stream_mux import StreamMux, parse_command, streamable
 from unshackle.core.tracks import Audio, Subtitle, Track, Tracks, Video
 
@@ -235,6 +236,20 @@ def test_an_error_in_the_stream_mux_takes_mkvmerge(title, clips, monkeypatch):
     grow_all(stream_mux, title, clips)
     assert muxed_by(mux(title, stream_mux, "out.mkv")).startswith("mkvmerge")
     assert not leftovers(title)
+
+
+def test_the_stream_mux_takes_the_files_of_the_one_early_preparation(title, clips):
+    subtitle, calls = title.subtitles[0], []
+    early = EarlySubtitles(title.subtitles, lambda: calls.append(1) or [subtitle.path])
+    stream_mux = StreamMux([*title.videos, *title.audio], title.subtitles, early.files)
+    for track in (*title.videos, *title.audio):
+        stream_mux.on_merge(track, track.path, None)
+    early.downloaded(subtitle)
+    stream_mux.downloaded(subtitle)
+    grow_all(stream_mux, title, clips)
+    early.finish()
+    assert muxed_by(mux(title, stream_mux, "out.mkv")) == "Lavf"
+    assert calls == [1]
 
 
 def test_a_cancel_kills_ffmpeg_and_leaves_no_file(title, clips):
