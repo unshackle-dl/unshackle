@@ -18,12 +18,13 @@ from typing import TYPE_CHECKING, Any
 from langcodes import Language
 from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn, TimeRemainingColumn
-from rich.table import Column, Table
+from rich.styled import Styled
+from rich.table import Column
 from rich.tree import Tree
 
 from unshackle.core import binaries
 from unshackle.core.config import config
-from unshackle.core.console import GradientPulseBarColumn, console
+from unshackle.core.console import GradientPulseBarColumn, ProgressRow, console
 from unshackle.core.constants import AnyTrack, TrackT
 from unshackle.core.drm.verify import children, has_second_view, read_top_level_box
 from unshackle.core.events import events
@@ -319,10 +320,7 @@ class Tracks:
                             _progress.update(task_id=task_id, **kwargs)
 
                         progress_callables.append(update_track_progress)
-                        track_table = Table.grid()
-                        track_table.add_row(label, style="text2")
-                        track_table.add_row(progress)
-                        tracks_tree.add(track_table)
+                        tracks_tree.add(ProgressRow(Styled(label, "text2"), progress))
                     else:
                         tracks_tree.add(label, style="text2")
 

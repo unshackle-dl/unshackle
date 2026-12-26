@@ -2632,7 +2632,7 @@ class dl:
             dl_start_time = time.monotonic()
 
             try:
-                with SyncLive(Padding(download_table, (1, 5)), console=console, refresh_per_second=20):
+                with SyncLive(Padding(download_table, (1, 5)), console=console, refresh_per_second=10):
 
                     def download_track(
                         track: AnyTrack,

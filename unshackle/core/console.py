@@ -16,7 +16,15 @@ import rich.cells
 from rich import box
 from rich._log_render import FormatTimeCallable, LogRender
 from rich.color import Color, blend_rgb
-from rich.console import Console, ConsoleOptions, ConsoleRenderable, HighlighterType, RenderableType, RenderResult
+from rich.console import (
+    Console,
+    ConsoleOptions,
+    ConsoleRenderable,
+    Group,
+    HighlighterType,
+    RenderableType,
+    RenderResult,
+)
 from rich.emoji import EmojiVariant
 from rich.highlighter import Highlighter, ReprHighlighter
 from rich.live import Live
@@ -24,7 +32,7 @@ from rich.logging import RichHandler
 from rich.measure import Measurement
 from rich.padding import Padding, PaddingDimensions
 from rich.panel import Panel
-from rich.progress import BarColumn, Task
+from rich.progress import BarColumn, Progress, SpinnerColumn, Task, TimeRemainingColumn
 from rich.rule import Rule
 from rich.segment import Segment
 from rich.status import Status
@@ -420,6 +428,42 @@ class _GradientPulse:
         return Measurement(4, self.width or options.max_width)
 
 
+class ProgressRow:
+    """A label above the one task of a Progress, rendered again only when the width, the task or a text that follows the clock changed.
+
+    The bar of a task that is not started pulses with the clock, so that row has no cache. The row has no measure method
+    on purpose: Rich then takes the full width and does not render the row to measure it.
+    """
+
+    def __init__(self, label: RenderableType, progress: Progress) -> None:
+        self.body = Group(label, progress)
+        self.task = progress.tasks[0]
+        self.clocks = [c for c in progress.columns if isinstance(c, (SpinnerColumn, TimeRemainingColumn))]
+        self.drawn: tuple[tuple[Any, ...], dict[tuple[str, ...], list[Segment]]] = ((), {})
+
+    def _snapshot(self, options: ConsoleOptions) -> tuple[tuple[Any, ...], tuple[str, ...]]:
+        task = self.task
+        state = (options, task.completed, task.total, task.fields.copy())
+        return state, tuple(str(column(task)) for column in self.clocks)
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        if not self.task.started:
+            yield self.body
+            return
+        snapshot = self._snapshot(options)
+        state, texts = snapshot
+        drawn_state, frames = self.drawn
+        if drawn_state != state:
+            frames = {}
+            self.drawn = (state, frames)
+        segments = frames.get(texts)
+        if segments is None:
+            segments = list(console.render(self.body, options))
+            if self._snapshot(options) == snapshot:
+                frames[texts] = segments
+        yield from segments
+
+
 def force_utf8_streams() -> None:
     """Make stdout and stderr write UTF-8. A redirected stream on Windows uses a legacy code page that cannot encode the console output."""
     for stream in (sys.stdout, sys.stderr):
@@ -608,6 +652,7 @@ __all__ = (
     "ComfyRichHandler",
     "ComfyConsole",
     "GradientPulseBarColumn",
+    "ProgressRow",
     "SyncLive",
     "console",
     "listing_panel",
