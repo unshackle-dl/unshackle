@@ -9,10 +9,10 @@ worker count is the default, and with adaptive on follows its worker target. The
 batch come from one budget of the run, which this process splits among the running batches. A process stays with its
 HTTP session and runs the next batch on the connections of the last one. Under a speed limit it asks this process for
 byte grants from the one TokenBucket.
-requests prepares each request of a requests session, so the URL, headers, auth, cookies and proxy are the ones
-requests would send; a redirect follows the limit and the cookie jar of the session kind. An HTTP session setting
-boltcutter cannot copy fails the batch (Uncopyable). boltcutter sends events and this module writes the debug-log
-records from them.
+requests prepares the requests of a requests session, one for the segments of a folder when only their URL and Range
+differ, so the URL, headers, auth, cookies and proxy are the ones requests would send; a redirect follows the limit and
+the cookie jar of the session kind. An HTTP session setting boltcutter cannot copy fails the batch (Uncopyable).
+boltcutter sends events and this module writes the debug-log records from them.
 """
 
 from __future__ import annotations
@@ -280,7 +280,7 @@ def is_guard(
             hooks=default_hooks(),
         )
         if len(cookies[0]) and "Cookie" not in probe.headers:
-            cookie = cookie_header(cookies[0], probe, cookies[1], cookies[2])
+            cookie, _ = cookie_header(cookies[0], probe, cookies[1], cookies[2])
             if cookie is not None:
                 probe.headers["Cookie"] = cookie
     except Exception:
@@ -549,8 +549,40 @@ def netrc_logins(session: Session) -> dict[str, str]:
     return logins
 
 
+PLAIN = r"[\w.~!$&'()*+,;=:@-]++|%2[0-9A-CF]|%3[A-F]"
+PLAIN_URL = re.compile(
+    rf"(https?://[^/?#]+/(?:[^?#]*/)?)(?!\.)(?:{PLAIN})*+(?:(\?)(?:{PLAIN}|[/?])++|(\?[^#]+))?", re.ASCII
+).fullmatch
+PLAIN_RANGE = re.compile(r"bytes=[0-9]+-[0-9]*").fullmatch
+
+
+def shared_key(item: dict[str, Any]) -> tuple[Any, ...] | None:
+    """What the items of one folder share when only their file name, query and Range differ.
+
+    None for a URL whose file name may need quoting, or a header value that is not text. A query that may need quoting is
+    in the shared part, and so is a Range header of an unusual form. The params of an HTTP session join a URL with a query
+    in a different way.
+    """
+    match = PLAIN_URL(str(item["url"]))
+    own = dict(item.get("headers") or {})
+    if match is None or not all(type(text) is str for text in (*own, *own.values())):
+        return None
+    if PLAIN_RANGE(own.get("Range", "")):
+        own["Range"] = None
+    return *match.groups(), tuple(own.items()), tuple((item.get("proxies") or {}).items())
+
+
+def with_range(headers: list[list[str]], item: dict[str, Any]) -> list[list[str]]:
+    """The shared headers with the Range of the item."""
+    byte_range = (item.get("headers") or {}).get("Range")
+    return [[k, byte_range if k == "Range" else v] for k, v in headers] if byte_range else headers
+
+
 def prepared(session: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each segment as requests sends it: its URL with params, headers with auth and cookies, and proxy.
+
+    requests prepares one request for the items of one shared_key, when it only adds params to the URL and each path of
+    the folder gets the same cookies. An own prepare_request or a custom auth of the HTTP session runs for each item.
 
     The netrc auth and the environment proxies are read once per host for the whole batch, not once per request:
     prepare_request runs on a view with trust_env off, so requests does not read netrc again for each segment. The view
@@ -566,8 +598,20 @@ def prepared(session: Session, items: list[dict[str, Any]]) -> list[dict[str, An
     netrc = session.trust_env and not session.auth
     auths: dict[str, Any] = {}
     proxy_maps: dict[tuple[Any, ...], Any] = {}
+    steady = (
+        "prepare_request" not in vars(session)
+        and type(session).prepare_request is Session.prepare_request
+        and (session.auth is None or type(session.auth) in (tuple, *STATIC_AUTH))
+    )
+    shared: dict[tuple[Any, ...], tuple[str, list[list[str]], str | None]] = {}
     segments = []
     for index, item in enumerate(items):
+        key = shared_key(item) if steady else None
+        if key in shared:
+            params, headers, proxy = shared[key]
+            url, headers = str(item["url"]) + params, with_range(headers, item)
+            segments.append(dict(index=index, url=url, path=str(item["save_path"]), headers=headers, proxy=proxy))
+            continue
         own = dict(item.get("headers") or {})
         if not any(str(k).lower() == "accept-encoding" for k in own):
             own["Accept-Encoding"] = "identity"
@@ -578,8 +622,9 @@ def prepared(session: Session, items: list[dict[str, Any]]) -> list[dict[str, An
                 auths[host] = get_netrc_auth(item["url"])
             auth = auths[host]
         request = view.prepare_request(Request("GET", item["url"], headers=own, auth=auth))
+        whole_folder = True
         if len(jar) and "Cookie" not in request.headers:
-            cookie = cookie_header(jar, request, paths, headers_of)
+            cookie, whole_folder = cookie_header(jar, request, paths, headers_of)
             if cookie is not None:
                 # requests adds the Cookie header after the merged headers and before those that the auth adds
                 merged = {k.lower() for k in merge_setting(own, session.headers, dict_class=CaseInsensitiveDict)}
@@ -591,39 +636,35 @@ def prepared(session: Session, items: list[dict[str, Any]]) -> list[dict[str, An
                 )
         url = str(request.url)
         own_proxies = dict(item.get("proxies") or {})
-        key = (host, tuple(sorted(own_proxies.items())))
-        if key not in proxy_maps:
-            proxy_maps[key] = session.merge_environment_settings(url, own_proxies, True, None, None)["proxies"]
-        segments.append(
-            dict(
-                index=index,
-                url=url,
-                path=str(item["save_path"]),
-                headers=header_list(dict(request.headers)),
-                proxy=select_proxy(url, proxy_maps[key]),
-            )
-        )
+        proxy_key = (host, tuple(sorted(own_proxies.items())))
+        if proxy_key not in proxy_maps:
+            proxy_maps[proxy_key] = session.merge_environment_settings(url, own_proxies, True, None, None)["proxies"]
+        headers = header_list(dict(request.headers))
+        proxy = select_proxy(url, proxy_maps[proxy_key])
+        if key and whole_folder and url.startswith(str(item["url"])):
+            shared[key] = url[len(str(item["url"])) :], headers, proxy
+        segments.append(dict(index=index, url=url, path=str(item["save_path"]), headers=headers, proxy=proxy))
     return segments
 
 
 def cookie_header(
     jar: RequestsCookieJar, request: PreparedRequest, paths: set[str], known: dict[tuple[Any, ...], str | None]
-) -> str | None:
-    """The Cookie header that requests gives request from jar, read once for each scheme, host and folder of the path.
+) -> tuple[str | None, bool]:
+    """The Cookie header that requests gives request from jar, and whether each path in its folder gets the same one.
 
-    The cookie policy reads only the scheme, the host and the path of a request. Each path in one folder matches the
-    same cookie paths, except a cookie path that goes on past the folder: for such a folder, each request reads the
-    jar again.
+    The jar is read once for each scheme, host and folder of the path. The cookie policy reads only the scheme, the
+    host and the path of a request. Each path in one folder matches the same cookie paths, except a cookie path that
+    goes on past the folder: for such a folder, each request reads the jar again.
     """
     split = urlsplit(str(request.url))
     path = cookiejar.request_path(MockRequest(request))  # type: ignore[attr-defined]
     folder = path[: path.rfind("/") + 1]
     if any(p and p.startswith(folder) and len(p) > len(folder) for p in paths):
-        return get_cookie_header(jar, request)
+        return get_cookie_header(jar, request), False
     key = (split.scheme, split.netloc, folder, request.headers.get("Host"))
     if key not in known:
         known[key] = get_cookie_header(jar, request)
-    return known[key]
+    return known[key], True
 
 
 def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -637,22 +678,26 @@ def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[di
     session_proxy = spec.get("proxy") or None
     paths = {c.path for c in jar}
     headers_of: dict[tuple[Any, ...], str | None] = {}
+    shared: dict[tuple[Any, ...], tuple[list[list[str]], str | None]] = {}
     segments = []
     for index, item in enumerate(items):
         url = item["url"]
-        own = {str(k): v for k, v in (item.get("headers") or {}).items()}
-        cookie = cookie_header(jar, Request("GET", url).prepare(), paths, headers_of) if paths else None
-        if cookie and not base_cookie and not any(k.lower() == "cookie" for k in own):
-            own["Cookie"] = cookie
-        segments.append(
-            dict(
-                index=index,
-                url=url,
-                path=str(item["save_path"]),
-                headers=header_list(own),
-                proxy=select_proxy(url, item.get("proxies")) or session_proxy,
-            )
-        )
+        key = shared_key(item)
+        if key in shared:
+            headers, proxy = shared[key]
+            headers = with_range(headers, item)
+        else:
+            own = {str(k): v for k, v in (item.get("headers") or {}).items()}
+            cookie, whole_folder = None, True
+            if paths:
+                cookie, whole_folder = cookie_header(jar, Request("GET", url).prepare(), paths, headers_of)
+            if cookie and not base_cookie and not any(k.lower() == "cookie" for k in own):
+                own["Cookie"] = cookie
+            headers = header_list(own)
+            proxy = select_proxy(url, item.get("proxies")) or session_proxy
+            if key and whole_folder:
+                shared[key] = headers, proxy
+        segments.append(dict(index=index, url=url, path=str(item["save_path"]), headers=headers, proxy=proxy))
     return base, segments
 
 

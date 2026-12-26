@@ -20,8 +20,9 @@ import pytest
 import requests.sessions
 import rnet
 from requests import HTTPError, Request, Session
+from requests.auth import AuthBase
 from requests.cookies import create_cookie
-from requests.exceptions import SSLError
+from requests.exceptions import InvalidHeader, SSLError
 from requests.utils import select_proxy
 
 from unshackle.core.api.errors import categorize_exception
@@ -221,6 +222,125 @@ def test_each_segment_is_the_request_requests_prepares_for_it(
         "http://env-proxy.example:3128",
         "http://env-proxy.example:3128",
     ]
+
+
+class PreparesItself(Session):
+    """A requests session with its own prepare_request."""
+
+    def prepare_request(self, request: Request) -> requests.PreparedRequest:
+        return super().prepare_request(request)
+
+
+class PassesOn(AuthBase):
+    """A custom auth that hands each request back as it got it."""
+
+    def __call__(self, r: requests.PreparedRequest) -> requests.PreparedRequest:
+        return r
+
+
+@pytest.mark.parametrize(
+    ("kind", "settings", "calls"),
+    [
+        pytest.param(Session, {}, 2, id="once-per-folder"),
+        pytest.param(Session, dict(auth=("bob", "two")), 2, id="basic-auth"),
+        pytest.param(Session, dict(params={"at": "a b"}), 2, id="session-params"),
+        pytest.param(Session, dict(auth=PassesOn()), 6, id="custom-auth"),
+        pytest.param(PreparesItself, {}, 6, id="own-prepare_request"),
+        pytest.param(RnetSession, {}, 2, id="rnet"),
+    ],
+)
+def test_one_request_is_prepared_per_folder_unless_the_session_has_its_own_step(
+    kind: type[Session | RnetSession], settings: dict, calls: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = kind()
+    for name, value in settings.items():
+        setattr(session, name, value)
+    session.cookies.set("sid", "1", domain="cdn.example")
+    items = [
+        dict(url=f"https://cdn.example/{'ab'[i % 2]}/s{i}?n={i}%2B", headers={"Range": f"bytes={i}-{i + 9}"})
+        for i in range(6)
+    ]
+    spec = helper.session_spec(session, urls=items)
+    batch = [dict(item, save_path=tmp_path / str(i)) for i, item in enumerate(items)]
+    prepare = Mock(wraps=requests.PreparedRequest.prepare)
+    monkeypatch.setattr(requests.PreparedRequest, "prepare", lambda *args, **kwargs: prepare(*args, **kwargs))
+
+    segments = helper.build_job(batch, spec, 4, True)["segments"]
+
+    assert prepare.call_count == calls
+    if isinstance(session, Session):
+        assert [[s["url"], s["headers"], s["proxy"]] for s in segments] == [
+            as_requests_sends(session, i) for i in items
+        ]
+    assert [dict(s["headers"])["Range"] for s in segments] == [i["headers"]["Range"] for i in items]
+
+
+def test_a_range_that_requests_refuses_fails_the_job_after_a_plain_one(tmp_path: Path) -> None:
+    items = [
+        dict(url=f"https://cdn.example/v/{i}", headers={"Range": value}, save_path=tmp_path / str(i))
+        for i, value in enumerate(("bytes=0-1", "bytes=2-3\r\nX-Id: 1"))
+    ]
+    with pytest.raises(InvalidHeader):
+        helper.build_job(items, helper.session_spec(Session()), 4, True)
+
+
+ODD_URLS = [
+    "a b", "%7Ea", "%2Ba", "%2E%2E", "%2fa", "%zz", "\u00e9", "..", ".", "...", "../x", "x#f", "x?", "x?q=a b", "x?q=[1]",
+    "x?q=%2F", "x?q=%2f", "x?q=%7E", "x?a=/../b", "x;p=1", "x\\y", "", "?q", "x?q=1#f",
+]  # fmt: skip
+ODD_BASES = [
+    "https://cdn.example",
+    "https://CDN.example/v/a/",
+    "HTTPS://cdn.example/v/a/",
+    "https://u:p@cdn.example/v/a/",
+    "https://b\u00fccher.example/v/",
+    "https://cdn.example:443/v/a/",
+    "https://cdn.example/v/%7Ea/",
+    "https://cdn.example/v/b/../a/",
+    "https://cdn.example/v/a b/",
+    " https://cdn.example/v/a/",
+    "http://cdn.example/v/a/",
+    "https://cdn.example/v/a?x=/",
+]
+ODD_HEADERS: list[dict] = [
+    {"Range": "bytes=1-2"},
+    {"Range": "bytes=3-"},
+    {"Range": ""},
+    {"Range": None},
+    {"range": "bytes=4-5"},
+    {"X-Id": "1", "Range": "bytes=1-2"},
+    {"Range": "bytes=1-2", "X-Id": "1"},
+    {"X-Id": "2"},
+    {"Host": "other.example"},
+    {"Cookie": "own=1"},
+    {"X-Id": None},
+]
+
+
+@pytest.mark.parametrize(
+    ("kind", "params"), [(Session, {}), (Session, {"at": "a b"}), (RnetSession, {})], ids=["requests", "params", "rnet"]
+)
+def test_an_item_gives_the_same_segment_in_a_batch_as_on_its_own(
+    kind: Callable[[], Session | RnetSession], params: dict[str, str], netrc_env: Path, tmp_path: Path
+) -> None:
+    session = kind()
+    session.params = params  # type: ignore[union-attr]
+    session.cookies.set("sid", "1", domain="cdn.example")
+    session.cookies.set("deep", "2", domain="cdn.example", path="/v/a/s1")
+    session.cookies.set("other", "3", domain="other.example")
+    folder = "https://cdn.example/v/b/"
+    items: list[dict] = [dict(url=f"{folder}s{i}?n={i}") for i in range(3)]
+    items += [dict(url=folder + name) for name in ODD_URLS]
+    items += [dict(url=base + name) for base in ODD_BASES for name in ("s0", "s1", "s2")]
+    items += [dict(url=f"{folder}s{i}", headers=own) for own in ODD_HEADERS for i in range(2)]
+    items += [dict(url=f"{folder}s{i}", proxies={"https": f"http://p{i % 2}.example:8080"}) for i in range(4)]
+    for index, item in enumerate(items):
+        item["save_path"] = tmp_path / str(index)
+    spec = helper.session_spec(session)
+
+    alone = [dict(helper.build_job([item], spec, 4, True)["segments"][0], index=i) for i, item in enumerate(items)]
+
+    assert helper.build_job(items, spec, 4, True)["segments"] == alone
 
 
 def test_netrc_and_the_environment_are_read_once_per_host_and_again_for_each_job(
