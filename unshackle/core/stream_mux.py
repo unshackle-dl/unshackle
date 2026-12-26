@@ -466,8 +466,8 @@ def streamable(
 ) -> bool:
     """Whether muxing.during_download can mux the tracks of a title while they download.
 
-    It needs one output file, every video and audio track and the first subtitle downloading at the same time, and
-    each video and audio track merged by boltcutter in a codec that the FFmpeg copy keeps as mkvmerge does. A
+    It needs one output file, every video and audio track downloading at the same time, and each one merged by
+    boltcutter in a codec that the FFmpeg copy keeps as mkvmerge does. The subtitles download beside them. A
     sample, hybrid DV, a track with DV only in its supplemental codecs, 3D, closed captions and a track that keeps only
     its own stream take mkvmerge.
     """
@@ -481,7 +481,7 @@ def streamable(
         and bool(streamed)
         and not config.sample
         and not hybrid
-        and downloads >= len(streamed) + bool(tracks.subtitles)
+        and downloads >= len(streamed)
         and not (subtitles_last and tracks.subtitles)
         and len(group_videos_by_variant(tracks.videos, merge=merge_video)) <= 1
         and (merge_audio or len({a.codec for a in tracks.audio}) <= 1)

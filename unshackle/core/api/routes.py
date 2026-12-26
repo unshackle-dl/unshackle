@@ -1416,7 +1416,8 @@ async def download(request: web.Request) -> web.Response:
                 minimum: 1
                 default: 1
                 description: >-
-                  Number of tracks to download at the same time.
+                  Number of video and audio tracks to download at the same time. Up to four subtitles download beside
+                  them. With `skip_subtitle_errors`, the subtitles download one at a time after them.
               worst:
                 type: boolean
                 default: false

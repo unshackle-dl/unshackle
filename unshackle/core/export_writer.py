@@ -68,14 +68,14 @@ class ExportWriter:
         """
         if track.data.get("stripped_copy"):
             return
-        if str(title.id) not in self.snapshots:
-            try:
-                fresh = capture(self.service_tracks(title))
-                self.snapshots[str(title.id)] = fresh if any(fresh.values()) else None
-            except Exception as e:
-                self.log.warning(f"Not saving the manifest of {title.id} in {self.path}: {e!r}")
-                self.snapshots[str(title.id)] = None
         with self.lock:
+            if str(title.id) not in self.snapshots:
+                try:
+                    fresh = capture(self.service_tracks(title))
+                    self.snapshots[str(title.id)] = fresh if any(fresh.values()) else None
+                except Exception as e:
+                    self.log.warning(f"Not saving the manifest of {title.id} in {self.path}: {e!r}")
+                    self.snapshots[str(title.id)] = None
             export = self.namer.path or self.path
             try:
                 doc = (

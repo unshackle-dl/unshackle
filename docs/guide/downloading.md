@@ -59,8 +59,8 @@ with `--skip-dl`.
    and bitrate flags.
 7. **Licence**: get the content keys of each selected track, in the
    [key order](drm-and-cdm.md#keys-vaults-and-caching).
-8. **Download & decrypt**: pull the segments of the selected tracks (concurrently per
-   `--downloads`), merge them, and decrypt each track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
+8. **Download & decrypt**: pull the segments of the selected tracks (video and audio concurrently per
+   `--downloads`, the subtitles beside them), merge them, and decrypt each track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
    segments with no container) loses the ID3 tag at the start of each segment in the merge, so that
    mkvmerge reads the audio track without a warning.
 9. **Post-process**: extract closed captions, convert subtitles, repack, mux with
@@ -870,7 +870,7 @@ the geo-check of the service, not to move the bulk of the data.
 The [concurrency and caching flags](cli-reference.md#concurrency-caching-listing) control the parallel
 downloads, the speed limit, the delay between titles and the title cache.
 
-```shell title="Two tracks at a time, eight threads each"
+```shell title="Two video or audio tracks at a time, eight threads per track"
 unshackle dl --downloads 2 --workers 8 EXAMPLE 81234567
 ```
 

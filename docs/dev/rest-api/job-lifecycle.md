@@ -339,9 +339,9 @@ later jobs reuse the same pool.
 
 !!! note "Two concurrency knobs that are easy to conflate"
     `serve.max_concurrent_downloads` caps how many separate download **jobs** operate at once.
-    The separate `serve.downloads` setting controls how many **tracks** download in
-    parallel *within* a single job. They are independent, and raising one does not affect
-    the other.
+    The separate `serve.downloads` setting controls how many **video and audio tracks**
+    download in parallel *within* a single job, with up to four subtitles beside them. They
+    are independent, and raising one does not affect the other.
 
 Each job worker loop drains the priority deque first, then the FIFO queue. The loop
 skips the stale FIFO copy of a promoted job, so it does not do the job twice. When

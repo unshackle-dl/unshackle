@@ -271,7 +271,7 @@ def test_an_option_that_mkvpropedit_cannot_apply_takes_mkvmerge():
 
 @pytest.mark.parametrize(
     ("during_download", "downloads", "sample", "expected"),
-    [(False, 3, None, False), (True, 3, None, True), (True, 2, None, False), (True, 3, (0, 20), False)],
+    [(False, 2, None, False), (True, 2, None, True), (True, 1, None, False), (True, 2, (0, 20), False)],
 )
 def test_streamable(title, monkeypatch, during_download, downloads, sample, expected):
     monkeypatch.setattr(config, "muxing", {"during_download": during_download})

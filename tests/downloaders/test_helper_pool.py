@@ -225,7 +225,7 @@ def test_a_process_that_died_while_idle_is_replaced(
 
 
 @pytest.mark.usefixtures("native")
-def test_two_batches_at_once_on_one_session_get_a_process_each(
+def test_two_batches_at_once_get_a_process_each_and_the_next_takes_the_last_used(
     server: KeepAlive, tmp_path: Path, started: list[helper.Process]
 ) -> None:
     session = Session()
@@ -247,6 +247,10 @@ def test_two_batches_at_once_on_one_session_get_a_process_each(
         thread.join(DEADLINE)
     assert errors == []
     assert len(started) == 2 and sorted(pids(session)) == sorted(p.proc.pid for p in started)
+    last = pids(session)[-1]
+    batch(server, spec, tmp_path / "c", count=1)
+    assert len(started) == 2 and pids(session)[-1] == last
+    assert len(server.connections) == 2
 
 
 @pytest.mark.usefixtures("native")

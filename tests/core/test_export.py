@@ -20,6 +20,7 @@ import pytest
 
 from tests.core.key_resolver import install_batch
 from unshackle.commands.dl import add_stripped_copies, replace_sdh_tracks
+from unshackle.core import export_writer
 from unshackle.core.drm.clearkey import ClearKey
 from unshackle.core.drm.clearkey_cenc import ClearKeyCENC
 from unshackle.core.export_writer import ExportWriter
@@ -127,6 +128,15 @@ def test_drm_free_track_exports(tmp_path: Path) -> None:
     assert tinfo["x-unshackle"]["meta"]["name"] == "Example Movie"
     assert set(tinfo["x-unshackle"]["tracks"]) == {"v1"}
     assert "keys" not in tinfo and "drm" not in tinfo
+
+
+def test_tracks_that_end_together_capture_the_manifest_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    writer, title = make_writer(tmp_path), make_title()
+    held: list[bool] = []
+    monkeypatch.setattr(export_writer, "capture", lambda tracks: held.append(writer.lock.locked()) or {})
+    for track in title.tracks:
+        writer.record(title, track)
+    assert held == [True]
 
 
 def test_clearkey_drm_exports_track_without_keys(tmp_path: Path) -> None:

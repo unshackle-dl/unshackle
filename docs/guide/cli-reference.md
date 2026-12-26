@@ -241,7 +241,7 @@ Keep only certain track types, or skip certain track types.
 | `--adaptive-workers` / `--no-adaptive-workers` | on | Change the connections of a segmented track while it downloads: more while more are faster, fewer when fewer are as fast or on 429, 5xx or resets, but never fewer than `--workers` except on a 429. It starts at `--workers` and goes no higher than `--max-adaptive-workers`. It does nothing under `--speed-limit`. |
 | `--max-adaptive-workers` | `--workers`, else 64 | The most connections of a track. The connections above the workers of each track come from one budget of the run, which the tracks that download at the same time share. unshackle refuses a value below the workers. |
 | `--continue-downloads` | off | Keep completed segment files across runs and resume a previously failed download. One-off enable of the [`continue_downloads`](../reference/configuration/download.md#continue_downloads) config option. |
-| `--downloads` | `1` | Number of tracks downloaded concurrently. |
+| `--downloads` | `1` | Number of video and audio tracks downloaded concurrently. Up to four subtitles download beside them; with `--skip-subtitle-errors`, the subtitles download one at a time after them. |
 | `--speed-limit` | unlimited | Cap total download speed across all threads and tracks, e.g. `500k`, `5M`, `1.5G` or plain bytes/sec. Values are bytes, not bits (`5M` = 5.0 MB/s). `off` disables a configured limit. |
 | `--no-cache` | off | Bypass the title cache. |
 | `--reset-cache` | off | Clear the title cache. |

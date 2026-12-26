@@ -1011,10 +1011,10 @@ def close_all(processes: list[Process]) -> None:
 
 
 def take(session: Any, path: Path) -> Process:
-    """An idle process of the HTTP session that is still running, else a new one."""
+    """The last used idle process of the HTTP session that still runs, whose connections are open, else a new one."""
     with idle_lock:
         kept = idle.get(session, []) if session is not None else []
-        for worker in [w for w in kept if w.path == path]:
+        for worker in [w for w in reversed(kept) if w.path == path]:
             kept.remove(worker)
             if worker.proc.poll() is None:
                 return worker

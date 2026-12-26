@@ -10,9 +10,15 @@ longer truncate the video/audio that still gets muxed.
 
 from __future__ import annotations
 
+import os
+import signal
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
-from unshackle.commands.dl import download_tracks_in_passes
+from unshackle.commands import dl as dl_module
+from unshackle.commands.dl import SUBTITLE_DOWNLOADS, download_tracks_in_passes
 from unshackle.core import process_exit
 from unshackle.core.constants import DOWNLOAD_CANCELLED, RunCancel
 from unshackle.core.tracks import Audio, Subtitle, Video
@@ -48,6 +54,9 @@ def make_subtitle(track_id: str, language: str) -> Subtitle:
         language=language,
         codec=Subtitle.Codec.WebVTT,
     )
+
+
+WAIT = 10.0
 
 
 class Harness:
@@ -167,3 +176,104 @@ def test_cancel_event_is_reset_between_titles():
 
     assert set(h.completed) == {"v", "a"}
     assert h.early_returned == []
+
+
+def test_the_subtitles_download_beside_the_video():
+    """With one video or audio track at a time, SUBTITLE_DOWNLOADS subtitles run together and none waits for the video."""
+    subtitles = [make_subtitle(f"s{i}", "en") for i in range(SUBTITLE_DOWNLOADS * 2)]
+    together = threading.Barrier(SUBTITLE_DOWNLOADS)
+    all_subtitles = threading.Semaphore(0)
+    media_threads: set[int] = set()
+    subtitle_threads: set[int] = set()
+
+    def run_one(track, _index):
+        if isinstance(track, Subtitle):
+            subtitle_threads.add(threading.get_ident())
+            together.wait(WAIT)
+            all_subtitles.release()
+            return
+        media_threads.add(threading.get_ident())
+        if track.id == "v":
+            assert all(all_subtitles.acquire(timeout=WAIT) for _ in subtitles)
+
+    download_tracks_in_passes(
+        [make_video(), make_audio(), *subtitles],
+        1,
+        run_one,
+        skip_subtitle_errors=False,
+        on_subtitle_skipped=lambda track: None,
+    )
+
+    assert (len(media_threads), len(subtitle_threads)) == (1, SUBTITLE_DOWNLOADS)
+
+
+@pytest.mark.parametrize("failing", ["v", "s0"])
+def test_a_failure_in_one_pool_cancels_the_other(failing):
+    """The failed track raises its error, the other pool sees the cancel, and no waiting track downloads."""
+    tracks = [make_video(), make_audio(), *(make_subtitle(f"s{i}", "en") for i in range(SUBTITLE_DOWNLOADS * 2))]
+    others = {"v", *(f"s{i}" for i in range(SUBTITLE_DOWNLOADS))}
+    in_flight = threading.Barrier(len(others))
+    cancelled: list[str] = []
+
+    def run_one(track, _index):
+        if track.id in others:
+            in_flight.wait(WAIT)
+        if track.id == failing:
+            DOWNLOAD_CANCELLED.set()
+            raise RuntimeError(f"{track.id} failed")
+        assert DOWNLOAD_CANCELLED.wait(WAIT)
+        cancelled.append(track.id)
+
+    with pytest.raises(RuntimeError, match=f"{failing} failed"):
+        download_tracks_in_passes(
+            tracks,
+            1,
+            run_one,
+            skip_subtitle_errors=False,
+            on_subtitle_skipped=lambda track: None,
+        )
+
+    assert sorted(cancelled) == sorted(t.id for t in tracks if t.id != failing)
+    assert not DOWNLOAD_CANCELLED.is_set()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the test sends SIGINT to the main thread")
+def test_a_second_ctrl_c_ends_the_wait_for_both_pools(monkeypatch):
+    main = threading.main_thread().ident
+    waiting, release = threading.Event(), threading.Event()
+    submitted = threading.Semaphore(0)
+    ended: list[str] = []
+
+    class Pool(ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            future = super().submit(*args, **kwargs)
+            submitted.release()
+            return future
+
+        def shutdown(self, *args, **kwargs):
+            waiting.set()
+            super().shutdown(*args, **kwargs)
+
+    monkeypatch.setattr(dl_module, "ThreadPoolExecutor", Pool)
+
+    def run_one(track, _index):
+        if isinstance(track, Subtitle):
+            assert submitted.acquire(timeout=WAIT) and submitted.acquire(timeout=WAIT)
+            signal.pthread_kill(main, signal.SIGINT)
+            assert waiting.wait(WAIT) and DOWNLOAD_CANCELLED.is_set()
+            signal.pthread_kill(main, signal.SIGINT)
+        release.wait(WAIT)
+        ended.append(track.id)
+
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            download_tracks_in_passes(
+                [make_video(), make_subtitle("s", "en")],
+                1,
+                run_one,
+                skip_subtitle_errors=False,
+                on_subtitle_skipped=lambda track: None,
+            )
+        assert ended == [] and RunCancel.pressed and DOWNLOAD_CANCELLED.is_set()
+    finally:
+        release.set()

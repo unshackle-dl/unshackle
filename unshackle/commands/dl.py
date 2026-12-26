@@ -511,6 +511,13 @@ def apply_service_dl_overrides(ctx: click.Context, service_dl_config: dict[str, 
             log.warning(f"Failed to apply service dl override '{name}'={value!r}: {e}")
 
 
+SUBTITLE_DOWNLOADS = 4
+"""The subtitles of a title that download at the same time, beside the ``--downloads`` video and audio tracks.
+
+A segmented subtitle opens as many connections as a video, so more subtitles take CPU and connections from the video.
+"""
+
+
 def download_tracks_in_passes(
     tracks: Iterable[AnyTrack],
     max_concurrent: int,
@@ -521,6 +528,9 @@ def download_tracks_in_passes(
 ) -> None:
     """Download a title's tracks so a skippable subtitle failure cannot corrupt the rest.
 
+    ``max_concurrent`` counts the video and audio tracks. The subtitles download beside them in a pool of
+    ``SUBTITLE_DOWNLOADS``, so a small subtitle does not wait for a whole video.
+
     A failed track sets the process-global ``DOWNLOAD_CANCELLED`` event, making other in-flight
     tracks early-return without raising. With ``skip_subtitle_errors`` set, video/audio download
     concurrently first. The subtitles then download one at a time (a concurrent pass would let one
@@ -528,9 +538,10 @@ def download_tracks_in_passes(
     Video/audio failures stay fatal. This function clears the event on entry (stale cancel from a
     prior title) and on exit (never leave it set for later code). A Ctrl+C leaves it set: a second
     Ctrl+C while the pool waits must not let the tracks that still run carry on. It also sets ``RunCancel``,
-    which ends each wait of a track for a remote server, so a lost remote session opens no new one.
+    which ends each wait of a track for a remote server, so a lost remote session opens no new one. The shutdowns
+    share one ``finally``, not two ``with`` blocks, so that the second Ctrl+C ends the wait for both pools.
 
-    The pool reports through a queue: Ctrl+C in ``futures.wait`` can leave the lock of a future held, and its track
+    The pools report through one queue: Ctrl+C in ``futures.wait`` can leave the lock of a future held, and its track
     then never ends.
 
     ``run_one(track, index)`` downloads a single track. ``on_subtitle_skipped(track)`` records a
@@ -564,24 +575,27 @@ def download_tracks_in_passes(
             outcomes.put(None)
 
     try:
-        with ThreadPoolExecutor(max_concurrent) as pool:
-            try:
-                for i, track in primary:
-                    pool.submit(download, track, i)
-                left = len(primary)
-                while left:
-                    # timed: on Windows an untimed wait holds Ctrl+C back until a track ends
-                    with contextlib.suppress(Empty):
-                        failure = outcomes.get(timeout=0.5)
-                        left -= 1
-                        error = error or failure
-                        if isinstance(error, KeyboardInterrupt):
-                            raise error
-            except KeyboardInterrupt:
-                # Ctrl+C reaches only this thread; the pool exit waits for the tracks unless they see the cancel
-                RunCancel.pressed = True
-                DOWNLOAD_CANCELLED.set()
-                raise
+        pool, subtitle_pool = ThreadPoolExecutor(max_concurrent), ThreadPoolExecutor(SUBTITLE_DOWNLOADS)
+        try:
+            for i, track in primary:
+                (subtitle_pool if isinstance(track, Subtitle) else pool).submit(download, track, i)
+            left = len(primary)
+            while left:
+                # timed: on Windows an untimed wait holds Ctrl+C back until a track ends
+                with contextlib.suppress(Empty):
+                    failure = outcomes.get(timeout=0.5)
+                    left -= 1
+                    error = error or failure
+                    if isinstance(error, KeyboardInterrupt):
+                        raise error
+        except KeyboardInterrupt:
+            # Ctrl+C reaches only this thread; the pool exit waits for the tracks unless they see the cancel
+            RunCancel.pressed = True
+            DOWNLOAD_CANCELLED.set()
+            raise
+        finally:
+            pool.shutdown()
+            subtitle_pool.shutdown()
 
         if error:
             raise error  # a video/audio failure is fatal
@@ -1382,7 +1396,7 @@ class dl:
             "One-off enable of the continue_downloads config option."
         ),
     )
-    @click.option("--downloads", type=int, default=1, help="Amount of tracks to download concurrently.")
+    @click.option("--downloads", type=int, default=1, help="Amount of video and audio tracks to download concurrently.")
     @click.option(
         "--speed-limit",
         "speed_limit",
