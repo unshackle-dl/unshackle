@@ -3237,6 +3237,10 @@ because HLS variants carry no language.</p>
 <p>DASH and HLS <code>to_tracks</code> skip a Representation or variant whose codec unshackle does not
 know, and log one warning with its codec string. They raise <code>ValueError</code> only when they skip at
 least one and no track is left.</p>
+<p>An HLS master can list one rendition in several audio groups. <code>to_tracks</code> makes one track from it, and
+<code>track.data["hls"]["media"]</code> holds the entry of the group with the lowest variant <code>BANDWIDTH</code>. If you
+read a bitrate from its <code>group_id</code>, the value can be lower than the real one, because the master does
+not say for which group the file was encoded.</p>
 <h3 id="segment-filtering-hooks">Segment-filtering hooks<a class="headerlink" href="#segment-filtering-hooks" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>HLS</strong>: set <code>track.OnSegmentFilter(segment)</code> to drop unwanted segments (ads/bumpers).
