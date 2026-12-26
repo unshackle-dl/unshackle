@@ -36,6 +36,7 @@ from unshackle.core.api.handlers import (
     validate_server_accounts,
 )
 from unshackle.core.api.key_policy import KeyPolicy, api_keys, rate_limit_error
+from unshackle.core.api.licence_cap import is_whole_number
 from unshackle.core.api.routes import cors_middleware, no_5xx_middleware, setup_routes
 from unshackle.core.api.stats import (
     cdm_log_middleware,
@@ -146,8 +147,8 @@ def _install_service_refresh(app: web.Application) -> None:
     app.on_cleanup.append(stop)
 
 
-RESTART_KEYS = ("remote_only", "services_refresh_interval")
-"""``serve.*`` keys a reload cannot apply: they decide routes or tasks fixed at startup."""
+RESTART_KEYS = {"remote_only": False, "services_refresh_interval": 0, "max_concurrent_downloads": 2}
+"""``serve.*`` keys a reload cannot apply, with their defaults: they decide routes or tasks fixed at startup."""
 
 log = logging.getLogger("serve")
 
@@ -178,6 +179,10 @@ def _prepare_serve(serve: dict, no_key: bool, app_config: Any = None) -> str | N
         parse_speed_limit(serve.get("global_speed_limit"))
     except ValueError as e:
         raise ValueError(f"serve.global_speed_limit: {e}") from e
+    for key in ("max_concurrent_downloads", "job_retention_hours"):
+        value = serve.get(key, 1)
+        if not is_whole_number(value) or value < 1:
+            raise ValueError(f"serve.{key} must be a whole number of 1 or more, not {value!r}")
 
     users = serve.get("users", {})
     if isinstance(users, dict):
@@ -286,7 +291,9 @@ def reload_config(app: web.Application, *, no_key: bool, serve_widevine: bool, s
         log.error(f"Config reload rejected, keeping the running config: {str(e).removeprefix('ERROR: ')}")
         return False
 
-    changed = [k for k in RESTART_KEYS if serve.get(k) != config.serve.get(k)]
+    changed = [
+        k for k, default in RESTART_KEYS.items() if (serve.get(k) or default) != (config.serve.get(k) or default)
+    ]
     if serve_playready and bool(serve.get("playready_devices")) != ("playready_app" in app):
         changed.append("playready_devices (first device added or last removed)")
     if dashboard_key(serve) and not any(r.canonical.startswith(DASHBOARD_PREFIX) for r in app.router.resources()):

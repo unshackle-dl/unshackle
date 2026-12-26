@@ -493,9 +493,8 @@ def perform_download(
 class DownloadQueueManager:
     """Manages download job queue with configurable concurrency limits."""
 
-    def __init__(self, max_concurrent_downloads: int = 2, job_retention_hours: int = 24) -> None:
+    def __init__(self, max_concurrent_downloads: int = 2) -> None:
         self.max_concurrent_downloads = max_concurrent_downloads
-        self.job_retention_hours = job_retention_hours
 
         self._jobs: dict[str, DownloadJob] = {}
         self._job_queue: asyncio.Queue = asyncio.Queue()
@@ -509,8 +508,16 @@ class DownloadQueueManager:
         self._subscribers: dict[str, list[asyncio.Queue]] = {}
 
         log.info(
-            f"Initialized download queue manager: max_concurrent={max_concurrent_downloads}, retention_hours={job_retention_hours}"
+            f"Initialized download queue manager: max_concurrent={max_concurrent_downloads}, "
+            f"retention_hours={self.job_retention_hours}"
         )
+
+    @property
+    def job_retention_hours(self) -> int:
+        """Hours a finished job stays in the live list (serve.job_retention_hours, default 24)."""
+        from unshackle.core.config import config
+
+        return config.serve.get("job_retention_hours", 24)
 
     def create_job(self, service: str, title_id: str, owner_key: str | None = None, **parameters: Any) -> DownloadJob:
         """Make a new download job and add it to the queue."""
@@ -675,15 +682,13 @@ class DownloadQueueManager:
 
     def cleanup_old_jobs(self) -> int:
         """Remove jobs older than retention period."""
-        cutoff_time = datetime.now() - timedelta(hours=self.job_retention_hours)
-        jobs_to_remove = []
-
-        for job_id, job in self._jobs.items():
-            if job.status in TERMINAL_STATUSES:
-                if job.completed_time and job.completed_time < cutoff_time:
-                    jobs_to_remove.append(job_id)
-                elif not job.completed_time and job.created_time < cutoff_time:
-                    jobs_to_remove.append(job_id)
+        now = datetime.now()
+        retention = timedelta(hours=self.job_retention_hours)
+        jobs_to_remove = [
+            job_id
+            for job_id, job in self._jobs.items()
+            if job.status in TERMINAL_STATUSES and now - (job.completed_time or job.created_time) > retention
+        ]
 
         for job_id in jobs_to_remove:
             del self._jobs[job_id]
@@ -918,10 +923,7 @@ def get_download_manager() -> DownloadQueueManager:
     if download_manager is None:
         from unshackle.core.config import config
 
-        max_concurrent = getattr(config, "max_concurrent_downloads", 2)
-        retention_hours = getattr(config, "download_job_retention_hours", 24)
-
-        download_manager = DownloadQueueManager(max_concurrent, retention_hours)
+        download_manager = DownloadQueueManager(config.serve.get("max_concurrent_downloads", 2))
 
     return download_manager
 

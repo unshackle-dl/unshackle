@@ -131,3 +131,34 @@ def test_reload_with_a_limit_changes_the_job_share_only(running: tuple[web.Appli
     assert _reload(app) is True
     assert DownloadQueueManager(max_concurrent_downloads=2).worker_speed_limit() == 3_000_000
     assert requests_downloader.speed_limiter is None
+
+
+@pytest.mark.parametrize("key", ["max_concurrent_downloads", "job_retention_hours"])
+@pytest.mark.parametrize("value", [0, -1, True, "3", 1.5, None])
+def test_job_settings_must_be_whole_numbers_of_1_or_more(
+    running: tuple[web.Application, Path], caplog: pytest.LogCaptureFixture, key: str, value: object
+) -> None:
+    app, path = running
+    _write(path, users={"new": {"devices": ["dev"]}}, **{key: value})
+
+    with caplog.at_level(logging.ERROR, logger=LOG.name):
+        assert _reload(app) is False
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Config reload rejected, keeping the running config: serve.{key} must be a whole number of 1 or more, not {value!r}"
+    ]
+    assert set(app["config"]["users"]) == {"old", "api"}
+
+
+def test_a_new_job_count_needs_a_restart_and_a_new_retention_does_not(
+    running: tuple[web.Application, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    app, path = running
+    manager = DownloadQueueManager()
+    _write(path, users={"old": {"devices": ["dev"]}}, max_concurrent_downloads=3)
+    with caplog.at_level(logging.WARNING, logger=LOG.name):
+        assert _reload(app) is False
+    assert "Config reload skipped, restart to apply: max_concurrent_downloads" in caplog.messages
+
+    _write(path, users={"old": {"devices": ["dev"]}}, max_concurrent_downloads=2, job_retention_hours=48)
+    assert _reload(app) is True
+    assert manager.job_retention_hours == 48

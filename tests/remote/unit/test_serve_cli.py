@@ -144,11 +144,13 @@ def start_serve(runner: CliRunner, monkeypatch: pytest.MonkeyPatch, serve_cfg: d
         ({"tiers": {"bot": {"rate_limit": True}}}, "serve.tiers.bot.rate_limit"),
         ({"users": {"k": {"username": "bot", "rate_limit": -1}}}, "serve.users.bot.rate_limit"),
         ({"users": {"k": {"username": "bot", "tier": "gone"}}}, "no such tier 'gone'"),
+        ({"max_concurrent_downloads": "3"}, "serve.max_concurrent_downloads must be a whole number of 1 or more"),
+        ({"job_retention_hours": 0}, "serve.job_retention_hours must be a whole number of 1 or more"),
     ],
 )
-def test_bad_rate_limit_config_stops_the_server(
+def test_bad_serve_config_stops_the_server(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, serve_cfg: dict, expected: str
 ) -> None:
-    """A tier or rate limit the reader would silently treat as "no limit" must fail at startup."""
+    """A bad value must fail at startup, above all a tier or rate limit that would silently mean "no limit"."""
     started, output = start_serve(runner, monkeypatch, serve_cfg)
     assert not started and expected in output

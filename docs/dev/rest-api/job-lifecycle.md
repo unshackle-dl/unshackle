@@ -331,25 +331,17 @@ priority deque for the jobs it bumped to the front. On the first job, it starts
 a fixed pool of job worker tasks plus one cleanup task. The start is idempotent, so
 later jobs reuse the same pool.
 
-- **Concurrency**: `max_concurrent_downloads` (default **2**) caps it. That many
+- **Concurrency**: [`serve.max_concurrent_downloads`](../../reference/configuration/services.md#serve) caps it. That many
   jobs can be in `downloading` at once. The rest wait in `queued`.
-- **Retention**: `job_retention_hours` (default **24**) controls it. An hourly
+- **Retention**: [`serve.job_retention_hours`](../../reference/configuration/services.md#serve) controls it. An hourly
   cleanup task removes terminal jobs whose completion time (or, if never started,
   creation time) is older than the retention window.
 
 !!! note "Two concurrency knobs that are easy to conflate"
-    `max_concurrent_downloads` caps how many separate download **jobs** operate at once.
+    `serve.max_concurrent_downloads` caps how many separate download **jobs** operate at once.
     The separate `serve.downloads` setting controls how many **tracks** download in
     parallel *within* a single job. They are independent, and raising one does not affect
     the other.
-
-!!! note "Concurrency and retention config keys"
-    The manager reads these as top-level config attributes
-    (`config.max_concurrent_downloads` and `config.download_job_retention_hours`).
-    Those keys are not part of the standard config schema, so in practice the built-in
-    defaults of **2** and **24** apply. [`GET /api/config`](endpoints.md) gives the
-    live values. The related `serve.history_limit` (default
-    **100**) instead controls how many entries the on-disk history file keeps.
 
 Each job worker loop drains the priority deque first, then the FIFO queue. The loop
 skips the stale FIFO copy of a promoted job, so it does not do the job twice. When

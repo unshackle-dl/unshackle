@@ -13,15 +13,18 @@ from typing import Any
 
 import pytest
 
+from unshackle.core.api import download_manager
 from unshackle.core.api.download_manager import DownloadJob, DownloadQueueManager, JobStatus
+from unshackle.core.config import config
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
-def manager() -> DownloadQueueManager:
+def manager(monkeypatch: pytest.MonkeyPatch) -> DownloadQueueManager:
     """Fresh manager. We never call start_workers() so no async tasks are created."""
-    return DownloadQueueManager(max_concurrent_downloads=2, job_retention_hours=24)
+    monkeypatch.setattr(config, "serve", {})
+    return DownloadQueueManager(max_concurrent_downloads=2)
 
 
 def test_to_dict_short_vs_full(manager: DownloadQueueManager) -> None:
@@ -578,3 +581,47 @@ async def test_shutdown_cancels_every_job_and_ends_each_stream_on_its_terminal_e
         assert events[-1] == "cancelled"
     with pytest.raises(APIError):
         manager.create_job("EXAMPLE", "v")
+
+
+@pytest.mark.parametrize(("serve", "slots"), [({}, 2), ({"max_concurrent_downloads": 3}, 3)])
+async def test_serve_sets_how_many_jobs_download_at_once(
+    monkeypatch: pytest.MonkeyPatch, serve: dict[str, int], slots: int
+) -> None:
+    monkeypatch.setattr(config, "serve", serve)
+    full = asyncio.Event()
+    running: list[str] = []
+
+    async def hold(self: DownloadQueueManager, job: DownloadJob) -> None:
+        running.append(job.job_id)
+        if len(running) == slots:
+            full.set()
+        await asyncio.Event().wait()
+
+    async def no_cleanup(self: DownloadQueueManager) -> None:
+        pass
+
+    monkeypatch.setattr(DownloadQueueManager, "execute_download", hold)
+    monkeypatch.setattr(DownloadQueueManager, "cleanup_worker", no_cleanup)
+    manager = download_manager.get_download_manager()
+    jobs = [manager.create_job("EXAMPLE", str(n)) for n in range(4)]
+    await manager.start_workers()
+    try:
+        await asyncio.wait_for(full.wait(), 5)
+        await asyncio.sleep(0)
+        assert [job.status for job in jobs] == [JobStatus.DOWNLOADING] * slots + [JobStatus.QUEUED] * (4 - slots)
+    finally:
+        await manager.shutdown()
+
+
+def test_job_retention_follows_the_running_config(
+    monkeypatch: pytest.MonkeyPatch, manager: DownloadQueueManager
+) -> None:
+    job = manager.create_job("EXAMPLE", "t")
+    job.status = JobStatus.COMPLETED
+    job.completed_time = datetime.now() - timedelta(hours=48)
+
+    for hours in (72, 999_999_999):
+        monkeypatch.setattr(config, "serve", {"job_retention_hours": hours})
+        assert manager.cleanup_old_jobs() == 0
+    monkeypatch.setattr(config, "serve", {"job_retention_hours": 47})
+    assert manager.cleanup_old_jobs() == 1

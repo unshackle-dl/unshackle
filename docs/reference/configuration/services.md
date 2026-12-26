@@ -190,11 +190,13 @@ is the [Server](../../dev/rest-api/index.md) section of the user guide. These ar
 | `dashboard` | dict | *(unset)* | Server dashboard: `key` is the API key for the read-only `/api/dashboard/` endpoints (status, remote sessions, remote session logs, jobs, keys, services, health, logs, SSE events). Unset leaves those routes unregistered, and a reload that removes the key makes them answer `404`. See [dashboard endpoints](../../dev/rest-api/dashboard.md). |
 | `session_ttl` | int (s) | `300` | Seconds a remote session can stay idle before it expires. An open session channel, or a request that works on the remote session, keeps it from expiring, so it does not expire during a long download. A remote session that still logs in can stay idle for the larger of this value and 600 seconds. A client that closes or loses its channel and does not come back loses its remote session sooner: see [Client presence](../../dev/rest-api/remote-sessions.md#client-presence). |
 | `max_sessions` | int or null | `100` | Maximum concurrent remote sessions. At the cap, a new remote session ends one: the server picks first among the remote sessions that no request works on, then among those of the API key that holds the most (on an API key with `shared: true`, of the person that holds the most), and takes the least recently used. Set it to `null` or `0` for no limit, which is also what `/api/dashboard/status` then reports, so a dashboard can tell "no cap" from a cap that happens to sit at the default. |
+| `max_concurrent_downloads` | int | `2` | How many download jobs run at the same time. The rest wait in the queue. Each running job is a process with its own memory and connections. |
+| `job_retention_hours` | int (h) | `24` | How long a finished job stays in the job list. The on-disk history is separate: see `history_limit`. |
 | `history_limit` | int | `100` | How many finished jobs to retain in history. |
 | `compression_level` | int | `1` | gzip level for responses to a client that takes neither zstd nor brotli. Any level above `0` gives the same zstd and brotli output: the level sets gzip only. `0` turns off response compression. |
 | `services_refresh_interval` | int (s) | `0` | How often the server pulls the git-backed service repositories in `directories.services` and hot-reloads the services that changed. `0` turns it off. A service with a running or queued job, or a live remote session, is staged and swaps to the new code as soon as its last job and session finish. |
 | `services_staged_max_age` | int (s) | `0` | How long a staged service waits for its jobs and sessions before the server swaps it in anyway. `0` waits forever. Set it on a server whose popular services never have a quiet moment. A session that is live at the swap keeps the old code until it ends; a running job keeps its old code too. |
-| `global_speed_limit` | str | *(unlimited)* | Server-wide download speed cap, e.g. `10M`, `1.5G` or plain bytes/sec (same format as `speed_limit`). Each download job gets an equal share: the cap divided by the number of download job slots (2 by default, see [job lifecycle](../../dev/rest-api/job-lifecycle.md)). A job that runs alone still gets only its share. The server ignores per-job speed limits while it is set. |
+| `global_speed_limit` | str | *(unlimited)* | Server-wide download speed cap, e.g. `10M`, `1.5G` or plain bytes/sec (same format as `speed_limit`). Each download job gets an equal share: the cap divided by `max_concurrent_downloads`. A job that runs alone still gets only its share. The server ignores per-job speed limits while it is set. |
 | `cdm_overrides` | list or bool | *(unset)* | Allowed per-request CDM overrides: a list of permitted device names, or `true` for any. Unset rejects every override. |
 | `allow_job_credentials` | bool | `false` | Permit clients to supply credentials per job. |
 | `server_accounts` | dict | `{}` | Services whose remote sessions use the server's own `credentials` and cookie files instead of the client's (see below). |
@@ -216,11 +218,15 @@ list.
     or validate keeps the running settings and logs the reason. Each download job starts in a
     new process that reads the file on disk, so a job fails until you correct a rejected file.
 
-    A change to `remote_only`, `services_refresh_interval`, the first PlayReady device, a
-    `dashboard.key` on a server that started without one, or any command-line flag needs a
-    restart, and the log says so. A reload that removes `dashboard.key` closes the dashboard: its
-    routes answer `404` and an open `/api/dashboard/events` connection ends. A new
-    `global_speed_limit` applies to jobs that start after the reload; running jobs keep their share. Windows has no `SIGHUP`: restart the server there.
+    A change to `remote_only`, `services_refresh_interval`, `max_concurrent_downloads`, the first
+    PlayReady device, a `dashboard.key` on a server that started without one, or any command-line
+    flag needs a restart. When a reload finds such a change, the server applies nothing from the
+    file and the log names the setting. A reload that removes `dashboard.key` closes the dashboard:
+    its routes answer `404` and an open `/api/dashboard/events` connection ends.
+
+    A new `global_speed_limit` applies to jobs that start after the reload; running jobs keep their
+    share. A new `job_retention_hours` applies to all jobs at the next hourly cleanup.
+    Windows has no `SIGHUP`: restart the server there.
 
 `server_cdm` decides whether the server runs the CDM licensing for that API key. Set it to
 `true` to enable every service, or to a list of service tags to enable only those. It is `false`
