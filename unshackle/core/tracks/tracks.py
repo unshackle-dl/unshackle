@@ -1372,7 +1372,7 @@ class Tracks:
                         errors.append(line)
                         if line.startswith("#GUI#warning"):
                             warnings.append(line.strip())
-                    if progress and "progress" in line:
+                    if progress and line.startswith("#GUI#progress"):
                         progress(total=100, completed=int(line.strip()[14:-1]))
 
                 returncode = p.wait()

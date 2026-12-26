@@ -1,6 +1,7 @@
 """A failed mkvmerge stops the run with one line that names the tool, its exit and its error."""
 
 import logging
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,7 +26,8 @@ def roomy_temp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(temp_module, "LOW_FREE_SPACE", 0)
 
 
-def mux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+def stubbed_movie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> Movie:
+    """A movie with one video, and mkvmerge replaced by the shell script."""
     monkeypatch.setattr(config.directories, "temp", tmp_path)
     stub = tmp_path / "mkvmerge"
     stub.write_text(f"#!/bin/sh\n{script}\n")
@@ -37,6 +39,11 @@ def mux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
     video.path = tmp_path / "v.mp4"
     video.path.write_bytes(b"video")
     movie.tracks.add(video)
+    return movie
+
+
+def mux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+    movie = stubbed_movie(tmp_path, monkeypatch, script)
     mux_title(
         movie,
         Placement(movie, root=tmp_path / "out", no_folder=True, no_source=True, sample=False),
@@ -78,6 +85,20 @@ def test_a_killed_muxer_stops_the_run(tmp_path: Path, monkeypatch: pytest.Monkey
         mux(tmp_path, monkeypatch, "kill -9 $$")
 
     assert raised.value.reason == "mkvmerge failed (signal 9)"
+
+
+def test_a_path_line_with_the_word_progress_is_not_a_percentage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = "echo \"The file '/x/in.progress/out.mkv' has been opened for writing.\"\necho '#GUI#progress 42%'"
+    movie = stubbed_movie(tmp_path, monkeypatch, script)
+    seen: list[int] = []
+
+    _, returncode, errors = movie.tracks.mux(
+        "Some Movie", progress=partial(lambda total, completed: seen.append(completed))
+    )
+
+    assert (returncode, errors, seen) == (0, [], [42])
 
 
 def test_the_stop_names_a_nearly_full_temp_volume_read_before_the_temp_files_go(
