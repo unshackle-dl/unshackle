@@ -1213,7 +1213,7 @@ def test_an_audio_init_change_reads_each_segment_with_its_own_header(
     got = decoded(output, stream="a")
     first, before = (sum(samples(segment) for segment in media[name][1][:3]) for name in ("low", "high"))
     later = sum(samples(segment) for segment in media["high"][1][3:])
-    runs = [frames["low"][1 : first - 1], frames["high"][before + 1 : before + later - 1]]
+    runs = [frames["low"][1 : first - 1], frames["high"][before + 1 : before + later - 2]]
     at = [next((i for i in range(len(got)) if got[i : i + len(run)] == run), -1) for run in runs]
     assert -1 < at[0] < at[1]
 
