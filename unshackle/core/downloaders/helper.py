@@ -4,11 +4,11 @@ unshackle runs the boltcutter binary from the scripts folder of this environment
 the binaries folders or PATH; a missing binary, or one of another job protocol, fails the run. boltcutter keeps the
 .!dev partial and resume, the range verdicts, the retry budget and the proxy, and splits a large single URL into
 ranged parallel parts. A batch keeps the submission window, races a slow or stalled segment with a second request,
-hands its last big segments to ranged parts on idle workers, runs more requests per worker for small segments when the
-worker count is the default, and with adaptive on follows its worker target. The connections above the workers of each
-batch come from one budget of the run, which this process splits among the running batches. A process stays with its
-HTTP session and runs the next batch on the connections of the last one. Under a speed limit it asks this process for
-byte grants from the one TokenBucket.
+hands its last big segments to ranged parts on idle workers and runs more requests per worker for small segments when
+the worker count is the default. With adaptive on, a batch and the parts of a single URL follow the worker target. The
+connections above the workers of each come from one budget of the run, which this process splits among the running
+batches and files in parts. A process stays with its HTTP session and runs the next batch on the connections of the
+last one. Under a speed limit it asks this process for byte grants from the one TokenBucket.
 requests prepares the requests of a requests session, one for the segments of a folder when only their URL and Range
 differ, so the URL, headers, auth, cookies and proxy are the ones requests would send; a redirect follows the limit and
 the cookie jar of the session kind. An HTTP session setting boltcutter cannot copy fails the batch (Uncopyable).
@@ -952,16 +952,17 @@ def merged_after_cancel(worker: Process, lines: Iterable[bytes]) -> Iterator[dic
 idle: weakref.WeakKeyDictionary[Any, list[Process]] = weakref.WeakKeyDictionary()
 idle_lock = threading.Lock()
 job_ids = itertools.count(1)
-# the running batches that hold a share of the run budget: job id to process and the most the batch can use
+# the running jobs that hold a share of the run budget: job id to process and the most the job can use
 sharing: dict[int, tuple[Process, int]] = {}
 budget_lock = threading.Lock()
 
 
 def spare(job: dict[str, Any]) -> int:
-    """The connections a job may run above its workers: none for a single file, or for a batch that neither fans out
-    nor adapts. It mirrors Job::fans and Job::adapts of boltcutter."""
-    adapts = job["adaptive"] and not job["grant"]
-    if not job["segmented"] or not (job["default_workers"] or adapts):
+    """The connections a job may run above its workers: none for a batch that neither fans out nor adapts, or for a
+    single file that may not get ranged parts or does not adapt. It mirrors Job::fans and Job::adapts of boltcutter."""
+    fans = job["segmented"] and job["default_workers"]
+    adapts = job["adaptive"] and (job["segmented"] or job["ranged"]) and not job["grant"]
+    if not (fans or adapts):
         return 0
     return int(job["ceiling"]) - int(job["workers"])
 
@@ -1057,18 +1058,20 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
     job_id = next(job_ids)
     worker = take(session, path)
     most = spare(job)
+    # a single file takes its share once it is in ranged parts
+    shares = most > 0 and job["segmented"]
     # under the lock, so that no share line for this job reaches its process before the job
     with budget_lock:
         try:
-            if most > 0:
+            if shares:
                 sharing[job_id] = (worker, most)
-            job["extra"] = share_out(job_id) if most > 0 else 0
+            job["extra"] = share_out(job_id) if shares else 0
             worker = start(worker, path, dict(id=job_id, job=job))
         except BaseException:
             if sharing.pop(job_id, None) is not None:
                 share_out()
             raise
-        if most > 0:
+        if shares:
             sharing[job_id] = (worker, most)
     assert worker.proc.stdout is not None
     # a line cut by the death of the helper ends the events: its exit says why
@@ -1082,6 +1085,11 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
     unknown: set[str] = set()
     Events = tuple[dict[str, Any], ...]
 
+    def give_back() -> None:
+        with budget_lock:
+            if sharing.pop(job_id, None) is not None:
+                share_out()
+
     def on_file(event: dict[str, Any]) -> Events:
         files.add(event["index"])
         if "merge" in job:
@@ -1093,6 +1101,13 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
         nonlocal error
         if error is None:
             error = MergeRefused(f"{event['reason']}: {event['message']}")
+
+    def on_total(event: dict[str, Any]) -> Events:
+        if most > 0 and event.get("parts", 0) > job["workers"]:
+            with budget_lock:
+                sharing[job_id] = (worker, most)
+                share_out()
+        return (dict(total=event["n"]),)
 
     def on_want(event: dict[str, Any]) -> None:
         if dl.speed_limiter is not None:
@@ -1131,6 +1146,7 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
         dl.log_worker_target(event["old"], event["new"], event["speed_bps"], event["reason"])
 
     def on_ranged_failed(event: dict[str, Any]) -> None:
+        give_back()
         exc = raised.pop(event.get("head"), None) or failure(event, url_of(event))
         dl.log_ranged_failure(exc, dl.permanent_status(exc))
 
@@ -1161,7 +1177,7 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
         "aes": lambda event: (dict(aes=(event["index"], event["note"], event["bytes"], event["file"])),),
         "kids": lambda event: (dict(kids=(event["index"], event["kids"])),),
         "refused": on_refused,
-        "total": lambda event: (dict(total=event["n"]),),
+        "total": on_total,
         "advance": lambda event: (dict(advance=event["n"]),),
         "want": on_want,
         "rate": on_rate,
@@ -1193,9 +1209,7 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
         if rest is not None and "merge" in job:
             yield from merged_after_cancel(worker, rest)
     finally:
-        with budget_lock:
-            if sharing.pop(job_id, None) is not None:
-                share_out()
+        give_back()
         if ok and error is None:
             give(session, worker)
         else:

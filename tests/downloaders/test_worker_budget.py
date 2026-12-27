@@ -1,5 +1,6 @@
-"""The connections above the workers of each batch come from one budget of the run, which helper splits equally."""
+"""The connections above the workers of each download come from one budget of the run, which helper splits equally."""
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -70,12 +71,13 @@ def test_the_remainder_goes_to_the_oldest_and_no_batch_gets_more_than_it_can_use
         ),
         (dict(segmented=True, grant=4096, adaptive=True, default_workers=False, hooks=False, ceiling=40, workers=8), 0),
         (dict(segmented=True, grant=0, adaptive=False, default_workers=True, hooks=True, ceiling=64, workers=16), 48),
-        (dict(segmented=False, grant=0, adaptive=True, default_workers=True, hooks=False, ceiling=64, workers=16), 0),
+        (dict(segmented=False, ranged=True, grant=0, adaptive=True, default_workers=True, ceiling=64, workers=16), 48),
+        (dict(segmented=False, ranged=True, grant=0, adaptive=True, default_workers=False, ceiling=8, workers=8), 0),
+        (dict(segmented=False, ranged=True, grant=0, adaptive=False, default_workers=True, ceiling=64, workers=16), 0),
+        (dict(segmented=False, ranged=False, grant=0, adaptive=True, default_workers=True, ceiling=64, workers=16), 0),
     ],
 )
-def test_only_a_batch_that_fans_out_or_that_adapts_without_a_speed_limit_shares(
-    job: dict[str, Any], spare: int
-) -> None:
+def test_only_a_job_that_can_run_more_connections_than_its_workers_shares(job: dict[str, Any], spare: int) -> None:
     assert helper.spare(job) == spare
 
 
@@ -116,6 +118,53 @@ def test_a_batch_holds_its_share_while_it_runs_and_gives_it_back_when_it_ends_or
         list(helper.run(dict(job, segments=[]), None))
     assert other.lines[-1] == {"id": 0, "extra": 48}
     assert list(helper.sharing) == [0]
+
+
+def single_file(worker: Any, lines: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The job of one adaptive file, whose process is worker and sends lines."""
+    worker.proc.stdout = iter([json.dumps(line).encode() + b"\n" for line in lines])
+    monkeypatch.setattr(helper, "binary", lambda: "boltcutter")
+    monkeypatch.setattr(helper, "take", lambda session, path: worker)
+    monkeypatch.setattr(helper, "give", lambda session, worker: None)
+    monkeypatch.setattr(helper, "start", lambda worker, path, line: worker)
+    job: dict[str, Any] = dict(segmented=False, ranged=True, grant=0, adaptive=True, default_workers=True)
+    return dict(job, ceiling=64, workers=16, segments=[dict(url="http://example.test/f", path="f")])
+
+
+@pytest.mark.parametrize(
+    ("total", "shares"),
+    [
+        ({"parts": 32}, [24, 48]),
+        ({"parts": 16}, []),
+        ({}, []),
+    ],
+)
+def test_a_single_file_takes_its_share_once_it_is_in_more_parts_than_workers(
+    total: dict[str, int], shares: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small file, a server with no ranges and an older boltcutter send no parts, so the other batches keep theirs."""
+    other, worker = Told(), Ends()
+    helper.sharing[0] = (other, 48)  # type: ignore[assignment]
+    lines = [dict(ev="total", n=9, **total), dict(ev="file", index=0, written=9), dict(ev="done", ok=True)]
+    job = single_file(worker, lines, monkeypatch)
+    assert dict(total=9) in list(helper.run(job, None))
+    assert job["extra"] == 0
+    assert [line["extra"] for line in other.lines] == shares
+    assert [line["extra"] for line in worker.lines] == shares[:1]
+    assert list(helper.sharing) == [0]
+
+
+def test_a_file_whose_parts_failed_gives_its_share_back_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    other, worker = Told(), Ends()
+    helper.sharing[0] = (other, 48)  # type: ignore[assignment]
+    failed = dict(ev="ranged_failed", kind="status", status=500, message="500", head=None)
+    lines = [dict(ev="total", n=9, parts=32), failed, dict(ev="advance", n=1), dict(ev="done", ok=False)]
+    events = helper.run(single_file(worker, lines, monkeypatch), None)
+    assert next(events) == dict(total=9)
+    assert next(events) == dict(advance=1)
+    assert [line["extra"] for line in other.lines] == [24, 48]
+    with pytest.raises(OSError):
+        list(events)
 
 
 @pytest.mark.parametrize("raised", [TypeError, KeyboardInterrupt])

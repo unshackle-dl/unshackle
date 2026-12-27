@@ -1396,7 +1396,7 @@ class dl:
         is_flag=True,
         default=True,
         help=(
-            "Scale the segment workers of each track from --workers up or down by the measured speed, "
+            "Scale the connections of each track from --workers up or down by the measured speed, "
             "429 answers and server errors, up to --max-adaptive-workers. On by default."
         ),
     )

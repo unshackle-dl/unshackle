@@ -1397,7 +1397,7 @@ async def download(request: web.Request) -> web.Response:
                 type: boolean
                 default: true
                 description: >-
-                  Scale the segment workers of each track up or down by the measured speed, 429 answers and server
+                  Scale the connections of each track up or down by the measured speed, 429 answers and server
                   errors, from `workers` up to `max_adaptive_workers`. `false` keeps the worker count fixed.
               max_adaptive_workers:
                 type: integer

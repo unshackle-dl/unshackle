@@ -64,8 +64,9 @@ HEDGE_STALL_WAIT = 1.0
 FAN_BYTES = 1024 * 1024
 FAN_MAX_H2 = 16
 FAN_MAX_H1 = 4
-# The connections above the workers of each batch, from the fan-out and the adaptive count, come from one budget for
-# the run: the ceiling minus the workers. The ceiling is max_adaptive_workers, else the given workers, else this.
+# The connections above the workers of each batch and of each file in ranged parts, from the fan-out and the adaptive
+# count, come from one budget for the run: the ceiling minus the workers. The ceiling is max_adaptive_workers, else the
+# given workers, else this.
 WORKER_CEILING = 64
 # A batch that merges as it downloads holds each finished segment in memory until the merge reaches it, up to this many
 # bytes in each boltcutter process; a segment that does not fit waits in its segment file.
@@ -369,7 +370,7 @@ def requests(
         session: An optional requests.Session or RnetSession to use. When you give one,
             boltcutter sends each request as this HTTP session would. With None, it sends them as a
             new requests.Session with `headers`, `cookies` and `proxy` would.
-        adaptive: Scale the download workers of a segmented (multi-URL) batch to the measured
+        adaptive: Scale the connections of the batch, or of a single file in ranged parts, to the measured
             throughput and CDN errors, from max_workers up to the ceiling of ceiling_of().
         skip: The indices of the files an earlier step already holds in another form. This function makes
             no request for them and counts them as done in one {advance: n}, never as file_downloaded.
