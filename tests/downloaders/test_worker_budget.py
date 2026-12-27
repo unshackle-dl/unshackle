@@ -9,6 +9,7 @@ import pytest
 from unshackle.core.downloaders import helper
 
 dl = helper.dl
+HOOKED = dict(segmented=True, grant=0, default_workers=True, hooks=True, ceiling=64, workers=16)
 
 
 class Told:
@@ -70,7 +71,9 @@ def test_the_remainder_goes_to_the_oldest_and_no_batch_gets_more_than_it_can_use
             48,
         ),
         (dict(segmented=True, grant=4096, adaptive=True, default_workers=False, hooks=False, ceiling=40, workers=8), 0),
-        (dict(segmented=True, grant=0, adaptive=False, default_workers=True, hooks=True, ceiling=64, workers=16), 48),
+        (dict(HOOKED, adaptive=False, timeout=None), 48),
+        (dict(HOOKED, adaptive=False, timeout=5), 0),
+        (dict(HOOKED, adaptive=True, timeout=5), 48),
         (dict(segmented=False, ranged=True, grant=0, adaptive=True, default_workers=True, ceiling=64, workers=16), 48),
         (dict(segmented=False, ranged=True, grant=0, adaptive=True, default_workers=False, ceiling=8, workers=8), 0),
         (dict(segmented=False, ranged=True, grant=0, adaptive=False, default_workers=True, ceiling=64, workers=16), 0),

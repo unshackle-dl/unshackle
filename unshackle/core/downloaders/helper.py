@@ -960,7 +960,7 @@ budget_lock = threading.Lock()
 def spare(job: dict[str, Any]) -> int:
     """The connections a job may run above its workers: none for a batch that neither fans out nor adapts, or for a
     single file that may not get ranged parts or does not adapt. It mirrors Job::fans and Job::adapts of boltcutter."""
-    fans = job["segmented"] and job["default_workers"]
+    fans = job["segmented"] and job["default_workers"] and not (job["hooks"] and job["timeout"] is not None)
     adapts = job["adaptive"] and (job["segmented"] or job["ranged"]) and not job["grant"]
     if not (fans or adapts):
         return 0
