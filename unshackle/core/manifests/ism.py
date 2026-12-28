@@ -484,13 +484,14 @@ class ISM:
             engine = None
 
         assert isinstance(track.url, str)
+        kids = engine.kids if engine and engine.drm else None
         store = SegmentStore(track, save_dir, save_path)
         store.open(
             track.url,
             [(url, None) for url in segments],
             # a kept output dropped each KID that a fragment sets, before this mark or for another KID of the track
             extra=("fragment-kid", str(kid)) if session_drm else (),
-            mode=DownloadMode(segment_keys=engine.keys if engine else (), rolling_merge=use_rolling_merge),
+            mode=DownloadMode(segment_keys=engine.keys if engine else (), kids=kids, rolling_merge=use_rolling_merge),
         )
         head_file = save_dir / filename.format(i=0)
         if first is not None:
@@ -564,7 +565,6 @@ class ISM:
             merge_downloaded(track, ctx, "ISM", store, None, append_ism)
         check_boxes(track, ctx, save_path, session_drm)
 
-        kids = engine.kids if engine else None
         complete_track(track, ctx, session_drm, store, decrypt=not (merger and merger.decrypted), kids=kids)
 
     @staticmethod

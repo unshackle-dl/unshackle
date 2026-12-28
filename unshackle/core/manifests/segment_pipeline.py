@@ -55,6 +55,9 @@ from unshackle.core.utilities import log_event, try_ensure_utf8
 
 log = logging.getLogger("download")
 
+KIDS_EVERY = 5.0
+"""The seconds between two records of the KIDs of decrypted segment files; boltcutter checkpoints a merge as often."""
+
 
 def text_subtitle_bytes(data: bytes) -> bytes:
     """`data` as UTF-8, with the &lrm; and &rlm; entities as their characters."""
@@ -426,6 +429,7 @@ def fetch_segments(
                     future = decrypter.submit(file_downloaded, decrypted(file_downloaded)) if decrypter else None
                     if merger:
                         merger.add(int(file_downloaded.stem), file_downloaded, future)
+                    store.record_kids(every=KIDS_EVERY)
                 else:
                     downloaded = status_update.get("downloaded")
                     if downloaded and downloaded.endswith("/s"):
@@ -438,6 +442,8 @@ def fetch_segments(
             decrypter.close()
         if merger:
             store.merge_failed(e, merger.cursor, merger.length)
+        else:
+            store.record_kids()
         raise
     return merger, head_init
 

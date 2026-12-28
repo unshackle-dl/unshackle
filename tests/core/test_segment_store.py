@@ -24,6 +24,7 @@ from tests.core.test_rolling_merge_hls_ism import widevine
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import ClearKey, ClearKeyCENC
+from unshackle.core.drm.verify import CipherKids
 from unshackle.core.manifests import HLS, ISM
 from unshackle.core.manifests import hls as hls_module
 from unshackle.core.temp import RESUME_STASH, task_temp_dir
@@ -254,6 +255,111 @@ def test_a_checkpoint_counts_only_for_its_merge(tmp_path, keep, mode, output, cu
     assert (again.cursor, again.skip) == (cursor, frozenset(range(cursor)))
     assert json.loads(again.sidecar.read_text()).get("merge") == ([2, 50] if cursor else None)
     assert sorted(p.name for p in store.save_dir.iterdir()) == [f"{i}.mp4" for i in range(cursor, 3)]
+
+
+def kid_mode(*known: int, rolling: bool = True) -> DownloadMode:
+    """A mode that decrypts segments and maps their KIDs, with the KIDs that this run read for the segments ``known``."""
+    kids = CipherKids(b"")
+    for index in known:
+        kids.add(index, [[KID.hex], []])
+    return DownloadMode(segment_keys=KEY_ARGS, kids=kids, rolling_merge=rolling)
+
+
+def kids_of(mode: DownloadMode) -> dict[int, list[set[UUID]]]:
+    assert mode.kids is not None
+    return mode.kids.segments
+
+
+def test_a_resumed_run_gets_the_kids_of_the_decrypted_segments_on_disk(tmp_path, keep):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=kid_mode(0, 1, 2, 4, 5))
+    store.output.write_bytes(b"x" * 50)
+    (store.save_dir / "4.clear").write_bytes(b"decrypted")
+    (store.save_dir / "5.mp4").write_bytes(b"ciphertext")
+    assert store.checkpoint(2, 50)
+    trafs = [[KID.hex], []]
+    assert json.loads(store.sidecar.read_text())["kids"] == [[0, 1, trafs], [4, 4, trafs]]
+
+    mode = kid_mode()
+    again = make_store(tmp_path)
+    again.open(MPD, SEGMENTS, mode=mode)
+    assert again.skip == {0, 1, 4}
+    assert kids_of(mode) == {index: [{KID}, set()] for index in (0, 1, 4)}
+    assert json.loads(again.sidecar.read_text())["kids"] == [[0, 1, trafs], [4, 4, trafs]]
+
+
+@pytest.mark.parametrize(
+    "kids, clear",
+    [
+        (None, set()),
+        ("torn", set()),
+        ([[0, 4, [["not hex"]]]], set()),
+        ([[0, 4, [[7]]]], set()),
+        ([[1, 4, [[KID.hex]]]], {4}),
+    ],
+    ids=["old-sidecar", "no-runs", "no-kid", "number", "gap-in-the-output"],
+)
+def test_a_decrypted_segment_with_no_kid_record_goes_and_ciphertext_stays(tmp_path, keep, kids, clear):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=kid_mode(0, 1, 4))
+    store.output.write_bytes(b"x" * 50)
+    (store.save_dir / "4.clear").write_bytes(b"decrypted")
+    (store.save_dir / "5.mp4").write_bytes(b"ciphertext")
+    assert store.checkpoint(2, 50)
+    record = json.loads(store.sidecar.read_text())
+    store.sidecar.write_text(json.dumps({**record, "kids": kids}))
+
+    mode = kid_mode()
+    again = make_store(tmp_path)
+    assert again.open(MPD, SEGMENTS, mode=mode) is True
+    assert (again.cursor, again.skip, set(kids_of(mode))) == (0, clear, clear)
+    assert (store.save_dir / "4.clear").exists() is bool(clear) and (store.save_dir / "5.mp4").exists()
+
+
+@pytest.mark.parametrize("write", [SegmentStore.record_kids, SegmentStore.merging])
+def test_the_kids_of_decrypted_files_are_recorded_during_the_download_and_before_the_merge(tmp_path, keep, write):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=kid_mode(0, rolling=False))
+    (store.save_dir / "0.clear").write_bytes(b"decrypted")
+    store.record_kids(every=60)
+    assert json.loads(store.sidecar.read_text())["kids"] == []
+    write(store)
+    assert json.loads(store.sidecar.read_text())["kids"] == [[0, 0, [[KID.hex], []]]]
+
+
+@pytest.mark.parametrize(
+    "kid, kept", [(KID, {0}), (UUID(bytes_le=KID.bytes), {0}), (UUID(int=0), {0}), (UUID(int=2), set())]
+)
+def test_a_decrypted_segment_stays_only_when_the_key_digest_covers_its_kids(tmp_path, keep, kid, kept):
+    mode = kid_mode(rolling=False)
+    mode.kids.add(0, [[kid.hex]])
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=mode)
+    (store.save_dir / "0.clear").write_bytes(b"decrypted")
+    store.record_kids()
+    again = make_store(tmp_path)
+    again.open(MPD, SEGMENTS, mode=kid_mode(rolling=False))
+    assert again.skip == kept
+
+
+def test_a_refused_merge_drops_the_kid_record_with_the_decrypted_data(tmp_path, keep):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=kid_mode(0, 1))
+    store.output.write_bytes(b"x" * 50)
+    assert store.checkpoint(1, 50)
+    store.merge_refused()
+    store.record_kids()
+    assert not {"kids", "merge"} & json.loads(store.sidecar.read_text()).keys()
+
+
+def test_no_record_comes_back_after_a_rewrite_withdrew_the_sidecar(tmp_path, keep):
+    store = make_store(tmp_path)
+    store.open(MPD, SEGMENTS, mode=kid_mode(0, 1))
+    store.output.write_bytes(b"x" * 50)
+    store.rewriting()
+    store.record_kids()
+    store.merge_failed(OSError("EXAMPLE"), 2, 50)
+    assert not store.sidecar.exists() and not store.output.exists()
 
 
 def test_cut_back_leaves_the_checkpoint_or_no_output(tmp_path, keep):

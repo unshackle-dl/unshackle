@@ -4,6 +4,7 @@ run that never failed, and the second run fetches and decrypts only what the fir
 from __future__ import annotations
 
 import importlib
+import json
 import threading
 from collections import Counter
 from functools import partial
@@ -276,6 +277,10 @@ def test_kept_decrypted_segments_past_the_checkpoint_are_merged_without_a_reques
     raw = routes[part(DASH, 4)]
     (ctx.save_dir / "4.clear").write_bytes(b"[aa]" + raw)
     (ctx.save_dir / "4.mp4").write_bytes(raw)
+    sidecar = SegmentStore(make(), ctx.save_dir).sidecar
+    record = json.loads(sidecar.read_text())
+    record["kids"].append([4, 4, []])
+    sidecar.write_text(json.dumps(record))
     (ctx.save_dir / "3.clear.!dev").write_bytes(b"half a decrypt")
     with open(ctx.save_path, "ab") as output:
         output.write(b"\xff" * 100_000)

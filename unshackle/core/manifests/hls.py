@@ -1040,6 +1040,7 @@ class HLS:
         ):
             segment_decrypter = AES128Decrypter(pairs, ctx.max_workers)
 
+        kids = engine.kids if engine and engine.drm else (segment_decrypter.kids if segment_decrypter else None)
         store = SegmentStore(track, save_dir, save_path)
         store.open(
             track.url,
@@ -1048,6 +1049,7 @@ class HLS:
             extra=[str(getattr(master, "media_sequence", None) or 0), str(total_segments)],
             mode=DownloadMode(
                 segment_keys=segment_decrypter.track_keys if segment_decrypter else engine.keys if engine else (),
+                kids=kids,
                 rolling_merge=use_rolling_merge or bool(engine),
                 drm=session_drm,
                 aes128=any(key and key.method == "AES-128" for key in (master.keys or [])),
@@ -1111,7 +1113,6 @@ class HLS:
                 track.drm = None
                 complete_track(track, ctx, None, store)
             else:
-                kids = engine.kids if engine and engine.drm else (segment_decrypter.kids if segment_decrypter else None)
                 complete_track(
                     track, ctx, session_drm, store, decrypt=not segment_decrypter and not merger.decrypted, kids=kids
                 )

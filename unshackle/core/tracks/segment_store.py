@@ -9,7 +9,9 @@ Each segment has its state in its name: NNNN.<ext> is a segment as the server se
 same segment after segment decryption. The sidecar records a digest of the content keys that made the .clear
 files, and the checkpoint of a failed rolling merge: the first segment the output does not hold and the output
 length at that segment. On resume cut_back() cuts the output back to the checkpoint, and the download skips every
-segment that the output or a .clear file already holds.
+segment that the output or a .clear file already holds. Decryption removes the KIDs of a segment, which the test
+of the content keys after the download needs, so the sidecar also records the KIDs of each decrypted segment on disk. A
+decrypted segment with no record downloads again.
 
 Track.download calls restore() before the parser and abandon() when the download fails. The parser calls
 open() once its download mode is final, merge_failed() when a rolling merge stops, merging() when the last segment is
@@ -25,14 +27,17 @@ import json
 import logging
 import os
 import shutil
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
+from uuid import UUID
 
 from unshackle.core.config import config
 from unshackle.core.drm import DRM_T, PlayReady, Widevine
+from unshackle.core.drm.verify import CipherKids, kid_forms
 from unshackle.core.temp import low_free_space, resume_stash
 
 if TYPE_CHECKING:
@@ -53,6 +58,9 @@ class DownloadMode:
     segment_keys: Sequence[str] = ()
     """The `SegmentPool.track_keys` or `Engine.keys` that decrypt each segment as it lands; empty when the segments stay
     encrypted. When it is not empty, `SegmentStore.merging` removes each segment that a .clear file replaces."""
+    kids: CipherKids | None = None
+    """The KIDs that segment decryption reads from the ciphertext; None when the test of the content keys does not map
+    them. The store records those of the decrypted segments it keeps, and puts them back here for the next run."""
     rolling_merge: bool = False
     stateful_merge: bool = False
     """The rolling merge carries state from one segment to the next, so it cannot restart at a checkpoint."""
@@ -156,6 +164,18 @@ def _key_digest(key_args: Sequence[str]) -> str | None:
     return hashlib.sha256("\n".join(sorted(key_args)).encode("utf-8")).hexdigest() if key_args else None
 
 
+def _recorded_kids(record: dict[str, Any]) -> dict[int, list[set[UUID]]]:
+    """The KIDs of each traf by segment index, from the ``[first, last, KIDs]`` runs of a sidecar; empty if malformed."""
+    segments: dict[int, list[set[UUID]]] = {}
+    try:
+        for first, last, trafs in record["kids"]:
+            kids = [{UUID(hex=kid) for kid in traf} for traf in trafs]
+            segments.update(dict.fromkeys(range(first, last + 1), kids))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {}
+    return segments
+
+
 class SegmentStore:
     """The segment directory of one track, its merged output, its resume sidecar and its stash entry."""
 
@@ -174,6 +194,8 @@ class SegmentStore:
         self.clear: dict[int, Path] = {}
         """The kept decrypted segments by index."""
         self._record: dict[str, Any] = {}
+        self._written = 0.0
+        """When this run last wrote the sidecar, on the monotonic clock."""
 
     @property
     def sidecar(self) -> Path:
@@ -217,7 +239,7 @@ class SegmentStore:
         Call it once the download mode is final. The segments of a prior run stay only when the mode is
         resumable and the sidecar records the same digest; otherwise the directory starts empty. Kept .clear
         files stay only when this run decrypts segments with the same keys, and a kept rolling-merge output
-        only when this run also merges as it downloads.
+        only when this run also merges as it downloads. When mode.kids is set, both also need a record of their KIDs.
         """
         self.mode = mode
         resumable = self.resumable(mode)
@@ -265,6 +287,18 @@ class SegmentStore:
             return False
         return True
 
+    def record_kids(self, every: float = 0.0) -> None:
+        """Record the KIDs of the decrypted segments on disk, unless the sidecar is younger than every seconds.
+
+        A .clear file that a kill leaves with no record downloads again, so a failed write is no error.
+        """
+        if not self.resumes or self.mode.kids is None or time.monotonic() - self._written < every:
+            return
+        try:
+            self._write()
+        except OSError as e:
+            log.debug("Could not record the KIDs of %s: %s", self.save_dir, e)
+
     def cut_back(self) -> None:
         """Cut the output back to the checkpoint, or remove it when there is none, before a rolling merge writes it."""
         if self.cursor:
@@ -289,7 +323,7 @@ class SegmentStore:
         The output, the checkpoint and the .clear files go; the segment files stay for the next download.
         """
         self.discard()
-        self.mode = replace(self.mode, segment_keys=())
+        self.mode = replace(self.mode, segment_keys=(), kids=None)
         self.cursor = self.length = 0
         self.clear = {}
         for _, path in self._segment_files():
@@ -321,6 +355,7 @@ class SegmentStore:
                 self._drop_replaced()
         if self.mode.merge_rewrites:
             self.rewriting()
+        self.record_kids()
 
     def rewriting(self) -> None:
         """Withdraw the sidecar before a segment or the merged output is rewritten, so no later run reuses the result.
@@ -329,6 +364,7 @@ class SegmentStore:
         for rewritten bytes. Until then the merge only reads segments, so a merge step that fails (an init fetch, a
         licence) keeps them.
         """
+        self.resumes = False
         self.sidecar.unlink(missing_ok=True)
 
     def complete(self) -> None:
@@ -369,9 +405,24 @@ class SegmentStore:
         return self.save_dir.name.endswith("_segments")
 
     def _write(self) -> None:
+        kids = {} if self.mode.kids is None else {"kids": self._kid_runs(self.mode.kids)}
         partial = self.sidecar.with_name(self.sidecar.name + ".tmp")
-        partial.write_text(json.dumps(self._record), encoding="utf-8")
+        partial.write_text(json.dumps({**self._record, **kids}), encoding="utf-8")
         os.replace(partial, self.sidecar)
+        self._written = time.monotonic()
+
+    def _kid_runs(self, kids: CipherKids) -> list[list[Any]]:
+        """The KIDs of the segments that the output or a .clear file holds, one run for equal neighbours."""
+        held = {index for path in self.save_dir.rglob(f"*{CLEAR}") if (index := segment_index(path)) is not None}
+        held.update(range(self._record.get("merge", (0, 0))[0]))
+        runs: list[list[Any]] = []
+        for index in sorted(held & kids.segments.keys()):
+            trafs = [sorted(kid.hex for kid in traf) for traf in kids.segments[index]]
+            if runs and runs[-1][1:] == [index - 1, trafs]:
+                runs[-1][1] = index
+            else:
+                runs.append([index, index, trafs])
+        return runs
 
     def _segment_files(self) -> list[tuple[int, Path]]:
         return [
@@ -385,10 +436,19 @@ class SegmentStore:
 
         A .clear file made with other keys, or kept for a run that does not decrypt segments, goes, and the decrypt
         runs again on a segment file that its decrypt left behind. merging() removes a segment file beside a kept
-        .clear file. A checkpoint counts only when this run merges as it
-        downloads with the same keys, and the output is at least as long as the checkpoint records.
+        .clear file. A checkpoint counts only when this run merges as it downloads with the same keys, and the output
+        is at least as long as the checkpoint records. When mode.kids is set, a decrypted segment whose KIDs the record
+        lacks goes too, or the whole output that holds it. So does one with a KID outside mode.segment_keys, which the
+        prior run licensed for a fragment: the digest does not tell which content key decrypted it.
         """
         same_keys = record.get("keys") == keys
+        kids = self.mode.kids if keys else None
+        keyed = {pair.partition(":")[0] for pair in self.mode.segment_keys}
+        recorded = {
+            index: trafs
+            for index, trafs in _recorded_kids(record).items()
+            if all(not kid.int or keyed & {form.hex for form in kid_forms(kid)} for traf in trafs for kid in traf)
+        }
         try:
             cursor, length = map(int, record["merge"])
         except (KeyError, TypeError, ValueError):
@@ -399,13 +459,17 @@ class SegmentStore:
             and cursor > 0
             and self.output.is_file()
             and self.output.stat().st_size >= length
+            and (kids is None or all(index in recorded for index in range(cursor)))
         ):
             self.cursor, self.length = cursor, length
         for index, path in self._segment_files():
-            if index < self.cursor or (path.suffix == CLEAR and not (same_keys and keys)):
+            trusted = same_keys and keys and (kids is None or index in recorded)
+            if index < self.cursor or (path.suffix == CLEAR and not trusted):
                 path.unlink(missing_ok=True)
             elif path.suffix == CLEAR:
                 self.clear[index] = path
+        if kids is not None:
+            kids.segments.update({index: recorded[index] for index in self.skip})
 
     def _drop_replaced(self) -> None:
         """Remove each segment that a .clear file of the same index replaces; a decrypt that stopped left it."""

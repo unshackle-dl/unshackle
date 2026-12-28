@@ -747,9 +747,9 @@ def kid_windows(
 class CipherKids:
     """The KIDs of each traf of the ciphertext segments of a track, which a segment decrypter clears before the merge.
 
-    The mp4decrypt pool reads them from each segment, boltcutter reports them in its kids event. A segment that an
-    earlier run decrypted has none: when such segments come first, their fragments judge no KID, else every fragment
-    takes the KIDs of the init.
+    The mp4decrypt pool reads them from each segment, boltcutter reports them in its kids event, and the segment store
+    gives back those of the segments that an earlier run decrypted. A segment that ``read`` cannot parse has none: when
+    such segments come first, their fragments judge no KID, else every fragment takes the KIDs of the init.
     """
 
     def __init__(self, init: bytes) -> None:

@@ -269,7 +269,10 @@ ranges must all match the previous download, or the download silently restarts c
       file back to that point and appends from there. A segment that
       [`decrypt_segments`](drm.md#decrypt_segments) or a DRM plugin decrypted stays decrypted. The next
       download reuses it only with the same content key, and downloads it again when the
-      content key changed.
+      content key changed. For CENC, unshackle also records the KIDs of each decrypted segment beside
+      the segments, because the check for a wrong content key needs them. It downloads a decrypted segment
+      again when it has no such record, as after a run of an older version, or when the record names a
+      KID that only the segment names.
     - A multi-period DASH track whose periods restart their timeline does not resume with
       `merge_segments`: the merge moves the decode times of each period, and the next
       download cannot continue that from the middle.

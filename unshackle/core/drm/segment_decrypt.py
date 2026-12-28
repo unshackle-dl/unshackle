@@ -154,19 +154,18 @@ class SegmentDecrypter(SegmentPool):
             raise coded(OSError("mp4decrypt executable not found but is required."), APIErrorCode.DRM_ERROR)
 
         self.drm = drm
+        self.kids = CipherKids(init_data)
         track_kids = kidless_track_kids(init_data)
         self.key_args = drm.mp4decrypt_key_args(track_kids)
         keys = drm.content_keys
-        self.track_keys = sorted(
-            f"{_hex(kid)}:{_hex(keys[kid])}" for kid in {*real_kids(drm), *track_kids.values()} if kid in keys
-        )
+        named = {*real_kids(drm), *track_kids.values(), *self.kids.moov.kids}
+        self.track_keys = sorted(f"{_hex(kid)}:{_hex(keys[kid])}" for kid in named if kid in keys)
         """The KID:KEY pairs of the KIDs this track names: a licence can return keys for other tracks too."""
 
         work_dir.mkdir(parents=True, exist_ok=True)
         self.work_dir = Path(tempfile.mkdtemp(prefix="segdec-", dir=work_dir))
         self.init_path = self.work_dir / "init.mp4"
         self.init_path.write_bytes(init_data)
-        self.kids = CipherKids(init_data)
 
         super().__init__(workers)
         self._init_bytes: bytes | None = None

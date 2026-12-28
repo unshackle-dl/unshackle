@@ -930,9 +930,16 @@ class Process:
         return f"exited with {self.proc.returncode}: {detail[-1] if detail else 'no output'}"
 
 
+MERGE_EVENTS: dict[str, Callable[[dict[str, Any]], tuple[dict[str, Any]]]] = {
+    "merged": lambda event: (dict(merged=(event["cursor"], event["length"])),),
+    "kids": lambda event: (dict(kids=(event["index"], event["kids"])),),
+}
+"""The events that a merge job still sends after a cancel, as the download loop gets them."""
+
+
 def merged_after_cancel(worker: Process, lines: Iterable[bytes]) -> Iterator[dict[str, Any]]:
-    """The merged events of a cancelled merge job: the end of stdin stops the job, and its writer then reports the
-    bytes the output holds, so the next download keeps them."""
+    """The merged and kids events of a cancelled merge job: the end of stdin stops the job, and its writer then reports
+    the bytes the output holds, so the next download keeps them. It trusts no decrypted segment without its KIDs."""
     with contextlib.suppress(OSError):
         assert worker.proc.stdin is not None
         worker.proc.stdin.close()
@@ -941,9 +948,10 @@ def merged_after_cancel(worker: Process, lines: Iterable[bytes]) -> Iterator[dic
     try:
         for line in lines:
             event = json.loads(line)
-            if event.get("ev") == "merged":
-                yield dict(merged=(event["cursor"], event["length"]))
-            elif event.get("ev") == "done":
+            kind = event.get("ev")
+            if kind in MERGE_EVENTS:
+                yield from MERGE_EVENTS[kind](event)
+            elif kind == "done":
                 break
     finally:
         timer.cancel()
@@ -1173,9 +1181,8 @@ def run(job: dict[str, Any], spec: dict[str, Any] | None = None) -> Generator[di
 
     handlers: dict[str, Callable[[dict[str, Any]], Events | None]] = {
         "file": on_file,
-        "merged": lambda event: (dict(merged=(event["cursor"], event["length"])),),
+        **MERGE_EVENTS,
         "aes": lambda event: (dict(aes=(event["index"], event["note"], event["bytes"], event["file"])),),
-        "kids": lambda event: (dict(kids=(event["index"], event["kids"])),),
         "refused": on_refused,
         "total": on_total,
         "advance": lambda event: (dict(advance=event["n"]),),

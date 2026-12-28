@@ -734,13 +734,14 @@ def test_a_cut_event_line_gives_the_exit_of_the_helper(monkeypatch: pytest.Monke
 
 
 def test_a_cut_line_after_a_cancel_ends_the_merged_events(monkeypatch: pytest.MonkeyPatch) -> None:
-    worker = stand_in(monkeypatch, [b'{"ev": "merged", "cursor": 3, "length": 900}\n', b'{"ev": "merged", "cur'])
+    kids, merged = b'{"ev": "kids", "index": 2, "kids": [["aa"]]}\n', b'{"ev": "merged", "cursor": 3, "length": 900}\n'
+    worker = stand_in(monkeypatch, [kids, merged, b'{"ev": "merged", "cur'])
     DOWNLOAD_CANCELLED.set()
     try:
         events = list(helper.run(dict(BATCH, merge={})))
     finally:
         DOWNLOAD_CANCELLED.clear()
-    assert events == [dict(merged=(3, 900))] and worker.closed == 1
+    assert events == [dict(kids=(2, [["aa"]])), dict(merged=(3, 900))] and worker.closed == 1
 
 
 def test_each_unknown_event_kind_writes_one_debug_line_and_the_run_goes_on(

@@ -1025,6 +1025,7 @@ class DASH:
             decrypter = make_decrypter(drm, init_data, save_dir.parent, ctx.max_workers)
             engine = None
 
+        kids = engine.kids if engine and engine.drm else (decrypter.kids if decrypter else None)
         store = SegmentStore(track, save_dir, save_path)
         if not collapse_single_url:
             store.open(
@@ -1033,6 +1034,7 @@ class DASH:
                 [f"{span.start}:{crc32(repr(span.shape).encode()):08x}" for span in spans] if multi else (),
                 mode=DownloadMode(
                     segment_keys=decrypter.track_keys if decrypter else engine.keys if engine else (),
+                    kids=kids,
                     rolling_merge=use_rolling_merge,
                     stateful_merge=rebase is not None,
                     merge_rewrites=rebase_vtt,
@@ -1101,7 +1103,6 @@ class DASH:
             merge_downloaded(track, ctx, "DASH", store, init_data, append, rebase_periods if rebase_vtt else None)
         check_boxes(track, ctx, save_path, None if decrypter else drm)
 
-        kids = engine.kids if engine and engine.drm else (decrypter.kids if decrypter else None)
         trim(save_path, kids=kids)
 
         if unlicensable and not init_data and has_encrypted_sample_entry(save_path):

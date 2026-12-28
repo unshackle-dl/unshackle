@@ -210,10 +210,11 @@ class Cdm:
             self.release.set()
 
     def __call__(self, drm: Widevine, **_: Any) -> None:
-        self.calls.extend(kid for kid in drm.kids if kid not in drm.content_keys)
+        named = [*drm.kids, *drm.fragment_kids]
+        self.calls.extend(kid for kid in named if kid not in drm.content_keys)
         self.entered.set()
         assert self.release.wait(DEADLINE)
-        drm.content_keys.update({kid: key for kid, key in self.keys.items() if kid in drm.kids})
+        drm.content_keys.update({kid: key for kid, key in self.keys.items() if kid in named})
 
 
 class Run:
@@ -519,7 +520,7 @@ def clear_output(media: Media, tmp_path: Path) -> bytes:
     return out.read_bytes()
 
 
-def test_a_resumed_map_judges_only_the_segments_of_this_run(clips, tmp_path):
+def test_first_segments_with_no_kid_record_judge_no_kid(clips, tmp_path):
     init, segments = clips["rotated"]
     path = tmp_path / "rotated.mp4"
     path.write_bytes(init + b"".join(segments))
