@@ -176,7 +176,8 @@ def rnet_read_timeout() -> float:
 
 # The adaptive count decides once per tick from the received bytes. It doubles from the start while a step gains
 # ADAPTIVE_GAIN, then probes one step up or down after ADAPTIVE_WAIT seconds, twice as long after each probe that does
-# not pay. ADAPTIVE_ERROR_BURST failures in one tick halve it down to the start; only a 429 goes below, to ADAPTIVE_MIN.
+# not pay. ADAPTIVE_ERROR_BURST failures in one tick halve it down to the start; only a 429 goes below, to ADAPTIVE_MIN
+# (a batch with again never does).
 ADAPTIVE_TICK = 0.5
 ADAPTIVE_MIN = 2
 ADAPTIVE_ERROR_BURST = 3
@@ -378,7 +379,7 @@ def requests(
         merge: The merge job of boltcutter (see segment_pipeline.Engine.job): it merges the files into one output as
             they download and yields {merged: (cursor, length)} in place of file_downloaded.
         again: The caller can download the files in another way. A network failure then raises DownloadAgain and does not
-            stop the other batches.
+            stop the other batches, and adaptive keeps at least max_workers connections.
 
     Raises helper.Uncopyable when the HTTP session has a setting that boltcutter cannot send.
     """

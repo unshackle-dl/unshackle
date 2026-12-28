@@ -331,9 +331,9 @@ run of periods with one content key.
 A DASH track that is one MP4 file with a `SegmentBase@indexRange` also decrypts during the download with
 `boltcutter`. unshackle reads the `sidx` box and requests the file in ranges of about 16 MiB. Each range is a
 segment file on disk until boltcutter decrypts it into the output, so the disk writes the track twice, as with the
-whole-file decryption. The track keeps to `--workers`, also with `--adaptive-workers`. When a range fails on the
-network after its retries, or boltcutter refuses to decrypt it, the track downloads again in one pass. These tracks download in one pass and keep the
-whole-file decryption:
+whole-file decryption. The connections of the track follow [`adaptive_workers`](download.md#dl) and never go below
+`workers`. When a range fails on the network after its retries, or boltcutter refuses to decrypt it, the track
+downloads again in one pass. These tracks download in one pass and keep the whole-file decryption:
 
 - a file smaller than 64 MiB, or with fewer ranges than workers
 - a file whose `sidx` box does not cover it to its end, points at more `sidx` boxes, or has a subsegment of

@@ -1259,7 +1259,12 @@ def requests(
     started = time.monotonic()
     total = 0
     try:
-        for event in run(build_job(items, spec, max_workers, segmented, adaptive, default_workers, merge), spec):
+        job = build_job(items, spec, max_workers, segmented, adaptive, default_workers, merge)
+        if again:
+            # the floor of a single file in ranged parts; also without adaptive, as boltcutter keeps its connections
+            # only for a job of equal tuning
+            job["tuning"]["adaptive_min"] = max_workers
+        for event in run(job, spec):
             total += event.get("written") or 0
             yield event
     except MergeRefused:

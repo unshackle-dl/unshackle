@@ -432,7 +432,7 @@ def test_only_a_network_failure_of_a_batch_with_another_way_leaves_the_other_tra
         raise error
         yield
 
-    monkeypatch.setattr(helper, "build_job", lambda *args: {})
+    monkeypatch.setattr(helper, "build_job", lambda *args: {"tuning": {}})
     monkeypatch.setattr(helper, "run", run)
     with pytest.raises(raised) as caught:
         list(helper.requests([], {}, 3, True, again=again))
@@ -440,16 +440,34 @@ def test_only_a_network_failure_of_a_batch_with_another_way_leaves_the_other_tra
     assert DOWNLOAD_CANCELLED.is_set() is (raised is not DownloadAgain)
 
 
-def test_groups_never_adapt_their_workers(
-    server: Any, files: dict[str, bytes], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.fixture
+def jobs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The jobs that boltcutter got."""
+    sent: list[dict[str, Any]] = []
+    run = helper.run
+    monkeypatch.setattr(helper, "run", lambda job, spec: sent.append(job) or run(job, spec))
+    return sent
+
+
+@pytest.mark.parametrize("adaptive", [True, False])
+def test_groups_follow_the_adaptive_option_and_never_go_below_their_workers(
+    server: Any, files: dict[str, bytes], tmp_path: Path, jobs: list[dict[str, Any]], adaptive: bool
 ) -> None:
-    jobs: list[dict[str, Any]] = []
-    build = helper.build_job
-    monkeypatch.setattr(helper, "build_job", lambda *args: jobs.append(build(*args)) or jobs[-1])
     ctx = make_ctx(tmp_path, "track.mp4")
-    ctx.adaptive_workers = True
+    ctx.adaptive_workers = adaptive
     DASH.download_track(track_of(server, files["video"]), ctx)
-    assert [(len(job["segments"]), job["adaptive"]) for job in jobs] == [(3, False)]
+    assert [(len(job["segments"]), job["adaptive"], job["tuning"]["adaptive_min"]) for job in jobs] == [
+        (3, adaptive, 3)
+    ]
+
+
+def test_a_batch_of_segments_may_adapt_below_its_workers(
+    server: Any, files: dict[str, bytes], tmp_path: Path, jobs: list[dict[str, Any]]
+) -> None:
+    server.routes["/media.mp4"] = files["video"]
+    url = f"{base(server)}media.mp4"
+    list(requests_module.requests([url, url], tmp_path, "{i}.mp4", max_workers=3, adaptive=True))
+    assert [job["tuning"]["adaptive_min"] for job in jobs] == [requests_module.ADAPTIVE_MIN]
 
 
 def test_a_file_with_absolute_sample_offsets_downloads_once_in_the_collapse(

@@ -945,7 +945,7 @@ class DASH:
             segment_durations = [after - start for (start, _, _), (after, _, _) in pairwise(groups)]
             log.debug(f"Merging and decrypting the indexed file {save_path.name} in {len(groups)} ranges")
             # a host can cut each range, where the parts of the collapse resume and get smaller
-            ctx = dataclasses.replace(ctx, adaptive_workers=False, again=True)
+            ctx = dataclasses.replace(ctx, again=True)
 
         progress(total=len(segments))
 
