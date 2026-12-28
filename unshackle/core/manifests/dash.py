@@ -1084,8 +1084,18 @@ class DASH:
             return
 
         if collapse_span:
-            with open(save_path, "r+b") as collapsed:
-                collapsed.truncate(collapse_span[1] + 1)
+            size, expected = save_path.stat().st_size, collapse_span[1] + 1
+            # the end of a SegmentBase file is the size that the server gave, that of a SegmentList is a manifest claim
+            listed = DASH.find_segment_element("SegmentList", adaptation_set, representation) is not None
+            least = int(str(segments[-1][1]).partition("-")[0]) + 1 if listed else expected
+            if size < least:
+                store.discard()
+                raise coded(
+                    click.ClickException(f"{save_path.name} is cut short: {size} of {expected} bytes"),
+                    APIErrorCode.DOWNLOAD_ERROR,
+                )
+            if size > expected:
+                os.truncate(save_path, expected)
         elif merger:
             store.merging()
             check_merged(merger, len(segments), track, "DASH", store)

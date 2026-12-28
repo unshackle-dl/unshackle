@@ -450,6 +450,9 @@ least one and no track is left.
   headers of the merged file: before the decrypt for CENC, after it for AES-128 and for a DRM plugin with its own
   cipher. Zero padding and a last `mdat` box that the server cut off give no error. Text subtitles get no check,
   and neither does a DASH or ISM track that a DRM plugin decrypts as one whole file with its own cipher.
+- **DASH segments that are byte ranges of one file** can download as one file. The track stops with
+  `DOWNLOAD_ERROR` when a `SegmentList` file has no byte of the last segment, or when a `SegmentBase` file is shorter
+  than the size that the server gave with the init segment.
 - **DASH** periods can each have their own content key. unshackle groups the adjacent periods
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with

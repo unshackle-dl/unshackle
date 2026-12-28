@@ -35,6 +35,7 @@ from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders.requests import RANGE_PARALLEL_MIN_SIZE
 from unshackle.core.manifests import DASH
 from unshackle.core.manifests import dash as dash_module
+from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.temp import RESUME_STASH, task_temp_dir
 from unshackle.core.tracks.track import DownloadContext
 
@@ -219,6 +220,55 @@ def test_collapse_trims_parent_bytes_past_the_last_segment(server, tmp_path):
 
     # the parent's trailing 1024 bytes are not part of any segment, so they must not survive
     assert ctx.save_path.read_bytes() == PARENT[: CLIP_END + 1]
+
+
+def test_collapse_refuses_a_parent_without_its_last_segment(server, tmp_path):
+    server.routes["/media.mp4"] = PARENT[:5120]
+    track = make_track(ranged_mpd(server, [(INIT_LEN, 5119), (5120, len(PARENT) - 1)]), server)
+    ctx = make_ctx(tmp_path, "short.mp4")
+
+    with pytest.raises(click.ClickException, match="cut short: 5120 of 10240 bytes") as failure:
+        DASH.download_track(track, ctx)
+
+    assert failure.value.error_code is APIErrorCode.DOWNLOAD_ERROR
+    assert not ctx.save_path.exists()
+
+
+def test_collapse_refuses_a_segment_base_file_that_gets_shorter(server, tmp_path, monkeypatch):
+    server.routes["/media.mp4"] = PARENT
+    matches = DASH.single_url_prefix_matches
+
+    def cut_after_the_check(*args):
+        verdict = matches(*args)
+        server.routes["/media.mp4"] = PARENT[:-500]
+        return verdict
+
+    monkeypatch.setattr(DASH, "single_url_prefix_matches", staticmethod(cut_after_the_check))
+    ctx = make_ctx(tmp_path, "shrunk.mp4")
+
+    with pytest.raises(click.ClickException, match="cut short: 9740 of 10240 bytes"):
+        DASH.download_track(make_track(segment_base_mpd(server), server), ctx)
+
+    assert not ctx.save_path.exists()
+
+
+def test_collapse_keeps_a_whole_parent_that_its_one_listed_range_overstates(server, tmp_path):
+    server.routes["/media.mp4"] = PARENT
+    ctx = make_ctx(tmp_path, "overstated.mp4")
+
+    DASH.download_track(make_track(ranged_mpd(server, [(INIT_LEN, len(PARENT) + 99)]), server), ctx)
+
+    assert ctx.save_path.read_bytes() == PARENT
+
+
+def test_collapse_never_pads_a_parent_cut_inside_its_last_segment(server, tmp_path):
+    server.routes["/media.mp4"] = PARENT[:-500]
+    track = make_track(ranged_mpd(server, [(INIT_LEN, 5119), (5120, len(PARENT) - 1)]), server)
+    ctx = make_ctx(tmp_path, "cut.mp4")
+
+    DASH.download_track(track, ctx)
+
+    assert ctx.save_path.read_bytes() == PARENT[:-500]
 
 
 def test_collapse_keeps_the_sidx_between_init_and_first_segment(server, tmp_path):
