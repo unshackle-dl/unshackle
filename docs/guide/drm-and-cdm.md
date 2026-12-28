@@ -457,7 +457,7 @@ Once unshackle knows the content keys, one of three tools decrypts the
 encrypted file (for Widevine, PlayReady, and ClearKey-CENC):
 
 - **boltcutter** is the default. unshackle installs it as its downloader.
-- **shaka-packager** decrypts a track that boltcutter refuses.
+- **shaka-packager** decrypts a track that boltcutter refuses, and each WebM track.
 - **mp4decrypt** is part of the Bento4 tools.
 
 shaka-packager and mp4decrypt must be discoverable in unshackle's bundled `binaries/` directory, the
@@ -486,7 +486,7 @@ globally, or a per-service mapping:
     The default is `boltcutter`. `mp4decrypt` selects mp4decrypt, and **anything else**
     (including `shaka`) selects shaka-packager. The
     [`decryption` reference](../reference/configuration/drm.md#decryption) gives how unshackle
-    reads the value, and the tracks that use mp4decrypt or boltcutter whatever this setting says.
+    reads the value, and the tracks that use another tool than this setting says.
 
 The three backends give equivalent output for a standard CENC title. boltcutter is the
 fastest: it decrypts on all CPU cores and changes no byte offset of the file. When it

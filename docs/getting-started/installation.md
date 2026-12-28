@@ -247,7 +247,7 @@ These must be present for core downloading, decryption, and muxing to work:
 | FFprobe | `ffprobe` | Media analysis: inspecting tracks and container details |
 | MKVToolNix | `mkvmerge` | Muxing downloaded tracks into a final MKV |
 | mkvpropedit | `mkvpropedit` | Editing MKV metadata after muxing |
-| shaka-packager | `shaka-packager` / `packager` | Decrypting the DRM-protected tracks that boltcutter refuses |
+| shaka-packager | `shaka-packager` / `packager` | Decrypting the DRM-protected tracks that boltcutter refuses, and WebM tracks |
 | boltcutter | `boltcutter` | Downloading every track and URL attachment, and decrypting DRM-protected content (the default decryptor), installed with unshackle on most systems ([boltcutter](#boltcutter)) |
 
 !!! warning "shaka-packager is still required"

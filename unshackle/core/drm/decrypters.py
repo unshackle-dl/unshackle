@@ -31,6 +31,8 @@ from unshackle.core.utils.subprocess import ToolFailed, log_tool_run, run_tool, 
 log = logging.getLogger(__name__)
 
 TOOLS = {"mp4decrypt": "mp4decrypt", "boltcutter": "boltcutter"}
+WEBM_SHOWN: set[str] = set()
+"""The names of the WebM files whose swap of mp4decrypt for shaka-packager the run showed."""
 
 
 def mp4decrypt_or_shaka(drm: Any, path: Path) -> None:
@@ -101,6 +103,9 @@ def decrypt_cenc(drm: Any, path: Path, drm_type: str, own: Collection[OwnKid] | 
     kids = misread() if configured != "boltcutter" else set()
     decrypter = "boltcutter" if kids or configured == "boltcutter" else decrypter_for(path)
     tool = TOOLS.get(decrypter, "shaka-packager")
+    if configured == "mp4decrypt" and decrypter == "shaka" and path.name not in WEBM_SHOWN:
+        WEBM_SHOWN.add(path.name)
+        log.info(f"{path.name} is WebM: decrypting it with shaka-packager, not mp4decrypt")
 
     log_event(
         "drm_decrypt",

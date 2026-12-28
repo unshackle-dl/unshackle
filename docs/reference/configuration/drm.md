@@ -288,6 +288,9 @@ mp4decrypt the content key of that KID by track ID. When mp4decrypt copies a tra
 still encrypted, unshackle decrypts it again with shaka-packager and logs a warning. This
 retry needs shaka-packager installed.
 
+mp4decrypt reads only MP4. With `mp4decrypt`, unshackle decrypts a WebM track with shaka-packager, which must
+be installed, and shows one line for the track.
+
 === "Global"
 
     ```yaml
@@ -342,7 +345,8 @@ The option applies to ISM tracks with `boltcutter` only. An ISM track keeps the 
 when its first fragment gives a base data offset in its `tfhd` or has a `trun` with no data
 offset, because boltcutter cannot place such samples in one segment. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
-cannot key by KID when no content key has that KID.
+cannot key by KID when no content key has that KID. With `mp4decrypt`, a
+WebM track also keeps the whole-file decryption.
 
 HLS AES-128 also decrypts each segment as it arrives. When boltcutter does not decrypt the track (for example, because
 it has an `EXT-X-DISCONTINUITY`), unshackle decrypts the segments in-process, on up to 16 threads, whatever

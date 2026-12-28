@@ -508,15 +508,25 @@ def moves_whole(segment: bytes) -> bool:
         return False
 
 
+def is_webm(head: bytes) -> bool:
+    """Whether a file or an init segment that starts with ``head`` is WebM (EBML), not MP4."""
+    return head.startswith(b"\x1a\x45\xdf\xa3")
+
+
 def decrypter_for(path: Path) -> str:
-    """The configured decrypter, or mp4decrypt for a track that shaka-packager misreads.
+    """The configured decrypter, mp4decrypt for a track that shaka-packager misreads, or shaka for a WebM file.
 
     shaka-packager refuses a version 3 dvvC (Dolby Vision profile 20) and, before v3.5.0, drops lhvC and vexu.
     shaka-packager also ignores the tfhd base data offset and reads a trun with no data offset as offset 0 of the moof.
+    mp4decrypt writes an empty file for WebM and exits 0.
     """
     configured = str(getattr(config, "decryption", "")).lower()
     if configured == "mp4decrypt":
-        return configured
+        with path.open("rb") as f:
+            if not is_webm(f.read(4)):
+                return configured
+        log.debug(f"Decrypting {path.name} with shaka-packager: it is WebM, which mp4decrypt cannot read")
+        return "shaka"
     if has_second_view(path):
         log.debug(f"Decrypting {path.name} with mp4decrypt: it holds a second video layer (lhvC)")
         return "mp4decrypt"

@@ -260,7 +260,7 @@ The required tools (unshackle will not get far without them) are:
 | **MKVToolNix** (`mkvmerge`) | MKV muxing |
 | **mkvpropedit** | MKV metadata |
 | **boltcutter** | Downloads and DRM decryption |
-| **shaka-packager** | DRM decryption of the tracks that boltcutter refuses |
+| **shaka-packager** | DRM decryption of the tracks that boltcutter refuses, and of WebM tracks |
 
 Optional tools unlock extra capabilities. For example, `mp4decrypt` (alternative decryptor), `dovi_tool` / `HDR10Plus_tool` (Dolby Vision / HDR10+), `SubtitleEdit` / `CCExtractor` (subtitle conversion and CC extraction), `MPV` / `FFplay` (playback preview), and `git` (service repositories) or `docker` (Gluetun VPN, see [Proxies & VPN](proxies-and-vpn.md)).
 
