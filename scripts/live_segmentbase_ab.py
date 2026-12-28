@@ -17,6 +17,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
+from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
@@ -92,11 +93,13 @@ def run_one(label: str, url: str, which: str, workers: int, has_guard: bool) -> 
     work = Path(mkdtemp(prefix="segbase_ab_"))
     save_path = work / "out.mp4"
     # adaptive_workers only exists on the downloader-speed branch; skip elsewhere
-    extra = {"adaptive_workers": True} if "adaptive_workers" in DownloadContext.__dataclass_fields__ else {}
+    extra: dict[str, Any] = (
+        {"adaptive_workers": True} if "adaptive_workers" in DownloadContext.__dataclass_fields__ else {}
+    )
     ctx = DownloadContext(
         save_path=save_path,
         save_dir=work / "segs",
-        progress=lambda **ev: None,
+        progress=partial(lambda **ev: None),
         session=session,
         proxy=None,
         max_workers=workers,
