@@ -207,8 +207,8 @@ def test_the_subtitles_download_beside_the_video():
     assert (len(media_threads), len(subtitle_threads)) == (1, SUBTITLE_DOWNLOADS)
 
 
-@pytest.mark.parametrize("failing", ["v", "s0"])
-def test_a_failure_in_one_pool_cancels_the_other(failing):
+@pytest.mark.parametrize(("failing", "error"), [("v", RuntimeError), ("s0", RuntimeError), ("v", SystemExit)])
+def test_a_failure_in_one_pool_cancels_the_other(failing, error):
     """The failed track raises its error, the other pool sees the cancel, and no waiting track downloads."""
     tracks = [make_video(), make_audio(), *(make_subtitle(f"s{i}", "en") for i in range(SUBTITLE_DOWNLOADS * 2))]
     others = {"v", *(f"s{i}" for i in range(SUBTITLE_DOWNLOADS))}
@@ -219,12 +219,11 @@ def test_a_failure_in_one_pool_cancels_the_other(failing):
         if track.id in others:
             in_flight.wait(WAIT)
         if track.id == failing:
-            DOWNLOAD_CANCELLED.set()
-            raise RuntimeError(f"{track.id} failed")
+            raise error(f"{track.id} failed")
         assert DOWNLOAD_CANCELLED.wait(WAIT)
         cancelled.append(track.id)
 
-    with pytest.raises(RuntimeError, match=f"{failing} failed"):
+    with pytest.raises(error, match=f"{failing} failed"):
         download_tracks_in_passes(
             tracks,
             1,

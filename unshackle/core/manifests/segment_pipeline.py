@@ -241,7 +241,11 @@ def engine_merges(track: AnyTrack) -> bool:
 
 @contextmanager
 def licensing(ctx: DownloadContext) -> Iterator[None]:
-    """Show FAILED and cancel the pending track downloads when the body raises anything but DownloadAgain."""
+    """Show FAILED and cancel the pending track downloads when the body raises anything but DownloadAgain.
+
+    The pool of dl cancels them too, but later: the cancel here ends the first round of segments that ``prove_first``
+    waits for before it raises.
+    """
     try:
         yield
     except verify.DownloadAgain:
@@ -299,7 +303,7 @@ def license_drm(
     A DRM system that LICENSABLE does not list for the track gets no licence. The track KID is `kid`, else
     what `probe` reads from the init. An HLS or ISM DRM comes from the track's own key tag or protection
     header, so its first KID stands in when the init names none. A cipher that is not CENC (``own_cipher``) gets
-    no KID: there is none in its media. A failed `probe` fails only this track; a failed licence cancels the run.
+    no KID: there is none in its media. A failed licence shows FAILED, a failed `probe` does not.
     ctx.license_widevine licenses every DRM system; dl and services pass it by keyword. A track with more than one
     content key span gives the DRM objects of the span in `span_drms`.
     """

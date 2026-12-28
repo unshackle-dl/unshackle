@@ -243,4 +243,5 @@ def test_failed_segment_fails_the_batch(tmp_path, server):
                 max_workers=2,
             )
         )
+    assert DOWNLOAD_CANCELLED.is_set()
     assert sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".mp4") == []

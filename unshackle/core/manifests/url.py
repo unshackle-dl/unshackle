@@ -11,7 +11,6 @@ import click
 from unshackle.core.config import config
 from unshackle.core.constants import (
     DOWNLOAD_ALL_DRM,
-    DOWNLOAD_CANCELLED,
     DOWNLOAD_LICENCE_ONLY,
     AnyTrack,
     DownloadCancelled,
@@ -26,8 +25,7 @@ from unshackle.core.tracks.segment_store import SegmentStore
 def download_track(track: AnyTrack, ctx: DownloadContext, session: AnySession) -> None:
     """Find the DRM of the track, license it, download the file and hand it to complete_track.
 
-    `session` reads the init and the KID, ctx.session downloads the file. A failure shows FAILED and cancels
-    the pending track downloads.
+    `session` reads the init and the KID, ctx.session downloads the file. A failure shows FAILED.
     """
     log = logging.getLogger("track")
     progress = ctx.progress
@@ -91,13 +89,11 @@ def download_track(track: AnyTrack, ctx: DownloadContext, session: AnySession) -
         if isinstance(track, Subtitle) and track.codec and track.codec.name not in ("fVTT", "fTTML"):
             save_path.write_bytes(text_subtitle_bytes(save_path.read_bytes()))
     except KeyboardInterrupt:
-        DOWNLOAD_CANCELLED.set()
         progress(downloaded="[yellow]CANCELLED")
         raise
     except DownloadCancelled:
         raise
     except Exception:
-        DOWNLOAD_CANCELLED.set()
         progress(downloaded="[red]FAILED")
         raise
 

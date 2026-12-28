@@ -553,9 +553,9 @@ def download_tracks_in_passes(
     ``max_concurrent`` counts the video and audio tracks. The subtitles download beside them in a pool of
     ``SUBTITLE_DOWNLOADS``, so a small subtitle does not wait for a whole video.
 
-    A failed track sets the process-global ``DOWNLOAD_CANCELLED`` event, making other in-flight
-    tracks early-return without raising. With ``skip_subtitle_errors`` set, video/audio download
-    concurrently first. The subtitles then download one at a time (a concurrent pass would let one
+    A track that raises in a pool, at any step, sets the process-global ``DOWNLOAD_CANCELLED`` event, and
+    the other tracks stop without raising where they next read it. With ``skip_subtitle_errors`` set, video/audio
+    download concurrently first. The subtitles then download one at a time (a concurrent pass would let one
     failure's cancel silently drop the others, unrecorded), with the event cleared before each.
     Video/audio failures stay fatal. This function clears the event on entry (stale cancel from a
     prior title) and on exit (never leave it set for later code). A Ctrl+C leaves it set: a second
@@ -589,10 +589,12 @@ def download_tracks_in_passes(
                 raise KeyboardInterrupt
 
     def download(track: AnyTrack, i: int) -> None:
+        """Report a failure before the cancel, so that a track which the cancel wakes cannot report its error first."""
         try:
             run(track, i)
         except BaseException as e:
             outcomes.put(e)
+            DOWNLOAD_CANCELLED.set()
         else:
             outcomes.put(None)
 

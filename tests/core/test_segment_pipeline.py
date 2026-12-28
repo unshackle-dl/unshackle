@@ -359,7 +359,7 @@ def test_a_licence_failure_cancels_the_other_tracks_and_shows_failed(tmp_path):
     assert DOWNLOAD_CANCELLED.is_set()
 
 
-def test_a_failed_kid_probe_fails_only_this_track(tmp_path):
+def test_a_failed_kid_probe_leaves_the_cancel_to_the_pool(tmp_path):
     def probe() -> Any:
         raise ConnectionError("EXAMPLE init unreachable")
 

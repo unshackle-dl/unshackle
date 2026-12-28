@@ -1243,7 +1243,9 @@ def requests(
 
     default_workers tells boltcutter that max_workers is the default, not a cap the user gave. A segmented batch ends
     with its average speed. A MergeRefused, or with again a network failure (raised as DownloadAgain), does not stop the
-    other batches, because the track downloads again on its own.
+    other batches, because the track downloads again on its own. Any other failure of a segmented batch cancels the
+    other tracks at once: the pool of dl does so only after the cleanup of the track, which waits for the segments in
+    decryption. A single file sets no cancel here: an attachment downloads after the pool, where nothing clears it.
     """
     if DOWNLOAD_CANCELLED.is_set():
         raise DownloadCancelled()
@@ -1260,7 +1262,6 @@ def requests(
             from unshackle.core.drm.verify import DownloadAgain
 
             raise DownloadAgain(str(e)) from e
-        # a failed batch stops its siblings, a single file only fails itself
         if segmented:
             DOWNLOAD_CANCELLED.set()
         yield dict(downloaded="[red]FAILED")
