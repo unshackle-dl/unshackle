@@ -367,12 +367,6 @@ def fetch_segments(
             store.merge_refused()
             if ctx.again:
                 raise verify.DownloadAgain(f"boltcutter refused to merge: {e}") from e
-            if engine.aes:
-                # only a CENC merge has a fallback: the rolling merge below would join AES-128 ciphertext
-                with licensing(ctx):
-                    raise OSError(
-                        f"boltcutter could not decrypt the AES-128 segments of {ctx.save_path.name}: {e}"
-                    ) from e
             log.debug(f"boltcutter refused to merge {ctx.save_path.name}, merging it again in unshackle ({e})")
             ctx.progress(completed=0)
     if ctx.on_merge:

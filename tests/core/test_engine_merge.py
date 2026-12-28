@@ -463,18 +463,23 @@ def aes_track(srv, rotate: bool):
     return HLS.from_text(master, url=f"{base(srv)}master.m3u8").to_tracks(language="en").videos[0]
 
 
-def test_a_refused_aes_128_merge_fails_the_track_and_never_merges_ciphertext(server, tmp_path, monkeypatch):
+@pytest.mark.parametrize("rotate", [False, True], ids=["one-key", "two-keys"])
+def test_a_refused_aes_128_merge_decrypts_after_the_download(server, tmp_path, monkeypatch, rotate):
+    """No byte of the partial output or of the .clear segment that the refused merge leaves gets into the output."""
     from unshackle.core.downloaders.helper import MergeRefused
 
-    def refuse(*args, **kwargs):
+    def refuse(track, ctx, *args):
+        ctx.save_path.write_bytes(server.routes["/part0.ts"])
+        (ctx.save_dir / "segments" / "1.clear").write_bytes(b"stale")
         raise MergeRefused("too_large: an init of 1 bytes")
 
+    monkeypatch.setattr(config, "continue_downloads", True)
     monkeypatch.setattr(segment_pipeline, "engine_merge", refuse)
-    ctx = make_ctx(tmp_path, "refused.ts")
-    with pytest.raises(OSError):
-        HLS.download_track(aes_track(server, False), ctx)
-    assert not ctx.save_path.exists()
-    assert DOWNLOAD_CANCELLED.is_set()
+    whole = download(HLS, lambda: aes_track(server, rotate), tmp_path, "whole.ts", merge=False)
+    fallback = download(HLS, lambda: aes_track(server, rotate), tmp_path, "fallback.ts")
+    assert fallback.save_path.read_bytes() == whole.save_path.read_bytes()
+    assert "Merging" in fallback.statuses
+    assert not DOWNLOAD_CANCELLED.is_set()
 
 
 @pytest.mark.parametrize("rotate", [False, True], ids=["one-key", "two-keys"])
