@@ -23,7 +23,7 @@ from uuid import UUID
 
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, MAX_INFLATE_BYTES, AnyTrack, DownloadCancelled
-from unshackle.core.downloaders.requests import default_max_workers
+from unshackle.core.downloaders.requests import default_max_workers, requests
 from unshackle.core.drm import (
     DRM_T,
     ClearKey,
@@ -563,9 +563,10 @@ def prove_first(
     The test needs a CENC init. Only a content key with no verdict in this run stages segments into `folder` under
     their final names, where `adopt_first` hands them to the store, so the batch fetches none of them again. A new
     track stages the first round of the batch (one segment per worker), and the test starts as soon as its first
-    segments hold 4 s of media; a resumed track stages only those. A clear lead adds segments up to 30 s, so that 4 s
-    of encrypted media follow it. The track starts no new round of requests until a content key passes. A probe file
-    of the init and the first segments, joined by `append`, is what the test decrypts and decodes.
+    segments hold 4 s of media; a resumed track stages only those. Only the default downloader stages the first round,
+    because a service downloader can ignore `skip`. A clear lead adds segments up to 30 s, so that 4 s of encrypted
+    media follow it. The track starts no new round of requests until a content key passes. A probe file of the init
+    and the first segments, joined by `append`, is what the test decrypts and decodes.
     """
     if not isinstance(drm, (Widevine, PlayReady, ClearKeyCENC)) or not init:
         return
@@ -608,7 +609,7 @@ def prove_first(
     def stage() -> Path:
         nonlocal first_round
         count, most = staged, first_count(durations, len(urls), 30, 30, 30)
-        if not resumes(folder.with_name(folder.name.removesuffix(".first"))):
+        if track.downloader is requests and not resumes(folder.with_name(folder.name.removesuffix(".first"))):
             size = min(ctx.max_workers or default_max_workers(), len(urls))
             if size > count:
                 pool = ThreadPoolExecutor(1, thread_name_prefix="first-round")

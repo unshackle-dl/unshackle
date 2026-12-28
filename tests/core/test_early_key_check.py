@@ -40,6 +40,7 @@ from tests.core.test_engine_merge import (
 from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
+from unshackle.core.downloaders.requests import requests as default_downloader
 from unshackle.core.drm import Widevine, key_resolution, verify
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.drm.verify import CipherKids, walk
@@ -552,6 +553,34 @@ def test_a_good_vault_key_stages_the_first_round_and_fetches_each_segment_once(s
     path = run.download("dash", server, clips["cenc"], tmp_path, "round", workers=5)
     assert staged == [5] and set(segment_hits(server, "round")) == {1} and path.exists()
     assert rows(tmp_path / "v.db")["flags"] == []
+
+
+@pytest.mark.parametrize("kind", ["dash", "hls"])
+def test_a_downloader_that_ignores_skip_fetches_each_segment_once(server, clips, tmp_path, monkeypatch, kind):
+    """The first segment waits for its second request while a first round runs, so that the two downloads overlap."""
+    set_mode(monkeypatch, "pool")
+    parser, build = BUILD[kind]
+    requested_again = threading.Event()
+
+    def ignores_skip(*, skip: Any = (), **kwargs: Any) -> Any:
+        yield from default_downloader(**kwargs)
+
+    def service_track(*args: Any) -> Any:
+        track = build(*args)
+        track.downloader = ignores_skip
+        return track
+
+    def hold() -> None:
+        if server.hits["/service/seg0.m4s"] > 1:
+            requested_again.set()
+        elif any(thread.name.startswith("first-round") for thread in threading.enumerate()):
+            requested_again.wait(DEADLINE)
+
+    monkeypatch.setitem(BUILD, kind, (parser, service_track))
+    server.gates["/service/seg0.m4s"] = hold
+    run = Run(monkeypatch, Vault(tmp_path / "v.db", {KID: KEY}))
+    path = run.download(kind, server, clips["cenc"], tmp_path, "service", workers=6)
+    assert run.early and set(segment_hits(server, "service")) == {1} and path.exists()
 
 
 def test_a_resumed_track_stages_only_the_first_segments(server, clips, tmp_path, monkeypatch):

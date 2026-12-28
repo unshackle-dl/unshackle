@@ -678,8 +678,9 @@ Override any of these to react to pipeline stages (all no-ops by default):
 unshackle decrypted the track and after `on_track_decrypted`. Tracks download on several threads,
 so a hook can run for two tracks at the same time. A `--remote` client runs none
 of these hooks and no `track.downloader` of the service, so put what the client needs in
-`track.data`, or leave it to core. A service that overrides `on_segment_downloaded` keeps the merge of
-unshackle with [`merge_segments`](../reference/configuration/download.md#merge_segments), so that each
+`track.data`, or leave it to core. A `track.downloader` of the service takes `**kwargs`, creates `output_dir`,
+and reports a file that is already at its save path with no new request. A service that overrides
+`on_segment_downloaded` keeps the merge of unshackle with [`merge_segments`](../reference/configuration/download.md#merge_segments), so that each
 segment file exists when the hook runs. Also override `search()` to yield
 `SearchResult` objects for `unshackle search`.
 
