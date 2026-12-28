@@ -360,10 +360,11 @@ fix on the merged file once.
 With [`continue_downloads`](download.md#continue_downloads) on, a failed track keeps its
 decrypted segments, and the next download reuses them when it has the same content key.
 
-A wrong content key from a key vault fails the track: the check after the download finds that the
-track does not decode, flags the KID:KEY as bad, and stops with an error that asks for a new run.
-Whole-file decryption keeps the ciphertext, so it can get another content key in the same run. See
-[Key vaults](../../guide/vaults.md).
+When the check after the download finds that a content key from a key vault is wrong, unshackle flags the
+KID:KEY as bad, gets another content key, and downloads the track again in the same run. Whole-file
+decryption keeps the ciphertext, so it needs no second download. With a DRM plugin that decrypts each
+segment, a wrong content key stops the track, and the next run skips the flagged pair. See
+[Key vaults](../../guide/vaults.md#wrong-keys-from-a-poisoned-vault).
 
 ```yaml title="Decrypt after the download"
 decrypt_segments: false
