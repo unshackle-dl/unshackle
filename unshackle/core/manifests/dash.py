@@ -850,9 +850,11 @@ class DASH:
 
             period_protections = matched_rep.findall("ContentProtection") + matched_as.findall("ContentProtection")
             named = DASH.protection_key(period_protections)
-            manifest_kids = (
-                tuple(kid for kid in named if isinstance(kid, UUID) and kid not in PLACEHOLDER_KIDS) or manifest_kids
-            )
+            own = tuple(kid for kid in named if isinstance(kid, UUID) and kid not in PLACEHOLDER_KIDS)
+            if not own:
+                with suppress(Exception):
+                    own = tuple(sorted({kid for drm in DASH.get_drm(period_protections) for kid in real_kids(drm)}))
+            manifest_kids = own or manifest_kids
             # shortcut: a later period whose ContentProtection names the KIDs of an earlier one takes its init
             # encryption unread; read its init too if a scheme or IV size change under one KID ever shows up
             known = period_inits.get(named) if period_idx else None

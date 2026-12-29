@@ -394,8 +394,9 @@ def test_a_drm_the_service_set_licenses_every_span(server, clips, tmp_path, peri
         ([(A[0], A[0]), (A[0], None)], 1),
         ([(A[0], A[0], "pssh"), (A[0], A[0])], 1),
         ([(None, None), (A[0], A[0], "zero")], 1),
+        ([(A[0], A[0]), (B[0], B[0], "pssh")], 2),
     ],
-    ids=["two-keys", "same-key-named-once", "same-key-named-later", "zero-default-kid"],
+    ids=["two-keys", "same-key-named-once", "same-key-named-later", "zero-default-kid", "second-key-named-by-pssh"],
 )
 def test_an_init_that_names_the_zero_kid_takes_the_kids_of_its_manifest(server, clips, tmp_path, periods, spans):
     zeroed = {key: (zero_kid(init), segments) for key, (init, segments) in clips.items()}
