@@ -16,7 +16,7 @@ from unshackle.core.tracks import Hybrid
 from unshackle.core.tracks import hybrid as hybrid_module
 from unshackle.core.utilities import close_debug_logger, init_debug_logger
 from unshackle.core.utils import subprocess as subprocess_module
-from unshackle.core.utils.subprocess import ToolFailed, run_tool, tool_reason
+from unshackle.core.utils.subprocess import ToolFailed, run_step, run_tool, tool_reason
 
 KEY = "b5df2ae3f63b8dda9049d6e41422e075"
 POSIX_STUBS = pytest.mark.skipif(sys.platform == "win32", reason="the tool stubs are shell scripts")
@@ -90,6 +90,24 @@ def test_an_mp4decrypt_failure_names_the_reason_and_keeps_the_key(
     assert message.startswith("mp4decrypt failed (exit 1): ERROR: cannot open output file (out.mp4) -5; command: ")
     assert f"1:{KEY}" in message
     assert categorize_exception(caught.value).error_code == APIErrorCode.DRM_ERROR
+
+
+@pytest.mark.parametrize("folder", ["author", "token", "region", "proxy", "connection"])
+def test_a_word_in_a_path_does_not_change_the_code_of_a_failed_tool_step(folder: str) -> None:
+    tool = exits(1, stderr=f"/srv/{folder}/temp/a.mp4: moov atom missing")
+    for step in (
+        lambda: run_step(tool, label="ffmpeg repackage"),
+        lambda: run_tool("FFmpeg", tool, "ffmpeg repackage"),
+    ):
+        with pytest.raises((RuntimeError, ToolFailed)) as caught:
+            step()
+        assert categorize_exception(caught.value).error_code == APIErrorCode.INTERNAL_ERROR
+
+
+def test_a_tool_step_that_times_out_is_an_internal_error() -> None:
+    with pytest.raises(RuntimeError) as caught:
+        run_step([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.1)
+    assert categorize_exception(caught.value).error_code == APIErrorCode.INTERNAL_ERROR
 
 
 @pytest.fixture

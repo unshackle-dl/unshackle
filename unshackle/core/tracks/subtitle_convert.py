@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from unshackle.core import binaries
 from unshackle.core.config import config
 from unshackle.core.constants import SUBTITLES_CANCELLED, DownloadCancelled
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.utils.subprocess import ToolFailed, run_tool
 
@@ -658,4 +659,5 @@ def run_conversion(sub: Subtitle, target: Codec, *, pin: str | None = None, forc
         if sorted_src:
             sorted_src.unlink(missing_ok=True)
 
-    raise RuntimeError(f"All subtitle backends failed for {source.name}->{target.name}: {last_exc}") from last_exc
+    failed = RuntimeError(f"All subtitle backends failed for {source.name}->{target.name}: {last_exc}")
+    raise coded(failed, APIErrorCode.INTERNAL_ERROR) from last_exc

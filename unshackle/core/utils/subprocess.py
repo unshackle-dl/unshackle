@@ -13,6 +13,7 @@ from typing import Any
 from unshackle.core import binaries
 from unshackle.core.console import console
 from unshackle.core.constants import DownloadCancelled
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utilities import get_debug_logger
 
 
@@ -74,6 +75,8 @@ class ToolFailed(subprocess.CalledProcessError):
 
     A negative exit is the POSIX signal that stopped the tool; a Windows NTSTATUS code shows in hex.
     """
+
+    error_code = APIErrorCode.INTERNAL_ERROR
 
     def __init__(self, tool: str, returncode: int, cmd: Sequence[Any], output: Any = None, stderr: Any = None) -> None:
         super().__init__(returncode, cmd, output, stderr)
@@ -373,7 +376,7 @@ def run_step(
         if output is not None:
             output.unlink(missing_ok=True)
         # from None: the TimeoutExpired text holds the whole command line, which can carry a content key
-        raise RuntimeError(f"{label} timed out after {timeout}s") from None
+        raise coded(RuntimeError(f"{label} timed out after {timeout}s"), APIErrorCode.INTERNAL_ERROR) from None
 
     stderr = p.stderr or b""
     bad_output = output is not None and (not output.exists() or output.stat().st_size == 0)
@@ -405,7 +408,8 @@ def run_step(
         if fed and fed.returncode and not cut_off:
             reports.append((Path(fed.args[0]).name, fed.stderr))
         reports = reports or [(label, stderr)]
-        raise RuntimeError(
-            "\n".join(f"{name} failed: {text.decode(errors='replace')[-400:]}" for name, text in reports)
+        raise coded(
+            RuntimeError("\n".join(f"{name} failed: {text.decode(errors='replace')[-400:]}" for name, text in reports)),
+            APIErrorCode.INTERNAL_ERROR,
         )
     return stderr

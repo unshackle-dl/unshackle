@@ -176,7 +176,8 @@ exception that is not an `APIError` bubbles up, the server gives it a code in tw
    check gives `GEOFENCE`, a proxy that fails gives `INVALID_PROXY`, a login that needs
    an absent user gives `AUTH_FAILED`, and a DRM failure gives `DRM_ERROR`. A request that
    fails on each retry gives `NETWORK_ERROR` for a connection fault or a body that ended early,
-   `RATE_LIMITED` for a `429` and `SERVICE_UNAVAILABLE` for a `503`. The server
+   `RATE_LIMITED` for a `429` and `SERVICE_UNAVAILABLE` for a `503`. A failed external tool, such as
+   FFmpeg, gives `INTERNAL_ERROR`, or `WORKER_ERROR` when it fails while the tracks download. The server
    reads this code first, so the wording of the message does not change it.
 2. **The keywords of the message.** A failure that names no code, such as the plain text
    that a service raises, gets a code from the words in its message, checked in order:

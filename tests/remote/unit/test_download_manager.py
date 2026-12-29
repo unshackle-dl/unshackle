@@ -522,7 +522,7 @@ def test_job_history_keeps_the_skipped_titles(tmp_path: Path, manager: DownloadQ
     assert entry["skipped_titles"] == job.skipped_titles
 
 
-@pytest.mark.parametrize("carrier", ["error", "cause", "none"])
+@pytest.mark.parametrize("carrier", ["error", "cause", "none", "internal", "internal-cause"])
 def test_a_download_error_keeps_the_code_its_raiser_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, carrier: str
 ) -> None:
@@ -540,6 +540,10 @@ def test_a_download_error_keeps_the_code_its_raiser_named(
         coded(error, APIErrorCode.DRM_ERROR)
     elif carrier == "cause":
         error.__cause__ = coded(KeyError("kid"), APIErrorCode.DRM_ERROR)
+    elif carrier.startswith("internal"):
+        coded(error, APIErrorCode.INTERNAL_ERROR)
+        if carrier == "internal-cause":
+            error.__cause__ = coded(KeyError("kid"), APIErrorCode.DRM_ERROR)
 
     class FakeDl:
         cli = dl_module.dl.cli
@@ -564,7 +568,9 @@ def test_a_download_error_keeps_the_code_its_raiser_named(
     with pytest.raises(APIError, match="^download worker failed: no key for the track$") as exc:
         download_manager.perform_download("job-1", "EXAMPLE1", "t1", {})
 
-    assert exc.value.error_code == (APIErrorCode.WORKER_ERROR if carrier == "none" else APIErrorCode.DRM_ERROR)
+    assert exc.value.error_code == (
+        APIErrorCode.DRM_ERROR if carrier in ("error", "cause", "internal-cause") else APIErrorCode.WORKER_ERROR
+    )
 
 
 @pytest.fixture

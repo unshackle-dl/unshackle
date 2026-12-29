@@ -378,7 +378,8 @@ def perform_download(
 
     ``params`` holds the API's form of the ``dl`` options; ``api_plan`` checks and casts them into the dl context,
     which feeds dl() and dl.result() as on the CLI. The service is built through its click cli like every other
-    server path. ``speed_limit`` is the job's share of serve's global_speed_limit.
+    server path. ``speed_limit`` is the job's share of serve's global_speed_limit. A download failure keeps the code
+    that its raiser named, except INTERNAL_ERROR, which gives WORKER_ERROR.
     """
 
     from contextlib import redirect_stderr, redirect_stdout
@@ -480,7 +481,10 @@ def perform_download(
         # segment URLs carry signed CDN tokens (hmac, session IDs) that redact_text does not match
         detail = redact_all(dl_instance.failure_lines(outcome.error)[1].strip())
         named = (getattr(e, "error_code", None) for e in (outcome.error, outcome.error.__cause__))
-        code = next((c for c in named if isinstance(c, APIErrorCode)), APIErrorCode.WORKER_ERROR)
+        code = next(
+            (c for c in named if isinstance(c, APIErrorCode) and c != APIErrorCode.INTERNAL_ERROR),
+            APIErrorCode.WORKER_ERROR,
+        )
         raise APIError(code, f"download worker failed: {detail}")
 
     if progress_callback and outcome.skipped_subtitles:
