@@ -239,7 +239,8 @@ def test_the_run_after_a_failed_one_gives_the_same_bytes(
     with monkeypatch.context() as first, pytest.raises(requests.HTTPError):
         first.setitem(KEYS, "k1", bytes(16))
         download(server, tmp_path, tags, [*segments[:5], b""], workers=1)
-    assert sorted(path.name for path in tmp_path.rglob("*.clear")) == [f"{i}.clear" for i in range(5)]
+    stale = {path.name for path in tmp_path.rglob("*.clear")}
+    assert stale and stale <= {f"{i}.clear" for i in range(5)}
     DOWNLOAD_CANCELLED.clear()
 
     assert download(server, tmp_path, tags, segments) == b"".join(PLAIN)

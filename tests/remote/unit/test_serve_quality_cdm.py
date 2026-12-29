@@ -10,6 +10,7 @@ import dataclasses
 import json
 import logging
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -113,6 +114,13 @@ def licensed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     monkeypatch.setattr(config.directories, "cache", tmp_path)
     monkeypatch.setattr(session_store, "session_store", session_store.SessionStore())
     return made
+
+
+@pytest.fixture(autouse=True)
+async def logins_end(licensed: list[str]) -> AsyncIterator[None]:
+    """A login task that a test leaves pending logs "Task was destroyed" into a later test."""
+    yield
+    await get_session_store().close()
 
 
 async def create(**body: Any) -> Any:
