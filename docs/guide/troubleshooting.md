@@ -332,6 +332,11 @@ Each command reports how many files it removed and how much space it freed, then
     **Symptom:** the download of a track of a DRM plugin stops with `The <label> content key of KID <kid> does not decrypt track <id>`, and unshackle keeps no output file.
 
     **Inspect:** FFmpeg could not decode the decrypted track. The content key is wrong, or the platform changed its format and the plugin decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Read the README of the plugin for its other decrypter. See [DRM plugins](drm-and-cdm.md#drm-plugins).
+
+!!! example "The licence of a track fails"
+    **Symptom:** the download stops with a line like `EXAMPLE Widevine license failed: HTTPError: 404 Client Error: Not Found for url: <url>`. The content key tree of the track shows the same line.
+
+    **Inspect:** the licence function of the service raised an error, and no vault or earlier licence has the content key of the track. The line gives the service, the DRM system and the error type. A refusal from the licence server often comes from the account: examine the login, the region and the subscription. Operate unshackle with `-d` to see the full traceback in the console, and in the `get_license` entries of the JSON debug log. Over the REST API the job error carries the same line, with `DRM_ERROR` or the code that the error already has.
 !!! example "A network request fails at the connection or TLS layer"
     **Symptom:** timeouts, connection resets, or handshake errors, and unshackle's own logs do not give the full cause.
 

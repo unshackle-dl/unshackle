@@ -107,7 +107,7 @@ def test_the_services_own_cdm_failing_after_the_fallback_stops_the_run(tmp_path)
     svc = failing_server(cdm_entry=True)
     drm = own_widevine(refuse=ValueError("own CDM refused"))
 
-    with pytest.raises(ValueError, match="own CDM refused"):
+    with pytest.raises(click.ClickException, match="ValueError: own CDM refused"):
         licence_step(svc, dash_track(drm), drm, tmp_path=tmp_path)
 
     assert drm.asked == [DEVICE]
@@ -153,7 +153,7 @@ def test_a_capped_track_whose_own_cdm_fails_stops_the_run(tmp_path, other_system
     server_drm = PlayReady.from_pssh_b64(playready_object(KID)) if other_system else own
     track = dash_track(server_drm, own) if other_system else dash_track(own)
 
-    with pytest.raises(ValueError, match="own CDM refused"):
+    with pytest.raises(click.ClickException, match="ValueError: own CDM refused"):
         licence_step(svc, track, server_drm, tmp_path=tmp_path)
 
     assert own.asked == [DEVICE]
@@ -186,7 +186,7 @@ def test_a_failed_own_licence_with_only_another_kids_key_stops_a_remote_run(tmp_
     drm = own_widevine(KID, OTHER, refuse=ValueError("own CDM refused"))
     drm.content_keys[OTHER] = "cd" * 16
 
-    with pytest.raises(ValueError, match="own CDM refused"):
+    with pytest.raises(click.ClickException, match="ValueError: own CDM refused"):
         licence_step(MemoryKeySource(local_cdm=DEVICE, client_licensed={"vid"}), dash_track(drm), drm, None, tmp_path)
 
     assert DOWNLOAD_CANCELLED.is_set()

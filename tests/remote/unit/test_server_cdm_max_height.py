@@ -367,9 +367,10 @@ def prepare(svc, drm=None, track=None, cdm_for=None):
     keys = server_stub_resolver(svc, cdm_for)
     drm = drm or _LocalWidevine()
     track = track or SimpleNamespace(id="vid", drm=None, get_drm_for_cdm=lambda cdm: None)
-    with pytest.raises(_LocalWidevine.Used) as ei:
+    with pytest.raises(click.ClickException) as ei:
         keys.licence_for(track, None, key_table())(drm)
-    return ei.value.args[0]
+    assert isinstance(ei.value.__cause__, _LocalWidevine.Used)
+    return ei.value.__cause__.args[0]
 
 
 def test_dl_licenses_a_client_licensed_track_with_the_local_device():

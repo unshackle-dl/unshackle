@@ -25,6 +25,7 @@ from unshackle.core.cdm.choice import SYSTEMS
 from unshackle.core.cdm.detect import cdm_system, is_playready_cdm, plugin_device
 from unshackle.core.console import console
 from unshackle.core.constants import DOWNLOAD_CANCELLED, AnyTrack, DownloadCancelled
+from unshackle.core.downloaders.requests import retries_exhausted
 from unshackle.core.drm import (
     DRM_T,
     ClearKey,
@@ -942,12 +943,10 @@ class ContentKeyResolver:
                             f"Licence failed, using the {len(drm.content_keys)} known key(s): {redact_secrets(str(e))}"
                         )
                     else:
-                        if isinstance(
-                            e, (drm.Exceptions.EmptyLicense, drm.Exceptions.CEKNotFound, click.ClickException)
-                        ):
+                        if isinstance(e, click.ClickException):
                             msg = str(e)
                         else:
-                            msg = f"An exception occurred in the Service's license function: {e}"
+                            msg = f"{self.tag} {name} license failed: {type(e).__name__}: {redact_secrets(str(e))}"
                         if self.debug_logger:
                             self.debug_logger.log_error(
                                 "get_license" if name == "Widevine" else f"get_license_{name.lower()}",
@@ -959,8 +958,13 @@ class ContentKeyResolver:
                                     "drm_type": drm_type_name(drm),
                                 },
                             )
+                        self.log.debug(msg, exc_info=e)
                         show_error(msg)
-                        raise
+                        if isinstance(e, click.ClickException) or retries_exhausted(e):
+                            raise
+                        named = (getattr(c, "error_code", None) for c in (e, e.__cause__))
+                        code = next((c for c in named if isinstance(c, APIErrorCode)), APIErrorCode.DRM_ERROR)
+                        raise coded(click.ClickException(msg), code) from e
                 else:
                     log_event(
                         "license_keys_retrieved",

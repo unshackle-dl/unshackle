@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import click
 import m3u8
 import pytest
 from pyplayready.system.pssh import PSSH as PR_PSSH
@@ -101,7 +102,7 @@ def test_a_drm_system_that_fails_stops_the_title() -> None:
     wv, pr = run.drm(widevine(), fail=True), run.drm(playready())
     wv.content_keys[KID] = VAULT_KEY
 
-    with pytest.raises(ValueError, match="licence refused"):
+    with pytest.raises(click.ClickException, match="ValueError: licence refused"):
         run.run(wv, pr)
 
     assert wv.content_keys == {KID: VAULT_KEY}
@@ -121,7 +122,7 @@ def test_with_tolerance_the_other_drm_system_gives_the_content_key() -> None:
 def test_with_tolerance_a_track_with_no_content_key_still_fails() -> None:
     run = Run(best_available=True)
 
-    with pytest.raises(ValueError, match="licence refused"):
+    with pytest.raises(click.ClickException, match="ValueError: licence refused"):
         run.run(run.drm(widevine(), fail=True))
 
 
