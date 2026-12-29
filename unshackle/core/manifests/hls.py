@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -399,6 +400,52 @@ class HLS:
             )
         return candidates[0][1]
 
+    def renditions(self) -> list[list[m3u8.Media]]:
+        """The media entries of each rendition, in the order of the master, that of the lowest audio group first.
+
+        Groups of one TYPE must have the same members (RFC 8216 4.3.4.1.1), so a master can list one file in several
+        groups, and it does not say for which one the file was encoded. The lowest group is the one with the lowest
+        variant BANDWIDTH, whose GROUP-ID is the least likely to overstate the file. The name of the group settles a
+        tie, so the track id does not follow the order of the entries.
+        """
+        highest_first = sorted(self.manifest.playlists, key=lambda p: p.stream_info.bandwidth, reverse=True)
+        bandwidths = {p.stream_info.audio: p.stream_info.bandwidth for p in highest_first}
+
+        shared: dict[tuple[str, ...], list[m3u8.Media]] = {}
+        for media in self.manifest.media:
+            if media.uri:
+                key = tuple(
+                    getattr(media, attribute) or ""
+                    for attribute in ("type", "uri", "language", "name", "channels", "characteristics", "forced")
+                )
+                shared.setdefault(key, []).append(media)
+        return [
+            sorted(copies, key=lambda m: (bandwidths.get(m.group_id, math.inf), m.group_id or ""))
+            for copies in shared.values()
+        ]
+
+    def variants(self) -> list[tuple[m3u8.Playlist, str | None]]:
+        """The variant of each playlist URI, in the order of the master, with the REQ-VIDEO-LAYOUT of any copy.
+
+        A master can list one playlist once for each audio group, with other AUDIO, BANDWIDTH and audio CODECS. The
+        line with the lowest BANDWIDTH is the nearest to the video alone, at the position of the first copy; the first
+        in the order of the master settles a tie.
+        """
+        video_layouts = [
+            (raw.get("stream_info") or {}).get("req_video_layout")
+            for raw in (getattr(self.manifest, "data", None) or {}).get("playlists", [])
+        ]
+        shared: dict[str, list[tuple[m3u8.Playlist, str | None]]] = {}
+        for playlist, video_layout in zip(self.manifest.playlists, video_layouts, strict=False):
+            shared.setdefault(urljoin(playlist.base_uri, playlist.uri), []).append((playlist, video_layout))
+        return [
+            (
+                min(copies, key=lambda c: c[0].stream_info.bandwidth or 0)[0],
+                next((layout for _, layout in copies if layout), None),
+            )
+            for copies in shared.values()
+        ]
+
     def to_tracks(self, language: str | Language | None) -> Tracks:
         """
         Convert a Variant Playlist M3U(8) document to Video, Audio and Subtitle Track objects.
@@ -408,7 +455,8 @@ class HLS:
 
         All Track objects' URL will be to another M3U(8) document. However, these documents
         will be Invariant Playlists and contain the list of segments URIs among other metadata.
-        A variant or a media entry that the master lists twice with the same attributes gets one track.
+        A variant or a media entry that the master lists twice with the same attributes gets one track, and so do a
+        playlist that several variants share (see variants) and a rendition that several groups share (see renditions).
         A CHANNELS coding identifier ATMOS marks Atmos (Dolby AC-4 HLS spec, Online Delivery Kit 1.5: "2/IMSA,ATMOS").
         """
         session_keys = list(self.manifest.session_keys or [])
@@ -452,16 +500,8 @@ class HLS:
 
         supplemental_codecs = self.supplemental_codecs_by_uri()
 
-        video_layouts = [
-            (raw.get("stream_info") or {}).get("req_video_layout")
-            for raw in (getattr(self.manifest, "data", None) or {}).get("playlists", [])
-        ]
-        variants: set[str] = set()
-        for playlist, video_layout in zip(self.manifest.playlists, video_layouts, strict=False):
+        for playlist, video_layout in self.variants():
             variant = str(playlist)
-            if variant in variants:
-                continue
-            variants.add(variant)
             video_codec: Video.Codec | None = None
             audio_codec: Audio.Codec | None = None
             primary_track_type: type[Audio] | type[Video]
@@ -527,13 +567,9 @@ class HLS:
                 )
             )
 
-        entries: set[str] = set()
-        for media in self.manifest.media:
+        for copies in self.renditions():
+            media = copies[0]
             entry = str(media)
-            if not media.uri or entry in entries:
-                continue
-            entries.add(entry)
-
             joc = 0
             atmos = False
             track_type: type[Audio] | type[Subtitle]
@@ -543,7 +579,8 @@ class HLS:
                 resolution = {
                     k: int(v) for k in ("bit_depth", "sample_rate") if str(v := media.extras.get(k, "")).isdecimal()
                 }
-                codec: Any = HLS.select_audio_codec(audio_codecs_by_group_id.get(media.group_id), media.uri)
+                declared = next((c for m in copies if (c := audio_codecs_by_group_id.get(m.group_id))), None)
+                codec: Any = HLS.select_audio_codec(declared, media.uri)
                 if media.channels:
                     # the channel count, then /-separated coding (JOC) and usage identifiers (RFC 8216bis)
                     count, *identifiers = media.channels.split("/")
@@ -554,6 +591,8 @@ class HLS:
                         media.channels = "5.1"
                     else:
                         media.channels = Audio.channels_from_count(count)
+                    for copy in copies:
+                        copy.channels = media.channels
             else:
                 track_type = Subtitle
                 codec = Subtitle.Codec.WebVTT  # assuming WebVTT, codec info isn't shown
