@@ -472,8 +472,11 @@ not say for which group the file was encoded.
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with
   its own init segment and content keys, and joins the key spans in one file. A track with one
-  key span takes the usual path. A period that unshackle cannot license stops the download
-  before the first media segment, with a message that names the period.
+  key span takes the usual path. When an init segment names the all-zero KID, the ContentProtection of its own
+  period gives the KID: the `default_KID`, else the PSSH. When the PSSH names several KIDs, the KID is the one KID
+  that the pssh boxes of the init segment name. A period with no ContentProtection keeps the KIDs of the period
+  before it. A period that unshackle cannot license, or that names no one KID for the all-zero KID, stops the
+  download before the first media segment, with a message that names the period.
 - **HLS** reads the media playlist at download time: the text that the FairPlay check of the selection fetched, when it
   is at most 60 seconds old and has the same URL and HTTP session, else a new fetch. It recovers `SUPPLEMENTAL-CODECS`
   from raw text (python-m3u8 drops it) to detect Dolby Vision composite streams, and uses

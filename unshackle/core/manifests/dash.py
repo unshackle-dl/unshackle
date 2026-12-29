@@ -33,7 +33,14 @@ from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.downloaders.ranges import answered_range
 from unshackle.core.drm import DRM_T, ClearKeyCENC, CustomDRM, PlayReady, Widevine, own_kids, real_kids
-from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, WIDEVINE_ID, common_pssh_kids
+from unshackle.core.drm.cenc import (
+    COMMON_ID,
+    PLACEHOLDER_KIDS,
+    PLAYREADY_ID,
+    WIDEVINE_ID,
+    common_pssh_kids,
+    init_pssh_kid,
+)
 from unshackle.core.drm.key_args import zero_kid_key
 from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
 from unshackle.core.drm.verify import (
@@ -879,10 +886,11 @@ class DASH:
             if not own:
                 with suppress(Exception):
                     own = tuple(sorted({kid for drm in DASH.get_drm(period_protections) for kid in real_kids(drm)}))
-            manifest_kids = own or manifest_kids
-            # shortcut: a later period whose ContentProtection names the KIDs of an earlier one takes its init
-            # encryption unread; read its init too if a scheme or IV size change under one KID ever shows up
-            known = period_inits.get(named) if period_idx else None
+            manifest_kids = own or (() if period_protections else manifest_kids)
+            # shortcut: a later period whose ContentProtection and KIDs are those of an earlier one takes its init
+            # encryption unread, unless its init picks one of several KIDs; read its init too if a scheme or IV size
+            # change under one KID ever shows up
+            known = period_inits.get((named, own)) if period_idx and len(own) < 2 else None
             if known and not named and (known[2] or existing_drm):
                 known = None  # no ContentProtection vouches only for a clear init of a track with no DRM
             p_init, p_segments, p_timescale, p_durations, p_kid = DASH.get_period_segments(
@@ -904,9 +912,12 @@ class DASH:
                 segment_timescale = p_timescale
             if known is None:
                 kid = p_kid if p_kid not in PLACEHOLDER_KIDS else None
+                pssh_kid = init_pssh_kid(p_init) if not kid and len(manifest_kids) > 1 and p_init else None
+                if pssh_kid in manifest_kids:
+                    manifest_kids = (pssh_kid,)
                 single = manifest_kids[0] if len(manifest_kids) == 1 else None
                 known = (p_init, kid or single, DASH.span_shape(p_init, named, manifest_kids))
-                period_inits.setdefault(named, known)
+                period_inits.setdefault((named, own), known)
 
             # the mean length: p_durations holds start times for a SegmentTimeline
             long_segments |= 0 < len(p_segments) * LONGEST_SEGMENT < (content_timing[period_idx][1] or 0)
@@ -1181,7 +1192,8 @@ class DASH:
 
         Spans with the same init encryption share one DRM. A span stops the track with one line that names its period
         when it is encrypted and no DRM can license it, when it has no init segment to decrypt with, when its DRM is a
-        plugin, or when its licence has no content key for its KID. A clear span gets no DRM.
+        plugin, when its init names the zero KID and the manifest names no one KID for it, or when its licence has no
+        content key for its KID. A clear span gets no DRM.
         """
         resolved: dict[Any, tuple[DRM_T | None, list[DRM_T]]] = {}
         for span in spans:
@@ -1200,6 +1212,16 @@ class DASH:
             if isinstance(span.drm, CustomDRM):
                 raise coded(
                     click.ClickException(f"The {span.drm.label} DRM cannot decrypt a key change at {where}"),
+                    APIErrorCode.DRM_ERROR,
+                )
+            if (
+                span.drm is not None
+                and not span.kid
+                and not DOWNLOAD_LICENCE_ONLY.is_set()
+                and DASH.placeholder_tenc(span.shape)
+            ):
+                raise coded(
+                    click.ClickException(f"The manifest names no KID for the zero KID of {where}"),
                     APIErrorCode.DRM_ERROR,
                 )
         licensed: set[int] = set()

@@ -97,8 +97,9 @@ def clips(tmp_path_factory) -> dict[tuple[str, UUID | None], Media]:
 
 
 def protection(kid: UUID | None, system: str = "widevine") -> str:
-    """The ContentProtection of a period: "cenc" names only the default KID, "pssh" only a Widevine PSSH, "zero" names
-    the zero default KID beside the PSSH, "both" adds a PlayReady object, and another scheme URI adds that key system."""
+    """The ContentProtection of a period: "cenc" names only the default KID, "pssh" only a Widevine PSSH, "shared" only
+    a Widevine PSSH of the KID and C, "keyless" only the scheme, "zero" names the zero default KID beside the PSSH,
+    "both" adds a PlayReady object, and another scheme URI adds that key system."""
     if kid is None:
         return ""
     default = UUID(int=0) if system == "zero" else kid
@@ -107,9 +108,11 @@ def protection(kid: UUID | None, system: str = "widevine") -> str:
     )
     if system == "cenc":
         return cenc
-    if system not in ("widevine", "pssh", "zero", "both"):
+    if system == "keyless":
+        return '<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>'
+    if system not in ("widevine", "pssh", "shared", "zero", "both"):
         return cenc + f'<ContentProtection schemeIdUri="{system}"/>'
-    pssh = PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[kid]).dumps()
+    pssh = PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[kid, C[0]] if system == "shared" else [kid]).dumps()
     widevine = (
         f'<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"><cenc:pssh>{pssh}</cenc:pssh>'
         "</ContentProtection>"
@@ -117,7 +120,7 @@ def protection(kid: UUID | None, system: str = "widevine") -> str:
     if system == "both":
         pro = f'<pro xmlns="urn:microsoft:playready">{playready_object(kid)}</pro>'
         widevine += f'<ContentProtection schemeIdUri="urn:uuid:{PLAYREADY_ID}">{pro}</ContentProtection>'
-    return widevine if system == "pssh" else cenc + widevine
+    return widevine if system in ("pssh", "shared") else cenc + widevine
 
 
 def track_of(srv: Any, clips: dict, kind: str, periods: list[tuple], at: str, system: str = "widevine") -> Any:
@@ -171,6 +174,10 @@ def zero_kid(init: bytes) -> bytes:
         return init
     kid = init.index(b"tenc") + 12
     return init[:kid] + bytes(16) + init[kid + 16 :]
+
+
+def zeroed(clips: dict) -> dict:
+    return {key: (zero_kid(init), segments) for key, (init, segments) in clips.items()}
 
 
 def presentation(path: Path) -> list[int]:
@@ -399,18 +406,85 @@ def test_a_drm_the_service_set_licenses_every_span(server, clips, tmp_path, peri
     ids=["two-keys", "same-key-named-once", "same-key-named-later", "zero-default-kid", "second-key-named-by-pssh"],
 )
 def test_an_init_that_names_the_zero_kid_takes_the_kids_of_its_manifest(server, clips, tmp_path, periods, spans):
-    zeroed = {key: (zero_kid(init), segments) for key, (init, segments) in clips.items()}
     licence = Licence(A, B)
 
-    path = download(server, zeroed, tmp_path, "video", periods, f"zero-{spans}", licence)
+    path = download(server, zeroed(clips), tmp_path, "video", periods, f"zero-{spans}", licence)
 
     assert len(licence.calls) == spans
     assert samples(path.read_bytes()) == reference(server, clips, tmp_path, "video", 2)
 
 
+@pytest.mark.parametrize(
+    "periods, spans, zero",
+    [
+        ([(A[0], A[0]), (A[0], A[0], "shared")], 1, True),
+        ([(A[0], A[0], "zero"), (B[0], B[0], "zero")], 2, True),
+        ([(A[0], A[0], "zero"), (B[0], B[0], "zero")], 2, False),
+    ],
+    ids=["earlier-key-in-a-shared-pssh", "zero-kid-named-twice", "real-kid-named-twice"],
+)
+def test_a_later_period_takes_the_kids_its_own_manifest_gives(server, clips, tmp_path, periods, spans, zero):
+    media = zeroed(clips) if zero else clips
+    licence = Licence(A, B, C)
+
+    path = download(server, media, tmp_path, "video", periods, f"later-{spans}-{zero}", licence)
+
+    assert len(licence.calls) == spans
+    assert samples(path.read_bytes()) == reference(server, clips, tmp_path, "video", 2)
+
+
+SHARED_LATER = [(A[0], A[0]), (A[0], A[0], "shared"), (C[0], A[0], "shared")]
+
+
+@pytest.mark.parametrize(
+    "periods, preset, pssh, message",
+    [
+        (
+            [(A[0], A[0]), (B[0], B[0], "keyless")],
+            False,
+            True,
+            "No DRM system that unshackle can license encrypts period 1",
+        ),
+        ([(A[0], A[0]), (B[0], B[0], "keyless")], True, True, "The manifest names no KID for the zero KID of period 1"),
+        ([(A[0], A[0]), (C[0], A[0], "shared")], False, True, "No content key of its own for the zero KID of period 1"),
+        (SHARED_LATER, False, True, "No content key of its own for the zero KID of period 2"),
+        (
+            [(A[0], A[0]), (C[0], A[0], "shared")],
+            False,
+            False,
+            "The manifest names no KID for the zero KID of period 1",
+        ),
+    ],
+    ids=[
+        "no-kid-in-the-manifest",
+        "no-kid-in-the-manifest-service-drm",
+        "later-key-in-a-shared-pssh",
+        "later-key-in-a-second-shared-pssh",
+        "no-init-pssh",
+    ],
+)
+def test_a_later_zero_kid_period_that_names_no_one_kid_stops_before_the_download(
+    server, clips, tmp_path, periods, preset, pssh, message
+):
+    media = {
+        key: (init if pssh else init.replace(b"pssh", b"free"), segments)
+        for key, (init, segments) in zeroed(clips).items()
+    }
+    track = track_of(server, media, "video", periods, "unnamed")
+    if preset:
+        track.drm = [Widevine(pssh=PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[A[0]]))]
+    ctx = make_ctx(tmp_path, "unnamed.mp4")
+    ctx.license_widevine = Licence(A, B, C)
+
+    with pytest.raises(click.ClickException) as raised:
+        DASH.download_track(track, ctx)
+
+    assert message in str(raised.value) and "\n" not in str(raised.value)
+    assert not any(hits for path, hits in segment_hits(server, "unnamed").items() if "init" not in path)
+
+
 def test_a_zero_kid_span_whose_drm_owns_another_kid_stops_before_the_download(server, clips, tmp_path):
-    zeroed = {key: (zero_kid(init), segments) for key, (init, segments) in clips.items()}
-    track = track_of(server, zeroed, "video", [(A[0], A[0]), (B[0], B[0])], "zero-service", system="cenc")
+    track = track_of(server, zeroed(clips), "video", [(A[0], A[0]), (B[0], B[0])], "zero-service", system="cenc")
     track.drm = [Widevine(pssh=PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[A[0]]))]
     licence = Licence(A, B)
     ctx = make_ctx(tmp_path, "zero-service.mp4")
