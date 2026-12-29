@@ -33,7 +33,9 @@ from unshackle.core.session import (
     READ_TIMEOUT,
     RETRY_METHODS,
     STATUS_FORCELIST,
+    RnetSession,
     record_requests,
+    session,
 )
 from unshackle.core.title_cacher import TitleCacher
 from unshackle.core.title_source import TitleSource
@@ -456,6 +458,18 @@ class Service(TitleSource):
         )
         session.mount("http://", session.adapters["https://"])
         return session
+
+    def side_session(self, browser: str | None = None, **kwargs: Any) -> RnetSession:
+        """A second HTTP session for another client identity, with the proxy and the response hooks of `self.session`.
+
+        It takes the arguments of `unshackle.core.session.session`. It copies the proxy and the hooks once, now, so call
+        it after `super().__init__()`; it takes no headers or cookies of `self.session`.
+        """
+        http = session(browser, **kwargs)
+        http.proxies.update(self.session.proxies)
+        hooks = self.session.hooks.get("response") or []
+        http.hooks["response"].extend([hooks] if callable(hooks) else hooks)
+        return http
 
     @staticmethod
     def get_binaries() -> list[dict]:

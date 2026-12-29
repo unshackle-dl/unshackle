@@ -1503,6 +1503,7 @@ AnySession = Session | RnetSession
 
 def session(
     browser: str | None = None,
+    browser_headers: bool = True,
     **kwargs: Any,
 ) -> RnetSession:
     """
@@ -1514,6 +1515,8 @@ def session(
                  "Safari18", "OkHttp5", "Opera118"
                  Uses the configured default from config if not specified.
                  See wreq.Profile for all available presets.
+        browser_headers: False sends the TLS ClientHello of the preset without its browser headers, as an app does.
+                 An ``impersonate`` keyword replaces both.
         **kwargs: Additional arguments passed to RnetSession constructor.
 
     Returns:
@@ -1524,13 +1527,16 @@ def session(
         session("OkHttp4_12")                   # OkHttp 4.12 fingerprint
         session("Chrome131")                    # Chrome 131
         session("Edge101", max_retries=3)       # Edge 101 with custom retry
+        session("SafariIos26", browser_headers=False)  # an iOS app: the TLS of Safari, no Safari headers
     """
     if browser is None:
         browser = config.network.get("browser", "Chrome131")
 
     impersonate = resolve_impersonate(browser)
 
-    session_kwargs: dict[str, Any] = {"impersonate": impersonate}
+    session_kwargs: dict[str, Any] = {
+        "impersonate": impersonate if browser_headers else Emulation(impersonate, headers=False)
+    }
     # optional client knobs, see docs/reference/configuration/network.md
     for key in (
         "http1_only",

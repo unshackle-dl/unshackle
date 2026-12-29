@@ -147,20 +147,19 @@ You can read it *and rewrite* it before you fetch tracks. A service that fetches
 
 !!! tip "Send your own headers with a TLS preset"
     A preset also sends the default headers of its browser or app. To send only the
-    headers of the service, pass an `Emulation` with `headers=False`:
+    headers of the service, pass `browser_headers=False`:
 
     ```python
-    import wreq
-
     from unshackle.core.session import session
 
-    session(impersonate=wreq.Emulation(wreq.Profile.SafariIos26, headers=False))
+    session("SafariIos26", browser_headers=False)
     ```
 
-    The HTTP session then adds only `Accept-Encoding`. `Emulation` also takes a
-    `platform` (`wreq.Platform.Android`), which changes the default headers, and
-    `http2=False`, which leaves out the HTTP/2 settings of the preset. On HTTP/1.1
-    each header name goes out in Title-Case (`X-Device-Id`).
+    The HTTP session then adds only `Accept-Encoding` and the `headers` of the config.
+    For other options, pass an `Emulation` with `headers=False` as `impersonate`.
+    `Emulation` also takes a `platform` (`wreq.Platform.Android`), which changes the
+    default headers, and `http2=False`, which leaves out the HTTP/2 settings of the
+    preset. On HTTP/1.1 each header name goes out in Title-Case (`X-Device-Id`).
 
 !!! note "Check a response with a response hook"
     Response hooks go in `self.session.hooks["response"]`, as with requests. On an
@@ -174,6 +173,20 @@ You can read it *and rewrite* it before you fetch tracks. A service that fetches
     unshackle warns about a request from service code that does not use the proxy of the run.
     Send requests through `self.session`. An HTTP session that goes direct on purpose sets
     `session.proxy_exempt = True`.
+
+!!! tip "Use a second client identity"
+    For a service with a second client identity, such as an app that licenses and a website
+    that lists the titles, make a second HTTP session with `self.side_session()`:
+
+    ```python
+    app = self.side_session("SafariIos26", browser_headers=False)
+    ```
+
+    It takes the arguments of `session()` and returns an `RnetSession` with the proxy and the
+    response hooks of `self.session`, copied when you call it, so call it after
+    `super().__init__()`. Each hook then gets an `RnetResponse` and no keyword arguments. It takes
+    no headers or cookies of `self.session`, but it sends the `headers` of the config: set the
+    headers of the identity yourself.
 
 ---
 
