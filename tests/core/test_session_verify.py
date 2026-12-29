@@ -1,4 +1,4 @@
-"""An RnetSession against a loopback HTTPS server with a self-signed certificate."""
+"""A WreqSession against a loopback HTTPS server with a self-signed certificate."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from unshackle.core.session import MaxRetriesError, RnetSession
+from unshackle.core.session import MaxRetriesError, WreqSession
 
 pytestmark = pytest.mark.unit
 
@@ -68,9 +68,9 @@ def self_signed_url(tmp_path: Path) -> Iterator[str]:
 
 
 def test_verify_false_accepts_a_self_signed_certificate(self_signed_url: str) -> None:
-    assert RnetSession(verify=False, max_retries=0).get(self_signed_url).status_code == 200
+    assert WreqSession(verify=False, max_retries=0).get(self_signed_url).status_code == 200
 
 
 def test_default_session_refuses_a_self_signed_certificate(self_signed_url: str) -> None:
     with pytest.raises(MaxRetriesError, match="CERTIFICATE_VERIFY_FAILED"):
-        RnetSession(max_retries=0).get(self_signed_url)
+        WreqSession(max_retries=0).get(self_signed_url)

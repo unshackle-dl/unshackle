@@ -8,7 +8,7 @@ import weakref
 import pytest
 import requests
 
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 from unshackle.core.utils import run_proxy
 
 PROXY = "https://u:p@proxy.example:89"
@@ -236,8 +236,8 @@ class NoNetwork:
 @pytest.mark.parametrize(
     ("kwargs", "exempt", "warns"), [({}, False, True), ({"proxy": PROXY}, False, False), ({}, True, False)]
 )
-def test_rnet_session_without_proxy_warns(caplog, kwargs, exempt, warns):
-    session = RnetSession(**kwargs)
+def test_wreq_session_without_proxy_warns(caplog, kwargs, exempt, warns):
+    session = WreqSession(**kwargs)
     session.proxy_exempt = exempt
     assert dict(session.proxies) == ({"all": PROXY} if kwargs else {})
     session.ensure_client = NoNetwork  # type: ignore[method-assign]

@@ -134,7 +134,7 @@ You can read it *and rewrite* it before you fetch tracks. A service that fetches
     The base `get_session()` returns a plain `requests.Session` (config headers +
     retry adapter) and **deliberately does not** do TLS impersonation. When a
     streaming platform blocks you on TLS fingerprint alone, override it to return
-    `session("Chrome131")` (any `wreq.Profile` preset). `RnetSession` is a
+    `session("Chrome131")` (any `wreq.Profile` preset). `WreqSession` is a
     drop-in `requests.Session` replacement (same `.get`/`.post`/cookie-jar
     interface), so nothing else in the service changes. For a websocket,
     `self.session.websocket(url, headers)` opens one with the same preset and
@@ -162,8 +162,8 @@ You can read it *and rewrite* it before you fetch tracks. A service that fetches
     preset. On HTTP/1.1 each header name goes out in Title-Case (`X-Device-Id`).
 
 !!! note "Check a response with a response hook"
-    Response hooks go in `self.session.hooks["response"]`, as with requests. On an
-    `RnetSession`, each hook runs once on the response that a request returns, with no
+    Response hooks go in `self.session.hooks["response"]`, as with requests. On a
+    `WreqSession`, each hook runs once on the response that a request returns, with no
     keyword arguments. wreq follows redirects itself, so a hook sees only the final
     response, and a status that the HTTP session retries reaches no hook. Use a hook to
     check or refuse a response. Do not replace `request()`: `boltcutter` cannot copy
@@ -182,9 +182,9 @@ You can read it *and rewrite* it before you fetch tracks. A service that fetches
     app = self.side_session("SafariIos26", browser_headers=False)
     ```
 
-    It takes the arguments of `session()` and returns an `RnetSession` with the proxy and the
+    It takes the arguments of `session()` and returns a `WreqSession` with the proxy and the
     response hooks of `self.session`, copied when you call it, so call it after
-    `super().__init__()`. Each hook then gets an `RnetResponse` and no keyword arguments. It takes
+    `super().__init__()`. Each hook then gets a `WreqResponse` and no keyword arguments. It takes
     no headers or cookies of `self.session`, but it sends the `headers` of the config: set the
     headers of the identity yourself.
 

@@ -17,7 +17,7 @@ from unshackle.core.session import preset_headers, session
 
 
 @pytest.mark.parametrize("bare", [False, True], ids=["hook-list", "bare-hook"])
-@pytest.mark.parametrize("run_session", [Service.get_session, session], ids=["requests", "rnet"])
+@pytest.mark.parametrize("run_session", [Service.get_session, session], ids=["requests", "wreq"])
 def test_a_side_session_goes_through_the_run_proxy_and_runs_the_run_hooks(
     run_session: Callable[[], Any], bare: bool, wire: Wire
 ) -> None:

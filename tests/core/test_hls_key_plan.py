@@ -25,7 +25,7 @@ from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import CustomDRM, PlayReady, Widevine, cenc
 from unshackle.core.manifests.hls import HLS
 from unshackle.core.manifests.hls_key_plan import HlsKeyPlan, host_down
-from unshackle.core.session import MaxRetriesError, RnetSession
+from unshackle.core.session import MaxRetriesError, WreqSession
 from unshackle.core.tracks import Video
 from unshackle.core.tracks.track import DownloadContext, Track
 
@@ -322,7 +322,7 @@ def rotating_plan(server: KeyServer, names: list[str], session: Any = None) -> H
     )
 
 
-@pytest.mark.parametrize("session", [requests.Session, RnetSession])
+@pytest.mark.parametrize("session", [requests.Session, WreqSession])
 @pytest.mark.parametrize("licensed", [True, False], ids=["after-the-licence-step", "alone"])
 def test_each_rotating_key_is_fetched_once_after_the_first_and_at_most_eight_at_once(
     key_server: KeyServer, tmp_path: Path, session: Any, licensed: bool
@@ -418,7 +418,7 @@ def test_a_key_server_that_refuses_parallel_requests_still_gives_each_key(
     assert [drm.key for drm in switch_all(plan, ctx)] == [key_bytes(name) for name in names]
 
 
-@pytest.mark.parametrize("session", [requests.Session, RnetSession])
+@pytest.mark.parametrize("session", [requests.Session, WreqSession])
 def test_a_key_server_that_goes_down_fails_the_track_without_a_second_round_of_requests(
     key_server: KeyServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: Any
 ) -> None:

@@ -29,7 +29,7 @@ from unshackle.core.api.errors import categorize_exception
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders import helper
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 
 PAYLOAD = random.Random(7).randbytes(300 << 10)
 # the Range of the first request of one URL, up to the RANGE_PARALLEL_MIN_SIZE of the native fixture
@@ -81,7 +81,7 @@ def test_build_job_sends_a_cookie_only_to_its_domain(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_an_rnet_job_reads_the_jar_once_per_scheme_host_and_folder(
+def test_a_wreq_job_reads_the_jar_once_per_scheme_host_and_folder(
     path: str,
     secure: bool,
     urls: list[str],
@@ -90,7 +90,7 @@ def test_an_rnet_job_reads_the_jar_once_per_scheme_host_and_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = RnetSession()
+    session = WreqSession()
     session.cookies.set("sid", "1", domain="cdn.example", path=path, secure=secure)
     read = Mock(wraps=helper.get_cookie_header)
     monkeypatch.setattr(helper, "get_cookie_header", read)
@@ -100,9 +100,9 @@ def test_an_rnet_job_reads_the_jar_once_per_scheme_host_and_folder(
     assert read.call_count == reads
 
 
-@pytest.mark.parametrize("session", [RnetSession, Session])
+@pytest.mark.parametrize("session", [WreqSession, Session])
 def test_a_cookie_with_no_path_for_another_host_does_not_stop_the_job(
-    session: Callable[[], RnetSession | Session], tmp_path: Path
+    session: Callable[[], WreqSession | Session], tmp_path: Path
 ) -> None:
     http = session()
     http.cookies.set("sid", "1", domain="cdn.example")
@@ -246,11 +246,11 @@ class PassesOn(AuthBase):
         pytest.param(Session, dict(params={"at": "a b"}), 2, id="session-params"),
         pytest.param(Session, dict(auth=PassesOn()), 6, id="custom-auth"),
         pytest.param(PreparesItself, {}, 6, id="own-prepare_request"),
-        pytest.param(RnetSession, {}, 2, id="rnet"),
+        pytest.param(WreqSession, {}, 2, id="wreq"),
     ],
 )
 def test_one_request_is_prepared_per_folder_unless_the_session_has_its_own_step(
-    kind: type[Session | RnetSession], settings: dict, calls: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    kind: type[Session | WreqSession], settings: dict, calls: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session = kind()
     for name, value in settings.items():
@@ -318,10 +318,10 @@ ODD_HEADERS: list[dict] = [
 
 
 @pytest.mark.parametrize(
-    ("kind", "params"), [(Session, {}), (Session, {"at": "a b"}), (RnetSession, {})], ids=["requests", "params", "rnet"]
+    ("kind", "params"), [(Session, {}), (Session, {"at": "a b"}), (WreqSession, {})], ids=["requests", "params", "wreq"]
 )
 def test_an_item_gives_the_same_segment_in_a_batch_as_on_its_own(
-    kind: Callable[[], Session | RnetSession], params: dict[str, str], netrc_env: Path, tmp_path: Path
+    kind: Callable[[], Session | WreqSession], params: dict[str, str], netrc_env: Path, tmp_path: Path
 ) -> None:
     session = kind()
     session.params = params  # type: ignore[union-attr]
@@ -390,19 +390,19 @@ def test_a_job_carries_the_netrc_login_of_each_host_when_requests_would_read_net
     netrc_env.write_text("machine a.example login alice password one\n")
     session.trust_env = False
     assert logins() == {}
-    assert helper.build_job(items, helper.session_spec(RnetSession()), 1, True)["netrc"] == {}
+    assert helper.build_job(items, helper.session_spec(WreqSession()), 1, True)["netrc"] == {}
 
 
-def chrome(**options: bool) -> Callable[[], RnetSession]:
-    return lambda: RnetSession(impersonate=wreq.Profile.Chrome131, **options)
+def chrome(**options: bool) -> Callable[[], WreqSession]:
+    return lambda: WreqSession(impersonate=wreq.Profile.Chrome131, **options)
 
 
 @pytest.mark.parametrize(
     ("session", "versions"),
     [
-        pytest.param(chrome(http1_only=True), (True, False), id="rnet-http1_only"),
-        pytest.param(chrome(http2_only=True), (False, True), id="rnet-http2_only"),
-        pytest.param(chrome(), (False, False), id="rnet"),
+        pytest.param(chrome(http1_only=True), (True, False), id="wreq-http1_only"),
+        pytest.param(chrome(http2_only=True), (False, True), id="wreq-http2_only"),
+        pytest.param(chrome(), (False, False), id="wreq"),
         pytest.param(Session, (True, False), id="requests"),
     ],
 )
@@ -508,7 +508,7 @@ def test_a_tls_error_is_a_network_error_whatever_its_host_is_called() -> None:
     assert categorize_exception(exc).error_code == APIErrorCode.NETWORK_ERROR
 
 
-def test_every_rnet_preset_gets_a_wreq_util_profile_name() -> None:
+def test_every_wreq_preset_gets_a_wreq_util_profile_name() -> None:
     assert helper.emulation_name("Safari17_4_1") == "safari_17.4.1"
     assert helper.emulation_name("OkHttp4_12") == "okhttp_4.12"
     assert helper.emulation_name("SafariIPad18") == "safari_ipad_18"
@@ -675,7 +675,7 @@ def test_a_wait_for_a_grant_is_not_a_read_timeout(
             if len(self.taken) == 2:
                 threading.Event().wait(1.0)
 
-    monkeypatch.setattr(helper.dl, "rnet_read_timeout", lambda: 0.3)
+    monkeypatch.setattr(helper.dl, "wreq_read_timeout", lambda: 0.3)
     monkeypatch.setattr(helper.dl, "speed_limiter", SlowSecond(1e5))
     save = tmp_path / "out.bin"
     fetch(server, [save])

@@ -467,7 +467,7 @@ def serve(
     ring.addFilter(
         lambda record: (
             record.levelno > logging.DEBUG
-            or not (record.name == "RnetSession" or record.name.split(".")[0] in HTTP_LOGGERS)
+            or not (record.name == "WreqSession" or record.name.split(".")[0] in HTTP_LOGGERS)
         )
     )
     if not debug:

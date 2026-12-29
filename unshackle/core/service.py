@@ -33,7 +33,7 @@ from unshackle.core.session import (
     READ_TIMEOUT,
     RETRY_METHODS,
     STATUS_FORCELIST,
-    RnetSession,
+    WreqSession,
     record_requests,
     session,
 )
@@ -45,7 +45,7 @@ from unshackle.core.tracks.video import HYBRID_BASE_RANGES, Video
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.ip_info import get_ip_info, verify_proxy_exit
 
-# Default (connect, read) timeout for the requests path, mirroring RnetSession's
+# Default (connect, read) timeout for the requests path, mirroring WreqSession's
 # connect_timeout / read_timeout construction defaults. A per-request timeout= wins.
 DEFAULT_TIMEOUT = (CONNECT_TIMEOUT, READ_TIMEOUT)
 
@@ -54,11 +54,11 @@ class TimeoutSession(requests.Session):
     """requests.Session applying DEFAULT_TIMEOUT when the caller passes none.
 
     requests has no native default timeout. Without one, a stalled connect or
-    read hangs forever. RnetSession bounds every request through its client's
+    read hangs forever. WreqSession bounds every request through its client's
     connect_timeout/read_timeout, so this mirrors that on the requests path.
     A per-request non-None ``timeout=`` wins. :class:`TimeoutHTTPAdapter` on the
     mounted adapters still replaces an explicit ``timeout=None`` with the default,
-    so there is no unbounded read, as with RnetSession where the client-level
+    so there is no unbounded read, as with WreqSession where the client-level
     timeouts always apply. Pass a large timeout instead.
     """
 
@@ -71,7 +71,7 @@ class TimeoutHTTPAdapter(HTTPAdapter):
     """HTTPAdapter applying DEFAULT_TIMEOUT when the caller passes none.
 
     Backstops :class:`TimeoutSession` for the ``session.send(prepared)`` path,
-    which bypasses ``Session.request``. RnetSession bounds those too through its
+    which bypasses ``Session.request``. WreqSession bounds those too through its
     client, so this keeps parity. A per-request non-None ``timeout=`` wins.
     ``None`` (unset, or explicitly passed) gets the default, because the adapter
     cannot distinguish the two, and wreq has no unbounded mode either.
@@ -96,7 +96,7 @@ def grow_session_pool(session: Any, size: int) -> None:
     remounts an HTTP session the caller passes in (see downloaders/requests.py). The pool must hold
     ``downloads * workers`` connections, or threads queue for a slot instead of reading.
     Call this before any download thread exists: the rebuild races with other threads that call
-    ``get_adapter``. RnetSession does not block on its idle-pool cap, so this function skips it.
+    ``get_adapter``. WreqSession does not block on its idle-pool cap, so this function skips it.
 
     Every mounted adapter grows in place, through its own ``init_poolmanager``. A service can
     mount an :class:`HTTPAdapter` subclass, such as ``SSLCiphers``, on any prefix. Mounting a new
@@ -433,10 +433,10 @@ class Service(TitleSource):
         """
         session = TimeoutSession()
         session.headers.update(config.headers)
-        # Retry / pool policy mirrors RnetSession via the shared constants in session.py:
+        # Retry / pool policy mirrors WreqSession via the shared constants in session.py:
         # same total, forcelist, backoff cap, allowed_methods (incl. POST, so license
         # requests retry on both paths), and pool size. Accepted divergence: urllib3's
-        # backoff_jitter adds an absolute 0..N seconds whereas RnetSession jitters ±10% of the
+        # backoff_jitter adds an absolute 0..N seconds whereas WreqSession jitters ±10% of the
         # backoff, the only intentional difference, not worth hand-rolling a retry loop.
         session.mount(
             "https://",
@@ -459,7 +459,7 @@ class Service(TitleSource):
         session.mount("http://", session.adapters["https://"])
         return session
 
-    def side_session(self, browser: str | None = None, **kwargs: Any) -> RnetSession:
+    def side_session(self, browser: str | None = None, **kwargs: Any) -> WreqSession:
         """A second HTTP session for another client identity, with the proxy and the response hooks of `self.session`.
 
         It takes the arguments of `unshackle.core.session.session`. It copies the proxy and the hooks once, now, so call

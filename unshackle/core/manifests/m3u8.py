@@ -6,7 +6,7 @@ import m3u8
 from requests import Session
 
 from unshackle.core.manifests.hls import HLS
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 from unshackle.core.tracks import Tracks
 
 
@@ -14,7 +14,7 @@ def parse(
     master: m3u8.M3U8,
     language: str,
     *,
-    session: Session | RnetSession | None = None,
+    session: Session | WreqSession | None = None,
     url: str | None = None,
 ) -> Tracks:
     """Parse a variant playlist to ``Tracks`` with basic information, defer DRM loading."""

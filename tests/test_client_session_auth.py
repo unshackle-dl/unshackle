@@ -60,10 +60,10 @@ def test_client_skips_malformed_server_cookies():
     assert not session.cookies
 
 
-def test_rnet_session_sends_client_and_set_cookies():
-    from unshackle.core.session import RnetSession
+def test_wreq_session_sends_client_and_set_cookies():
+    from unshackle.core.session import WreqSession
 
-    svc = RnetSession()
+    svc = WreqSession()
     svc.cookies.set("sid", "stale", domain=".example.com")
     svc.cookies.set("cdn", "c", domain="cdn.other.net")
     svc.export_origin_cookies = lambda: {"https://www.example.com": "sid=live; cf=1"}
@@ -78,9 +78,9 @@ def test_rnet_session_sends_client_and_set_cookies():
 def test_a_path_cookie_a_server_set_reaches_the_client():
     import wreq
 
-    from unshackle.core.session import RnetSession
+    from unshackle.core.session import WreqSession
 
-    svc = RnetSession()
+    svc = WreqSession()
     svc.absorb_cookies(
         SimpleNamespace(
             url="https://cdn.example.com/videos/title/master.mpd",

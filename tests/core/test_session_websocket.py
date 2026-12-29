@@ -1,4 +1,4 @@
-"""A websocket opened through an RnetSession: its handshake, its frames and its debug entry."""
+"""A websocket opened through a WreqSession: its handshake, its frames and its debug entry."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestServer
 from tests.core.test_request_record import closed_port
 from tests.core.test_request_record import debug_log as debug_log
 from tests.core.test_request_record import records
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 
 pytestmark = pytest.mark.unit
 
@@ -61,7 +61,7 @@ async def serve(seen: Seen) -> tuple[TestServer, Callable[[str], str]]:
 async def test_the_handshake_carries_the_headers_given_and_none_of_the_session() -> None:
     seen = Seen()
     server, url = await serve(seen)
-    session = RnetSession()
+    session = WreqSession()
     session.headers.update(SESSION)
 
     socket = await call(session.websocket, url("/"), GIVEN)
@@ -84,7 +84,7 @@ async def test_a_ping_comes_to_the_caller_and_a_pong_goes_back() -> None:
     seen = Seen()
     server, url = await serve(seen)
 
-    socket = await call(RnetSession().websocket, url("/ping"), GIVEN)
+    socket = await call(WreqSession().websocket, url("/ping"), GIVEN)
     first = await call(socket.recv)
     ping = await call(socket.recv)
     await call(socket.send, wreq.Message.from_pong(bytes(ping.ping or b"")))
@@ -98,7 +98,7 @@ async def test_a_ping_comes_to_the_caller_and_a_pong_goes_back() -> None:
 
 async def test_each_handshake_writes_one_debug_entry(debug_log: Path) -> None:
     server, url = await serve(Seen())
-    session = RnetSession()
+    session = WreqSession()
 
     socket = await call(session.websocket, url("/"), GIVEN)
     await call(socket.recv)

@@ -10,12 +10,12 @@ from tests.downloaders.one_url import download
 from unshackle.commands.dl import dl
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.downloaders.requests import retries_exhausted
-from unshackle.core.session import MaxRetriesError, RnetSession, failure_reason
+from unshackle.core.session import MaxRetriesError, WreqSession, failure_reason
 
 downloader = one_url.dl
 
 SIGNED_URL = "https://cdn.example.invalid/dvt2=exp=1~hmac=deadbeef/seg/40_000.mp4a"
-RNET_BROKEN_PIPE = (
+WREQ_BROKEN_PIPE = (
     f'is_request error: wreq::Error {{ kind: Request, url: "{SIGNED_URL}", source: hyper::Error(Io, '
     'Custom { kind: BrokenPipe, error: "stream closed because of a broken pipe" }) }'
 )
@@ -35,8 +35,8 @@ class Hangup(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
-def test_failure_reason_keeps_the_rnet_error_text_and_drops_the_url():
-    reason = failure_reason(MaxRetriesError("m", cause=RequestError(RNET_BROKEN_PIPE)))
+def test_failure_reason_keeps_the_wreq_error_text_and_drops_the_url():
+    reason = failure_reason(MaxRetriesError("m", cause=RequestError(WREQ_BROKEN_PIPE)))
 
     assert reason == "RequestError (stream closed because of a broken pipe)"
 
@@ -49,7 +49,7 @@ def test_spent_retries_report_one_line(monkeypatch, tmp_path):
     url = f"http://127.0.0.1:{server.server_address[1]}/seg/40_000.mp4a"
     try:
         with pytest.raises(Exception) as raised:
-            list(download(url=url, save_path=tmp_path / "seg", session=RnetSession()))
+            list(download(url=url, save_path=tmp_path / "seg", session=WreqSession()))
     finally:
         server.shutdown()
         server.server_close()

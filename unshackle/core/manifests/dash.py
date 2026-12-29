@@ -66,7 +66,7 @@ from unshackle.core.manifests.segment_pipeline import (
 )
 from unshackle.core.manifests.trim import trim_overlaps
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.session import RnetSession, unrecorded
+from unshackle.core.session import WreqSession, unrecorded
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
 from unshackle.core.tracks.dv_fixup import signal_dv
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore, segment_index
@@ -460,7 +460,7 @@ class DASH:
         self.url = url
 
     @classmethod
-    def from_url(cls, url: str, session: Session | RnetSession | None = None, **args: Any) -> DASH:
+    def from_url(cls, url: str, session: Session | WreqSession | None = None, **args: Any) -> DASH:
         """Fetch and parse an MPD. The XML declaration gives the encoding, then the HTTP charset."""
         if not url:
             raise requests.URLRequired("DASH manifest URL must be provided for relative path computations.")
@@ -469,8 +469,8 @@ class DASH:
 
         if not session:
             session = run_proxy.fallback_session()
-        elif not isinstance(session, (Session, RnetSession)):
-            raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not {session!r}")
+        elif not isinstance(session, (Session, WreqSession)):
+            raise TypeError(f"Expected session to be a {Session} or {WreqSession}, not {session!r}")
 
         res = session.get(url, **args)
         if res.url != url:
@@ -1261,7 +1261,7 @@ class DASH:
 
     @staticmethod
     def single_url_prefix_matches(
-        session: Session | RnetSession,
+        session: Session | WreqSession,
         url: str,
         span: tuple[int, int],
         init_data: bytes,
@@ -1271,7 +1271,7 @@ class DASH:
 
     @staticmethod
     def single_url_index(
-        session: Session | RnetSession,
+        session: Session | WreqSession,
         url: str,
         span: tuple[int, int],
         init_data: bytes,
@@ -1297,7 +1297,7 @@ class DASH:
     def index_groups(
         track: AnyTrack,
         ctx: DownloadContext,
-        session: Session | RnetSession,
+        session: Session | WreqSession,
         drm: DRM_T,
         init_data: bytes,
         segments: list[tuple[str, str | None]],
@@ -1455,7 +1455,7 @@ class DASH:
         manifest: ElementTree,
         track: Track,
         track_url: str,
-        session: Session | RnetSession,
+        session: Session | WreqSession,
         probe_kid: bool = True,
         window: tuple[int, int] | None = None,
         duration: float | None = None,

@@ -10,7 +10,7 @@ from urllib.parse import urljoin
 from requests import Session
 
 from unshackle.core.manifests.ism_init import find_box, iter_boxes, remove_emulation_prevention
-from unshackle.core.session import RnetSession, utf8_text
+from unshackle.core.session import WreqSession, utf8_text
 from unshackle.core.utils.bitrate import PROBE_TIMEOUT, ranged_get
 
 if TYPE_CHECKING:
@@ -187,7 +187,7 @@ def fragment_has_t35(data: bytes, t35: bytes, vvc: bool = False) -> bool | None:
     return None
 
 
-def first_segment(track: Track, session: Session | RnetSession) -> tuple[str, int] | None:
+def first_segment(track: Track, session: Session | WreqSession) -> tuple[str, int] | None:
     """The URL and start offset of the track's first media segment, looked up without a full parse."""
     from unshackle.core.manifests import DASH
     from unshackle.core.tracks.track import Track
@@ -230,7 +230,7 @@ def first_segment(track: Track, session: Session | RnetSession) -> tuple[str, in
     return None
 
 
-def first_fragment(track: Track, session: Session | RnetSession) -> bytes | None:
+def first_fragment(track: Track, session: Session | WreqSession) -> bytes | None:
     """The first PROBE_BYTES of the track's first media fragment, or of its first segment when that is MPEG-TS."""
     segment = first_segment(track, session)
     if not segment:
@@ -257,7 +257,7 @@ def first_fragment(track: Track, session: Session | RnetSession) -> bytes | None
 
 def probe_dynamic_hdr(
     videos: list[Video],
-    session: Session | RnetSession,
+    session: Session | WreqSession,
     *,
     log: logging.Logger,
     workers: int,
@@ -338,7 +338,7 @@ def probe_dynamic_hdr(
 
 
 def probe_audio_codecs(
-    audio: list[Audio], session: Session | RnetSession, *, log: logging.Logger, workers: int
+    audio: list[Audio], session: Session | WreqSession, *, log: logging.Logger, workers: int
 ) -> None:
     """Name the codec of each audio track that has none from the PMT of its MPEG-TS first segment.
 

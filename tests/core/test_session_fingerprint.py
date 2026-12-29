@@ -1,4 +1,4 @@
-"""What an RnetSession puts on the wire: the TLS ClientHello and the header names of a preset."""
+"""What a WreqSession puts on the wire: the TLS ClientHello and the header names of a preset."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from wreq.blocking import Client
 
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.session import MaxRetriesError, RnetSession, session
+from unshackle.core.session import MaxRetriesError, WreqSession, session
 
 pytestmark = pytest.mark.unit
 
@@ -143,7 +143,7 @@ def test_every_preset_keeps_its_own_headers_and_order_under_title_case_names(wir
     wrong = {}
     for name in (name for name in dir(wreq.Profile) if name[0].isupper()):
         Client(emulation=getattr(wreq.Profile, name)).get(wire.url)
-        RnetSession(impersonate=getattr(wreq.Profile, name)).get(wire.url)
+        WreqSession(impersonate=getattr(wreq.Profile, name)).get(wire.url)
         plain, ours = wire.heads[-2:]
         same = {k.lower(): v for k, v in plain} == {k.lower(): v for k, v in ours}
         order = [k for k, _ in plain if k not in last] == [k.lower() for k, _ in ours if k.lower() not in last]
@@ -153,7 +153,7 @@ def test_every_preset_keeps_its_own_headers_and_order_under_title_case_names(wir
 
 
 def test_a_session_with_no_preset_headers_sends_only_what_the_caller_set(wire: Wire) -> None:
-    http = RnetSession(impersonate=wreq.Emulation(wreq.Profile.OkHttp5, headers=False), http1_only=True)
+    http = WreqSession(impersonate=wreq.Emulation(wreq.Profile.OkHttp5, headers=False), http1_only=True)
     http.headers["X-Session"] = "1"
     http.get(wire.url, headers={"X-Own": "2"})
     assert [name for name, _ in wire.heads[-1]] == ["X-Own", "X-Session", "Accept-Encoding", "Host"]
@@ -174,7 +174,7 @@ def test_a_session_with_no_preset_headers_sends_only_what_the_caller_set(wire: W
 def test_one_header_wins_and_goes_out_once(
     headers: dict[str, str], request_kwargs: dict[str, Any], name: str, value: str, wire: Wire
 ) -> None:
-    http = RnetSession(impersonate=wreq.Profile.Chrome131)
+    http = WreqSession(impersonate=wreq.Profile.Chrome131)
     http.headers.update(headers)
     http.post(wire.url, **request_kwargs)
     assert wire.sent(name) == [value]
@@ -192,9 +192,9 @@ def test_one_header_wins_and_goes_out_once(
     ],
 )
 def test_a_url_goes_out_in_its_standard_form(sent: str, target: str, wire: Wire) -> None:
-    RnetSession().get(wire.url + sent)
+    WreqSession().get(wire.url + sent)
     with pytest.raises(wreq.UpgradeError):
-        RnetSession().websocket(wire.url.replace("http", "ws", 1) + sent)
+        WreqSession().websocket(wire.url.replace("http", "ws", 1) + sent)
     assert wire.first == [f"GET {target} HTTP/1.1"] * 2
 
 
@@ -217,7 +217,7 @@ def test_a_closed_response_that_was_read_leaves_its_connection_to_the_next_reque
 
     with ThreadingHTTPServer(("127.0.0.1", 0), KeepAlive) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        http = RnetSession()
+        http = WreqSession()
         while len(ports) < 20 and len(set(ports)) == len(ports):
             with http.get(f"http://127.0.0.1:{server.server_port}/") as response:
                 assert response.content == b"ok"
@@ -231,10 +231,10 @@ def test_a_stream_gives_bytes_and_no_trailers() -> None:
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sum\r\n\r\n4\r\nbody\r\n0\r\nX-Sum: 1\r\n\r\n"
     )
     with server.listener:
-        response = RnetSession().get(server.url, stream=True)
+        response = WreqSession().get(server.url, stream=True)
         chunks = list(response.iter_content(65536))
         assert (chunks, type(chunks[0])) == ([b"body"], bytes)
-        assert type(RnetSession().get(server.url).content) is bytes
+        assert type(WreqSession().get(server.url).content) is bytes
 
 
 @pytest.mark.parametrize(
@@ -246,9 +246,9 @@ def test_a_stream_gives_bytes_and_no_trailers() -> None:
     ],
     ids=["request", "websocket", "client"],
 )
-def test_a_connection_goes_through_the_session_proxy(open_it: Callable[[RnetSession], Any], wire: Wire) -> None:
+def test_a_connection_goes_through_the_session_proxy(open_it: Callable[[WreqSession], Any], wire: Wire) -> None:
     """The name of the host does not resolve, so only the proxy can see it."""
-    http = RnetSession(max_retries=0, proxy=wire.url)
+    http = WreqSession(max_retries=0, proxy=wire.url)
     try:
         open_it(http)
     except wreq.UpgradeError:
@@ -257,7 +257,7 @@ def test_a_connection_goes_through_the_session_proxy(open_it: Callable[[RnetSess
 
 
 def test_a_new_proxy_takes_the_next_request_and_keeps_the_cookies(wire: Wire) -> None:
-    http = RnetSession(max_retries=0)
+    http = WreqSession(max_retries=0)
     http.cookies.set("sid", "1", domain="cdn.example")
     http.get(wire.url)
     http.proxies["all"] = wire.url
@@ -269,7 +269,7 @@ def test_a_new_proxy_takes_the_next_request_and_keeps_the_cookies(wire: Wire) ->
 @pytest.mark.parametrize("form", ["{address}", "me:hunter2@{address}", "HTTP://{address}"])
 def test_a_proxy_with_no_scheme_or_a_capital_one_is_an_http_proxy(form: str, wire: Wire) -> None:
     proxy = form.format(address=wire.url.removeprefix("http://"))
-    RnetSession(max_retries=0, proxy=proxy).get("http://cdn.example/x")
+    WreqSession(max_retries=0, proxy=proxy).get("http://cdn.example/x")
     assert wire.first[-1] == "GET http://cdn.example/x HTTP/1.1"
 
 
@@ -277,7 +277,7 @@ def test_a_proxy_with_no_scheme_or_a_capital_one_is_an_http_proxy(form: str, wir
     "proxy", ["socks://me:hunter2@127.0.0.1:9", "ftp://me:hunter2@127.0.0.1:9", "http://me:hunter2@"]
 )
 def test_a_proxy_that_wreq_cannot_use_is_refused_and_no_request_goes_direct(proxy: str, wire: Wire) -> None:
-    calls = [lambda: RnetSession(proxy=proxy), lambda: RnetSession().get(wire.url, proxy=proxy)]
+    calls = [lambda: WreqSession(proxy=proxy), lambda: WreqSession().get(wire.url, proxy=proxy)]
     for call in calls:
         with pytest.raises(ValueError, match="Invalid proxy") as refused:
             call()
@@ -287,7 +287,7 @@ def test_a_proxy_that_wreq_cannot_use_is_refused_and_no_request_goes_direct(prox
 
 
 def test_headers_can_be_assigned_as_on_a_requests_session(wire: Wire) -> None:
-    http = RnetSession()
+    http = WreqSession()
     http.headers = {"X-New": "1"}
     http.get(wire.url)
     assert wire.sent("X-New") == ["1"]

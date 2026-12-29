@@ -1,5 +1,5 @@
 """The boltcutter binary runs the response hooks of a requests session on each response, each redirect hop included,
-and those of an RnetSession on the final response of each request.
+and those of a WreqSession on the final response of each request.
 
 Each test runs a batch through requests() and checks what the hooks saw and how the batch ended.
 """
@@ -24,7 +24,7 @@ from unshackle.core.api.errors import categorize_exception
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders import helper
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.session import RnetResponse, RnetSession
+from unshackle.core.session import WreqResponse, WreqSession
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 DEADLINE = 20.0
@@ -116,7 +116,7 @@ def two_tries(native: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     assert runs, "boltcutter ran no batch"
 
 
-def batch(session: Session | RnetSession, urls: list[str], out: Path, workers: int = 2) -> list[dict[str, Any]]:
+def batch(session: Session | WreqSession, urls: list[str], out: Path, workers: int = 2) -> list[dict[str, Any]]:
     """The batch through requests() in a thread, so a batch that hangs fails the test."""
     result: dict[str, Any] = {}
 
@@ -328,33 +328,33 @@ def test_a_cancel_while_boltcutter_waits_for_a_verdict_ends_it(
     assert exits and exits[0].startswith("exited with 0"), exits
 
 
-def test_an_rnet_hook_that_returns_nothing_sees_the_final_response_of_each_request(
+def test_a_wreq_hook_that_returns_nothing_sees_the_final_response_of_each_request(
     origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv, other = origin(), origin()
     srv.routes["/seg/0"] = (302, {"Location": other.url("/final")}, b"")
     seen: list[tuple[str, int, str, bool]] = []
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"].append(lambda r, **kwargs: seen.append((type(r).__name__, r.status_code, r.url, r.ok)))
     urls = [srv.url(f"/seg/{i}") for i in range(8)]
     batch(session, urls, tmp_path, workers=4)
     assert sorted(seen) == sorted(
-        [("RnetResponse", 200, other.url("/final"), True)] + [("RnetResponse", 200, u, True) for u in urls[1:]]
+        [("WreqResponse", 200, other.url("/final"), True)] + [("WreqResponse", 200, u, True) for u in urls[1:]]
     )
     assert files(tmp_path) == {"0.bin": payload("/final"), **{f"{i}.bin": payload(f"/seg/{i}") for i in range(1, 8)}}
 
 
-def test_an_rnet_hook_that_raises_on_a_403_of_an_api_host_fails_the_batch_with_its_exception(
+def test_a_wreq_hook_that_raises_on_a_403_of_an_api_host_fails_the_batch_with_its_exception(
     origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     media, api = origin(), origin()
     api.routes["/seg/1"] = (403, {"Content-Type": "application/json"}, b'{"error": "geo"}')
 
-    def api_guard(res: RnetResponse, **kwargs: Any) -> None:
+    def api_guard(res: WreqResponse, **kwargs: Any) -> None:
         if res.status_code == 403 and urlsplit(res.url).netloc == api.host:
             raise OSError(f"{api.host} refused the request ({res.headers.get('Content-Type')}: {res.json()['error']})")
 
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"].append(api_guard)
     with pytest.raises(OSError) as caught:
         batch(session, [media.url("/seg/0"), api.url("/seg/1"), media.url("/seg/2")], tmp_path / "a")
@@ -368,38 +368,38 @@ def test_an_rnet_hook_that_raises_on_a_403_of_an_api_host_fails_the_batch_with_i
     assert files(tmp_path / "b") == {"0.bin": payload("/seg/3"), "1.bin": payload("/seg/4")}
 
 
-def test_an_rnet_hook_that_reads_the_403_body_raises_its_own_exception(
+def test_a_wreq_hook_that_reads_the_403_body_raises_its_own_exception(
     origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     srv.routes["/seg/1"] = (403, {"Content-Type": "text/plain; charset=utf-8"}, "account suspended \u2014 bye".encode())
 
-    def suspended(r: RnetResponse, **kwargs: Any) -> None:
+    def suspended(r: WreqResponse, **kwargs: Any) -> None:
         if not r.ok and "suspended" in r.text:
             raise click.ClickException(f"Suspended: {r.text}")
 
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"].append(suspended)
     with pytest.raises(click.ClickException) as caught:
         batch(session, [srv.url("/seg/0"), srv.url("/seg/1")], tmp_path)
     assert caught.value.message == "Suspended: account suspended \u2014 bye"
 
 
-def test_an_rnet_hook_that_stores_a_refusal_raises_it_on_every_later_response(
+def test_a_wreq_hook_that_stores_a_refusal_raises_it_on_every_later_response(
     origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     media, api = origin(), origin()
     api.routes["/seg/1"] = (403, {}, b"refused")
     refusals: list[Exception] = []
 
-    def guard(r: RnetResponse, **kwargs: Any) -> None:
+    def guard(r: WreqResponse, **kwargs: Any) -> None:
         if refusals:
             raise refusals[0]
         if r.status_code == 403 and urlsplit(r.url).netloc == api.host:
             refusals.append(PermissionError(f"{api.host} refused the account"))
             raise refusals[0]
 
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"].append(guard)
     urls = [media.url("/seg/0"), api.url("/seg/1"), media.url("/seg/2"), media.url("/seg/3")]
     with pytest.raises(PermissionError, match=r"refused the account") as caught:
@@ -413,15 +413,15 @@ def test_an_rnet_hook_that_stores_a_refusal_raises_it_on_every_later_response(
 
 
 @pytest.mark.usefixtures("native")
-def test_an_rnet_hook_that_returns_a_new_response_fails_the_batch_in_one_line(
+def test_a_wreq_hook_that_returns_a_new_response_fails_the_batch_in_one_line(
     origin: Callable[[], Origin], tmp_path: Path
 ) -> None:
     srv = origin()
 
-    def replace(r: RnetResponse, **kwargs: Any) -> Response:
+    def replace(r: WreqResponse, **kwargs: Any) -> Response:
         return Response()
 
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"].append(replace)
     with pytest.raises(
         OSError, match=r"^the response hook .*replace returns a new response for 127\.0\.0\.1:\d+$"
@@ -430,13 +430,13 @@ def test_an_rnet_hook_that_returns_a_new_response_fails_the_batch_in_one_line(
     assert categorize_exception(caught.value).error_code == APIErrorCode.DOWNLOAD_ERROR
 
 
-def test_an_rnet_hook_does_not_run_on_a_status_the_session_retries(
+def test_a_wreq_hook_does_not_run_on_a_status_the_session_retries(
     origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     srv.routes["/seg/1"] = (503, {}, b"busy")
     seen: list[int] = []
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"].append(lambda r, **kwargs: seen.append(r.status_code))
     with pytest.raises(Exception, match="503"):
         batch(session, [srv.url("/seg/0"), srv.url("/seg/1")], tmp_path, workers=1)
@@ -444,29 +444,29 @@ def test_an_rnet_hook_does_not_run_on_a_status_the_session_retries(
     assert srv.hits.count("/seg/1") == 2
 
 
-def test_an_rnet_hook_reads_a_compressed_403_body_decoded(
+def test_a_wreq_hook_reads_a_compressed_403_body_decoded(
     origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     body = gzip.compress(b'{"error": "geo"}', mtime=0)
     srv.routes["/seg/0"] = (403, {"Content-Type": "application/json", "Content-Encoding": "gzip"}, body)
 
-    def geo(r: RnetResponse, **kwargs: Any) -> None:
+    def geo(r: WreqResponse, **kwargs: Any) -> None:
         raise PermissionError(f"{r.json()['error']} {r.headers.get('Content-Encoding')}")
 
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"].append(geo)
     with pytest.raises(PermissionError, match="^geo None"):
         batch(session, [srv.url("/seg/0")], tmp_path)
 
 
-def test_an_rnet_hook_sees_the_cookie_its_response_set_in_the_session(
+def test_a_wreq_hook_sees_the_cookie_its_response_set_in_the_session(
     origin: Callable[[], Origin], tmp_path: Path, two_tries: None
 ) -> None:
     srv = origin()
     srv.routes["/seg/0"] = (200, {"Set-Cookie": "k=v; Path=/"}, payload("/seg/0"))
     seen: list[str] = []
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"].append(
         lambda r, **kwargs: seen.append(session.export_origin_cookies().get(srv.url(""), ""))
     )

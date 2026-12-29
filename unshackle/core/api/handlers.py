@@ -87,7 +87,7 @@ from unshackle.core.remote_protocol import (
 )
 from unshackle.core.run_plan import SESSION_DL_KEYS, PlanError, served_plan
 from unshackle.core.services import Services
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 from unshackle.core.title_source import carried_keyformats
 from unshackle.core.titles import Episode, Song
 from unshackle.core.tracks import Tracks
@@ -3316,7 +3316,7 @@ def client_session_auth(session: Any) -> tuple[dict[str, str], list[dict[str, An
     svc_session = session.service_instance.session
     headers = dict(svc_session.headers) if hasattr(svc_session, "headers") and svc_session.headers else {}
     cookies: list[dict[str, Any]] = []
-    jar = svc_session.scoped_cookies() if isinstance(svc_session, RnetSession) else getattr(svc_session, "cookies", [])
+    jar = svc_session.scoped_cookies() if isinstance(svc_session, WreqSession) else getattr(svc_session, "cookies", [])
     for cookie in jar:
         if hasattr(cookie, "name") and hasattr(cookie, "value"):
             cookies.append(

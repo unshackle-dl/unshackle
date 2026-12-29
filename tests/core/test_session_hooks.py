@@ -1,4 +1,4 @@
-"""RnetSession runs its response hooks once on each response that request() returns, in the requests shape."""
+"""WreqSession runs its response hooks once on each response that request() returns, in the requests shape."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 import wreq
 
 from unshackle.core.downloaders import helper
-from unshackle.core.session import RnetResponse, RnetSession, resolve_impersonate
+from unshackle.core.session import WreqResponse, WreqSession, resolve_impersonate
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -51,7 +51,7 @@ def recorder(seen: list[tuple[int, str]]) -> Any:
 
 def test_a_hook_sees_only_the_response_that_request_returns(base: str) -> None:
     seen: list[tuple[int, str]] = []
-    session = RnetSession(backoff_factor=0)
+    session = WreqSession(backoff_factor=0)
     session.hooks["response"].append(recorder(seen))
     session.get(f"{base}/flaky")
     session.get(f"{base}/redirect")
@@ -63,30 +63,30 @@ def test_a_hook_sees_only_the_response_that_request_returns(base: str) -> None:
 def test_hooks_run_in_order_and_a_returned_response_replaces_the_one_before(base: str) -> None:
     order: list[str] = []
     replacement = object()
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"] = [lambda r: order.append("first") or replacement, lambda r: order.append(r) or None]
     assert session.get(f"{base}/a") is replacement
     assert order == ["first", replacement]
 
 
 def test_a_raising_hook_fails_the_request_with_its_own_exception(base: str) -> None:
-    def refuse(r: RnetResponse, **kwargs: Any) -> None:
+    def refuse(r: WreqResponse, **kwargs: Any) -> None:
         raise PermissionError(f"refused {r.status_code}")
 
-    session = RnetSession()
+    session = WreqSession()
     session.hooks["response"] = refuse
     with pytest.raises(PermissionError, match="^refused 200$"):
         session.get(f"{base}/a")
 
 
-def test_a_hook_that_raises_an_rnet_error_is_not_retried_by_the_session(base: str) -> None:
+def test_a_hook_that_raises_a_wreq_error_is_not_retried_by_the_session(base: str) -> None:
     calls: list[int] = []
 
-    def broken(r: RnetResponse, **kwargs: Any) -> None:
+    def broken(r: WreqResponse, **kwargs: Any) -> None:
         calls.append(r.status_code)
         raise wreq.RequestError("hook failed")
 
-    session = RnetSession(backoff_factor=0)
+    session = WreqSession(backoff_factor=0)
     session.hooks["response"] = broken
     with pytest.raises(wreq.RequestError, match="^hook failed$"):
         session.get(f"{base}/a")
@@ -95,7 +95,7 @@ def test_a_hook_that_raises_an_rnet_error_is_not_retried_by_the_session(base: st
 
 
 def test_the_helper_takes_the_hooks() -> None:
-    session = RnetSession(impersonate=resolve_impersonate("Chrome131"))
-    assert helper.rnet_spec(session)["hooks"] == []
+    session = WreqSession(impersonate=resolve_impersonate("Chrome131"))
+    assert helper.wreq_spec(session)["hooks"] == []
     session.hooks["response"] = print
-    assert helper.rnet_spec(session)["hooks"] == [print]
+    assert helper.wreq_spec(session)["hooks"] == [print]

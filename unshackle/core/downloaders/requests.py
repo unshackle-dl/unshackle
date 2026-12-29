@@ -166,8 +166,8 @@ def set_speed_limit(bytes_per_sec: float | None) -> None:
     speed_limiter = TokenBucket(bytes_per_sec) if bytes_per_sec else None
 
 
-def rnet_read_timeout() -> float:
-    """The stall timeout for a segment request on an RnetSession: ``network.read_timeout`` when configured, else READ_TIMEOUT.
+def wreq_read_timeout() -> float:
+    """The stall timeout for a segment request on a WreqSession: ``network.read_timeout`` when configured, else READ_TIMEOUT.
 
     A per-request value overrides the wreq client's own, so this must give the configured one.
     """
@@ -268,11 +268,11 @@ def is_requests_session(session: Any) -> bool:
     return isinstance(session, Session)
 
 
-def is_rnet_session(session: Any) -> bool:
-    """Whether the HTTP session is an RnetSession."""
-    from unshackle.core.session import RnetSession
+def is_wreq_session(session: Any) -> bool:
+    """Whether the HTTP session is a WreqSession."""
+    from unshackle.core.session import WreqSession
 
-    return isinstance(session, RnetSession)
+    return isinstance(session, WreqSession)
 
 
 def is_content_encoded(value: str | None) -> bool:
@@ -335,7 +335,7 @@ def requests(
     """
     Download files through boltcutter.
 
-    Supports both requests.Session and RnetSession. When you give a RnetSession
+    Supports both requests.Session and WreqSession. When you give a WreqSession
     (for example, from a service's get_session()), every segment download keeps the
     TLS fingerprint.
 
@@ -369,7 +369,7 @@ def requests(
             min(16, cpu_count + 4). A batch of small segments with the default may run more requests per worker
             (see FAN_BYTES); a given value is a hard cap on the requests at once, unless adaptive is on and
             max_adaptive_workers is higher.
-        session: An optional requests.Session or RnetSession to use. When you give one,
+        session: An optional requests.Session or WreqSession to use. When you give one,
             boltcutter sends each request as this HTTP session would. With None, it sends them as a
             new requests.Session with `headers`, `cookies` and `proxy` would.
         adaptive: Scale the connections of the batch, or of a single file in ranged parts, to the measured

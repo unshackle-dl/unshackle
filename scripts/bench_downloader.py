@@ -607,7 +607,7 @@ def run_fault_mode(
     type=click.Path(exists=True, dir_okay=False),
     help="Real URLs, one per line (network mode; faults ignored).",
 )
-@click.option("--impersonate", help="wreq browser preset (e.g. Chrome131); uses RnetSession in either mode.")
+@click.option("--impersonate", help="wreq browser preset (e.g. Chrome131); uses WreqSession in either mode.")
 @click.option("--adaptive", is_flag=True, help="Use the adaptive worker controller (max_workers becomes the cap).")
 @click.option(
     "--no-read1", is_flag=True, help="A/B: force racers back to blocking full-chunk reads (pre-fix behavior)."

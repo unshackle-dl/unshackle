@@ -126,7 +126,7 @@ def test_categorize_exception(exc: Exception, expected_code: APIErrorCode) -> No
     assert api_err.details.get("service") == "EXAMPLE"
 
 
-def rnet_error(response: bytes) -> Exception:
+def wreq_error(response: bytes) -> Exception:
     """The exception wreq raises on reading the JSON body of a loopback server that sends ``response`` and closes."""
     server = socket.create_server(("127.0.0.1", 0))
 
@@ -151,8 +151,8 @@ BAD_DEFLATE = b"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: 
 @pytest.mark.parametrize(
     "make",
     [
-        lambda: rnet_error(SHORT_BODY),
-        lambda: rnet_error(SHORT_CHUNK_SIZE_LINE),
+        lambda: wreq_error(SHORT_BODY),
+        lambda: wreq_error(SHORT_CHUNK_SIZE_LINE),
         lambda: BodyError("body read failed"),
     ],
     ids=["short-body", "short-chunk-size-line", "body-error"],

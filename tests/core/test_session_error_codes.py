@@ -1,4 +1,4 @@
-"""An exhausted RnetSession request names its API error code and a short cause."""
+"""An exhausted WreqSession request names its API error code and a short cause."""
 
 import gzip
 import socket
@@ -10,7 +10,7 @@ import wreq
 
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.session import MaxRetriesError, RnetSession
+from unshackle.core.session import MaxRetriesError, WreqSession
 
 pytestmark = pytest.mark.unit
 
@@ -73,9 +73,9 @@ def dead_url() -> str:
         return f"http://127.0.0.1:{srv.getsockname()[1]}/x"
 
 
-def exhausted(url: str, session: RnetSession | None = None, max_retries: int = 1) -> MaxRetriesError:
+def exhausted(url: str, session: WreqSession | None = None, max_retries: int = 1) -> MaxRetriesError:
     with pytest.raises(MaxRetriesError) as raised:
-        (session or RnetSession(backoff_factor=0)).get(url, max_retries=max_retries)
+        (session or WreqSession(backoff_factor=0)).get(url, max_retries=max_retries)
     return raised.value
 
 
@@ -112,7 +112,7 @@ def test_a_bad_content_encoding_after_retries_is_no_network_error(reply) -> None
 def test_a_read_timeout_does_not_change_the_code_of_a_body_error(
     reply, answer: bytes, code: APIErrorCode | None
 ) -> None:
-    exc = exhausted(reply(answer), RnetSession(backoff_factor=0, read_timeout=10))
+    exc = exhausted(reply(answer), WreqSession(backoff_factor=0, read_timeout=10))
     assert getattr(exc, "error_code", None) == code
     assert (categorize_exception(exc).error_code == APIErrorCode.NETWORK_ERROR) is (code is not None)
 
@@ -124,7 +124,7 @@ def test_a_refused_connection_is_a_network_error() -> None:
 
 
 def test_an_unreachable_proxy_stays_a_proxy_error() -> None:
-    session = RnetSession(backoff_factor=0)
+    session = WreqSession(backoff_factor=0)
     session.proxies["all"] = dead_url().replace("http://", "socks5://").removesuffix("/x")
     exc = exhausted("http://127.0.0.1:9/x", session)
     assert getattr(exc, "error_code", None) is None

@@ -19,7 +19,7 @@ from unshackle.core.downloaders import helper
 from unshackle.core.early_subtitles import EarlySubtitles
 from unshackle.core.remote_service import RemoteError, RemoteService
 from unshackle.core.service import Service
-from unshackle.core.session import MaxRetriesError, RnetSession
+from unshackle.core.session import MaxRetriesError, WreqSession
 from unshackle.core.tracks import Subtitle, Tracks, Video
 from unshackle.core.utils.subprocess import ToolFailed, run_tool
 
@@ -44,14 +44,14 @@ def tool(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:
 
 
 def retried_request(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:
-    monkeypatch.setattr(RnetSession, "send_attempt", failing(1, wreq.BodyError("cut")))
-    assert RnetSession(max_retries=1, backoff_factor=0).get("https://example.invalid/").status_code == 200
+    monkeypatch.setattr(WreqSession, "send_attempt", failing(1, wreq.BodyError("cut")))
+    assert WreqSession(max_retries=1, backoff_factor=0).get("https://example.invalid/").status_code == 200
 
 
 def failed_request(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:
-    monkeypatch.setattr(RnetSession, "send_attempt", failing(2, wreq.BodyError("cut")))
+    monkeypatch.setattr(WreqSession, "send_attempt", failing(2, wreq.BodyError("cut")))
     with contextlib.suppress(MaxRetriesError):
-        RnetSession(max_retries=1, backoff_factor=0).get("https://example.invalid/")
+        WreqSession(max_retries=1, backoff_factor=0).get("https://example.invalid/")
 
 
 def failed_batch(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:

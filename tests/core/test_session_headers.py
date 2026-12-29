@@ -1,4 +1,4 @@
-"""Removing a header or a cookie from an RnetSession must stop it reaching the wire.
+"""Removing a header or a cookie from a WreqSession must stop it reaching the wire.
 
 The wreq client keeps its own cookie store. These tests read what a real local server
 received, because the session dicts pass even when a removed value still goes out.
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 import wreq
 
-from unshackle.core.session import RnetCookieAdapter, RnetSession
+from unshackle.core.session import WreqCookieAdapter, WreqSession
 
 pytestmark = pytest.mark.unit
 
@@ -83,7 +83,7 @@ def make_cookie(name: str, value: str, domain: str, path: str = "/") -> Cookie:
 
 
 def test_popped_header_stops_being_sent(server: str) -> None:
-    session = RnetSession()
+    session = WreqSession()
     session.headers.update({"X-Auth": "secret", "X-Keep": "yes"})
 
     session.get(f"{server}/one")
@@ -96,7 +96,7 @@ def test_popped_header_stops_being_sent(server: str) -> None:
 
 
 def test_clear_removes_every_header(server: str) -> None:
-    session = RnetSession()
+    session = WreqSession()
     session.headers.update({"X-Auth": "secret", "X-Trace": "on"})
 
     session.get(f"{server}/one")
@@ -110,7 +110,7 @@ def test_clear_removes_every_header(server: str) -> None:
 
 def test_header_removal_keeps_cookies(server: str) -> None:
     """A removed header must not cost the session the cookies it has already earned."""
-    session = RnetSession()
+    session = WreqSession()
     session.headers["X-Auth"] = "secret"
 
     session.get(f"{server}/login")
@@ -124,7 +124,7 @@ def test_header_removal_keeps_cookies(server: str) -> None:
 
 def test_surviving_headers_keep_the_impersonate_order(server: str) -> None:
     """Session headers must overlay the preset headers, not replace them."""
-    session = RnetSession(impersonate=wreq.Profile.Chrome131)
+    session = WreqSession(impersonate=wreq.Profile.Chrome131)
     session.headers.update({"X-Auth": "secret", "X-Keep": "yes"})
 
     session.get(f"{server}/one")
@@ -141,7 +141,7 @@ def test_header_removal_keeps_cookies_for_a_host_not_yet_visited(server: str) ->
     Cookies loaded from a cookie file, or set through ``session.cookies``, are for a host the
     session often reaches later.
     """
-    session = RnetSession()
+    session = WreqSession()
     session.headers["X-Auth"] = "secret"
     session.get(f"{server}/one")
 
@@ -154,7 +154,7 @@ def test_header_removal_keeps_cookies_for_a_host_not_yet_visited(server: str) ->
 
 def test_clear_drops_a_server_set_cookie(server: str) -> None:
     """``cookies.clear()`` must reach the wreq cookie store, not only the local dicts."""
-    session = RnetSession()
+    session = WreqSession()
 
     session.get(f"{server}/set/sid=abc123")
     session.get(f"{server}/before")
@@ -167,7 +167,7 @@ def test_clear_drops_a_server_set_cookie(server: str) -> None:
 
 def test_clear_leaves_the_session_able_to_take_new_cookies(server: str) -> None:
     """A cleared session must still hold the next cookie, and only that one."""
-    session = RnetSession()
+    session = WreqSession()
 
     session.get(f"{server}/set/sid=abc123")
     session.cookies.clear()
@@ -179,7 +179,7 @@ def test_clear_leaves_the_session_able_to_take_new_cookies(server: str) -> None:
 
 def test_delete_drops_only_the_named_server_set_cookie(server: str) -> None:
     """``del cookies[name]`` must drop that name from the store and leave the rest."""
-    session = RnetSession()
+    session = WreqSession()
 
     session.get(f"{server}/set/sid=abc123")
     session.get(f"{server}/set/other=keep")
@@ -192,7 +192,7 @@ def test_delete_drops_only_the_named_server_set_cookie(server: str) -> None:
 
 def test_clear_by_name_drops_a_server_set_cookie(server: str) -> None:
     """``clear(name=...)`` is the requests spelling a service reaches for."""
-    session = RnetSession()
+    session = WreqSession()
 
     session.get(f"{server}/set/sid=abc123")
     session.get(f"{server}/before")
@@ -209,7 +209,7 @@ def test_clear_before_the_client_exists_empties_the_jar_and_sends_nothing(server
     ``login.save_cookies`` writes ``cookies.jar`` back to the cookie file and only ever merges,
     so a cleared cookie left in the jar returns to disk.
     """
-    session = RnetSession()
+    session = WreqSession()
     jar = CookieJar()
     jar.set_cookie(make_cookie("sid", "abc123", "127.0.0.1"))
     session.cookies.update(jar)
@@ -226,7 +226,7 @@ def test_clear_before_the_client_exists_empties_the_jar_and_sends_nothing(server
 
 
 def test_a_later_header_removal_does_not_resurrect_cleared_cookies(server: str) -> None:
-    session = RnetSession()
+    session = WreqSession()
     session.headers["X-Auth"] = "secret"
 
     session.get(f"{server}/set/sid=abc123")
@@ -240,7 +240,7 @@ def test_a_later_header_removal_does_not_resurrect_cleared_cookies(server: str) 
 
 def test_a_request_during_a_header_change_still_carries_headers_and_cookies(server: str) -> None:
     """A request must go out whole while another thread adds and removes a session header."""
-    session = RnetSession()
+    session = WreqSession()
     session.headers.update({"X-Auth": "secret"})
     session.get(f"{server}/set/sid=abc123")
     done = threading.Event()
@@ -265,8 +265,8 @@ def test_a_request_during_a_header_change_still_carries_headers_and_cookies(serv
     assert "x-trace" not in Recorder.received[-1]
 
 
-def path_session(*cookies: Cookie) -> RnetSession:
-    session = RnetSession()
+def path_session(*cookies: Cookie) -> WreqSession:
+    session = WreqSession()
     session.cookies.update(list(cookies))
     return session
 
@@ -338,8 +338,8 @@ def test_a_server_expiry_drops_the_stored_cookie(server: str) -> None:
 
 def test_only_a_leading_dot_widens_a_cookie_to_subdomains() -> None:
     """A Netscape row with a leading dot covers subdomains; any other domain stays host-only."""
-    assert RnetCookieAdapter.to_rnet(make_cookie("s", "1", ".example.com")).domain == "example.com"
-    assert RnetCookieAdapter.to_rnet(make_cookie("s", "1", "www.example.com")).domain is None
+    assert WreqCookieAdapter.to_wreq(make_cookie("s", "1", ".example.com")).domain == "example.com"
+    assert WreqCookieAdapter.to_wreq(make_cookie("s", "1", "www.example.com")).domain is None
 
 
 def test_the_cookie_of_the_host_itself_wins_over_one_of_a_parent_domain() -> None:
@@ -375,7 +375,7 @@ def test_a_server_cookie_for_a_new_path_joins_the_store_but_not_the_jar() -> Non
     """Every cookie a response sets is kept with its own domain and path; only file cookies are saved."""
     jar = CookieJar()
     jar.set_cookie(make_cookie("tok", "stale", "cdn.example.com", "/videos/old/"))
-    adapter = RnetCookieAdapter(None)
+    adapter = WreqCookieAdapter(None)
     adapter.update(jar)
 
     adapter.absorb(
@@ -410,7 +410,7 @@ def test_a_server_cookie_for_a_new_path_joins_the_store_but_not_the_jar() -> Non
 
 
 def test_an_expired_server_cookie_leaves_the_snapshot() -> None:
-    adapter = RnetCookieAdapter(None)
+    adapter = WreqCookieAdapter(None)
     adapter.add(make_cookie("file", "1", "cdn.example.com", "/v/"))
     expired = make_cookie("srv", "1", "cdn.example.com", "/v/")
     expired.expires = 1
@@ -419,7 +419,7 @@ def test_an_expired_server_cookie_leaves_the_snapshot() -> None:
 
 
 def test_a_cookie_on_an_ip_host_refuses_a_partial_domain() -> None:
-    adapter = RnetCookieAdapter(None)
+    adapter = WreqCookieAdapter(None)
     adapter.absorb(
         SimpleNamespace(
             url="https://10.0.0.5/seg.mp4",

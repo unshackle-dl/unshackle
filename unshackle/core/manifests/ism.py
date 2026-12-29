@@ -45,7 +45,7 @@ from unshackle.core.manifests.segment_pipeline import (
     staging,
     text_subtitle_bytes,
 )
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Track, Tracks, Video
 from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
 from unshackle.core.tracks.track import iter_top_level_boxes
@@ -81,13 +81,13 @@ class ISM:
         self.url = url
 
     @classmethod
-    def from_url(cls, url: str, session: Session | RnetSession | None = None, **kwargs: Any) -> ISM:
+    def from_url(cls, url: str, session: Session | WreqSession | None = None, **kwargs: Any) -> ISM:
         if not url:
             raise requests.URLRequired("ISM manifest URL must be provided")
         if not session:
             session = run_proxy.fallback_session()
-        elif not isinstance(session, (Session, RnetSession)):
-            raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not {session!r}")
+        elif not isinstance(session, (Session, WreqSession)):
+            raise TypeError(f"Expected session to be a {Session} or {WreqSession}, not {session!r}")
         res = session.get(url, **kwargs)
         if res.url != url:
             url = res.url

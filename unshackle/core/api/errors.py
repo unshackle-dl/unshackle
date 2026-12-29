@@ -164,7 +164,7 @@ CATEGORIES: dict[APIErrorCode, tuple[str, str]] = {
 
 RETRYABLE = {APIErrorCode.NETWORK_ERROR, APIErrorCode.RATE_LIMITED, APIErrorCode.SERVICE_UNAVAILABLE}
 
-RNET_ERRORS = tuple(v for v in vars(wreq.exceptions).values() if isinstance(v, type) and issubclass(v, Exception))
+WREQ_ERRORS = tuple(v for v in vars(wreq.exceptions).values() if isinstance(v, type) and issubclass(v, Exception))
 
 
 def categorized(code: APIErrorCode, text: str, context: dict[str, Any]) -> APIError:
@@ -258,7 +258,7 @@ def categorize_exception(
         if isinstance(code := getattr(carrier, "error_code", None), APIErrorCode):
             return categorized(code, str(carrier), context)
     code = keyword_code(f"{error_text(exc)} {error_text(root)}".lower(), root)
-    if isinstance(exc, RNET_ERRORS):
+    if isinstance(exc, WREQ_ERRORS):
         return categorized(code, failure_reason(exc), context)
     return categorized(code, str(root if code == APIErrorCode.INVALID_PROXY else exc), context)
 

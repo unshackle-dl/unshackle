@@ -151,10 +151,10 @@ def test_direct_session_routes_through_the_given_proxy() -> None:
     assert requests.utils.select_proxy("https://cdn.example.com/a", new.proxies) == "http://dl-proxy:2"
 
 
-def test_direct_session_copies_rnet_cookies_set_by_name() -> None:
-    from unshackle.core.session import RnetSession
+def test_direct_session_copies_wreq_cookies_set_by_name() -> None:
+    from unshackle.core.session import WreqSession
 
-    rs = RnetSession()
+    rs = WreqSession()
     rs.cookies.set("via_set", "1", domain="cdn.example.com")
     rs.cookies["via_item"] = "3"
     new = track_module.direct_session(rs, "http://dl-proxy:2")
@@ -167,9 +167,9 @@ def test_direct_session_carries_a_path_cookie_a_response_set() -> None:
 
     import wreq
 
-    from unshackle.core.session import RnetSession
+    from unshackle.core.session import WreqSession
 
-    rs = RnetSession()
+    rs = WreqSession()
     rs.absorb_cookies(
         SimpleNamespace(
             url="https://cdn.example.com/videos/title/master.mpd",

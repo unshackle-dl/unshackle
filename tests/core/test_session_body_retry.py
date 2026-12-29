@@ -1,4 +1,4 @@
-"""RnetSession.request retries a response whose body ends before its Content-Length."""
+"""WreqSession.request retries a response whose body ends before its Content-Length."""
 
 import socket
 import threading
@@ -6,7 +6,7 @@ import threading
 import pytest
 import wreq
 
-from unshackle.core.session import MaxRetriesError, RnetSession
+from unshackle.core.session import MaxRetriesError, WreqSession
 from unshackle.core.utils.bitrate import Segment, probe_size, ranged_get
 
 pytestmark = pytest.mark.unit
@@ -43,8 +43,8 @@ def server():
     srv.close()
 
 
-def session() -> RnetSession:
-    return RnetSession(max_retries=2, backoff_factor=0)
+def session() -> WreqSession:
+    return WreqSession(max_retries=2, backoff_factor=0)
 
 
 def test_every_attempt_cut_spends_the_budget(server):

@@ -18,7 +18,7 @@ from tests.core.test_wire import json_copy, movie
 from tests.remote.unit.test_hls_playlist_text import media_playlist, video
 from unshackle.core.config import config
 from unshackle.core.drm.discovery import ensure_track_drm, fairplay_only
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 from unshackle.core.tracks import Tracks, Video
 from unshackle.core.tracks import track as track_module
 from unshackle.core.wire import serialize_tracks_reply
@@ -44,7 +44,7 @@ def download(track: Video, session: requests.Session, **kwargs: Any) -> None:
     track.download(session, prepare_drm=partial(pytest.fail, "a licence"), progress=partial(lambda **_: None), **kwargs)
 
 
-@pytest.mark.parametrize("session_type", [requests.Session, RnetSession])
+@pytest.mark.parametrize("session_type", [requests.Session, WreqSession])
 def test_the_download_reads_the_playlist_of_the_check(track, routes, session_type: type) -> None:
     session = session_type()
 

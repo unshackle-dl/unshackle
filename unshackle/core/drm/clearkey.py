@@ -12,7 +12,7 @@ from Cryptodome.Util.Padding import unpad
 from m3u8.model import Key
 from requests import Session
 
-from unshackle.core.session import AnySession, RnetSession
+from unshackle.core.session import AnySession, WreqSession
 from unshackle.core.utilities import log_event
 from unshackle.core.utils import run_proxy
 
@@ -141,8 +141,8 @@ class ClearKey:
         """
         if not isinstance(m3u_key, Key):
             raise ValueError(f"Provided M3U Key is in an unexpected type {m3u_key!r}")
-        if not isinstance(session, (Session, RnetSession, type(None))):
-            raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not a {type(session)}")
+        if not isinstance(session, (Session, WreqSession, type(None))):
+            raise TypeError(f"Expected session to be a {Session} or {WreqSession}, not a {type(session)}")
 
         if not m3u_key.method.startswith("AES") and m3u_key.method != "SAMPLE-AES":
             raise ValueError(f"Provided M3U Key is not an AES Clear Key, {m3u_key.method}")

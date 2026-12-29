@@ -71,8 +71,8 @@ from unshackle.core.session import (
     MAX_REDIRECTS,
     Emulation,
     RecordedSession,
-    RnetCookieAdapter,
-    RnetResponse,
+    WreqCookieAdapter,
+    WreqResponse,
     failure_reason,
     failure_response,
     unrecorded_view,
@@ -165,9 +165,9 @@ def session_spec(
             session = dl.plain_session(headers, cookies, proxy)
         if dl.is_requests_session(session):
             return requests_spec(session, urls)
-        if dl.is_rnet_session(session):
-            return rnet_spec(session)
-        raise Uncopyable(f"{type(session).__name__} is not a requests session or an RnetSession")
+        if dl.is_wreq_session(session):
+            return wreq_spec(session)
+        raise Uncopyable(f"{type(session).__name__} is not a requests session or a WreqSession")
     except Uncopyable as e:
         raise Uncopyable(f"boltcutter cannot run the batch: {e}") from None
 
@@ -176,7 +176,7 @@ REQUESTS_SEND_PATH = (
     "send", "request", "get", "get_adapter", "rebuild_auth", "rebuild_proxies", "rebuild_method", "should_strip_auth",
     "get_redirect_target", "resolve_redirects",
 )  # fmt: skip
-RNET_SEND_PATH = ("send", "request", "get", "send_attempt", "get_adapter")
+WREQ_SEND_PATH = ("send", "request", "get", "send_attempt", "get_adapter")
 
 
 def refuse_send_path(session: Any, names: tuple[str, ...], copied: tuple[type, ...]) -> None:
@@ -329,11 +329,11 @@ def refuse_key(identity: tuple[str, str], where: str) -> None:
         raise Uncopyable(f"boltcutter cannot use the {kind} client key of {where}")
 
 
-def rnet_spec(session: Any) -> dict[str, Any]:
-    """The client settings of an RnetSession that change a request; pool and socket settings change none."""
-    from unshackle.core.session import RnetSession
+def wreq_spec(session: Any) -> dict[str, Any]:
+    """The client settings of a WreqSession that change a request; pool and socket settings change none."""
+    from unshackle.core.session import WreqSession
 
-    refuse_send_path(session, RNET_SEND_PATH, (RnetSession,))
+    refuse_send_path(session, WREQ_SEND_PATH, (WreqSession,))
     kwargs = session._client_kwargs
     preset = kwargs.get("impersonate")
     options: dict[str, Any] = {}
@@ -351,7 +351,7 @@ def rnet_spec(session: Any) -> dict[str, Any]:
         raise Uncopyable(f"verify is a {type(verify).__name__}")
     hooks = session.hooks.get("response") or []
     return dict(
-        kind="rnet",
+        kind="wreq",
         session=session,
         impersonate=str(preset).rsplit(".", 1)[-1] if preset is not None else None,
         headers=dict(session.headers),
@@ -384,7 +384,7 @@ def tuning() -> dict[str, Any]:
         request_chunk_size=dl.REQUEST_CHUNK_SIZE,
         min_request_chunk=dl.MIN_REQUEST_CHUNK,
         connect_timeout=float(dl.CONNECT_TIMEOUT),
-        read_timeout=float(dl.rnet_read_timeout()),
+        read_timeout=float(dl.wreq_read_timeout()),
         progress_window=float(dl.PROGRESS_WINDOW),
         range_parallel_min_size=dl.RANGE_PARALLEL_MIN_SIZE,
         range_parallel_min_part_size=dl.RANGE_PARALLEL_MIN_PART_SIZE,
@@ -448,7 +448,7 @@ def build_job(
     """The JSON job for the items: each has url and save_path, and may have headers or proxies.
 
     Only the HTTP session gives headers, cookies and the proxy, each cookie scoped to its own domain. The headers
-    of an RnetSession go once at job level; a segment carries only its own headers and Cookie. A segment of
+    of a WreqSession go once at job level; a segment carries only its own headers and Cookie. A segment of
     a requests session carries the whole request that requests prepares for it. One URL of more than one worker, with no Range
     header and a save path that parts_may_write allows, gets ranged parts; a speed limit asks for grants instead. The cookies of the
     HTTP session also go to the jar of the helper, which sends them on a redirect to another host. A requests session
@@ -469,7 +469,7 @@ def build_job(
         logins = netrc_logins(session)
         base: dict[str, Any] = {}
     else:
-        base, segments = rnet_segments(items, spec)
+        base, segments = wreq_segments(items, spec)
         logins = {}
     limiter = dl.speed_limiter
     if limiter is not None:
@@ -669,8 +669,8 @@ def cookie_header(
     return known[key], True
 
 
-def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The job headers and the segments of an RnetSession: its own headers once, a Cookie per segment."""
+def wreq_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The job headers and the segments of a WreqSession: its own headers once, a Cookie per segment."""
     jar = RequestsCookieJar()
     for cookie in spec.get("cookies") or ():
         jar.set_cookie(cookie)
@@ -706,8 +706,8 @@ def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[di
 def jar_cookies(cookies: Iterable[Cookie], requests_kind: bool) -> list[list[str]]:
     """Each cookie as the URL and the Set-Cookie value that put it in the jar of the helper.
 
-    For an RnetSession a cookie whose domain starts with a dot goes to the subdomains too, any other one only to its
-    own host, as RnetSession.to_rnet sets it. For a requests session, as its cookie policy sends them: an expired
+    For a WreqSession a cookie whose domain starts with a dot goes to the subdomains too, any other one only to its
+    own host, as WreqSession.to_wreq sets it. For a requests session, as its cookie policy sends them: an expired
     cookie stays out, a named domain goes to its subdomains, a domain <host>.local also to a <host> with no dot, and a
     cookie with no domain goes to every host, with an empty URL.
     """
@@ -782,10 +782,10 @@ class Unsent(io.BytesIO):
     read1 = read
 
 
-def rnet_head(url: str, raw: HTTPResponse) -> SimpleNamespace:
-    """The wreq response at url, as RnetResponse reads it, from the urllib3 response of a head event.
+def wreq_head(url: str, raw: HTTPResponse) -> SimpleNamespace:
+    """The wreq response at url, as WreqResponse reads it, from the urllib3 response of a head event.
 
-    The event carries each header byte as one char, and RnetResponse reads a header value as UTF-8. wreq decodes a body with a
+    The event carries each header byte as one char, and WreqResponse reads a header value as UTF-8. wreq decodes a body with a
     content coding and drops its Content-Encoding and Content-Length, so this does too.
     """
     encoded = dl.is_content_encoded(raw.headers.get("Content-Encoding"))
@@ -801,7 +801,7 @@ def rnet_head(url: str, raw: HTTPResponse) -> SimpleNamespace:
         headers=headers,
         url=url,
         content_length=int(length) if length.isdigit() and not encoded else None,
-        cookies=[RnetCookieAdapter.to_rnet(c) for c in jar],
+        cookies=[WreqCookieAdapter.to_wreq(c) for c in jar],
         bytes=raw.read,
         stream=lambda: iter((raw.read(),)),
         close=raw.close,
@@ -812,10 +812,10 @@ def hook_verdict(event: dict[str, Any], spec: dict[str, Any]) -> tuple[str, Exce
     """The verdict of the response hooks of the HTTP session on the head event of a response, with its exception.
 
     The hooks run as dispatch_hook runs them, on the Response that the adapter would build for the request that
-    boltcutter sent, or for an RnetSession on the RnetResponse that RnetSession.request() would return. A hook that
+    boltcutter sent, or for a WreqSession on the WreqResponse that WreqSession.request() would return. A hook that
     raises gives retry; a hook that returns a new response or
-    reads a body the event does not carry gives stop. A status that an RnetSession retries gives go with no hook run,
-    as RnetSession.request() raises on it before its hooks.
+    reads a body the event does not carry gives stop. A status that a WreqSession retries gives go with no hook run,
+    as WreqSession.request() raises on it before its hooks.
     """
     status = int(event["status"])
     body = event.get("body")
@@ -830,10 +830,10 @@ def hook_verdict(event: dict[str, Any], spec: dict[str, Any]) -> tuple[str, Exce
         decode_content=True,
     )
     response: Any
-    if spec["kind"] == "rnet":
+    if spec["kind"] == "wreq":
         if session.retries("GET", status):
             return "go", None
-        response = RnetResponse(rnet_head(event["url"], raw))
+        response = WreqResponse(wreq_head(event["url"], raw))
     else:
         request = PreparedRequest()
         request.method, request.url = "GET", event["url"]

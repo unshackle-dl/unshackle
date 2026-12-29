@@ -18,8 +18,8 @@ from unshackle.core.utils.sslciphers import SSLCiphers
 pytestmark = pytest.mark.unit
 
 
-class FakeRnetSession:
-    """Stands in for RnetSession, which is not a requests.Session, so grow_session_pool skips it."""
+class FakeWreqSession:
+    """Stands in for WreqSession, which is not a requests.Session, so grow_session_pool skips it."""
 
     def get_adapter(self, url: str) -> None:
         raise AssertionError("grow_session_pool must not touch a non-requests session")
@@ -107,7 +107,7 @@ def test_cached_proxy_manager_is_rebuilt_at_the_new_size() -> None:
     assert fresh is not stale
 
 
-@pytest.mark.parametrize("session", [object(), FakeRnetSession()])
+@pytest.mark.parametrize("session", [object(), FakeWreqSession()])
 def test_non_requests_session_is_ignored(session: object) -> None:
     grow_session_pool(session, 64)
 

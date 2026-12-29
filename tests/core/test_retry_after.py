@@ -1,4 +1,4 @@
-"""RnetSession.get_sleep_time must survive hostile or malformed Retry-After headers."""
+"""WreqSession.get_sleep_time must survive hostile or malformed Retry-After headers."""
 
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -8,12 +8,12 @@ import pytest
 
 from unshackle.core.providers.imdb import IMDBProvider
 from unshackle.core.service import Service
-from unshackle.core.session import MAX_BACKOFF, RnetSession
+from unshackle.core.session import MAX_BACKOFF, WreqSession
 
 
 @pytest.fixture
 def session():
-    return RnetSession()
+    return WreqSession()
 
 
 def response(retry_after=None):
@@ -26,7 +26,7 @@ def test_numeric_retry_after_passes_through(session):
 
 
 def test_huge_numeric_retry_after_respects_session_cap():
-    session = RnetSession(max_backoff=5.0)
+    session = WreqSession(max_backoff=5.0)
     assert session.get_sleep_time(response("86400"), 1) == 5.0
 
 

@@ -40,7 +40,7 @@ from unshackle.core.drm.verify import (
 )
 from unshackle.core.events import events
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.session import MAX_BACKOFF, AnySession, RnetResponse, RnetSession, unrecorded, utf8_text
+from unshackle.core.session import MAX_BACKOFF, AnySession, WreqResponse, WreqSession, unrecorded, utf8_text
 from unshackle.core.temp import low_free_space
 from unshackle.core.tracks.segment_store import SegmentStore
 from unshackle.core.utilities import language_name, log_event
@@ -477,8 +477,8 @@ class DownloadContext:
         session = self.session
         if not session:
             session = run_proxy.fallback_session()
-        elif not isinstance(session, (Session, RnetSession)):
-            raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not {session!r}")
+        elif not isinstance(session, (Session, WreqSession)):
+            raise TypeError(f"Expected session to be a {Session} or {WreqSession}, not {session!r}")
         return session
 
 
@@ -1112,7 +1112,7 @@ class Track:
                 raise ValueError(f"Failed to request the media playlist of track {self.id}: {response.status_code}")
             text = utf8_text(response)
             whole = "#EXTINF" in text and "#EXT-X-ENDLIST" in text
-            if keep and whole and isinstance(response, (Response, RnetResponse)):
+            if keep and whole and isinstance(response, (Response, WreqResponse)):
                 self._kept_playlist = text, self.url, session, fetched_at
         return text
 
@@ -1238,8 +1238,8 @@ class Track:
             raise TypeError(f"Expected url to be a {str}, not {type(url)}")
         if not isinstance(byte_range, (str, type(None))):
             raise TypeError(f"Expected byte_range to be a {str}, not {type(byte_range)}")
-        if not isinstance(session, (Session, RnetSession, type(None))):
-            raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not {type(session)}")
+        if not isinstance(session, (Session, WreqSession, type(None))):
+            raise TypeError(f"Expected session to be a {Session} or {WreqSession}, not {type(session)}")
 
         if not url:
             if self.descriptor != self.Descriptor.URL:

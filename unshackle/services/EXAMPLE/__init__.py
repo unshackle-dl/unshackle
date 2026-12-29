@@ -565,7 +565,7 @@ class EXAMPLE(Service):
     def get_fairplay_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:
         """Send the SPC (`challenge`) and return the CKC as bytes or base64 text; a retried SPC is refused, so no retries."""
         license_url = track.extra["fairplay_license_url"]
-        # An RnetSession ignores mount(); there, pass max_retries=0 to post() instead.
+        # A WreqSession ignores mount(); there, pass max_retries=0 to post() instead.
         self.session.mount(license_url.split("?")[0], TimeoutHTTPAdapter())
         response = self.session.post(url=license_url, data=challenge)
         response.raise_for_status()

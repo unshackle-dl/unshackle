@@ -23,7 +23,7 @@ from unshackle.core import session as http_session
 from unshackle.core.config import config
 from unshackle.core.manifests import DASH
 from unshackle.core.service import Service
-from unshackle.core.session import MaxRetriesError, RecordedSession, RnetSession, record_requests, unrecorded
+from unshackle.core.session import MaxRetriesError, RecordedSession, WreqSession, record_requests, unrecorded
 from unshackle.core.tracks.track import Track
 from unshackle.core.utilities import close_debug_logger, init_debug_logger
 from unshackle.core.utils.xml import load_xml
@@ -144,8 +144,8 @@ def requests_session() -> rq.Session:
     return session
 
 
-def rnet_session() -> RnetSession:
-    session = RnetSession(backoff_factor=0)
+def wreq_session() -> WreqSession:
+    session = WreqSession(backoff_factor=0)
     session.get_sleep_time = lambda *_: 0  # type: ignore[method-assign]
     return session
 
@@ -156,7 +156,7 @@ def closed_port() -> str:
     return srv.url
 
 
-SESSIONS = [pytest.param(requests_session, id="requests"), pytest.param(rnet_session, id="rnet")]
+SESSIONS = [pytest.param(requests_session, id="requests"), pytest.param(wreq_session, id="wreq")]
 
 
 @pytest.mark.parametrize("make_session", SESSIONS)
@@ -191,7 +191,7 @@ def test_a_retried_request_writes_one_entry_per_attempt(server, debug_log, make_
     ("make_session", "kwargs", "error"),
     [
         pytest.param(requests_session, {}, rq.ConnectionError, id="requests"),
-        pytest.param(rnet_session, {"max_retries": 0}, MaxRetriesError, id="rnet"),
+        pytest.param(wreq_session, {"max_retries": 0}, MaxRetriesError, id="wreq"),
     ],
 )
 def test_a_failed_attempt_names_the_failure(debug_log, make_session, kwargs, error):
@@ -213,8 +213,8 @@ def test_a_redirect_writes_one_entry_per_hop(server, debug_log):
     ]
 
 
-def test_an_rnet_method_outside_the_retry_methods_is_recorded(server, debug_log):
-    RnetSession(allowed_methods={"GET"}).patch(f"{server.url}/edit")
+def test_a_wreq_method_outside_the_retry_methods_is_recorded(server, debug_log):
+    WreqSession(allowed_methods={"GET"}).patch(f"{server.url}/edit")
 
     (entry,) = records(debug_log)
     assert (entry["request"]["method"], entry["request"]["path"], entry["response"]["status"]) == (

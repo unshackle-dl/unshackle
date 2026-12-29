@@ -12,7 +12,7 @@ import requests
 
 from unshackle.core.manifests.dash import DASH
 from unshackle.core.manifests.hls import HLS
-from unshackle.core.session import RnetResponse, utf8_text
+from unshackle.core.session import WreqResponse, utf8_text
 from unshackle.core.tracks import Video
 
 pytestmark = pytest.mark.unit
@@ -79,8 +79,8 @@ def test_load_drm_from_playlist_sets_utf8_when_server_sent_no_charset() -> None:
 MPD_LATIN1 = '<?xml version="1.0" encoding="ISO-8859-1"?><MPD><Title>café</Title></MPD>'.encode("iso-8859-1")
 
 
-class StubRnetResponse:
-    """The part of an rnet response that `RnetResponse` reads."""
+class StubWreqResponse:
+    """The part of a wreq response that `WreqResponse` reads."""
 
     status = 200
     headers: dict[str, str] = {}
@@ -100,15 +100,15 @@ def test_dash_from_url_follows_the_xml_declaration() -> None:
     assert dash.manifest.findtext("Title") == "café"
 
 
-def test_dash_from_url_reads_an_rnet_response() -> None:
-    res = RnetResponse(StubRnetResponse(MPD_LATIN1, "https://example.com/manifest.mpd"))
+def test_dash_from_url_reads_a_wreq_response() -> None:
+    res = WreqResponse(StubWreqResponse(MPD_LATIN1, "https://example.com/manifest.mpd"))
     dash = DASH.from_url("https://example.com/manifest.mpd", FakeSession(res))  # type: ignore[arg-type]
 
     assert dash.manifest.findtext("Title") == "café"
 
 
-def test_utf8_text_reads_an_rnet_response() -> None:
-    assert utf8_text(RnetResponse(StubRnetResponse(MEDIA, "https://example.com/video/720.m3u8"))) == MEDIA.decode()
+def test_utf8_text_reads_a_wreq_response() -> None:
+    assert utf8_text(WreqResponse(StubWreqResponse(MEDIA, "https://example.com/video/720.m3u8"))) == MEDIA.decode()
 
 
 def test_utf8_text_ignores_the_requests_default_for_a_text_type() -> None:

@@ -21,7 +21,7 @@ from requests import HTTPError, Session
 
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders import helper
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 
 PAYLOAD = b"keep-alive segment " * 512
 DEADLINE = 10.0
@@ -155,9 +155,9 @@ def test_a_connection_the_server_closed_while_idle_costs_no_try(
     [
         pytest.param(Session, lambda session, spec: session.cookies.clear() or spec, id="requests"),
         pytest.param(
-            lambda: RnetSession(impersonate=wreq.Profile.Chrome131, max_retries=0),
+            lambda: WreqSession(impersonate=wreq.Profile.Chrome131, max_retries=0),
             lambda session, spec: dict(spec, cookies=CookieJar()),
-            id="rnet",
+            id="wreq",
         ),
     ],
 )

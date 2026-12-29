@@ -11,7 +11,7 @@ import pytest
 import requests as rq
 
 from tests.downloaders.one_url import download
-from tests.downloaders.test_rnet_session_paths import SESSIONS
+from tests.downloaders.test_wreq_session_paths import SESSIONS
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.utilities import get_free_port
 

@@ -1,21 +1,21 @@
-"""RnetSession.request logs "Retrying" only when a retry follows."""
+"""WreqSession.request logs "Retrying" only when a retry follows."""
 
 from types import SimpleNamespace
 
 import pytest
 
 from unshackle.core import session as session_module
-from unshackle.core.session import MaxRetriesError, RnetSession
+from unshackle.core.session import MaxRetriesError, WreqSession
 
 
 @pytest.fixture
 def rate_limited(monkeypatch):
-    s = RnetSession()
+    s = WreqSession()
     monkeypatch.setattr(s, "ensure_client", lambda: SimpleNamespace(request=lambda *a, **k: None))
     monkeypatch.setattr(s, "get_sleep_time", lambda *a: 0)
     monkeypatch.setattr(
         session_module,
-        "RnetResponse",
+        "WreqResponse",
         lambda raw: SimpleNamespace(status_code=429, reason="Too Many Requests", ok=False),
     )
     return s

@@ -15,7 +15,7 @@ from requests import Session
 
 from unshackle.core.binaries import FFProbe
 from unshackle.core.constants import TrackT
-from unshackle.core.session import RnetSession, unrecorded
+from unshackle.core.session import WreqSession, unrecorded
 from unshackle.core.utils.subprocess import log_tool_run
 
 if TYPE_CHECKING:
@@ -46,7 +46,7 @@ class Segment:
 
 def measure_real_bitrate(
     track: Track,
-    session: Session | RnetSession,
+    session: Session | WreqSession,
     *,
     samples: int = 40,
     log: logging.Logger,
@@ -118,7 +118,7 @@ def measure_real_bitrate(
 
 def apply_real_bitrates(
     tracks: list[TrackT],
-    session: Session | RnetSession,
+    session: Session | WreqSession,
     *,
     log: logging.Logger,
     group_key: Callable[[TrackT], Hashable],
@@ -158,7 +158,7 @@ def apply_real_bitrates(
 
 def probe_batch(
     tracks: Sequence[Track],
-    session: Session | RnetSession,
+    session: Session | WreqSession,
     *,
     log: logging.Logger,
     workers: int,
@@ -213,7 +213,7 @@ def pick_samples(segments: list[Segment], samples: int) -> list[Segment]:
     return [segments[i] for i in indices]
 
 
-def probe_size(segment: Segment, session: Session | RnetSession) -> int | None:
+def probe_size(segment: Segment, session: Session | WreqSession) -> int | None:
     """Return a segment's byte size with a HEAD request, falling back to a ranged GET. Validates status."""
     try:
         res = unrecorded(session, "head", segment.url, allow_redirects=True, timeout=PROBE_TIMEOUT)
@@ -314,7 +314,7 @@ def playlist_size(bitrate: int | None, segments: list[Any]) -> float:
     return (bitrate or 0) * sum(segment.duration for segment in parsed) / 8
 
 
-def extract_dash(track: Track, session: Session | RnetSession) -> list[Segment]:
+def extract_dash(track: Track, session: Session | WreqSession) -> list[Segment]:
     from unshackle.core.manifests import DASH
 
     data = track.data["dash"]
@@ -355,7 +355,7 @@ def extract_dash(track: Track, session: Session | RnetSession) -> list[Segment]:
     return uniform_segments(raw_segments, manifest_seconds(track))
 
 
-def extract_hls(track: Track, session: Session | RnetSession) -> list[Segment]:
+def extract_hls(track: Track, session: Session | WreqSession) -> list[Segment]:
     import m3u8
 
     playlist_url = track.url if isinstance(track.url, str) else track.url[0]
@@ -383,12 +383,12 @@ def hls_segments(segments: list[Any]) -> list[Segment]:
     return out
 
 
-def extract_ism(track: Track, session: Session | RnetSession) -> list[Segment]:
+def extract_ism(track: Track, session: Session | WreqSession) -> list[Segment]:
     segments: list[str] = track.data["ism"].get("segments") or []
     return uniform_segments([(url, None) for url in segments], manifest_seconds(track))
 
 
-def extract_url(track: Track, session: Session | RnetSession, *, log: logging.Logger) -> list[Segment]:
+def extract_url(track: Track, session: Session | WreqSession, *, log: logging.Logger) -> list[Segment]:
     """Single-file track: one whole-file URL with the duration from leftover manifest data."""
     url = track.url if isinstance(track.url, str) else (track.url[0] if track.url else None)
     if not url:
@@ -415,7 +415,7 @@ def extract_url(track: Track, session: Session | RnetSession, *, log: logging.Lo
     return [Segment(url, None, None, duration)]
 
 
-def ffprobe_duration(url: str, session: Session | RnetSession, *, log: logging.Logger) -> float | None:
+def ffprobe_duration(url: str, session: Session | WreqSession, *, log: logging.Logger) -> float | None:
     """
     Read a single-file track's duration (seconds) without a manifest.
 
@@ -437,7 +437,7 @@ def ffprobe_duration(url: str, session: Session | RnetSession, *, log: logging.L
     return duration
 
 
-def ranged_get(url: str, session: Session | RnetSession, byte_range: str, accept_200: bool = False) -> bytes | None:
+def ranged_get(url: str, session: Session | WreqSession, byte_range: str, accept_200: bool = False) -> bytes | None:
     """Fetch a byte range, only accepting a real 206 partial response.
 
     With ``accept_200``, a 200 answer to a range from byte 0 gives the start of its body up to the range end. Each

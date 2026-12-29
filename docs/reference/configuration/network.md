@@ -7,7 +7,7 @@ Keys that control the HTTP client, the headers that it sends and the proxy provi
 
 - **Type:** `dict` &nbsp;·&nbsp; **Default:** `{}`
 
-TLS-fingerprinting and HTTP client settings for the `RnetSession` HTTP session, which uses [wreq](https://github.com/0x676e67/wreq-python).
+TLS-fingerprinting and HTTP client settings for the `WreqSession` HTTP session, which uses [wreq](https://github.com/0x676e67/wreq-python).
 
 | Sub-key | Type | Default | Description |
 |---------|------|---------|-------------|
@@ -15,7 +15,7 @@ TLS-fingerprinting and HTTP client settings for the `RnetSession` HTTP session, 
 | `http1_only` | bool | *(unset)* | Force HTTP/1.1. |
 | `http2_only` | bool | *(unset)* | Force HTTP/2. |
 | `connect_timeout` | int | `10` | Connect timeout in seconds. |
-| `read_timeout` | int | `30` | Read timeout in seconds (max gap between response chunks). Applies to every request of an `RnetSession`, segment downloads included. |
+| `read_timeout` | int | `30` | Read timeout in seconds (max gap between response chunks). Applies to every request of a `WreqSession`, segment downloads included. |
 | `timeout` | int | *(unset)* | Total request timeout in seconds. |
 | `allow_redirects` | bool | *(unset)* | Has no effect: each request follows at most nine redirects, unless the service sends it with `allow_redirects=False`. |
 | `pool_idle_timeout` | int | `55` | Seconds an idle pooled connection is kept (default stays under typical ~60s CDN idle kills). |

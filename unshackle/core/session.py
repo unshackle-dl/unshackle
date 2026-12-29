@@ -40,13 +40,13 @@ from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import mask_proxy
 
 # wreq's only distinguishing role is TLS fingerprinting; retry, backoff,
-# pooling, and timeouts must match the plain-requests path. Both RnetSession
+# pooling, and timeouts must match the plain-requests path. Both WreqSession
 # (below) and Service.get_session import these so the two can't drift.
 # The unified downloader keeps its own copies (downloaders/requests.py) by design.
 
 MAX_RETRIES = 5
 BACKOFF_FACTOR = 0.2
-MAX_BACKOFF = 60.0  # shared backoff cap (RnetSession max_backoff == requests Retry backoff_max)
+MAX_BACKOFF = 60.0  # shared backoff cap (WreqSession max_backoff == requests Retry backoff_max)
 MAX_REDIRECTS = 9  # the tenth redirect fails
 STATUS_FORCELIST = [429, 500, 502, 503, 504]
 RETRY_METHODS = frozenset({"GET", "POST", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"})
@@ -223,7 +223,7 @@ def seconds(options: dict[str, Any], *keys: str) -> None:
 
 
 def client_options(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """The wreq client options of the client keywords of an RnetSession."""
+    """The wreq client options of the client keywords of a WreqSession."""
     options = {k: v for k, v in kwargs.items() if v is not None}
     seconds(
         options,
@@ -252,7 +252,7 @@ METHOD_MAP: dict[str, wreq.Method] = {
 }
 
 
-class RnetResponseHeaders(MutableMapping):
+class WreqResponseHeaders(MutableMapping):
     """Read-only str-based view over wreq's bytes-based HeaderMap."""
 
     def __init__(self, header_map: Any) -> None:
@@ -292,7 +292,7 @@ class RnetResponseHeaders(MutableMapping):
         return [(self.decode(k), self.decode(v)) for k, v in self._map]
 
 
-class RnetResponse:
+class WreqResponse:
     """Wraps wreq.blocking.Response with a requests-compatible API.
 
     A ``with`` block gives this response and closes it at the end. Read a ``stream=True`` body inside the block:
@@ -301,7 +301,7 @@ class RnetResponse:
 
     def __init__(self, resp: Any) -> None:
         self._resp = resp
-        self._headers: RnetResponseHeaders | None = None
+        self._headers: WreqResponseHeaders | None = None
         self._content: bytes | None = None
         self._text: str | None = None
         self._streamed = False
@@ -315,9 +315,9 @@ class RnetResponse:
         return 200 <= self.status_code < 300
 
     @property
-    def headers(self) -> RnetResponseHeaders:
+    def headers(self) -> WreqResponseHeaders:
         if self._headers is None:
-            self._headers = RnetResponseHeaders(self._resp.headers)
+            self._headers = WreqResponseHeaders(self._resp.headers)
         return self._headers
 
     @property
@@ -417,14 +417,14 @@ class RnetResponse:
         except Exception:
             pass
 
-    def __enter__(self) -> RnetResponse:
+    def __enter__(self) -> WreqResponse:
         return self
 
     def __exit__(self, *exc: Any) -> None:
         self.close()
 
 
-def utf8_text(res: Response | RnetResponse) -> str:
+def utf8_text(res: Response | WreqResponse) -> str:
     """Return the response text, decoded as UTF-8 unless the server sent a charset.
 
     With no charset, requests assumes ISO-8859-1 for a `text/*` type and runs charset detection
@@ -436,8 +436,8 @@ def utf8_text(res: Response | RnetResponse) -> str:
     return res.text
 
 
-class RnetSessionHeaders(CaseInsensitiveDict):
-    """The default headers of an RnetSession, which go out with each request."""
+class WreqSessionHeaders(CaseInsensitiveDict):
+    """The default headers of a WreqSession, which go out with each request."""
 
     def update(self, __m: Any = None, **kwargs: Any) -> None:
         super().update(__m or (), **kwargs)
@@ -447,7 +447,7 @@ class RnetSessionHeaders(CaseInsensitiveDict):
         return list(self._store.values())  # type: ignore[attr-defined]
 
 
-class RnetCookieAdapter(MutableMapping):
+class WreqCookieAdapter(MutableMapping):
     """Cookie adapter that bridges requests-style cookie access to wreq.
 
     One store keyed by (domain, path, name) holds every cookie set through this class or by a
@@ -455,7 +455,7 @@ class RnetCookieAdapter(MutableMapping):
     different paths stay apart on the wire, and the latest write through this class answers a lookup by name.
     """
 
-    def __init__(self, session: RnetSession | None = None) -> None:
+    def __init__(self, session: WreqSession | None = None) -> None:
         self.wire = Jar()
         self._session = session
         self._store: dict[tuple[str, str, str], Cookie] = {}
@@ -469,7 +469,7 @@ class RnetCookieAdapter(MutableMapping):
         return f"https://{host}" if host else "https://localhost"
 
     @staticmethod
-    def to_rnet(cookie: Cookie) -> wreq.Cookie:
+    def to_wreq(cookie: Cookie) -> wreq.Cookie:
         """The wreq form of *cookie*.
 
         A leading dot marks a cookie for subdomains too, as in a Netscape cookie file; without
@@ -492,7 +492,7 @@ class RnetCookieAdapter(MutableMapping):
         """
         url = self.client_url(cookie)
         try:
-            fresh = self.to_rnet(cookie)
+            fresh = self.to_wreq(cookie)
             held = self.wire.get(cookie.name, url + (cookie.path or "/"))
             if held is not None and (held.domain is None) != (fresh.domain is None):
                 self.wire.remove(cookie.name, url + (cookie.path or "/"))
@@ -584,7 +584,7 @@ class RnetCookieAdapter(MutableMapping):
         A server cookie replaces each stored cookie of the same name and path that covers the
         response host, and an expired one drops it. A path cookie that replaces none goes in with its
         own path, expiry and domain, outside :attr:`jar`; a root-path one is left to
-        :meth:`RnetSession.export_origin_cookies`, so no copy of it goes out twice.
+        :meth:`WreqSession.export_origin_cookies`, so no copy of it goes out twice.
         """
         server_cookies = response.cookies
         if not server_cookies:
@@ -736,14 +736,14 @@ class RnetCookieAdapter(MutableMapping):
         return list(self.flat().values())
 
 
-class RnetProxyDict(dict):
+class WreqProxyDict(dict):
     """Dict-like proxy config that syncs to the wreq client.
 
     Accepts ``{"all": url}``, ``{"https": url}``, or ``{"http": url}``. A new proxy drops the client, because wreq
     cannot change the proxy of a live one; the next request makes another, and the HTTP session keeps the cookies.
     """
 
-    def __init__(self, session: RnetSession) -> None:
+    def __init__(self, session: WreqSession) -> None:
         super().__init__()
         self._session = session
         self._synced: str | None = None
@@ -770,7 +770,7 @@ class MaxRetriesError(Exception):
         self.__cause__ = cause
 
 
-RNET_ERROR_TEXT_RE = re.compile(r', (?:error|message|source|reason): (?:"([^"]+)"|(\w+)(?= \}))')
+WREQ_ERROR_TEXT_RE = re.compile(r', (?:error|message|source|reason): (?:"([^"]+)"|(\w+)(?= \}))')
 """The innermost error of wreq's wreq::Error debug text: a quoted text, or a bare kind that ends its struct."""
 
 NETWORK_ERRORS = (
@@ -793,7 +793,7 @@ def error_text(exc: BaseException) -> str:
 def failure_response(exc: BaseException) -> Any:
     """The HTTP response of a status failure, or None.
 
-    RnetSession wraps a forcelist HTTPError in MaxRetriesError as ``__cause__``, so this unwraps one level.
+    WreqSession wraps a forcelist HTTPError in MaxRetriesError as ``__cause__``, so this unwraps one level.
     """
     response = getattr(exc, "response", None)
     return response if response is not None else getattr(exc.__cause__, "response", None)
@@ -810,7 +810,7 @@ def failure_reason(exc: BaseException) -> str:
     status = getattr(response, "status_code", None)
     if isinstance(status, int):
         return f"{status} {getattr(response, 'reason', '') or ''}".strip()
-    texts = RNET_ERROR_TEXT_RE.findall(error_text(inner))
+    texts = WREQ_ERROR_TEXT_RE.findall(error_text(inner))
     return f"{type(inner).__name__} ({''.join(texts[-1])})" if texts else type(inner).__name__
 
 
@@ -870,7 +870,7 @@ def sent_body(content_type: str, data: Any, encoding: str | None = None) -> byte
     return b""
 
 
-def rnet_sent(options: dict[str, Any]) -> tuple[str, Any] | None:
+def wreq_sent(options: dict[str, Any]) -> tuple[str, Any] | None:
     """The content type and body in the wreq options of a request, for its request body file."""
     if "json" in options:
         return "application/json", json.dumps(options["json"])
@@ -1046,14 +1046,14 @@ def unrecorded_view(session: Session) -> Session:
 
 def unrecorded(session: Any, method: str, url: str, **kwargs: Any) -> Any:
     """Call ``session.<method>(url)`` with no debug_requests debug-log entry, for a range read or probe of media bytes."""
-    if isinstance(session, RnetSession):
+    if isinstance(session, WreqSession):
         kwargs["record_request"] = False
     elif isinstance(session, RecordedSession):
         session = unrecorded_view(session)
     return getattr(session, method)(url, **kwargs)
 
 
-class RnetSession:
+class WreqSession:
     """TLS-fingerprinted HTTP session powered by wreq (Rust/BoringSSL).
 
     Drop-in replacement for CurlSession with requests-compatible API.
@@ -1110,9 +1110,9 @@ class RnetSession:
         self._client: Client | None = None
         self._origins: set[str] = set()
 
-        self._headers = RnetSessionHeaders()
-        self.cookies = RnetCookieAdapter(self)
-        self.proxies = RnetProxyDict(self)
+        self._headers = WreqSessionHeaders()
+        self.cookies = WreqCookieAdapter(self)
+        self.proxies = WreqProxyDict(self)
         self.proxy_exempt = False  # True: this HTTP session goes direct on purpose, so the proxy check skips it
         self.hooks = default_hooks()
 
@@ -1126,12 +1126,12 @@ class RnetSession:
             self.proxies.update({"all": proxy_url})
 
     @property
-    def headers(self) -> RnetSessionHeaders:
+    def headers(self) -> WreqSessionHeaders:
         return self._headers
 
     @headers.setter
     def headers(self, value: Any) -> None:
-        headers = RnetSessionHeaders()
+        headers = WreqSessionHeaders()
         headers.update(value)
         self._headers = headers
 
@@ -1176,7 +1176,7 @@ class RnetSession:
                 jar.set_cookie(create_cookie(name, value, domain=host))
                 hosts.setdefault(name, set()).add(host)
         for cookie in self.cookies.snapshot():
-            live = any(RnetCookieAdapter.covers(h, cookie.domain or "") for h in hosts.get(cookie.name, ()))
+            live = any(WreqCookieAdapter.covers(h, cookie.domain or "") for h in hosts.get(cookie.name, ()))
             if not (live and cookie.path in ("", "/")):
                 jar.set_cookie(cookie)
         return jar
@@ -1207,7 +1207,7 @@ class RnetSession:
         query = parsed.query + separator + extra if parsed.query else extra
         return urlunparse(parsed._replace(query=query))
 
-    def get_sleep_time(self, response: RnetResponse | None, attempt: int) -> float | None:
+    def get_sleep_time(self, response: WreqResponse | None, attempt: int) -> float | None:
         if response:
             retry_after = response.headers.get("Retry-After")
             if retry_after:
@@ -1236,7 +1236,7 @@ class RnetSession:
         sleep_time = backoff_value + random.uniform(-jitter, jitter)
         return min(sleep_time, self.max_backoff)
 
-    def absorb_cookies(self, response: RnetResponse) -> RnetResponse:
+    def absorb_cookies(self, response: WreqResponse) -> WreqResponse:
         """Store the cookies a response set; a cookie fault must never fail the request."""
         try:
             self.cookies.absorb(response)
@@ -1248,7 +1248,7 @@ class RnetSession:
         """Take the cookies that a response from outside this HTTP session set, as its own requests take them."""
         parsed = urlsplit(url)
         self._origins.add(f"{parsed.scheme}://{parsed.netloc}")
-        cookies = [RnetCookieAdapter.to_rnet(cookie) for cookie in jar]
+        cookies = [WreqCookieAdapter.to_wreq(cookie) for cookie in jar]
         for cookie in cookies:
             self.cookies.wire.add(cookie, url)
         self.cookies.absorb(SimpleNamespace(url=url, cookies=cookies))
@@ -1256,7 +1256,7 @@ class RnetSession:
     def send_attempt(
         self,
         client: Any,
-        rnet_method: Any,
+        wreq_method: Any,
         method: str,
         url: str,
         attempt: int,
@@ -1264,7 +1264,7 @@ class RnetSession:
         read: bool,
         sent: tuple[str, Any] | None,
         kwargs: dict[str, Any],
-    ) -> RnetResponse:
+    ) -> WreqResponse:
         """Send one HTTP attempt. With debug_requests on, log it, and when ``record`` is set write its debug-log entry.
 
         ``read`` reads the whole body of a 2xx response in the attempt, so a body cut short fails the attempt, and
@@ -1273,7 +1273,7 @@ class RnetSession:
         """
         started = time.monotonic()
         try:
-            response = self.absorb_cookies(RnetResponse(client.request(rnet_method, url, **kwargs)))
+            response = self.absorb_cookies(WreqResponse(client.request(wreq_method, url, **kwargs)))
             headers_at = time.monotonic()
             if read and response.ok:
                 _ = response.content
@@ -1316,7 +1316,7 @@ class RnetSession:
             headers = {name: value for name, value in headers.items() if name.lower() != "authorization"}
         return options | header_options(self._client_kwargs.get("impersonate"), headers, added, self.headers.pairs())
 
-    def request(self, method: str, url: str, **kwargs: Any) -> RnetResponse:
+    def request(self, method: str, url: str, **kwargs: Any) -> WreqResponse:
         """Send a request, retrying on the status forcelist and on the caught exception types.
 
         This method retries only the methods in allowed_methods. Any other method gets one try.
@@ -1363,25 +1363,25 @@ class RnetSession:
             else:
                 kwargs["body"] = data
 
-        rnet_method = METHOD_MAP.get(method_upper)
-        if rnet_method is None:
+        wreq_method = METHOD_MAP.get(method_upper)
+        if wreq_method is None:
             raise ValueError(f"Unsupported HTTP method: {method}")
 
         record = kwargs.pop("record_request", True) and config.debug_requests
         options = self.request_options(kwargs)
-        sent = rnet_sent(options) if record else None
+        sent = wreq_sent(options) if record else None
 
         if method_upper not in self.allowed_methods:
-            once = self.send_attempt(client, rnet_method, method_upper, url, 1, record, read, sent, options)
+            once = self.send_attempt(client, wreq_method, method_upper, url, 1, record, read, sent, options)
             return dispatch_hook("response", self.hooks, once)
 
-        response: RnetResponse | None = None
+        response: WreqResponse | None = None
 
         for attempt in range(max_retries + 1):
             last_exception: Exception | None = None
             try:
                 response = self.send_attempt(
-                    client, rnet_method, method_upper, url, attempt + 1, record, read, sent, options
+                    client, wreq_method, method_upper, url, attempt + 1, record, read, sent, options
                 )
             except self.catch_exceptions as e:
                 last_exception = e
@@ -1418,25 +1418,25 @@ class RnetSession:
         """Whether request() retries a response of this method and status, so its hooks do not see it."""
         return method in self.allowed_methods and status in self.status_forcelist
 
-    def get(self, url: str, **kwargs: Any) -> RnetResponse:
+    def get(self, url: str, **kwargs: Any) -> WreqResponse:
         return self.request("GET", url, **kwargs)
 
-    def post(self, url: str, **kwargs: Any) -> RnetResponse:
+    def post(self, url: str, **kwargs: Any) -> WreqResponse:
         return self.request("POST", url, **kwargs)
 
-    def put(self, url: str, **kwargs: Any) -> RnetResponse:
+    def put(self, url: str, **kwargs: Any) -> WreqResponse:
         return self.request("PUT", url, **kwargs)
 
-    def delete(self, url: str, **kwargs: Any) -> RnetResponse:
+    def delete(self, url: str, **kwargs: Any) -> WreqResponse:
         return self.request("DELETE", url, **kwargs)
 
-    def head(self, url: str, **kwargs: Any) -> RnetResponse:
+    def head(self, url: str, **kwargs: Any) -> WreqResponse:
         return self.request("HEAD", url, **kwargs)
 
-    def options(self, url: str, **kwargs: Any) -> RnetResponse:
+    def options(self, url: str, **kwargs: Any) -> WreqResponse:
         return self.request("OPTIONS", url, **kwargs)
 
-    def patch(self, url: str, **kwargs: Any) -> RnetResponse:
+    def patch(self, url: str, **kwargs: Any) -> WreqResponse:
         return self.request("PATCH", url, **kwargs)
 
     def websocket(self, url: str, headers: dict[str, Any] | None = None) -> WebSocket:
@@ -1473,7 +1473,7 @@ class RnetSession:
             req.headers = dict(self.headers)
         return req
 
-    def send(self, req: Request, **kwargs: Any) -> RnetResponse:
+    def send(self, req: Request, **kwargs: Any) -> WreqResponse:
         """Compatibility shim for services using prepared requests."""
         method = req.method or "GET"
         url = req.url or ""
@@ -1498,16 +1498,20 @@ class RnetSession:
         pass
 
 
-AnySession = Session | RnetSession
+AnySession = Session | WreqSession
+
+# Services outside the repo import these two older names.
+RnetSession = WreqSession
+RnetResponse = WreqResponse
 
 
 def session(
     browser: str | None = None,
     browser_headers: bool = True,
     **kwargs: Any,
-) -> RnetSession:
+) -> WreqSession:
     """
-    Make an RnetSession with TLS fingerprinting (browser/app impersonation).
+    Make a WreqSession with TLS fingerprinting (browser/app impersonation).
 
     Args:
         browser: Exact wreq.Profile preset name. Examples:
@@ -1517,10 +1521,10 @@ def session(
                  See wreq.Profile for all available presets.
         browser_headers: False sends the TLS ClientHello of the preset without its browser headers, as an app does.
                  An ``impersonate`` keyword replaces both.
-        **kwargs: Additional arguments passed to RnetSession constructor.
+        **kwargs: Additional arguments passed to WreqSession constructor.
 
     Returns:
-        RnetSession configured with browser impersonation and retry behaviour.
+        WreqSession configured with browser impersonation and retry behaviour.
 
     Examples:
         session()                               # Default browser from config
@@ -1568,6 +1572,6 @@ def session(
     session_kwargs.setdefault("pool_max_idle_per_host", POOL_MAX_SIZE)
     session_kwargs.setdefault("tcp_keepalive", 30)
 
-    session_obj = RnetSession(**session_kwargs)
+    session_obj = WreqSession(**session_kwargs)
     session_obj.headers.update(config.headers)
     return session_obj

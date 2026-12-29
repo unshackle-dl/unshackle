@@ -1,6 +1,6 @@
 """Download tests that send real requests through boltcutter with both session types.
 
-Each case runs against a loopback server with a plain requests.Session and with a real RnetSession, so an rnet
+Each case runs against a loopback server with a plain requests.Session and with a real WreqSession, so a wreq
 upgrade that changes how a cut body, a read timeout or a Retry-After header surfaces fails here.
 """
 
@@ -14,14 +14,14 @@ import requests as rq
 
 from tests.downloaders.one_url import download
 from unshackle.core.constants import DOWNLOAD_CANCELLED
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 
 BODY = bytes(range(256)) * 256
 CUT_AFTER = 10 * 1024
 CHUNK = 16 * 1024
-SESSIONS = [pytest.param(rq.Session, id="requests"), pytest.param(RnetSession, id="rnet")]
+SESSIONS = [pytest.param(rq.Session, id="requests"), pytest.param(WreqSession, id="wreq")]
 
 
 class _Server(ThreadingHTTPServer):

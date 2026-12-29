@@ -1,4 +1,4 @@
-"""An RnetResponse works in a ``with`` block, as a requests.Response does.
+"""A WreqResponse works in a ``with`` block, as a requests.Response does.
 
 The music tagger reads a cover with ``with session.get(...)`` on the session that the service gives it.
 Each test here sends a real wreq request to a local server.
@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from unshackle.core.music.tagger import download_cover
-from unshackle.core.session import RnetSession
+from unshackle.core.session import WreqSession
 
 pytestmark = pytest.mark.unit
 
@@ -47,7 +47,7 @@ def cover_url() -> Iterator[str]:
 
 
 def test_the_end_of_the_with_block_closes_the_response(cover_url: str) -> None:
-    with RnetSession().get(cover_url, stream=True) as response:
+    with WreqSession().get(cover_url, stream=True) as response:
         pass
 
     with pytest.raises(RuntimeError):
@@ -55,4 +55,4 @@ def test_the_end_of_the_with_block_closes_the_response(cover_url: str) -> None:
 
 
 def test_download_cover_returns_the_image_and_its_content_type(cover_url: str) -> None:
-    assert download_cover(RnetSession(), cover_url) == (COVER, "image/png")
+    assert download_cover(WreqSession(), cover_url) == (COVER, "image/png")

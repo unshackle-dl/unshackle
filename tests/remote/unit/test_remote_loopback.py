@@ -27,7 +27,7 @@ from unshackle.core.api.handlers import api_key_authentication
 from unshackle.core.api.routes import cors_middleware, no_5xx_middleware, setup_routes
 from unshackle.core.config import config
 from unshackle.core.remote_service import RemoteService
-from unshackle.core.session import RnetSession, record_requests
+from unshackle.core.session import WreqSession, record_requests
 from unshackle.core.title_source import TitleSource
 from unshackle.core.titles.movie import Movie, Movies
 from unshackle.core.tracks import Audio, Chapters, Tracks
@@ -258,7 +258,7 @@ def test_server_request_records_never_reach_the_remote_client(
         plain = requests.Session()
         record_requests(plain)
         plain.get(f"http://{base}/v1/{step}?access_token=EXAMPLE")
-        RnetSession().get(f"http://{base}/v1/{step}-rnet?access_token=EXAMPLE")
+        WreqSession().get(f"http://{base}/v1/{step}-wreq?access_token=EXAMPLE")
 
     def init(stub: StubService) -> None:
         fetch("init")
@@ -288,7 +288,7 @@ def test_server_request_records_never_reach_the_remote_client(
         assert "http_request" not in text and base not in text and "/v1/" not in text
     records = [json.loads(line) for line in debug_log.read_text(encoding="utf-8").splitlines()]
     entries = [e for e in records if e.get("operation") == "http_request"]
-    assert {"/v1/init", "/v1/init-rnet", "/v1/titles", "/v1/titles-rnet"} <= {e["request"]["path"] for e in entries}
+    assert {"/v1/init", "/v1/init-wreq", "/v1/titles", "/v1/titles-wreq"} <= {e["request"]["path"] for e in entries}
     server_host = server.url.split("://")[1].rstrip("/")
     assert all("body" not in e["response"] for e in entries)
     own = [e for e in entries if e["request"]["host"] == server_host and e["request"]["path"].endswith("/titles")]

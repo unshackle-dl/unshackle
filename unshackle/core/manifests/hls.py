@@ -103,7 +103,7 @@ from unshackle.core.manifests.segment_pipeline import (
     staging,
 )
 from unshackle.core.remote_protocol import APIErrorCode, coded
-from unshackle.core.session import RnetResponse, RnetSession, unrecorded, utf8_text
+from unshackle.core.session import WreqResponse, WreqSession, unrecorded, utf8_text
 from unshackle.core.temp import low_free_space
 from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
 from unshackle.core.tracks.dv_fixup import signal_dv
@@ -279,7 +279,7 @@ class HLS:
     def __init__(
         self,
         manifest: M3U8,
-        session: Session | RnetSession | None = None,
+        session: Session | WreqSession | None = None,
         url: str | None = None,
         raw_text: str | None = None,
     ) -> None:
@@ -296,7 +296,7 @@ class HLS:
         self.raw_text = raw_text
 
     @classmethod
-    def from_url(cls, url: str, session: Session | RnetSession | None = None, **args: Any) -> HLS:
+    def from_url(cls, url: str, session: Session | WreqSession | None = None, **args: Any) -> HLS:
         if not url:
             raise requests.URLRequired("HLS manifest URL must be provided.")
         if not isinstance(url, str):
@@ -304,13 +304,13 @@ class HLS:
 
         if not session:
             session = run_proxy.fallback_session()
-        elif not isinstance(session, (Session, RnetSession)):
-            raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not {session!r}")
+        elif not isinstance(session, (Session, WreqSession)):
+            raise TypeError(f"Expected session to be a {Session} or {WreqSession}, not {session!r}")
 
         res = session.get(url, **args)
 
-        if not isinstance(res, (requests.Response, RnetResponse)):
-            raise TypeError(f"Expected response to be a requests.Response or RnetResponse, not {type(res)}")
+        if not isinstance(res, (requests.Response, WreqResponse)):
+            raise TypeError(f"Expected response to be a requests.Response or WreqResponse, not {type(res)}")
         if not res.ok:
             raise requests.ConnectionError("Failed to request the M3U(8) document.", response=res)  # type: ignore[arg-type]
         content = utf8_text(res)
@@ -682,7 +682,7 @@ class HLS:
 
     @staticmethod
     def probe_ts_info(
-        variant_url: str, session: Session | RnetSession | None = None
+        variant_url: str, session: Session | WreqSession | None = None
     ) -> tuple[int, int, Video.Codec] | None:
         """Probe the first TS segment of a variant playlist to extract resolution and codec."""
         if not session:
@@ -857,7 +857,7 @@ class HLS:
 
     @staticmethod
     def fetch_init_section(
-        session: Session | RnetSession,
+        session: Session | WreqSession,
         init_section: m3u8.model.InitializationSection,
     ) -> bytes:
         """Download an EXT-X-MAP init segment; a BYTERANGE with no offset starts at byte 0."""
@@ -868,8 +868,8 @@ class HLS:
 
         res = unrecorded(session, "get", urljoin(init_section.base_uri, init_section.uri), headers=init_range_header)
 
-        if not isinstance(res, (requests.Response, RnetResponse)):
-            raise TypeError(f"Expected response to be requests.Response or RnetResponse, not {type(res)}")
+        if not isinstance(res, (requests.Response, WreqResponse)):
+            raise TypeError(f"Expected response to be requests.Response or WreqResponse, not {type(res)}")
         res.raise_for_status()
         return res.content
 
@@ -895,8 +895,8 @@ class HLS:
             master = m3u8.loads(text, uri=track.url)
         else:
             response = session.get(track.url)
-            if not isinstance(response, (requests.Response, RnetResponse)):
-                raise TypeError(f"Expected response to be a requests.Response or RnetResponse, not {type(response)}")
+            if not isinstance(response, (requests.Response, WreqResponse)):
+                raise TypeError(f"Expected response to be a requests.Response or WreqResponse, not {type(response)}")
             if not response.ok:
                 raise click.ClickException(f"Failed to request the invariant M3U8 playlist: {response.status_code}")
 
@@ -1580,7 +1580,7 @@ class HLS:
         return False
 
     @staticmethod
-    def parse_session_data_keys(manifest: M3U8, session: Session | RnetSession | None = None) -> list[m3u8.model.Key]:
+    def parse_session_data_keys(manifest: M3U8, session: Session | WreqSession | None = None) -> list[m3u8.model.Key]:
         """Parse the `com.apple.hls.keys` `EXT-X-SESSION-DATA` entry into `Key` objects."""
         keys: list[m3u8.model.Key] = []
 
@@ -1658,7 +1658,7 @@ class HLS:
     def alternate_drm(
         keys: list[m3u8.model.SessionKey | m3u8.model.Key],
         chosen: DRM_T,
-        session: Session | RnetSession | None = None,
+        session: Session | WreqSession | None = None,
         kid: UUID | None = None,
     ) -> list[DRM_T]:
         """Build the Widevine or PlayReady DRM that the EXT-X-KEY entries offer next to ``chosen``.
@@ -1704,7 +1704,7 @@ class HLS:
 
     @staticmethod
     def init_reader(
-        master: M3U8, session: Session | RnetSession, read: dict[InitAt, bytes | None] | None = None
+        master: M3U8, session: Session | WreqSession, read: dict[InitAt, bytes | None] | None = None
     ) -> ReadInit:
         """A reader of the init segments (EXT-X-MAP) of `master` that requests each one once.
 
@@ -1723,7 +1723,7 @@ class HLS:
 
     @staticmethod
     def probe_init_section(
-        master: M3U8, session: Session | RnetSession, init_section: m3u8.model.InitializationSection
+        master: M3U8, session: Session | WreqSession, init_section: m3u8.model.InitializationSection
     ) -> bytes | None:
         """The bytes of an init segment (EXT-X-MAP), or None when the request for it fails."""
         try:
@@ -1925,7 +1925,7 @@ class HLS:
     @staticmethod
     def get_drm(
         key: m3u8.model.SessionKey | m3u8.model.Key,
-        session: Session | RnetSession | None = None,
+        session: Session | WreqSession | None = None,
         kid: UUID | None = None,
     ) -> DRM_T:
         """
@@ -1940,8 +1940,8 @@ class HLS:
 
         Raises a NotImplementedError when unshackle cannot use the DRM system.
         """
-        if not isinstance(session, (Session, RnetSession, type(None))):
-            raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not {type(session)}")
+        if not isinstance(session, (Session, WreqSession, type(None))):
+            raise TypeError(f"Expected session to be a {Session} or {WreqSession}, not {type(session)}")
         if not session:
             session = run_proxy.fallback_session()
 
@@ -1965,7 +1965,7 @@ class HLS:
         key: m3u8.model.SessionKey | m3u8.model.Key,
         master: M3U8,
         track: Track,
-        session: Session | RnetSession | None = None,
+        session: Session | WreqSession | None = None,
         init_section: m3u8.model.InitializationSection | None = None,
         probe_session: Any = None,
     ) -> DRM_T:

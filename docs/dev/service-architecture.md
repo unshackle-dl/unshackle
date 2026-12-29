@@ -751,9 +751,9 @@ prepared, all derived from the Click context (`ctx`) that `dl` passes in.
 - **`self.session`**: a `requests.Session` with `config.headers` applied, a retry policy
   (`total=5`, backoff, retry on 429/5xx), and any resolved proxy already mounted. Pass this
   HTTP session into the manifest parsers and DRM calls so headers, cookies, and proxies flow
-  everywhere. To impersonate a browser TLS fingerprint, override `get_session()` to return an
-  `RnetSession` from `session()` in `unshackle.core.session`, which the `network` config key configures.
-- **`self.side_session(browser, **kwargs)`**: a second `RnetSession` for another client identity,
+  everywhere. To impersonate a browser TLS fingerprint, override `get_session()` to return a
+  `WreqSession` from `session()` in `unshackle.core.session`, which the `network` config key configures.
+- **`self.side_session(browser, **kwargs)`**: a second `WreqSession` for another client identity,
   with the proxy and the response hooks of `self.session`. It takes no headers or cookies.
 - **`self.credential`**: the active `Credential` (`username:password[:extra]`), populated
   by `authenticate`. unshackle uses its `sha1` as the account hash for cache keys. A login
