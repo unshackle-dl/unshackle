@@ -12,7 +12,7 @@ SUBTITLES_CANCELLED = Event()
 DEFAULT_SAMPLE = (120, 180)
 MAX_INFLATE_BYTES = 64 * 1024 * 1024
 """Cap on the inflated size of a compressed blob from a peer or a CDN, so a tiny payload cannot expand without bound."""
-HTTP_LOGGERS = ("urllib3", "urllib3.connectionpool", "requests", "rnet", "httpx", "httpcore", "hpack", "h2")
+HTTP_LOGGERS = ("urllib3", "urllib3.connectionpool", "requests", "wreq", "httpx", "httpcore", "hpack", "h2")
 DOWNLOAD_ALL_DRM = Event()
 
 

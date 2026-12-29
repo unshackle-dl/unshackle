@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable, Iterator
 
 import pytest
-import rnet
+import wreq
 
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.remote_protocol import APIErrorCode
@@ -37,7 +37,7 @@ REFUSED = (
 
 
 class DecodingError(Exception):
-    """Stands in for an rnet error, which carries its debug text."""
+    """Stands in for a wreq error, which carries its debug text."""
 
 
 @pytest.fixture
@@ -104,9 +104,22 @@ def test_a_bad_content_encoding_after_retries_is_no_network_error(reply) -> None
     assert categorize_exception(exhausted(reply(BAD_DEFLATE))).error_code != APIErrorCode.NETWORK_ERROR
 
 
+@pytest.mark.parametrize(
+    "answer, code",
+    [(CUT, APIErrorCode.NETWORK_ERROR), (BAD_DEFLATE, None)],
+    ids=["cut", "deflate"],
+)
+def test_a_read_timeout_does_not_change_the_code_of_a_body_error(
+    reply, answer: bytes, code: APIErrorCode | None
+) -> None:
+    exc = exhausted(reply(answer), RnetSession(backoff_factor=0, read_timeout=10))
+    assert getattr(exc, "error_code", None) == code
+    assert (categorize_exception(exc).error_code == APIErrorCode.NETWORK_ERROR) is (code is not None)
+
+
 def test_a_refused_connection_is_a_network_error() -> None:
     exc = exhausted(dead_url())
-    assert isinstance(exc.__cause__, rnet.ConnectionError)
+    assert isinstance(exc.__cause__, wreq.ConnectionError)
     assert exc.error_code == categorize_exception(exc).error_code == APIErrorCode.NETWORK_ERROR
 
 

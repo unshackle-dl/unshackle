@@ -1,4 +1,4 @@
-"""Session utilities for creating HTTP sessions with TLS fingerprinting through rnet (Rust/BoringSSL)."""
+"""Session utilities for creating HTTP sessions with TLS fingerprinting through wreq (Rust/BoringSSL)."""
 
 from __future__ import annotations
 
@@ -9,103 +9,257 @@ import math
 import mimetypes
 import random
 import re
+import string
 import sys
 import time
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Iterable, Iterator, MutableMapping
 from copy import copy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from email.message import Message
 from email.utils import parsedate_to_datetime
 from http.cookiejar import Cookie, CookieJar
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlencode, urlparse, urlsplit, urlunparse
+from urllib.parse import quote, urlencode, urlparse, urlsplit, urlunparse
 
-import rnet
+import wreq
 from requests import HTTPError, PreparedRequest, Request, RequestException, Response, Session
 from requests.adapters import BaseAdapter
 from requests.cookies import create_cookie
 from requests.hooks import default_hooks, dispatch_hook
 from requests.structures import CaseInsensitiveDict
+from wreq.blocking import Client, WebSocket
+from wreq.cookie import Jar
+from wreq.redirect import Policy
 
 from unshackle.core.config import config
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utilities import get_debug_logger, log_event
 from unshackle.core.utils import run_proxy
+from unshackle.core.utils.redact import mask_proxy
 
-# rnet's only distinguishing role is TLS fingerprinting; retry, backoff,
+# wreq's only distinguishing role is TLS fingerprinting; retry, backoff,
 # pooling, and timeouts must match the plain-requests path. Both RnetSession
 # (below) and Service.get_session import these so the two can't drift.
 # The unified downloader keeps its own copies (downloaders/requests.py) by design.
 
 MAX_RETRIES = 5
 BACKOFF_FACTOR = 0.2
-MAX_BACKOFF = 60.0  # shared backoff cap (rnet max_backoff == requests Retry backoff_max)
+MAX_BACKOFF = 60.0  # shared backoff cap (RnetSession max_backoff == requests Retry backoff_max)
+MAX_REDIRECTS = 9  # the tenth redirect fails
 STATUS_FORCELIST = [429, 500, 502, 503, 504]
 RETRY_METHODS = frozenset({"GET", "POST", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"})
 # pool_block=True means a pool smaller than the in-flight request count stalls threads
-POOL_MAX_SIZE = 64  # rnet pool_max_idle_per_host == requests pool_maxsize/pool_connections
+POOL_MAX_SIZE = 64  # wreq pool_max_idle_per_host == requests pool_maxsize/pool_connections
 CONNECT_TIMEOUT = 10
 READ_TIMEOUT = 30
 
 
-DEFAULT_IMPERSONATE = rnet.Impersonate.Chrome131
+DEFAULT_IMPERSONATE = wreq.Profile.Chrome131
 
 
-def resolve_impersonate(browser: str) -> rnet.Impersonate:
-    """Change a browser string to an rnet.Impersonate preset.
+def resolve_impersonate(browser: str) -> wreq.Profile:
+    """Change a browser string to a wreq.Profile preset.
 
-    Accepts exact rnet preset names (e.g. "Chrome131", "OkHttp4_12", "Edge101").
-    See https://github.com/0x676e67/rnet for the full list of available presets.
+    Accepts exact wreq preset names (e.g. "Chrome131", "OkHttp4_12", "Edge101").
+    See https://github.com/0x676e67/wreq-python for the full list of available presets.
     """
-    preset = getattr(rnet.Impersonate, browser, None)
+    preset = getattr(wreq.Profile, browser, None)
     if preset is not None:
         return preset
-    raise ValueError(f"Unknown impersonate preset {browser!r}, expected an rnet.Impersonate name such as 'Chrome131'")
+    raise ValueError(f"Unknown impersonate preset {browser!r}, expected a wreq.Profile name such as 'Chrome131'")
 
 
-class ImpersonateOption(rnet.ImpersonateOption):
-    """An rnet.ImpersonateOption that keeps its arguments, for which rnet has no getter.
+class Emulation(wreq.Emulation):  # type: ignore[misc]
+    """A wreq.Emulation that keeps its arguments, for which wreq has no getter.
 
-    It takes the place of rnet.ImpersonateOption, so boltcutter can read the option that a service builds.
+    It takes the place of wreq.Emulation, so boltcutter can read the option that a service builds.
     """
 
     def __init__(
         self,
-        impersonate: rnet.Impersonate,
-        impersonate_os: rnet.ImpersonateOS | None = None,
-        skip_http2: bool | None = None,
-        skip_headers: bool | None = None,
+        profile: wreq.Profile = wreq.Profile.Chrome100,
+        platform: wreq.Platform = wreq.Platform.MacOS,
+        http2: bool = True,
+        headers: bool = True,
     ) -> None:
-        self.impersonate = impersonate
-        self.impersonate_os = impersonate_os
-        self.skip_http2 = skip_http2
-        self.skip_headers = skip_headers
+        self.profile = profile
+        self.platform = platform
+        self.http2 = http2
+        self.headers = headers
 
 
-rnet.ImpersonateOption = ImpersonateOption  # type: ignore[misc]
+wreq.Emulation = wreq.emulation.Emulation = Emulation  # type: ignore[misc]
 
 
-METHOD_MAP: dict[str, rnet.Method] = {
-    "GET": rnet.Method.GET,
-    "POST": rnet.Method.POST,
-    "PUT": rnet.Method.PUT,
-    "DELETE": rnet.Method.DELETE,
-    "HEAD": rnet.Method.HEAD,
-    "OPTIONS": rnet.Method.OPTIONS,
-    "PATCH": rnet.Method.PATCH,
-    "TRACE": rnet.Method.TRACE,
+PRESET_HEADERS = {
+    "Chrome152": "sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform accept-language upgrade-insecure-requests user-agent "
+    "accept sec-fetch-site sec-fetch-mode sec-fetch-user sec-fetch-dest accept-encoding priority",
+    "Chrome|Edge|Opera": "sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform upgrade-insecure-requests user-agent accept "
+    "sec-fetch-site sec-fetch-mode sec-fetch-user sec-fetch-dest accept-encoding accept-language priority",
+    "Firefox": "user-agent accept accept-language accept-encoding upgrade-insecure-requests sec-fetch-dest "
+    "sec-fetch-mode sec-fetch-site sec-fetch-user priority te",
+    "OkHttp": "accept accept-language user-agent accept-encoding",
+    "Safari15": "user-agent accept accept-language accept-encoding",
+    "Safari(Ios)?1[67]": "accept sec-fetch-site accept-encoding sec-fetch-mode user-agent accept-language "
+    "sec-fetch-dest",
+    "Safari": "sec-fetch-dest user-agent accept sec-fetch-site sec-fetch-mode accept-language priority accept-encoding",
+}
+"""The header names of each preset family in the order that the preset sends them; the first pattern that matches wins.
+
+wreq sends lowercase names on HTTP/1.1 unless it gets a list of names, that list also sets the order of the headers,
+and wreq has no getter for the headers of a preset.
+"""
+
+ACCEPT_ENCODING = "gzip, br, zstd, deflate"
+"""The Accept-Encoding of a session with no preset headers."""
+
+URL_PARTS = re.compile(r"([^:/?#]+://[^/\\?#]*)([^?#]*)(\?[^#]*)?")
+PATH_SAFE = "!#$%&'()*+,/:;=?@[\\]^|"
+QUERY_SAFE = "!#$%&()*+,/:;=?@[\\]^`{|}"
+
+PROXY_SCHEMES = ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
+
+SENT_LAST = (
+    "referer",
+    "cookie",
+    "accept-encoding",
+    "authorization",
+    "proxy-authorization",
+    "host",
+    "content-length",
+    "transfer-encoding",
+)
+HANDSHAKE_HEADERS = ["sec-websocket-version", "upgrade", "connection", "sec-websocket-key"]
+
+REQUEST_OPTIONS = frozenset(
+    (
+        "auth",
+        "basic_auth",
+        "bearer_auth",
+        "body",
+        "cookies",
+        "form",
+        "interface",
+        "json",
+        "local_address",
+        "multipart",
+        "proxy",
+        "read_timeout",
+        "timeout",
+        "version",
+    )
+)
+"""The request keywords that go to wreq as they are. wreq raises TypeError on one it does not know."""
+
+
+def preset_headers(preset: Any) -> list[str]:
+    """The names of the headers that ``preset`` sends, in its order: none for no preset or one with headers=False."""
+    if isinstance(preset, Emulation):
+        preset = preset.profile if preset.headers else None
+    name = str(preset).removeprefix("Profile.")
+    return next((names.split() for family, names in PRESET_HEADERS.items() if re.match(family, name)), [])
+
+
+def header_options(
+    preset: Any, headers: Any, added: list[str], defaults: Iterable[tuple[str, Any]] = ()
+) -> dict[str, Any]:
+    """The wreq options that send ``headers`` over ``defaults`` and the preset, with Title-Case names on HTTP/1.1.
+
+    The names go out in this order: ``headers``, the ``added`` ones that wreq sets itself, the preset, ``defaults``.
+    """
+    own = {name.lower(): value for name, value in dict(headers or {}).items()}
+    rest = {name.lower(): value for name, value in defaults if name.lower() not in added}
+    names = preset_headers(preset)
+    order = dict.fromkeys((*own, *added, *names, *rest, *SENT_LAST))
+    values = rest | own
+    if not names:
+        values.setdefault("accept-encoding", ACCEPT_ENCODING)
+    return {"headers": values, "orig_headers": [string.capwords(name, "-") for name in order]}
+
+
+def wire_url(url: str) -> str:
+    """``url`` as the WHATWG URL Standard serialises it (dot segments, percent-encoding, no fragment), which wreq leaves out."""
+    parts = URL_PARTS.match(re.sub(r"[\t\r\n]", "", url.strip()))
+    if not parts:
+        return url
+    base, path, query = parts.groups("")
+    kept: list[str] = []
+    segments = path.replace("\\", "/").split("/")[1:]
+    name = ""
+    for segment in segments:
+        name = segment.lower().replace("%2e", ".")
+        if name == "..":
+            kept[-1:] = []
+        elif name != ".":
+            kept.append(segment)
+    if name in (".", ".."):
+        kept.append("")
+    return f"{base}/{quote('/'.join(kept), safe=PATH_SAFE)}{quote(query, safe=QUERY_SAFE)}"
+
+
+def wreq_proxy(uri: str) -> wreq.Proxy:
+    """The wreq proxy at ``uri``, which is an http one when it names no scheme.
+
+    wreq connects direct, with no error, when it does not know the scheme of a proxy, so this refuses such a proxy.
+    """
+    uri = uri.strip()
+    scheme, _, rest = (uri if "://" in uri else f"http://{uri}").partition("://")
+    if scheme.lower() in PROXY_SCHEMES:
+        try:
+            return wreq.Proxy.all(f"{scheme.lower()}://{rest}")
+        except wreq.BuilderError:
+            pass
+    shown = mask_proxy(f"{scheme}://{rest}", mask_host=True, allow_debug=False)
+    raise coded(ValueError(f"Invalid proxy {shown}"), APIErrorCode.INVALID_PROXY)
+
+
+def seconds(options: dict[str, Any], *keys: str) -> None:
+    """Change each number of seconds under ``keys`` to the timedelta that wreq takes; 0 sets no limit."""
+    for key in keys:
+        if value := options.pop(key, None):
+            options[key] = timedelta(seconds=value)
+
+
+def client_options(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The wreq client options of the client keywords of an RnetSession."""
+    options = {k: v for k, v in kwargs.items() if v is not None}
+    seconds(
+        options,
+        "timeout",
+        "connect_timeout",
+        "read_timeout",
+        "pool_idle_timeout",
+        "tcp_keepalive",
+        "tcp_keepalive_interval",
+    )
+    for key, name in (("impersonate", "emulation"), ("verify", "tls_verify")):
+        if key in options:
+            options[name] = options.pop(key)
+    return options
+
+
+METHOD_MAP: dict[str, wreq.Method] = {
+    "GET": wreq.Method.GET,
+    "POST": wreq.Method.POST,
+    "PUT": wreq.Method.PUT,
+    "DELETE": wreq.Method.DELETE,
+    "HEAD": wreq.Method.HEAD,
+    "OPTIONS": wreq.Method.OPTIONS,
+    "PATCH": wreq.Method.PATCH,
+    "TRACE": wreq.Method.TRACE,
 }
 
 
 class RnetResponseHeaders(MutableMapping):
-    """Read-only str-based view over rnet's bytes-based HeaderMap."""
+    """Read-only str-based view over wreq's bytes-based HeaderMap."""
 
     def __init__(self, header_map: Any) -> None:
         self._map = header_map
 
     def decode(self, val: Any) -> str:
-        return val.decode("utf-8", errors="replace") if isinstance(val, (bytes, bytearray)) else str(val)
+        return str(val, "utf-8", "replace") if isinstance(val, (bytes, bytearray, memoryview)) else str(val)
 
     def __getitem__(self, key: str) -> str:
         val = self._map[key]
@@ -123,12 +277,7 @@ class RnetResponseHeaders(MutableMapping):
         return self._map.contains_key(key)
 
     def __iter__(self) -> Iterator[str]:
-        seen: set[str] = set()
-        for k, _ in self._map.items():
-            dk = self.decode(k)
-            if dk not in seen:
-                seen.add(dk)
-                yield dk
+        yield from dict.fromkeys(name for name, _ in self.items())
 
     def __len__(self) -> int:
         return self._map.keys_len()
@@ -140,11 +289,11 @@ class RnetResponseHeaders(MutableMapping):
         return self.decode(val)
 
     def items(self) -> list[tuple[str, str]]:  # type: ignore[override]
-        return [(self.decode(k), self.decode(v)) for k, v in self._map.items()]
+        return [(self.decode(k), self.decode(v)) for k, v in self._map]
 
 
 class RnetResponse:
-    """Wraps rnet.BlockingResponse with a requests-compatible API.
+    """Wraps wreq.blocking.Response with a requests-compatible API.
 
     A ``with`` block gives this response and closes it at the end. Read a ``stream=True`` body inside the block:
     a body left unread cannot be read after it.
@@ -159,11 +308,11 @@ class RnetResponse:
 
     @property
     def status_code(self) -> int:
-        return int(str(self._resp.status_code))
+        return int(str(self._resp.status)[:3])
 
     @property
     def ok(self) -> bool:
-        return self._resp.ok
+        return 200 <= self.status_code < 300
 
     @property
     def headers(self) -> RnetResponseHeaders:
@@ -177,19 +326,21 @@ class RnetResponse:
 
     @property
     def content_length(self) -> int | None:
-        return self._resp.content_length
+        return self._resp.content_length or 0
 
     @property
     def content(self) -> bytes:
         if self._content is None:
-            self._content = self._resp.bytes()
+            self._content = bytes(self._resp.bytes())
+            self.close()
         return self._content
 
     @property
     def text(self) -> str:
         if self._text is None:
-            encoding = self._resp.encoding or "utf-8"
-            self._text = self.content.decode(encoding, errors="replace")
+            content_type = Message()
+            content_type["Content-Type"] = self.headers.get("content-type") or ""
+            self._text = self.content.decode(content_type.get_content_charset() or "utf-8", errors="replace")
         return self._text
 
     @property
@@ -235,7 +386,7 @@ class RnetResponse:
             )
 
     def iter_content(self, chunk_size: int | None = None) -> Iterator[bytes]:
-        """Re-chunk rnet's variable-size data, or the body already read, into fixed-size pieces."""
+        """Re-chunk wreq's variable-size data, or the body already read, into fixed-size pieces."""
         if chunk_size is None or chunk_size <= 0:
             yield from self.stream()
             return
@@ -250,16 +401,19 @@ class RnetResponse:
             yield bytes(buf)
 
     def stream(self) -> Iterator[bytes]:
-        """Direct pass-through of rnet's native ``stream()`` iterator, or the body already read."""
+        """The chunks of wreq's native ``stream()`` iterator without its trailers, or the body already read."""
         self._streamed = True
         if self._content is not None:
             yield self._content
             return
-        yield from self._resp.stream()
+        for chunk in self._resp.stream():
+            if not isinstance(chunk, wreq.HeaderMap):
+                yield bytes(chunk)
 
     def close(self) -> None:
+        """Release the body, whose connection wreq reuses only after a full read; its own close() always drops it."""
         try:
-            self._resp.close()
+            self._resp.__exit__(None, None, None)
         except Exception:
             pass
 
@@ -283,63 +437,26 @@ def utf8_text(res: Response | RnetResponse) -> str:
 
 
 class RnetSessionHeaders(CaseInsensitiveDict):
-    """Dict-like headers that write to the rnet client through update()."""
-
-    def __init__(self, session: RnetSession | None = None) -> None:
-        self._session = session
-        self._client: Any = None
-        super().__init__()
-
-    def sync(self) -> None:
-        """Push current headers to the rnet client."""
-        if self._client is not None and hasattr(self, "_store"):
-            self._client.update(headers={k: v for k, v in self.items()})
-
-    def __setitem__(self, key: str, value: str) -> None:
-        super().__setitem__(key, value)
-        self.sync()
+    """The default headers of an RnetSession, which go out with each request."""
 
     def update(self, __m: Any = None, **kwargs: Any) -> None:
-        if __m:
-            if hasattr(__m, "items"):
-                for k, v in __m.items():
-                    super().__setitem__(k, v)
-            else:
-                for k, v in __m:
-                    super().__setitem__(k, v)
-        for k, v in kwargs.items():
-            super().__setitem__(k, v)
-        self.sync()
+        super().update(__m or (), **kwargs)
 
-    def rebuild(self) -> None:
-        """Remake the rnet client so removed headers stop going out.
-
-        rnet's update() merges into the client default headers and offers no removal,
-        so a header dropped from this dict alone keeps reaching every later host.
-        """
-        if self._session is not None and self._client is not None:
-            self._session.rebuild_client()
-
-    def __delitem__(self, key: str) -> None:
-        super().__delitem__(key)
-        self.rebuild()
-
-    def clear(self) -> None:
-        for key in list(self.keys()):
-            super().__delitem__(key)
-        self.rebuild()
+    def pairs(self) -> list[tuple[str, Any]]:
+        """The headers as a list, in one step, because another thread can change them."""
+        return list(self._store.values())  # type: ignore[attr-defined]
 
 
 class RnetCookieAdapter(MutableMapping):
-    """Cookie adapter that bridges requests-style cookie access to rnet.
+    """Cookie adapter that bridges requests-style cookie access to wreq.
 
     One store keyed by (domain, path, name) holds every cookie set through this class or by a
-    response, in write order. Same-name cookies on different paths stay apart on the wire, and
-    the latest write through this class answers a lookup by name.
+    response, in write order. ``wire`` is the cookie jar that wreq sends from. Same-name cookies on
+    different paths stay apart on the wire, and the latest write through this class answers a lookup by name.
     """
 
-    def __init__(self, client: Any, session: RnetSession | None = None) -> None:
-        self._client = client
+    def __init__(self, session: RnetSession | None = None) -> None:
+        self.wire = Jar()
         self._session = session
         self._store: dict[tuple[str, str, str], Cookie] = {}
         self._from_jar: set[tuple[str, str, str]] = set()
@@ -347,20 +464,20 @@ class RnetCookieAdapter(MutableMapping):
 
     @staticmethod
     def client_url(cookie: Cookie) -> str:
-        """The URL rnet stores *cookie* under; a domain-less cookie goes to localhost."""
+        """The URL wreq stores *cookie* under; a domain-less cookie goes to localhost."""
         host = (cookie.domain or "").lstrip(".")
         return f"https://{host}" if host else "https://localhost"
 
     @staticmethod
-    def to_rnet(cookie: Cookie) -> rnet.Cookie:
-        """The rnet form of *cookie*.
+    def to_rnet(cookie: Cookie) -> wreq.Cookie:
+        """The wreq form of *cookie*.
 
         A leading dot marks a cookie for subdomains too, as in a Netscape cookie file; without
         one the cookie stays on its own host. Expiry stays out, so no layer drops a cookie the
         cookie loader deliberately kept.
         """
         domain = cookie.domain or ""
-        return rnet.Cookie(
+        return wreq.Cookie(
             cookie.name,
             cookie.value or "",
             domain=domain if domain.startswith(".") else None,
@@ -369,12 +486,19 @@ class RnetCookieAdapter(MutableMapping):
         )
 
     def push(self, cookie: Cookie) -> None:
-        """Set *cookie* on the rnet client; before the client exists the store buffers it."""
-        if self._client is not None:
-            try:
-                self._client.set_cookie(self.client_url(cookie), self.to_rnet(cookie))
-            except Exception:
-                pass
+        """Put *cookie* in the wreq cookie jar in place of the one with its host, path and name.
+
+        wreq keeps a host-only cookie and a domain cookie apart, and would send both.
+        """
+        url = self.client_url(cookie)
+        try:
+            fresh = self.to_rnet(cookie)
+            held = self.wire.get(cookie.name, url + (cookie.path or "/"))
+            if held is not None and (held.domain is None) != (fresh.domain is None):
+                self.wire.remove(cookie.name, url + (cookie.path or "/"))
+            self.wire.add(fresh, url)
+        except Exception:
+            pass
 
     @staticmethod
     def key(cookie: Cookie) -> tuple[str, str, str]:
@@ -397,8 +521,8 @@ class RnetCookieAdapter(MutableMapping):
     def add(self, cookie: Cookie, from_jar: bool = False, from_server: bool = False) -> None:
         """Store *cookie* as the latest write for its (domain, path, name).
 
-        A cookie only a response set is already in the client and stays out of lookups by name;
-        any other goes to the client.
+        A cookie only a response set is already in the wreq cookie jar and stays out of lookups
+        by name; any other goes to the wreq cookie jar.
         """
         key = self.key(cookie)
         self._store.pop(key, None)
@@ -419,16 +543,11 @@ class RnetCookieAdapter(MutableMapping):
         """The stored cookies that a lookup by name sees: those not set by a response alone."""
         return [c for k, c in list(self._store.items()) if k not in self._from_server]
 
-    def flush_to_client(self) -> None:
-        """Push all buffered cookies to the rnet client after unshackle makes it."""
-        for cookie in self.snapshot():
-            self.push(cookie)
-
     def client_urls(self, domain: str | None = None, name: str | None = None) -> list[str]:
-        """URLs the rnet cookie jar could hold a cookie under.
+        """URLs the wreq cookie jar could hold a cookie under.
 
-        rnet keys its jar by URL, removes a cookie only at its exact path, and cannot list the
-        jar. So a removal names every host this class has set a cookie on, every origin the
+        wreq removes a cookie only at its exact host and path, and its list of cookies does not
+        name the host of a host-only one. So a removal names every host this class has set a cookie on, every origin the
         HTTP session has requested, and every stored path of the cookie *name*.
         """
         cookies = self.snapshot()
@@ -442,21 +561,25 @@ class RnetCookieAdapter(MutableMapping):
         return sorted(hosts | {url + path for url in hosts for path in paths})
 
     def remove_cookie_on_client(self, name: str, domain: str | None = None) -> None:
-        """Drop a cookie from the rnet cookie jar; call it before the store forgets the cookie's paths.
+        """Drop a cookie from the wreq cookie jar; call it before the store forgets the cookie's paths.
 
-        The client is built with cookie_store=True and keeps its own copy of each cookie a server
-        set. Dropping it from the store alone leaves it going out on the wire.
+        The wreq cookie jar keeps its own copy of each cookie a server set. Dropping it from the
+        store alone leaves it going out on the wire.
         """
-        if self._client is None:
-            return
         for url in self.client_urls(domain, name):
-            try:
-                self._client.remove_cookie(url, name)
-            except Exception:
-                pass
+            self.wire.remove(name, url)
+
+    def root_cookies(self, origin: str) -> list[wreq.Cookie]:
+        """The root-path cookies that a request to *origin* carries, the cookie of its own host last."""
+        parsed = urlsplit(origin)
+        host = parsed.hostname or ""
+        held = [c for c in self.wire.get_all() if c.path == "/"]
+        own = [self.wire.get(name, f"{origin}/") for name in dict.fromkeys(c.name for c in held)]
+        wide = [c for c in held if c.domain and c.domain != host and self.covers(host, c.domain)]
+        return [c for c in (*wide, *own) if c is not None and (parsed.scheme == "https" or not c.secure)]
 
     def absorb(self, response: Any) -> None:
-        """Take the cookies a response set, so a client rebuild, a cookie save and a remote client keep them.
+        """Take the cookies a response set, so a cookie save and a remote client keep them.
 
         A server cookie replaces each stored cookie of the same name and path that covers the
         response host, and an expired one drops it. A path cookie that replaces none goes in with its
@@ -586,8 +709,7 @@ class RnetCookieAdapter(MutableMapping):
             self._store.clear()
             self._from_jar.clear()
             self._from_server.clear()
-            if self._client is not None:
-                self._client.clear_cookies()
+            self.wire.clear()
             return
 
         def hit(cookie: Cookie) -> bool:
@@ -599,7 +721,7 @@ class RnetCookieAdapter(MutableMapping):
         self._store = {key: c for key, c in list(self._store.items()) if not hit(c)}
         self._from_jar &= self._store.keys()
         self._from_server &= self._store.keys()
-        # removal on the client is by host and name, so put back what a path filter spared
+        # removal from the wreq cookie jar is by host and name, so put back what a path filter spared
         for cookie in self.snapshot():
             if cookie.name in names:
                 self.push(cookie)
@@ -615,23 +737,23 @@ class RnetCookieAdapter(MutableMapping):
 
 
 class RnetProxyDict(dict):
-    """Dict-like proxy config that syncs to the rnet client.
+    """Dict-like proxy config that syncs to the wreq client.
 
-    Accepts ``{"all": url}``, ``{"https": url}``, or ``{"http": url}``
-    and applies through rnet's native ``proxies`` parameter (``List[rnet.Proxy]``).
-    Supports both lazy (pre-client) and live (post-client) proxy updates.
+    Accepts ``{"all": url}``, ``{"https": url}``, or ``{"http": url}``. A new proxy drops the client, because wreq
+    cannot change the proxy of a live one; the next request makes another, and the HTTP session keeps the cookies.
     """
 
     def __init__(self, session: RnetSession) -> None:
         super().__init__()
         self._session = session
+        self._synced: str | None = None
 
     def sync(self) -> None:
         proxy = self.get("all") or self.get("https") or self.get("http")
-        proxies = [rnet.Proxy.all(proxy)] if proxy else []
-        self._session._client_kwargs["proxies"] = proxies or None
-        if self._session._client is not None:
-            self._session._client.update(proxies=proxies or None)
+        if proxy != self._synced:
+            self._session._client_kwargs["proxies"] = [wreq_proxy(proxy)] if proxy else None
+            self._session._client = None
+            self._synced = proxy
 
     def update(self, __m: Any = None, **kwargs: Any) -> None:
         super().update(__m or {}, **kwargs)
@@ -648,12 +770,24 @@ class MaxRetriesError(Exception):
         self.__cause__ = cause
 
 
-RNET_ERROR_TEXT_RE = re.compile(r', (?:error|message|source): (?:"([^"]+)"|(\w+)(?= \}))')
-"""The innermost error of rnet's wreq::Error debug text: a quoted text, or a bare kind that ends its struct."""
+RNET_ERROR_TEXT_RE = re.compile(r', (?:error|message|source|reason): (?:"([^"]+)"|(\w+)(?= \}))')
+"""The innermost error of wreq's wreq::Error debug text: a quoted text, or a bare kind that ends its struct."""
 
-NETWORK_ERRORS = (rnet.ConnectionError, rnet.ConnectionResetError, rnet.TimeoutError, rnet.RequestError, rnet.BodyError)
+NETWORK_ERRORS = (
+    wreq.ConnectionError,
+    wreq.ConnectionResetError,
+    wreq.ProxyConnectionError,
+    wreq.TimeoutError,
+    wreq.RequestError,
+    wreq.BodyError,
+)
 STATUS_CODES = {429: APIErrorCode.RATE_LIMITED, 503: APIErrorCode.SERVICE_UNAVAILABLE}
-CUT_BODY = "hyper::Error(Body"
+CUT_BODY = "netty::Error("
+
+
+def error_text(exc: BaseException) -> str:
+    """The message of an exception, without the connection state in a wreq one, which has words such as proxy and auth."""
+    return str(exc).partition(", connect_info: ")[0]
 
 
 def failure_response(exc: BaseException) -> Any:
@@ -668,7 +802,7 @@ def failure_response(exc: BaseException) -> Any:
 def failure_reason(exc: BaseException) -> str:
     """Name a request failure without its URL, which can carry signed tokens.
 
-    Gives the HTTP status of a status failure, else the exception class and, for an rnet error,
+    Gives the HTTP status of a status failure, else the exception class and, for a wreq error,
     its innermost error text.
     """
     inner = exc.__cause__ or exc
@@ -676,24 +810,26 @@ def failure_reason(exc: BaseException) -> str:
     status = getattr(response, "status_code", None)
     if isinstance(status, int):
         return f"{status} {getattr(response, 'reason', '') or ''}".strip()
-    texts = RNET_ERROR_TEXT_RE.findall(str(inner))
+    texts = RNET_ERROR_TEXT_RE.findall(error_text(inner))
     return f"{type(inner).__name__} ({''.join(texts[-1])})" if texts else type(inner).__name__
 
 
 def failure_code(exc: BaseException) -> APIErrorCode | None:
-    """The API error code of a request failure: 429, 503 or an rnet transport error, else None.
+    """The API error code of a request failure: 429, 503 or a wreq transport error, else None.
 
-    rnet raises DecodingError for a cut body and for a broken content encoding, so only a body that hyper failed to read
-    is a network fault. A proxy failure stays uncoded, so that categorize_exception reports it as INVALID_PROXY.
+    wreq raises DecodingError for a cut body and for a broken content encoding, or RequestError with no URI when the
+    client has a read timeout, so only a body that its transport failed to read is a network fault. A proxy failure
+    stays uncoded, so that categorize_exception reports it as INVALID_PROXY.
     """
     status = getattr(failure_response(exc), "status_code", None)
     if isinstance(status, int):
         return STATUS_CODES.get(status)
     text = str(exc)
-    if "proxy" in text.lower():
+    if isinstance(exc, (wreq.DecodingError, wreq.RequestError)) and "uri: " not in text:
+        return APIErrorCode.NETWORK_ERROR if CUT_BODY in text else None
+    if isinstance(exc, wreq.ProxyConnectionError) or not isinstance(exc, NETWORK_ERRORS):
         return None
-    cut_body = isinstance(exc, rnet.DecodingError) and CUT_BODY in text
-    return APIErrorCode.NETWORK_ERROR if cut_body or isinstance(exc, NETWORK_ERRORS) else None
+    return APIErrorCode.NETWORK_ERROR
 
 
 MANIFEST_SUFFIXES = (".mpd", ".m3u8")
@@ -734,17 +870,15 @@ def sent_body(content_type: str, data: Any, encoding: str | None = None) -> byte
     return b""
 
 
-def rnet_sent(kwargs: dict[str, Any], headers: Any) -> tuple[str, Any] | None:
-    """The content type and body of an rnet request, for its request body file."""
-    if kwargs.get("json") is not None:
-        return "application/json", json.dumps(kwargs["json"])
-    if kwargs.get("form") is not None:
-        return "application/x-www-form-urlencoded", urlencode(kwargs["form"])
-    if kwargs.get("body") is None:
+def rnet_sent(options: dict[str, Any]) -> tuple[str, Any] | None:
+    """The content type and body in the wreq options of a request, for its request body file."""
+    if "json" in options:
+        return "application/json", json.dumps(options["json"])
+    if "form" in options:
+        return "application/x-www-form-urlencoded", urlencode(options["form"])
+    if "body" not in options:
         return None
-    merged = {k.lower(): v for k, v in dict(headers).items()}
-    merged.update({k.lower(): v for k, v in (kwargs.get("headers") or {}).items()})
-    return merged.get("content-type", ""), kwargs["body"]
+    return options["headers"].get("content-type", ""), options["body"]
 
 
 def record_request(
@@ -920,7 +1054,7 @@ def unrecorded(session: Any, method: str, url: str, **kwargs: Any) -> Any:
 
 
 class RnetSession:
-    """TLS-fingerprinted HTTP session powered by rnet (Rust/BoringSSL).
+    """TLS-fingerprinted HTTP session powered by wreq (Rust/BoringSSL).
 
     Drop-in replacement for CurlSession with requests-compatible API.
     Supports browser impersonation (Chrome, Firefox, Edge, Safari, OkHttp),
@@ -946,7 +1080,7 @@ class RnetSession:
         self.max_backoff = max_backoff
         self.status_forcelist = status_forcelist or list(STATUS_FORCELIST)
         self.allowed_methods = allowed_methods or set(RETRY_METHODS)
-        self.catch_exceptions = catch_exceptions or (*NETWORK_ERRORS, rnet.DecodingError)
+        self.catch_exceptions = catch_exceptions or (*NETWORK_ERRORS, wreq.DecodingError)
         self.log = logging.getLogger(self.__class__.__name__)
 
         client_kwargs: dict[str, Any] = {}
@@ -955,9 +1089,7 @@ class RnetSession:
             "timeout",
             "connect_timeout",
             "read_timeout",
-            "proxies",
             "verify",
-            "allow_redirects",
             "pool_idle_timeout",
             "pool_max_idle_per_host",
             "pool_max_size",
@@ -972,16 +1104,14 @@ class RnetSession:
                 client_kwargs[key] = session_kwargs.pop(key)
         proxy_url = session_kwargs.pop("proxy", None)
 
-        client_kwargs["cookie_store"] = True
-
         self.verify: bool = client_kwargs.get("verify", True)
 
         self._client_kwargs = dict(client_kwargs)
-        self._client: rnet.BlockingClient | None = None
+        self._client: Client | None = None
         self._origins: set[str] = set()
 
-        self.headers = RnetSessionHeaders(self)
-        self.cookies = RnetCookieAdapter(None, self)
+        self._headers = RnetSessionHeaders()
+        self.cookies = RnetCookieAdapter(self)
         self.proxies = RnetProxyDict(self)
         self.proxy_exempt = False  # True: this HTTP session goes direct on purpose, so the proxy check skips it
         self.hooks = default_hooks()
@@ -995,42 +1125,22 @@ class RnetSession:
         if proxy_url:
             self.proxies.update({"all": proxy_url})
 
-    def ensure_client(self) -> rnet.BlockingClient:
-        """Lazily make the rnet client on first use, flushing any buffered state."""
-        if self._client is None:
-            client = rnet.BlockingClient(**self._client_kwargs)
-            self.headers._client = client
-            self.headers.sync()
-            self.cookies._client = client
-            self.cookies.flush_to_client()
-            self._client = client
-        return self._client
+    @property
+    def headers(self) -> RnetSessionHeaders:
+        return self._headers
 
-    def rebuild_client(self) -> None:
-        """Replace the rnet client with one that carries only the current header set.
+    @headers.setter
+    def headers(self, value: Any) -> None:
+        headers = RnetSessionHeaders()
+        headers.update(value)
+        self._headers = headers
 
-        rnet merges header updates and has no header removal, so a new client is the only
-        way to drop a header the caller deleted. Do not pass the headers as default_headers:
-        that replaces the impersonate header set instead of overlaying it, which breaks the
-        fingerprint.
-
-        A new client also starts with an empty cookie jar. This method replays the stored
-        cookies, which hold each path cookie a response set, then the root-path cookies of every
-        origin this HTTP session has used. A replayed path cookie loses its expiry in the new
-        client. The new client goes on the HTTP session last, so a request from another thread
-        keeps the old client until the new one holds the headers and the cookies.
-        """
-        old_client = self._client
-        if old_client is None:
-            return
-        client = rnet.BlockingClient(**self._client_kwargs)
-        self.headers._client = client
-        self.headers.sync()
-        self.cookies._client = client
-        self.cookies.flush_to_client()
-        for origin in list(self._origins):
-            self.copy_cookies(old_client, client, origin)
-        self._client = client
+    def ensure_client(self) -> Client:
+        """Lazily make the wreq client on first use."""
+        client = self._client
+        if client is None:
+            client = self._client = Client(cookie_provider=self.cookies.wire, **client_options(self._client_kwargs))
+        return client
 
     @staticmethod
     def parse_cookie_header(header: str) -> Iterator[tuple[str, str]]:
@@ -1040,48 +1150,22 @@ class RnetSession:
             if separator:
                 yield name.strip(), value.strip()
 
-    @staticmethod
-    def set_cookie_header(client: rnet.BlockingClient, origin: str, header: str) -> None:
-        """Set every cookie in a ``name=value; ...`` header string on one origin of *client*."""
-        for name, value in RnetSession.parse_cookie_header(header):
-            try:
-                client.set_cookie(origin, rnet.Cookie(name, value))
-            except Exception:
-                pass
-
-    @staticmethod
-    def copy_cookies(source: rnet.BlockingClient, target: rnet.BlockingClient, origin: str) -> None:
-        """Copy one origin's cookies between clients. rnet cannot list the whole cookie jar."""
-        try:
-            raw = source.get_cookies(origin)
-        except Exception:
-            return
-        if not raw:
-            return
-        RnetSession.set_cookie_header(target, origin, raw.decode("utf-8", errors="replace"))
-
     def export_origin_cookies(self) -> dict[str, str]:
-        """Cookie headers the live client holds, one per origin this HTTP session has requested.
+        """Cookie headers of the wreq cookie jar, one per origin this HTTP session has requested.
 
-        The client owns its own cookie jar and rnet cannot list it, so this covers the origins
-        already requested and no others, at the root path only.
+        wreq does not name the host of a host-only cookie, so this covers the origins already
+        requested and no others, at the root path only.
         """
-        if self._client is None:
-            return {}
         exported: dict[str, str] = {}
         for origin in list(self._origins):
-            try:
-                raw = self._client.get_cookies(origin)
-            except Exception:
-                continue
-            if raw:
-                exported[origin] = raw.decode("utf-8", errors="replace")
+            if cookies := self.cookies.root_cookies(origin):
+                exported[origin] = "; ".join(f"{c.name}={c.value}" for c in cookies)
         return exported
 
     def scoped_cookies(self) -> CookieJar:
         """Every cookie this HTTP session sends, each scoped to its domain.
 
-        The live client's root-path cookies of each requested origin come first, then the
+        The wreq cookie jar's root-path cookies of each requested origin come first, then the
         cookies stored in :attr:`cookies` with their own paths.
         """
         jar = CookieJar()
@@ -1098,15 +1182,13 @@ class RnetSession:
         return jar
 
     def import_origin_cookies(self, exported: dict[str, str]) -> None:
-        """Load cookie headers from :meth:`export_origin_cookies` into this HTTP session's client."""
-        if not exported:
-            return
-        client = self.ensure_client()
+        """Load cookie headers from :meth:`export_origin_cookies` into this HTTP session."""
         for origin, header in exported.items():
-            self.set_cookie_header(client, origin, header)
+            for name, value in self.parse_cookie_header(header):
+                self.cookies.wire.add(wreq.Cookie(name, value), origin)
 
     def build_url(self, url: str, params: Any | None = None) -> str:
-        """Encode params into the URL (rnet ignores the params kwarg).
+        """Encode params into the URL (wreq has no params kwarg).
 
         Accepts the same shapes as requests: a mapping, a sequence of pairs, or a
         pre-built query string/bytes. This method appends a string verbatim (already
@@ -1158,7 +1240,7 @@ class RnetSession:
         """Store the cookies a response set; a cookie fault must never fail the request."""
         try:
             self.cookies.absorb(response)
-        except Exception:  # nosec B110 - the store keeps its old value, the rnet jar still has the new one
+        except Exception:  # nosec B110 - the store keeps its old value, the wreq cookie jar still has the new one
             pass
         return response
 
@@ -1167,9 +1249,8 @@ class RnetSession:
         parsed = urlsplit(url)
         self._origins.add(f"{parsed.scheme}://{parsed.netloc}")
         cookies = [RnetCookieAdapter.to_rnet(cookie) for cookie in jar]
-        client = self.ensure_client()
         for cookie in cookies:
-            client.set_cookie(url, cookie)
+            self.cookies.wire.add(cookie, url)
         self.cookies.absorb(SimpleNamespace(url=url, cookies=cookies))
 
     def send_attempt(
@@ -1219,6 +1300,22 @@ class RnetSession:
             record_request(method, url, attempt, duration=headers_at - started, response=response, body=read, sent=sent)
         return response
 
+    def request_options(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The wreq options of a request: its own keywords, the headers of the HTTP session and the redirect rule."""
+        options = {k: v for k, v in kwargs.items() if k in REQUEST_OPTIONS and v is not None}
+        seconds(options, "timeout", "read_timeout")
+        limit = kwargs.get("max_redirects")
+        limit = MAX_REDIRECTS if limit is None else max(limit - 1, 0)
+        options["redirect"] = Policy.limited(limit) if kwargs.get("allow_redirects", True) else Policy.none()
+        if isinstance(options.get("proxy"), str):
+            options["proxy"] = wreq_proxy(options["proxy"])
+        headers = dict(kwargs.get("headers") or {})
+        added = ["content-type"] if "json" in options or "form" in options else []
+        if options.keys() & {"auth", "basic_auth", "bearer_auth"}:
+            added.append("authorization")
+            headers = {name: value for name, value in headers.items() if name.lower() != "authorization"}
+        return options | header_options(self._client_kwargs.get("impersonate"), headers, added, self.headers.pairs())
+
     def request(self, method: str, url: str, **kwargs: Any) -> RnetResponse:
         """Send a request, retrying on the status forcelist and on the caught exception types.
 
@@ -1233,7 +1330,7 @@ class RnetSession:
         the caller in memory.
 
         The hooks in hooks["response"] run once on the response that this method returns, in order and with no
-        keyword arguments, as requests runs them; a hook that returns a response replaces it. rnet follows redirects
+        keyword arguments, as requests runs them; a hook that returns a response replaces it. wreq follows redirects
         inside the client, so a hook sees only the final response.
         """
         client = self.ensure_client()
@@ -1244,6 +1341,7 @@ class RnetSession:
             max_retries = self.max_retries
 
         url = self.build_url(url, kwargs.pop("params", None))
+        url = wire_url(self.build_url(url, kwargs.pop("query", None)))
 
         parsed_origin = urlparse(url)
         if run_proxy.watched and not self.proxy_exempt and not self._client_kwargs.get("proxies"):
@@ -1254,9 +1352,6 @@ class RnetSession:
         if parsed_origin.scheme and parsed_origin.netloc:
             self._origins.add(f"{parsed_origin.scheme}://{parsed_origin.netloc}")
 
-        kwargs.setdefault("allow_redirects", True)
-
-        # Remove kwargs rnet doesn't understand
         read = not kwargs.pop("stream", None)
 
         data = kwargs.pop("data", None)
@@ -1272,15 +1367,12 @@ class RnetSession:
         if rnet_method is None:
             raise ValueError(f"Unsupported HTTP method: {method}")
 
-        # Convert headers to standard dict once to resolve PyO3 CaseInsensitiveDict rejection.
-        if kwargs.get("headers") is not None:
-            kwargs["headers"] = dict(kwargs["headers"])
-
         record = kwargs.pop("record_request", True) and config.debug_requests
-        sent = rnet_sent(kwargs, self.headers) if record else None
+        options = self.request_options(kwargs)
+        sent = rnet_sent(options) if record else None
 
         if method_upper not in self.allowed_methods:
-            once = self.send_attempt(client, rnet_method, method_upper, url, 1, record, read, sent, kwargs)
+            once = self.send_attempt(client, rnet_method, method_upper, url, 1, record, read, sent, options)
             return dispatch_hook("response", self.hooks, once)
 
         response: RnetResponse | None = None
@@ -1289,7 +1381,7 @@ class RnetSession:
             last_exception: Exception | None = None
             try:
                 response = self.send_attempt(
-                    client, rnet_method, method_upper, url, attempt + 1, record, read, sent, kwargs
+                    client, rnet_method, method_upper, url, attempt + 1, record, read, sent, options
                 )
             except self.catch_exceptions as e:
                 last_exception = e
@@ -1347,10 +1439,10 @@ class RnetSession:
     def patch(self, url: str, **kwargs: Any) -> RnetResponse:
         return self.request("PATCH", url, **kwargs)
 
-    def websocket(self, url: str, headers: dict[str, Any] | None = None) -> rnet.BlockingWebSocket:
+    def websocket(self, url: str, headers: dict[str, Any] | None = None) -> WebSocket:
         """Open a websocket at a ``ws://`` or ``wss://`` URL, with the TLS profile and the proxy of this HTTP session.
 
-        A new rnet client makes the handshake with ``headers``, so the default headers of the HTTP session stay out of it.
+        A new wreq client makes the handshake with ``headers`` alone, so the cookies of the HTTP session stay out of it.
         """
         if run_proxy.watched and not self.proxy_exempt and not self._client_kwargs.get("proxies"):
             try:
@@ -1360,13 +1452,14 @@ class RnetSession:
         record = config.debug_requests
         started = time.monotonic()
         try:
-            socket = rnet.BlockingClient(**self._client_kwargs).websocket(url, headers=dict(headers or {}))
+            options = header_options(self._client_kwargs.get("impersonate"), headers, HANDSHAKE_HEADERS)
+            socket = Client(**client_options(self._client_kwargs)).websocket(wire_url(url), **options)
         except Exception as error:
             if record:
                 record_request("GET", url, 1, duration=time.monotonic() - started, error=error)
             raise
         if record:
-            record_request("GET", url, 1, duration=time.monotonic() - started, status=socket.status)
+            record_request("GET", url, 1, duration=time.monotonic() - started, status=socket.status.as_int())
         return socket
 
     def prepare_request(self, req: Request) -> Request:
@@ -1397,11 +1490,11 @@ class RnetSession:
         return self.request(method, url, **send_kwargs)
 
     def mount(self, prefix: str, adapter: Any) -> None:
-        """No-op. rnet does TLS and connection pooling natively."""
+        """No-op. wreq does TLS and connection pooling natively."""
         pass
 
     def close(self) -> None:
-        """No-op. rnet manages its own resources."""
+        """No-op. wreq manages its own resources."""
         pass
 
 
@@ -1413,14 +1506,14 @@ def session(
     **kwargs: Any,
 ) -> RnetSession:
     """
-    Make an rnet HTTP session with TLS fingerprinting (browser/app impersonation).
+    Make an RnetSession with TLS fingerprinting (browser/app impersonation).
 
     Args:
-        browser: Exact rnet.Impersonate preset name. Examples:
+        browser: Exact wreq.Profile preset name. Examples:
                  "Chrome131", "OkHttp4_12", "Edge101", "Firefox135",
                  "Safari18", "OkHttp5", "Opera118"
                  Uses the configured default from config if not specified.
-                 See rnet.Impersonate for all available presets.
+                 See wreq.Profile for all available presets.
         **kwargs: Additional arguments passed to RnetSession constructor.
 
     Returns:
@@ -1438,7 +1531,7 @@ def session(
     impersonate = resolve_impersonate(browser)
 
     session_kwargs: dict[str, Any] = {"impersonate": impersonate}
-    # optional rnet client knobs, see docs/NETWORK_CONFIG.md
+    # optional client knobs, see docs/reference/configuration/network.md
     for key in (
         "http1_only",
         "http2_only",
@@ -1452,7 +1545,6 @@ def session(
         "tcp_keepalive",
         "tcp_keepalive_interval",
         "tcp_keepalive_retries",
-        "allow_redirects",
     ):
         if key in config.network:
             session_kwargs[key] = config.network[key]

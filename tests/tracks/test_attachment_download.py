@@ -165,7 +165,7 @@ def test_direct_session_copies_rnet_cookies_set_by_name() -> None:
 def test_direct_session_carries_a_path_cookie_a_response_set() -> None:
     from types import SimpleNamespace
 
-    import rnet
+    import wreq
 
     from unshackle.core.session import RnetSession
 
@@ -173,7 +173,7 @@ def test_direct_session_carries_a_path_cookie_a_response_set() -> None:
     rs.absorb_cookies(
         SimpleNamespace(
             url="https://cdn.example.com/videos/title/master.mpd",
-            cookies=[rnet.Cookie("tok", "fresh", path="/videos/title/")],
+            cookies=[wreq.Cookie("tok", "fresh", path="/videos/title/")],
         )
     )
     new = track_module.direct_session(rs)

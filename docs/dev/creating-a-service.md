@@ -134,20 +134,38 @@ You can read it *and rewrite* it before you fetch tracks. A service that fetches
     The base `get_session()` returns a plain `requests.Session` (config headers +
     retry adapter) and **deliberately does not** do TLS impersonation. When a
     streaming platform blocks you on TLS fingerprint alone, override it to return
-    `session("Chrome131")` (any `rnet.Impersonate` preset). `RnetSession` is a
+    `session("Chrome131")` (any `wreq.Profile` preset). `RnetSession` is a
     drop-in `requests.Session` replacement (same `.get`/`.post`/cookie-jar
     interface), so nothing else in the service changes. For a websocket,
     `self.session.websocket(url, headers)` opens one with the same preset and
     proxy, and sends only the headers you give. Its `recv()` has no read
     timeout and gives each ping to you, so the thread that reads answers the
-    pings and closes the socket. If instead you need
+    pings with `wreq.Message.from_pong(bytes(message.ping))` and closes the
+    socket. If instead you need
     specific SSL *cipher* behaviour, mount
     `unshackle.core.utils.sslciphers.SSLCiphers` onto a plain `requests.Session`.
+
+!!! tip "Send your own headers with a TLS preset"
+    A preset also sends the default headers of its browser or app. To send only the
+    headers of the service, pass an `Emulation` with `headers=False`:
+
+    ```python
+    import wreq
+
+    from unshackle.core.session import session
+
+    session(impersonate=wreq.Emulation(wreq.Profile.SafariIos26, headers=False))
+    ```
+
+    The HTTP session then adds only `Accept-Encoding`. `Emulation` also takes a
+    `platform` (`wreq.Platform.Android`), which changes the default headers, and
+    `http2=False`, which leaves out the HTTP/2 settings of the preset. On HTTP/1.1
+    each header name goes out in Title-Case (`X-Device-Id`).
 
 !!! note "Check a response with a response hook"
     Response hooks go in `self.session.hooks["response"]`, as with requests. On an
     `RnetSession`, each hook runs once on the response that a request returns, with no
-    keyword arguments. rnet follows redirects itself, so a hook sees only the final
+    keyword arguments. wreq follows redirects itself, so a hook sees only the final
     response, and a status that the HTTP session retries reaches no hook. Use a hook to
     check or refuse a response. Do not replace `request()`: `boltcutter` cannot copy
     that HTTP session, and each download of the service fails.

@@ -4,7 +4,7 @@ import socket
 import threading
 
 import pytest
-import rnet
+import wreq
 
 from unshackle.core.session import MaxRetriesError, RnetSession
 from unshackle.core.utils.bitrate import Segment, probe_size, ranged_get
@@ -52,7 +52,7 @@ def test_every_attempt_cut_spends_the_budget(server):
     with pytest.raises(MaxRetriesError) as raised:
         session().get(url)
     assert len(hits) == 3
-    assert isinstance(raised.value.__cause__, (rnet.BodyError, rnet.DecodingError))
+    assert isinstance(raised.value.__cause__, (wreq.BodyError, wreq.DecodingError, wreq.RequestError))
 
 
 def test_cut_first_attempt_retries_to_the_whole_body(server):
@@ -65,7 +65,7 @@ def test_cut_first_attempt_retries_to_the_whole_body(server):
 def test_stream_keeps_the_body_lazy_and_does_not_retry(server):
     url, _, hits = server
     response = session().get(url, stream=True)
-    with pytest.raises((rnet.BodyError, rnet.DecodingError)):
+    with pytest.raises((wreq.BodyError, wreq.DecodingError, wreq.RequestError)):
         response.json()
     assert len(hits) == 1
 

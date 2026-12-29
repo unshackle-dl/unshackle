@@ -1,7 +1,7 @@
-"""An rnet response works in a ``with`` block, as a requests.Response does.
+"""An RnetResponse works in a ``with`` block, as a requests.Response does.
 
 The music tagger reads a cover with ``with session.get(...)`` on the session that the service gives it.
-Each test here sends a real rnet request to a local server.
+Each test here sends a real wreq request to a local server.
 The body has no image magic bytes, so a content type in a result comes only from the response header.
 """
 

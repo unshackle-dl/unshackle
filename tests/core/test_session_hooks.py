@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
-import rnet
+import wreq
 
 from unshackle.core.downloaders import helper
 from unshackle.core.session import RnetResponse, RnetSession, resolve_impersonate
@@ -84,11 +84,11 @@ def test_a_hook_that_raises_an_rnet_error_is_not_retried_by_the_session(base: st
 
     def broken(r: RnetResponse, **kwargs: Any) -> None:
         calls.append(r.status_code)
-        raise rnet.RequestError("hook failed")
+        raise wreq.RequestError("hook failed")
 
     session = RnetSession(backoff_factor=0)
     session.hooks["response"] = broken
-    with pytest.raises(rnet.RequestError, match="^hook failed$"):
+    with pytest.raises(wreq.RequestError, match="^hook failed$"):
         session.get(f"{base}/a")
     assert calls == [200]
     assert Handler.hits == ["/a"]

@@ -77,7 +77,7 @@ function Run($a) {
     Run @("scripts/bench_downloader.py", "--fault-tail-slow", "4", "--fast-timeouts", "--segments", "32", "--workers", "8")
     Run @("scripts/bench_downloader.py", "--fault-tail-slow", "2", "--fast-timeouts", "--adaptive", "--segments", "16", "--workers", "8")
 
-    # 5. rnet session path (loopback through the TLS-fingerprint client's own read loop)
+    # 5. RnetSession path (loopback through the TLS-fingerprint client's own read loop)
     Run @("scripts/bench_downloader.py", "--segments", "32", "--workers", "8", "--impersonate", "Chrome131")
 
     # 6. Leak regression tests (locked handles / leaked workers; unlink checks bite on Windows)

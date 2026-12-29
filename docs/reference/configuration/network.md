@@ -7,17 +7,17 @@ Keys that control the HTTP client, the headers that it sends and the proxy provi
 
 - **Type:** `dict` &nbsp;·&nbsp; **Default:** `{}`
 
-TLS-fingerprinting and HTTP client settings for the rnet-based HTTP session.
+TLS-fingerprinting and HTTP client settings for the `RnetSession` HTTP session, which uses [wreq](https://github.com/0x676e67/wreq-python).
 
 | Sub-key | Type | Default | Description |
 |---------|------|---------|-------------|
-| `browser` | str | `"Chrome131"` | Impersonation preset. Must be an exact preset name (e.g. `Chrome131`, `Firefox135`, `Edge101`, `Safari18`, `OkHttp4_12`, `OkHttp5`, `Opera118`); unknown names raise an error. |
+| `browser` | str | `"Chrome131"` | Impersonation preset. Must be the exact name of a `wreq.Profile` (e.g. `Chrome131`, `Firefox135`, `Edge101`, `Safari18`, `SafariIos26`, `OkHttp4_12`, `OkHttp5`, `Opera118`); unknown names raise an error. |
 | `http1_only` | bool | *(unset)* | Force HTTP/1.1. |
 | `http2_only` | bool | *(unset)* | Force HTTP/2. |
 | `connect_timeout` | int | `10` | Connect timeout in seconds. |
-| `read_timeout` | int | `30` | Read timeout in seconds (max gap between response chunks). Applies to every request of an rnet session, segment downloads included. |
+| `read_timeout` | int | `30` | Read timeout in seconds (max gap between response chunks). Applies to every request of an `RnetSession`, segment downloads included. |
 | `timeout` | int | *(unset)* | Total request timeout in seconds. |
-| `allow_redirects` | bool | *(unset)* | Follow redirects automatically (rnet client default when unset). |
+| `allow_redirects` | bool | *(unset)* | Has no effect: each request follows at most nine redirects, unless the service sends it with `allow_redirects=False`. |
 | `pool_idle_timeout` | int | `55` | Seconds an idle pooled connection is kept (default stays under typical ~60s CDN idle kills). |
 | `pool_max_idle_per_host` | int | `64` | Max idle connections kept per host. |
 | `pool_max_size` | int | *(unset)* | Max total connections in the pool. |
@@ -31,6 +31,12 @@ network:
   browser: Firefox135
   http2_only: true
 ```
+
+!!! note "The tvOS 26 TLS profile"
+    `SafariIos26` sends the TLS ClientHello of a tvOS 26 device (the same JA3 and JA4 hashes). Its default headers and
+    `User-Agent` are those of Safari on iOS. The match is for the TLS ClientHello only: the HTTP/2 settings of tvOS are not known.
+    A service that sends its own headers turns the default ones off, see
+    [Creating a service](../../dev/creating-a-service.md).
 
 !!! note "Measured effect of `http1_only`"
     Both `http1_only` and `http2_only` are unset by default. In benchmarks, forcing HTTP/1.1
@@ -54,7 +60,7 @@ headers:
 ```
 
 !!! warning "Don't set `Accept-Encoding` (and similar) here"
-    Compatibility headers such as `Accept-Encoding` are set by the rnet HTTP backend as part of
+    Compatibility headers such as `Accept-Encoding` are set by the wreq HTTP backend as part of
     its browser-impersonation profile. If you override them, you break the impersonation
     fingerprint. This block is for cross-service defaults only (for example `Accept-Language`,
     `User-Agent`). Per-service headers belong in that service's own config.

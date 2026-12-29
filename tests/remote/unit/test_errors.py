@@ -6,10 +6,11 @@ import json
 import socket
 import threading
 from collections.abc import Callable
+from datetime import timedelta
 
 import pytest
-import rnet
-from rnet.exceptions import BodyError
+from wreq.blocking import Client
+from wreq.exceptions import BodyError
 
 from unshackle.core.api.errors import APIError, build_error_response, categorize_exception, handle_api_exception
 from unshackle.core.remote_protocol import APIErrorCode, coded
@@ -126,7 +127,7 @@ def test_categorize_exception(exc: Exception, expected_code: APIErrorCode) -> No
 
 
 def rnet_error(response: bytes) -> Exception:
-    """The exception rnet raises on reading the JSON body of a loopback server that sends ``response`` and closes."""
+    """The exception wreq raises on reading the JSON body of a loopback server that sends ``response`` and closes."""
     server = socket.create_server(("127.0.0.1", 0))
 
     def answer() -> None:
@@ -137,7 +138,7 @@ def rnet_error(response: bytes) -> Exception:
 
     threading.Thread(target=answer, daemon=True).start()
     with server, pytest.raises(Exception) as caught:
-        rnet.BlockingClient(timeout=10).get(f"http://127.0.0.1:{server.getsockname()[1]}/").json()
+        Client(timeout=timedelta(seconds=10)).get(f"http://127.0.0.1:{server.getsockname()[1]}/").json()
     return caught.value
 
 

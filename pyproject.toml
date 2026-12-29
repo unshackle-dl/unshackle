@@ -60,7 +60,7 @@ dependencies = [
     "pysubs2>=1.7.0,<2",
     "pycountry>=24.6.1",
     "language-data>=1.4.0,<2",
-    "rnet>=2.4.2,<3",
+    "wreq>=0.13.1,<0.14",
     "mutagen>=1.47.0,<2",
     "rich-click>=1.9.8,<2",
     "mediaexport @ git+https://github.com/unshackle-dl/mediaexport@main",

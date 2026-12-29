@@ -22,7 +22,7 @@ RNET_BROKEN_PIPE = (
 
 
 class RequestError(Exception):
-    """Stands in for rnet.RequestError, which carries the URL in its text."""
+    """Stands in for wreq.RequestError, which carries the URL in its text."""
 
 
 class Hangup(BaseHTTPRequestHandler):

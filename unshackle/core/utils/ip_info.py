@@ -104,7 +104,7 @@ def lookup_session(source: requests.Session | None) -> requests.Session:
     """
     Assemble a plain, retry-free `requests` HTTP session for IP geolocation.
 
-    Geolocation needs no TLS fingerprinting, so we skip the impersonated rnet HTTP
+    Geolocation needs no TLS fingerprinting, so we skip the impersonated wreq HTTP
     session, and the urllib3 retry loop of the base HTTP session. Both retry 429
     internally, which hides the response and defeats fast handover to the next
     geolocation API. With a bare HTTP session a 429 comes straight back, so we can

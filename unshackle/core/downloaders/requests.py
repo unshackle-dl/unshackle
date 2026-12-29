@@ -167,9 +167,9 @@ def set_speed_limit(bytes_per_sec: float | None) -> None:
 
 
 def rnet_read_timeout() -> float:
-    """The stall timeout for a segment request on rnet: ``network.read_timeout`` when configured, else READ_TIMEOUT.
+    """The stall timeout for a segment request on an RnetSession: ``network.read_timeout`` when configured, else READ_TIMEOUT.
 
-    A per-request value overrides the rnet client's own, so this must give the configured one.
+    A per-request value overrides the wreq client's own, so this must give the configured one.
     """
     return config.network.get("read_timeout") or READ_TIMEOUT
 

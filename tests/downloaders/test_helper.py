@@ -18,7 +18,7 @@ from unittest.mock import Mock
 import click
 import pytest
 import requests.sessions
-import rnet
+import wreq
 from requests import HTTPError, Request, Session
 from requests.auth import AuthBase
 from requests.cookies import create_cookie
@@ -394,7 +394,7 @@ def test_a_job_carries_the_netrc_login_of_each_host_when_requests_would_read_net
 
 
 def chrome(**options: bool) -> Callable[[], RnetSession]:
-    return lambda: RnetSession(impersonate=rnet.Impersonate.Chrome131, **options)
+    return lambda: RnetSession(impersonate=wreq.Profile.Chrome131, **options)
 
 
 @pytest.mark.parametrize(
@@ -513,7 +513,7 @@ def test_every_rnet_preset_gets_a_wreq_util_profile_name() -> None:
     assert helper.emulation_name("OkHttp4_12") == "okhttp_4.12"
     assert helper.emulation_name("SafariIPad18") == "safari_ipad_18"
     shape = re.compile(r"[a-z]+(_[a-z]+)*_\d+(\.\d+)*")
-    presets = [name for name in dir(rnet.Impersonate) if not name.startswith("_")]
+    presets = [name for name in dir(wreq.Profile) if not name.startswith("_")]
     assert [name for name in presets if not shape.fullmatch(helper.emulation_name(name) or "")] == []
 
 

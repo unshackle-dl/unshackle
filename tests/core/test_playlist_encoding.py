@@ -82,9 +82,8 @@ MPD_LATIN1 = '<?xml version="1.0" encoding="ISO-8859-1"?><MPD><Title>café</Titl
 class StubRnetResponse:
     """The part of an rnet response that `RnetResponse` reads."""
 
-    ok = True
-    status_code = 200
-    encoding = None
+    status = 200
+    headers: dict[str, str] = {}
 
     def __init__(self, body: bytes, url: str) -> None:
         self.body = body

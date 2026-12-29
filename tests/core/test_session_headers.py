@@ -1,8 +1,7 @@
 """Removing a header or a cookie from an RnetSession must stop it reaching the wire.
 
-``client.update(headers=...)`` merges into the rnet client default headers and has no
-removal, and the client keeps its own cookie store. These tests read what a real local
-server received, because the session dicts pass even with the leak in place.
+The wreq client keeps its own cookie store. These tests read what a real local server
+received, because the session dicts pass even when a removed value still goes out.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
-import rnet
+import wreq
 
 from unshackle.core.session import RnetCookieAdapter, RnetSession
 
@@ -29,8 +28,7 @@ class Recorder(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         type(self).received.append({k.lower(): v for k, v in self.headers.items()})
-        # rnet sends one Cookie header per cookie on HTTP/1.1, so a dict of the headers
-        # keeps only the last one and hides a cookie that leaked.
+        # a dict of the headers keeps only the last of several Cookie headers
         type(self).cookies_sent.append("; ".join(self.headers.get_all("Cookie") or []))
         body = b"ok"
         self.send_response(200)
@@ -125,8 +123,8 @@ def test_header_removal_keeps_cookies(server: str) -> None:
 
 
 def test_surviving_headers_keep_the_impersonate_order(server: str) -> None:
-    """A rebuilt client must overlay the preset headers, not replace them."""
-    session = RnetSession(impersonate=rnet.Impersonate.Chrome131)
+    """Session headers must overlay the preset headers, not replace them."""
+    session = RnetSession(impersonate=wreq.Profile.Chrome131)
     session.headers.update({"X-Auth": "secret", "X-Keep": "yes"})
 
     session.get(f"{server}/one")
@@ -138,49 +136,24 @@ def test_surviving_headers_keep_the_impersonate_order(server: str) -> None:
 
 
 def test_header_removal_keeps_cookies_for_a_host_not_yet_visited(server: str) -> None:
-    """A cookie unshackle set itself must survive the rebuild.
+    """A cookie unshackle set itself must survive the header removal.
 
-    ``rebuild_client`` can only read the rnet cookie jar per origin, and it knows only the
-    origins the session has requested. Cookies loaded from a cookie file, or set through
-    ``session.cookies``, are for a host the session often reaches later.
+    Cookies loaded from a cookie file, or set through ``session.cookies``, are for a host the
+    session often reaches later.
     """
     session = RnetSession()
     session.headers["X-Auth"] = "secret"
     session.get(f"{server}/one")
 
-    session.cookies.set("sid", "abc123", domain="example.test")
+    session.cookies.set("sid", "abc123", domain="localhost")
     session.headers.pop("X-Auth", None)
 
-    raw = session._client.get_cookies("https://example.test")
-    assert raw is not None and b"sid=abc123" in raw
-
-
-def test_rebuild_survives_an_origin_arriving_mid_rebuild(server: str, monkeypatch) -> None:
-    """``request`` records origins from the download threads while the rebuild reads them.
-
-    Iterating the live set raises ``RuntimeError: Set changed size during iteration`` out of the
-    header removal. Adding an origin from inside the copy stands in for that race.
-    """
-    session = RnetSession()
-    session.headers["X-Auth"] = "secret"
-    session.get(f"{server}/one")
-
-    original = RnetSession.__dict__["copy_cookies"].__func__
-
-    def racing_copy(source, target, origin: str) -> None:
-        session._origins.add(f"https://late-{len(session._origins)}.test")
-        original(source, target, origin)
-
-    monkeypatch.setattr(RnetSession, "copy_cookies", staticmethod(racing_copy))
-
-    session.headers.pop("X-Auth", None)
-
-    session.get(f"{server}/two")
-    assert "x-auth" not in Recorder.received[-1]
+    session.get(f"{server.replace('127.0.0.1', 'localhost')}/two")
+    assert Recorder.cookies_sent[-1] == "sid=abc123"
 
 
 def test_clear_drops_a_server_set_cookie(server: str) -> None:
-    """``cookies.clear()`` must reach the rnet cookie store, not only the local dicts."""
+    """``cookies.clear()`` must reach the wreq cookie store, not only the local dicts."""
     session = RnetSession()
 
     session.get(f"{server}/set/sid=abc123")
@@ -252,11 +225,7 @@ def test_clear_before_the_client_exists_empties_the_jar_and_sends_nothing(server
     assert Recorder.cookies_sent[-1] == ""
 
 
-def test_a_later_header_rebuild_does_not_resurrect_cleared_cookies(server: str) -> None:
-    """``rebuild_client`` replays the buffered cookies and copies the old jar per origin.
-
-    A ``clear()`` that left either populated hands the cookie back on the next header removal.
-    """
+def test_a_later_header_removal_does_not_resurrect_cleared_cookies(server: str) -> None:
     session = RnetSession()
     session.headers["X-Auth"] = "secret"
 
@@ -269,33 +238,31 @@ def test_a_later_header_rebuild_does_not_resurrect_cleared_cookies(server: str) 
     assert Recorder.cookies_sent[-1] == ""
 
 
-def test_a_request_during_the_rebuild_still_carries_headers_and_cookies(server: str, monkeypatch) -> None:
-    """A request from another thread must never see a client with neither headers nor cookies.
-
-    ``rebuild_client`` publishes the new client before it carries the headers and the cookies,
-    so a request in that window goes out unauthenticated.
-    """
+def test_a_request_during_a_header_change_still_carries_headers_and_cookies(server: str) -> None:
+    """A request must go out whole while another thread adds and removes a session header."""
     session = RnetSession()
-    session.headers.update({"X-Auth": "secret", "X-Trace": "on"})
-
+    session.headers.update({"X-Auth": "secret"})
     session.get(f"{server}/set/sid=abc123")
-    session.get(f"{server}/before")
-    assert Recorder.cookies_sent[-1] == "sid=abc123"
+    done = threading.Event()
 
-    original = RnetCookieAdapter.flush_to_client
-    rebuilding: list[bool] = []
+    def change() -> None:
+        while not done.is_set():
+            session.headers["X-Trace"] = "on"
+            session.headers.pop("X-Trace", None)
 
-    def flush_with_a_request(self) -> None:
-        if rebuilding:
+    worker = threading.Thread(target=change)
+    worker.start()
+    try:
+        for _ in range(50):
             session.get(f"{server}/mid")
-        original(self)
+    finally:
+        done.set()
+        worker.join()
 
-    monkeypatch.setattr(RnetCookieAdapter, "flush_to_client", flush_with_a_request)
-    rebuilding.append(True)
-    session.headers.pop("X-Trace", None)
-
-    assert Recorder.received[-1].get("x-auth") == "secret"
-    assert Recorder.cookies_sent[-1] == "sid=abc123"
+    assert [r.get("x-auth") for r in Recorder.received[1:]] == ["secret"] * 50
+    assert Recorder.cookies_sent[1:] == ["sid=abc123"] * 50
+    session.get(f"{server}/after")
+    assert "x-trace" not in Recorder.received[-1]
 
 
 def path_session(*cookies: Cookie) -> RnetSession:
@@ -344,8 +311,8 @@ def test_clear_by_path_spares_the_other_path(server: str) -> None:
     assert session.cookies.get("h", path="/a") is None
 
 
-def test_a_rotated_path_cookie_survives_a_rebuild(server: str) -> None:
-    """A value the server set for a stored path cookie must win after ``rebuild_client`` and on save."""
+def test_a_rotated_path_cookie_survives_a_header_removal(server: str) -> None:
+    """A value the server set for a stored path cookie must win after a header removal and on save."""
     session = path_session(make_cookie("h", "STALE", "127.0.0.1", "/scoped"))
     session.headers["X-Auth"] = "secret"
 
@@ -375,6 +342,24 @@ def test_only_a_leading_dot_widens_a_cookie_to_subdomains() -> None:
     assert RnetCookieAdapter.to_rnet(make_cookie("s", "1", "www.example.com")).domain is None
 
 
+def test_the_cookie_of_the_host_itself_wins_over_one_of_a_parent_domain() -> None:
+    session = path_session(make_cookie("j", "own", "a.b.example"), make_cookie("j", "wide", ".b.example"))
+    session.cookies.set("lock", "1", domain="a.b.example", secure=True)
+    session._origins.update(("https://a.b.example", "http://a.b.example"))
+
+    assert {c.name: c.value for c in session.scoped_cookies() if c.domain == "a.b.example"} == {"j": "own", "lock": "1"}
+    assert session.export_origin_cookies()["http://a.b.example"] == "j=wide; j=own"
+
+
+def test_a_cookie_replaces_the_one_of_the_other_scope_on_the_wire(server: str) -> None:
+    """One name, host and path hold one cookie, whether it covers subdomains or not."""
+    session = path_session(make_cookie("j", "old", "127.0.0.1"))
+    session.cookies.update([make_cookie("j", "new", ".localhost"), make_cookie("j", "newest", "localhost")])
+
+    session.get(f"{server.replace('127.0.0.1', 'localhost')}/a")
+    assert Recorder.cookies_sent[-1] == "j=newest"
+
+
 def test_the_latest_write_answers_a_lookup_by_name() -> None:
     session = path_session(make_cookie("tok", "file", ".example.com"))
     session.cookies.update({"tok": "dict"})
@@ -397,15 +382,15 @@ def test_a_server_cookie_for_a_new_path_joins_the_store_but_not_the_jar() -> Non
         SimpleNamespace(
             url="https://cdn.example.com/videos/new/master.mpd",
             cookies=[
-                rnet.Cookie("tok", "fresh", path="/videos/new/"),
-                rnet.Cookie("dflt", "1"),
-                rnet.Cookie("root", "1", path="/"),
-                rnet.Cookie("wide", "1", domain="example.com", path="/videos/"),
-                rnet.Cookie("upper", "1", domain="EXAMPLE.com", path="/videos/"),
-                rnet.Cookie("foreign", "1", domain="other.example", path="/videos/"),
-                rnet.Cookie("tld", "1", domain="com", path="/videos/"),
-                rnet.Cookie("gone", "", path="/videos/", max_age=timedelta(0)),
-                rnet.Cookie("short", "1", path="/videos/", max_age=timedelta(seconds=60)),
+                wreq.Cookie("tok", "fresh", path="/videos/new/"),
+                wreq.Cookie("dflt", "1"),
+                wreq.Cookie("root", "1", path="/"),
+                wreq.Cookie("wide", "1", domain="example.com", path="/videos/"),
+                wreq.Cookie("upper", "1", domain="EXAMPLE.com", path="/videos/"),
+                wreq.Cookie("foreign", "1", domain="other.example", path="/videos/"),
+                wreq.Cookie("tld", "1", domain="com", path="/videos/"),
+                wreq.Cookie("gone", "", path="/videos/", max_age=timedelta(0)),
+                wreq.Cookie("short", "1", path="/videos/", max_age=timedelta(seconds=60)),
             ],
         )
     )
@@ -438,7 +423,7 @@ def test_a_cookie_on_an_ip_host_refuses_a_partial_domain() -> None:
     adapter.absorb(
         SimpleNamespace(
             url="https://10.0.0.5/seg.mp4",
-            cookies=[rnet.Cookie("part", "1", domain="0.5", path="/a/"), rnet.Cookie("own", "1", path="/a/")],
+            cookies=[wreq.Cookie("part", "1", domain="0.5", path="/a/"), wreq.Cookie("own", "1", path="/a/")],
         )
     )
     assert [(c.domain, c.name) for c in adapter.snapshot()] == [("10.0.0.5", "own")]

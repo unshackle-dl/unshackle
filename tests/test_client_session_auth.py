@@ -76,7 +76,7 @@ def test_rnet_session_sends_client_and_set_cookies():
 
 
 def test_a_path_cookie_a_server_set_reaches_the_client():
-    import rnet
+    import wreq
 
     from unshackle.core.session import RnetSession
 
@@ -84,7 +84,7 @@ def test_a_path_cookie_a_server_set_reaches_the_client():
     svc.absorb_cookies(
         SimpleNamespace(
             url="https://cdn.example.com/videos/title/master.mpd",
-            cookies=[rnet.Cookie("tok", "fresh", path="/videos/title/")],
+            cookies=[wreq.Cookie("tok", "fresh", path="/videos/title/")],
         )
     )
     _, cookies = client_session_auth(session_entry(service_instance=SimpleNamespace(session=svc), client_auth=True))

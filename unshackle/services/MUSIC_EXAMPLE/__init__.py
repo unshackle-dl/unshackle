@@ -104,7 +104,7 @@ class MUSIC_EXAMPLE(Service):
         self.device = device
         self.lyrics = lyrics
 
-        # super().__init__ wires up self.config, self.log, self.session (rnet TLS),
+        # super().__init__ wires up self.config, self.log, self.session (wreq TLS),
         # self.cache, self.title_cache, self.request_input, self.current_region,
         # and builds self.track_request from the global `dl` flags.
         super().__init__(ctx)

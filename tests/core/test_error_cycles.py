@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import rnet
+import wreq
 
 from tests.core.test_cenc import KEY_LINE, TRACK_KID, kid_pssh, playlist_track
 from tests.core.test_tool_failed import exits
@@ -44,12 +44,12 @@ def tool(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:
 
 
 def retried_request(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:
-    monkeypatch.setattr(RnetSession, "send_attempt", failing(1, rnet.BodyError("cut")))
+    monkeypatch.setattr(RnetSession, "send_attempt", failing(1, wreq.BodyError("cut")))
     assert RnetSession(max_retries=1, backoff_factor=0).get("https://example.invalid/").status_code == 200
 
 
 def failed_request(monkeypatch: pytest.MonkeyPatch, track: Video) -> None:
-    monkeypatch.setattr(RnetSession, "send_attempt", failing(2, rnet.BodyError("cut")))
+    monkeypatch.setattr(RnetSession, "send_attempt", failing(2, wreq.BodyError("cut")))
     with contextlib.suppress(MaxRetriesError):
         RnetSession(max_retries=1, backoff_factor=0).get("https://example.invalid/")
 

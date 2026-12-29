@@ -1,4 +1,4 @@
-"""An rnet HTTP session against a loopback HTTPS server with a self-signed certificate."""
+"""An RnetSession against a loopback HTTPS server with a self-signed certificate."""
 
 from __future__ import annotations
 
@@ -72,5 +72,5 @@ def test_verify_false_accepts_a_self_signed_certificate(self_signed_url: str) ->
 
 
 def test_default_session_refuses_a_self_signed_certificate(self_signed_url: str) -> None:
-    with pytest.raises(MaxRetriesError, match="certificate"):
+    with pytest.raises(MaxRetriesError, match="CERTIFICATE_VERIFY_FAILED"):
         RnetSession(max_retries=0).get(self_signed_url)

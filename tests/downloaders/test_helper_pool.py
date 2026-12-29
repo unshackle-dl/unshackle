@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import rnet
+import wreq
 from requests import HTTPError, Session
 
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
@@ -155,7 +155,7 @@ def test_a_connection_the_server_closed_while_idle_costs_no_try(
     [
         pytest.param(Session, lambda session, spec: session.cookies.clear() or spec, id="requests"),
         pytest.param(
-            lambda: RnetSession(impersonate=rnet.Impersonate.Chrome131, max_retries=0),
+            lambda: RnetSession(impersonate=wreq.Profile.Chrome131, max_retries=0),
             lambda session, spec: dict(spec, cookies=CookieJar()),
             id="rnet",
         ),

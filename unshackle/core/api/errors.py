@@ -12,11 +12,11 @@ import traceback
 from datetime import UTC, datetime
 from typing import Any
 
-import rnet.exceptions
+import wreq.exceptions
 from aiohttp import web
 
 from unshackle.core.remote_protocol import APIErrorCode
-from unshackle.core.session import failure_reason
+from unshackle.core.session import error_text, failure_reason
 from unshackle.core.utils.redact import redact_secrets
 
 
@@ -164,7 +164,7 @@ CATEGORIES: dict[APIErrorCode, tuple[str, str]] = {
 
 RETRYABLE = {APIErrorCode.NETWORK_ERROR, APIErrorCode.RATE_LIMITED, APIErrorCode.SERVICE_UNAVAILABLE}
 
-RNET_ERRORS = tuple(v for v in vars(rnet.exceptions).values() if isinstance(v, type) and issubclass(v, Exception))
+RNET_ERRORS = tuple(v for v in vars(wreq.exceptions).values() if isinstance(v, type) and issubclass(v, Exception))
 
 
 def categorized(code: APIErrorCode, text: str, context: dict[str, Any]) -> APIError:
@@ -190,7 +190,7 @@ def keyword_code(exc_str: str, root: BaseException) -> APIErrorCode:
         for keyword in ["geofence", "geoblock", "geo-block", "geolocation", "region", "not available in", "territory"]
     ):
         return APIErrorCode.GEOFENCE
-    if "proxy" in str(root).lower():
+    if "proxy" in error_text(root).lower():
         return APIErrorCode.INVALID_PROXY
     if any(keyword in exc_str for keyword in ["auth", "login", "credential", "unauthorized", "forbidden", "token"]):
         return APIErrorCode.AUTH_FAILED
@@ -257,7 +257,7 @@ def categorize_exception(
     for carrier in (exc, root):
         if isinstance(code := getattr(carrier, "error_code", None), APIErrorCode):
             return categorized(code, str(carrier), context)
-    code = keyword_code(f"{exc} {root}".lower(), root)
+    code = keyword_code(f"{error_text(exc)} {error_text(root)}".lower(), root)
     if isinstance(exc, RNET_ERRORS):
         return categorized(code, failure_reason(exc), context)
     return categorized(code, str(root if code == APIErrorCode.INVALID_PROXY else exc), context)

@@ -47,7 +47,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import click
-import rnet
+import wreq
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
@@ -68,7 +68,8 @@ from unshackle.core.constants import DOWNLOAD_CANCELLED, DownloadCancelled
 from unshackle.core.downloaders.ranges import has_range_header
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.session import (
-    ImpersonateOption,
+    MAX_REDIRECTS,
+    Emulation,
     RecordedSession,
     RnetCookieAdapter,
     RnetResponse,
@@ -84,8 +85,6 @@ log = logging.getLogger("boltcutter")
 # the package re-exports a requests() function under the submodule's name
 dl = importlib.import_module("unshackle.core.downloaders.requests")
 PROTOCOL = 9
-# rnet 2.4.2 stops at its tenth redirect, so its client follows nine
-RNET_REDIRECTS = 9
 
 
 @functools.cache
@@ -125,7 +124,7 @@ ITEM_KEYS = {"url", "headers", "proxies"}
 
 
 def emulation_name(preset: str | None) -> str | None:
-    """An rnet preset name (Safari17_4_1) as the wreq-util profile name (safari_17.4.1)."""
+    """A wreq preset name (Safari17_4_1) as the wreq-util profile name (safari_17.4.1)."""
     if not preset:
         return None
     name = re.sub(r"(?<=[a-z])(?=[A-Z0-9])", "_", preset).lower().replace("ok_http", "okhttp")
@@ -168,7 +167,7 @@ def session_spec(
             return requests_spec(session, urls)
         if dl.is_rnet_session(session):
             return rnet_spec(session)
-        raise Uncopyable(f"{type(session).__name__} is not a requests or rnet session")
+        raise Uncopyable(f"{type(session).__name__} is not a requests session or an RnetSession")
     except Uncopyable as e:
         raise Uncopyable(f"boltcutter cannot run the batch: {e}") from None
 
@@ -338,15 +337,14 @@ def rnet_spec(session: Any) -> dict[str, Any]:
     kwargs = session._client_kwargs
     preset = kwargs.get("impersonate")
     options: dict[str, Any] = {}
-    if isinstance(preset, ImpersonateOption):
-        os_name = preset.impersonate_os
+    if isinstance(preset, Emulation):
         options = dict(
-            platform=str(os_name).rsplit(".", 1)[-1].lower() if os_name is not None else None,
-            skip_http2=bool(preset.skip_http2),
-            skip_headers=bool(preset.skip_headers),
+            platform=str(preset.platform).rsplit(".", 1)[-1].lower(),
+            skip_http2=not preset.http2,
+            skip_headers=not preset.headers,
         )
-        preset = preset.impersonate
-    elif preset is not None and not isinstance(preset, rnet.Impersonate):
+        preset = preset.profile
+    elif preset is not None and not isinstance(preset, wreq.Profile):
         raise Uncopyable(f"the impersonate setting {type(preset).__name__} keeps no readable preset")
     verify = kwargs.get("verify", True)
     if not isinstance(verify, (bool, str, os.PathLike)):
@@ -365,7 +363,7 @@ def rnet_spec(session: Any) -> dict[str, Any]:
         http2_only=bool(kwargs.get("http2_only")),
         timeout=kwargs.get("timeout"),
         connect_timeout=kwargs.get("connect_timeout"),
-        max_redirects=RNET_REDIRECTS,
+        max_redirects=MAX_REDIRECTS,
         hooks=[hooks] if callable(hooks) else list(hooks),
         hook_kwargs={},
         **options,
@@ -450,7 +448,7 @@ def build_job(
     """The JSON job for the items: each has url and save_path, and may have headers or proxies.
 
     Only the HTTP session gives headers, cookies and the proxy, each cookie scoped to its own domain. The headers
-    of an rnet HTTP session go once at job level; a segment carries only its own headers and Cookie. A segment of
+    of an RnetSession go once at job level; a segment carries only its own headers and Cookie. A segment of
     a requests session carries the whole request that requests prepares for it. One URL of more than one worker, with no Range
     header and a save path that parts_may_write allows, gets ranged parts; a speed limit asks for grants instead. The cookies of the
     HTTP session also go to the jar of the helper, which sends them on a redirect to another host. A requests session
@@ -504,7 +502,7 @@ def build_job(
         timeout=spec.get("timeout"),
         prepared=requests_kind,
         cookies=jar_cookies(spec.get("cookies") or (), requests_kind),
-        max_redirects=spec.get("max_redirects", RNET_REDIRECTS),
+        max_redirects=spec.get("max_redirects", MAX_REDIRECTS),
         level=spec.get("level", 0),
         ciphers=[
             [
@@ -672,7 +670,7 @@ def cookie_header(
 
 
 def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The job headers and the segments of an rnet session: the session headers once, a Cookie per segment."""
+    """The job headers and the segments of an RnetSession: its own headers once, a Cookie per segment."""
     jar = RequestsCookieJar()
     for cookie in spec.get("cookies") or ():
         jar.set_cookie(cookie)
@@ -708,7 +706,7 @@ def rnet_segments(items: list[dict[str, Any]], spec: dict[str, Any]) -> tuple[di
 def jar_cookies(cookies: Iterable[Cookie], requests_kind: bool) -> list[list[str]]:
     """Each cookie as the URL and the Set-Cookie value that put it in the jar of the helper.
 
-    For an rnet session a cookie whose domain starts with a dot goes to the subdomains too, any other one only to its
+    For an RnetSession a cookie whose domain starts with a dot goes to the subdomains too, any other one only to its
     own host, as RnetSession.to_rnet sets it. For a requests session, as its cookie policy sends them: an expired
     cookie stays out, a named domain goes to its subdomains, a domain <host>.local also to a <host> with no dot, and a
     cookie with no domain goes to every host, with an empty URL.
@@ -785,28 +783,24 @@ class Unsent(io.BytesIO):
 
 
 def rnet_head(url: str, raw: HTTPResponse) -> SimpleNamespace:
-    """The rnet response at url, as RnetResponse reads it, from the urllib3 response of a head event.
+    """The wreq response at url, as RnetResponse reads it, from the urllib3 response of a head event.
 
-    The event carries each header byte as one char, and rnet reads a header value as UTF-8. rnet decodes a body with a
+    The event carries each header byte as one char, and RnetResponse reads a header value as UTF-8. wreq decodes a body with a
     content coding and drops its Content-Encoding and Content-Length, so this does too.
     """
     encoded = dl.is_content_encoded(raw.headers.get("Content-Encoding"))
-    headers = rnet.HeaderMap()
+    headers = wreq.HeaderMap()
     for name, value in raw.headers.items():
         if not (encoded and name.lower() in ("content-encoding", "content-length")):
             headers.append(name, value.encode("latin-1").decode("utf-8", "replace"))
     jar = CookieJar()
     jar.extract_cookies(MockResponse(raw.headers), urllib.request.Request(url))  # type: ignore[arg-type]
-    content_type = email.message.Message()
-    content_type["Content-Type"] = raw.headers.get("Content-Type", "")
     length = raw.headers.get("Content-Length", "")
     return SimpleNamespace(
-        status_code=raw.status,
-        ok=200 <= raw.status < 300,
+        status=raw.status,
         headers=headers,
         url=url,
-        content_length=0 if encoded else int(length) if length.isdigit() else None,
-        encoding=content_type.get_content_charset() or "utf-8",
+        content_length=int(length) if length.isdigit() and not encoded else None,
         cookies=[RnetCookieAdapter.to_rnet(c) for c in jar],
         bytes=raw.read,
         stream=lambda: iter((raw.read(),)),
@@ -818,7 +812,7 @@ def hook_verdict(event: dict[str, Any], spec: dict[str, Any]) -> tuple[str, Exce
     """The verdict of the response hooks of the HTTP session on the head event of a response, with its exception.
 
     The hooks run as dispatch_hook runs them, on the Response that the adapter would build for the request that
-    boltcutter sent, or for an rnet session on the RnetResponse that RnetSession.request() would return. A hook that
+    boltcutter sent, or for an RnetSession on the RnetResponse that RnetSession.request() would return. A hook that
     raises gives retry; a hook that returns a new response or
     reads a body the event does not carry gives stop. A status that an RnetSession retries gives go with no hook run,
     as RnetSession.request() raises on it before its hooks.

@@ -1,4 +1,4 @@
-"""A websocket opened through the rnet session: its handshake, its frames and its debug entry."""
+"""A websocket opened through an RnetSession: its handshake, its frames and its debug entry."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import rnet
+import wreq
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -87,7 +87,7 @@ async def test_a_ping_comes_to_the_caller_and_a_pong_goes_back() -> None:
     socket = await call(RnetSession().websocket, url("/ping"), GIVEN)
     first = await call(socket.recv)
     ping = await call(socket.recv)
-    await call(socket.send, rnet.Message.from_pong(ping.ping or b""))
+    await call(socket.send, wreq.Message.from_pong(bytes(ping.ping or b"")))
     await asyncio.wait_for(seen.pong.wait(), DEADLINE)
     await call(socket.close)
     await server.close()
@@ -104,7 +104,7 @@ async def test_each_handshake_writes_one_debug_entry(debug_log: Path) -> None:
     await call(socket.recv)
     await call(socket.close)
     await server.close()
-    with pytest.raises(rnet.ConnectionError):
+    with pytest.raises(wreq.ConnectionError):
         await call(session.websocket, closed_port().replace("http://", "ws://", 1), GIVEN)
 
     first, refused = [

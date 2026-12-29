@@ -72,7 +72,7 @@ class TimeoutHTTPAdapter(HTTPAdapter):
     which bypasses ``Session.request``. RnetSession bounds those too through its
     client, so this keeps parity. A per-request non-None ``timeout=`` wins.
     ``None`` (unset, or explicitly passed) gets the default, because the adapter
-    cannot distinguish the two, and rnet has no unbounded mode either.
+    cannot distinguish the two, and wreq has no unbounded mode either.
     """
 
     __attrs__ = [*HTTPAdapter.__attrs__, "default_timeout"]
@@ -275,7 +275,7 @@ class Service(TitleSource):
                 self.session.proxies.update({"all": proxy})
                 if isinstance(self.session, requests.Session):
                     run_proxy.pin(self.session)
-                # Don't set Proxy-Authorization manually: both rnet (Proxy.all) and
+                # Don't set Proxy-Authorization manually: both wreq (Proxy.all) and
                 # requests authenticate from the credentials embedded in the proxy URL.
                 # A manual header here was malformed (no "Basic " scheme) and broke
                 # plaintext-http forward-proxy requests with HTTP 407.
@@ -434,7 +434,7 @@ class Service(TitleSource):
         # Retry / pool policy mirrors RnetSession via the shared constants in session.py:
         # same total, forcelist, backoff cap, allowed_methods (incl. POST, so license
         # requests retry on both paths), and pool size. Accepted divergence: urllib3's
-        # backoff_jitter adds an absolute 0..N seconds whereas rnet jitters ±10% of the
+        # backoff_jitter adds an absolute 0..N seconds whereas RnetSession jitters ±10% of the
         # backoff, the only intentional difference, not worth hand-rolling a retry loop.
         session.mount(
             "https://",

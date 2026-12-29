@@ -133,7 +133,7 @@ class EXAMPLE(Service):
         self.fairplay = fairplay
         self.license_data: dict[str, Any] = {}
 
-        # super().__init__ wires up self.config, self.log, self.session (rnet TLS),
+        # super().__init__ wires up self.config, self.log, self.session (wreq TLS),
         # self.cache, self.title_cache, self.request_input, self.current_region,
         # and builds self.track_request from the global `dl` flags.
         super().__init__(ctx)
@@ -565,7 +565,7 @@ class EXAMPLE(Service):
     def get_fairplay_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:
         """Send the SPC (`challenge`) and return the CKC as bytes or base64 text; a retried SPC is refused, so no retries."""
         license_url = track.extra["fairplay_license_url"]
-        # An rnet session ignores mount(); there, pass max_retries=0 to post() instead.
+        # An RnetSession ignores mount(); there, pass max_retries=0 to post() instead.
         self.session.mount(license_url.split("?")[0], TimeoutHTTPAdapter())
         response = self.session.post(url=license_url, data=challenge)
         response.raise_for_status()

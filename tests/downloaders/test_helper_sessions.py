@@ -7,6 +7,7 @@ fails the batch.
 from __future__ import annotations
 
 import datetime
+import functools
 import importlib
 import re
 import shutil
@@ -24,7 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import rnet
+import wreq
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
@@ -323,7 +324,7 @@ def test_no_session_sends_the_given_headers_cookies_and_proxy(serve: Callable[..
 
 
 def rnet_session() -> RnetSession:
-    return RnetSession(impersonate=rnet.Impersonate.Chrome131, max_retries=0)
+    return RnetSession(impersonate=wreq.Profile.Chrome131, max_retries=0)
 
 
 @pytest.mark.usefixtures("native", "no_env_proxy")
@@ -568,7 +569,7 @@ def test_a_password_callback_runs_only_for_an_encrypted_key_and_once(
 
 def impersonate_option(**options: Any) -> Callable[[], RnetSession]:
     return lambda: RnetSession(
-        impersonate=rnet.ImpersonateOption(rnet.Impersonate.Chrome131, **options), verify=False, max_retries=0
+        impersonate=wreq.Emulation(wreq.Profile.Chrome131, **options), verify=False, max_retries=0
     )
 
 
@@ -577,8 +578,8 @@ def impersonate_option(**options: Any) -> Callable[[], RnetSession]:
     ("options", "agent"),
     [
         pytest.param({}, "Mozilla", id="defaults"),
-        pytest.param(dict(impersonate_os=rnet.ImpersonateOS.Android, skip_http2=True), "Android", id="os"),
-        pytest.param(dict(skip_headers=True), None, id="skip_headers"),
+        pytest.param(dict(platform=wreq.Platform.Android, http2=False), "Android", id="os"),
+        pytest.param(dict(headers=False), None, id="no_headers"),
     ],
 )
 def test_an_impersonate_option_keeps_its_os_and_skip_flags(
@@ -588,6 +589,7 @@ def test_an_impersonate_option_keeps_its_os_and_skip_flags(
     serve: Callable[..., Recorder],
     tmp_path: Path,
 ) -> None:
+    """The Android User-Agent differs in one character: the wreq-util of boltcutter writes a colon after Linux."""
     ctx = tls_context(pki)
     ctx.set_alpn_protocols(["http/1.1"])
     srv = serve(ctx)
@@ -597,7 +599,7 @@ def test_an_impersonate_option_keeps_its_os_and_skip_flags(
     make().get(f"{srv.url}/seg/0")
 
     by_native, by_session = srv.hits
-    assert by_native["user_agent"] == by_session["user_agent"]
+    assert (by_native["user_agent"] or "").replace("(Linux: ", "(Linux; ") == (by_session["user_agent"] or "")
     assert (agent in by_native["user_agent"]) if agent else by_native["user_agent"] is None
     (_, native_alpn), (_, session_alpn) = srv.hellos
     assert native_alpn == session_alpn
@@ -610,7 +612,7 @@ def test_the_timeout_of_an_rnet_client_limits_a_whole_request(
     srv = serve()
     srv.trickle = True
     monkeypatch.setattr(dl, "OUTAGE_ATTEMPTS", 1)
-    session = RnetSession(impersonate=rnet.Impersonate.Chrome131, timeout=1, max_retries=0)
+    session = RnetSession(impersonate=wreq.Profile.Chrome131, timeout=1, max_retries=0)
     started = time.monotonic()
     with pytest.raises(Exception, match="(?i)time"):
         list(dl.requests([f"{srv.url}/seg/0"], tmp_path, "{i}.bin", session=session, max_workers=1))
@@ -688,7 +690,7 @@ def test_the_session_keeps_a_cookie_a_segment_response_set_for_its_next_batch(
 def test_a_cookie_value_that_is_not_ascii_goes_out_in_the_bytes_of_the_session_kind(
     make: Callable[[], Any], value: str, sent: bytes, serve: Callable[..., Recorder], tmp_path: Path
 ) -> None:
-    """A requests session sends Latin-1 and an rnet session sends UTF-8; the server reads the header as Latin-1."""
+    """A requests session sends Latin-1 and an RnetSession sends UTF-8; the server reads the header as Latin-1."""
     srv = serve()
     srv.set_cookie = "late=caf\xe9; Path=/"
     session = make()
@@ -733,7 +735,7 @@ def chain(srv: Recorder, hops: int) -> str:
 @pytest.mark.usefixtures("native", "no_env_proxy")
 @pytest.mark.parametrize(
     ("make", "limit"),
-    [pytest.param(Session, 30, id="requests"), pytest.param(rnet_session, helper.RNET_REDIRECTS, id="rnet")],
+    [pytest.param(Session, 30, id="requests"), pytest.param(rnet_session, 9, id="rnet")],
 )
 @pytest.mark.parametrize("over", [0, 1], ids=["at-the-limit", "past-it"])
 def test_a_redirect_chain_ends_where_the_session_kind_ends_it(
@@ -1081,13 +1083,13 @@ def test_an_rnet_session_that_wraps_how_it_sends_fails_the_batch() -> None:
         def request(self, method: str, url: str, **kwargs: Any) -> Any:
             return super().request(method, url, **kwargs)
 
-    wrapped = RnetSession(impersonate=rnet.Impersonate.Chrome131)
+    wrapped = RnetSession(impersonate=wreq.Profile.Chrome131)
     inner = wrapped.request
     wrapped.request = lambda method, url, **kwargs: inner(method, url, **kwargs)  # type: ignore[method-assign]
     urls = ["https://cdn.example/seg/0"]
-    helper.session_spec(RnetSession(impersonate=rnet.Impersonate.Chrome131), urls=urls)
+    helper.session_spec(RnetSession(impersonate=wreq.Profile.Chrome131), urls=urls)
     with uncopyable("the HTTP session Sub overrides request()"):
-        helper.session_spec(Sub(impersonate=rnet.Impersonate.Chrome131), urls=urls)
+        helper.session_spec(Sub(impersonate=wreq.Profile.Chrome131), urls=urls)
     with uncopyable("the HTTP session replaces request()"):
         helper.session_spec(wrapped, urls=urls)
 
@@ -1146,8 +1148,28 @@ def test_a_ca_folder_of_hashed_files_is_the_trust_store(
 
 
 def test_an_impersonate_option_made_without_its_arguments_fails_the_batch() -> None:
-    with uncopyable("the impersonate setting ImpersonateOption keeps no readable preset"):
-        helper.session_spec(RnetSession(impersonate=rnet.ImpersonateOption.random()))
+    with uncopyable("the impersonate setting Emulation keeps no readable preset"):
+        helper.session_spec(RnetSession(impersonate=wreq.Emulation.random()))
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+def test_a_preset_that_boltcutter_does_not_know_fails_the_batch_in_one_line_with_its_name(
+    serve: Callable[..., Recorder], tmp_path: Path
+) -> None:
+    """Every preset of wreq is here, so a new one that boltcutter lacks changes the list."""
+    srv = serve()
+    unknown = {}
+    for name in (name for name in dir(wreq.Profile) if name[0].isupper()):
+        make = functools.partial(RnetSession, impersonate=getattr(wreq.Profile, name))
+        try:
+            fetch(make, [f"{srv.url}/seg/0"], tmp_path / name)
+        except OSError as error:
+            unknown[name] = str(error)
+
+    assert unknown == {
+        name: f"boltcutter: unknown emulation profile {helper.emulation_name(name)}"
+        for name in ("Chrome150", "Chrome151", "Chrome152", "Chrome153", "Chrome154", "Firefox152")
+    }
 
 
 ONLY_B = "machine 127.0.0.1 login u password p\n"

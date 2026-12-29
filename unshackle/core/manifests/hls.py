@@ -310,7 +310,7 @@ class HLS:
         res = session.get(url, **args)
 
         if not isinstance(res, (requests.Response, RnetResponse)):
-            raise TypeError(f"Expected response to be a requests.Response or rnet.Response, not {type(res)}")
+            raise TypeError(f"Expected response to be a requests.Response or RnetResponse, not {type(res)}")
         if not res.ok:
             raise requests.ConnectionError("Failed to request the M3U(8) document.", response=res)  # type: ignore[arg-type]
         content = utf8_text(res)
@@ -869,7 +869,7 @@ class HLS:
         res = unrecorded(session, "get", urljoin(init_section.base_uri, init_section.uri), headers=init_range_header)
 
         if not isinstance(res, (requests.Response, RnetResponse)):
-            raise TypeError(f"Expected response to be requests.Response or rnet.Response, not {type(res)}")
+            raise TypeError(f"Expected response to be requests.Response or RnetResponse, not {type(res)}")
         res.raise_for_status()
         return res.content
 
@@ -896,7 +896,7 @@ class HLS:
         else:
             response = session.get(track.url)
             if not isinstance(response, (requests.Response, RnetResponse)):
-                raise TypeError(f"Expected response to be a requests.Response or rnet.Response, not {type(response)}")
+                raise TypeError(f"Expected response to be a requests.Response or RnetResponse, not {type(response)}")
             if not response.ok:
                 raise click.ClickException(f"Failed to request the invariant M3U8 playlist: {response.status_code}")
 
