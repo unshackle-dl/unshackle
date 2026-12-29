@@ -651,6 +651,7 @@ def test_a_cookie_a_segment_response_sets_goes_with_the_next_segment_as_the_sess
         pytest.param(Session, True, "late=1; Path=/", "sid=42; late=1", "42", id="requests"),
         pytest.param(rnet_session, False, "late=1; Path=/", "late=1", None, id="rnet"),
         pytest.param(rnet_session, True, "sid=43; Path=/", "sid=43", "43", id="rnet-rotated"),
+        pytest.param(Session, False, "late=caf\xe9; Path=/", "late=caf\xe9", None, id="requests-latin-1"),
     ],
 )
 def test_the_session_keeps_a_cookie_a_segment_response_set_for_its_next_batch(
@@ -673,6 +674,48 @@ def test_the_session_keeps_a_cookie_a_segment_response_set_for_its_next_batch(
 
     assert srv.hits[1]["cookie"] == later
     assert session.cookies.get("sid") == kept_sid
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+@pytest.mark.parametrize(
+    ("make", "value", "sent"),
+    [
+        pytest.param(Session, "caf\xe9", b"c=caf\xe9", id="requests"),
+        pytest.param(rnet_session, "caf\xe9", b"c=caf\xc3\xa9", id="rnet"),
+        pytest.param(rnet_session, "\u20ac", b"c=\xe2\x82\xac", id="rnet-not-latin-1"),
+    ],
+)
+def test_a_cookie_value_that_is_not_ascii_goes_out_in_the_bytes_of_the_session_kind(
+    make: Callable[[], Any], value: str, sent: bytes, serve: Callable[..., Recorder], tmp_path: Path
+) -> None:
+    """A requests session sends Latin-1 and an rnet session sends UTF-8; the server reads the header as Latin-1."""
+    srv = serve()
+    srv.set_cookie = "late=caf\xe9; Path=/"
+    session = make()
+    session.cookies.set("c", value, domain="127.0.0.1")
+    session.headers["X-Id"] = b"caf\xe9" if make is Session else "7"
+    urls = [f"{srv.url}/seg/{i}" for i in range(2)]
+    list(dl.requests(urls, tmp_path, "{i}.bin", session=session, max_workers=1))
+
+    assert srv.hits[0]["cookie"].encode("latin-1") == sent
+    assert srv.hits[0]["x_id"] == ("caf\xe9" if make is Session else "7")
+    if make is Session:
+        assert cookie_set(srv.hits[1]) == ["c=caf\xe9", "late=caf\xe9"]
+
+
+@pytest.mark.usefixtures("native", "no_env_proxy")
+def test_a_requests_session_refuses_a_cookie_value_that_latin_1_cannot_hold(
+    serve: Callable[..., Recorder], tmp_path: Path
+) -> None:
+    srv = serve()
+    session = Session()
+    session.cookies.set("c", "\u20ac", domain="127.0.0.1")
+    try:
+        with pytest.raises(ValueError, match="Cookie"):
+            list(dl.requests([f"{srv.url}/seg/0"], tmp_path, "{i}.bin", session=session, max_workers=1))
+    finally:
+        DOWNLOAD_CANCELLED.clear()
+    assert srv.hits == []
 
 
 def cookie_set(hit: dict[str, Any]) -> list[str]:

@@ -520,7 +520,7 @@ def build_job(
         segmented=segmented,
         hooks=bool(spec.get("hooks")),
         netrc=logins,
-        headers=header_list(base),
+        headers=header_list(base, requests_kind),
         tuning=tune,
         segments=segments,
         **({"merge": merge} if merge else {}),
@@ -643,7 +643,7 @@ def prepared(session: Session, items: list[dict[str, Any]]) -> list[dict[str, An
         proxy_key = (host, tuple(sorted(own_proxies.items())))
         if proxy_key not in proxy_maps:
             proxy_maps[proxy_key] = session.merge_environment_settings(url, own_proxies, True, None, None)["proxies"]
-        headers = header_list(dict(request.headers))
+        headers = header_list(dict(request.headers), True)
         proxy = select_proxy(url, proxy_maps[proxy_key])
         if key and whole_folder and url.startswith(str(item["url"])):
             shared[key] = url[len(str(item["url"])) :], headers, proxy
@@ -735,9 +735,13 @@ def jar_cookies(cookies: Iterable[Cookie], requests_kind: bool) -> list[list[str
     return pairs
 
 
-def header_list(headers: dict[str, Any]) -> list[list[str]]:
-    """Headers as the [name, value] pairs of the job, without the unset ones."""
-    return [[k, v.decode() if isinstance(v, bytes) else str(v)] for k, v in headers.items() if v is not None]
+def header_list(headers: dict[str, Any], requests_kind: bool = False) -> list[list[str]]:
+    """Headers as the [name, value] pairs of the job, without the unset ones.
+
+    boltcutter sends a value of a requests session as Latin-1, so a bytes value of one is read as Latin-1.
+    """
+    encoding = "latin-1" if requests_kind else "utf-8"
+    return [[k, v.decode(encoding) if isinstance(v, bytes) else str(v)] for k, v in headers.items() if v is not None]
 
 
 def failure(event: dict[str, Any], url: str | None = None) -> Exception:
@@ -759,6 +763,8 @@ def failure(event: dict[str, Any], url: str | None = None) -> Exception:
     elif kind == "tls":
         exc = SSLError(text)
         coded(exc, APIErrorCode.NETWORK_ERROR)
+    elif kind == "header":
+        exc = ValueError(text)
     else:
         exc = OSError(text)
     if event.get("note"):
