@@ -293,26 +293,35 @@ def ffprobe(uri: bytes | Path) -> dict:
 
 
 FEED_PIPE_SIZE = 1 << 20
+FEED_EXIT_GRACE = 1.0
 
 
 def run_fed(
     feed: list[str], args: list[str], timeout: float | None
-) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
-    """Run args with the stdout of feed as its stdin; the finished args and feed. An exception kills both.
+) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess, bool]:
+    """Run args with the stdout of feed as its stdin; the finished args and feed, and True when args cut feed off.
 
-    The pipe holds FEED_PIPE_SIZE where the platform sets a pipe size (Linux). The stderr of feed goes to a
-    file, so a tool that writes much of it never blocks the other.
+    This process holds the read end of the pipe until args ends, so a feed still running FEED_EXIT_GRACE later
+    was cut off. An exception kills both. The pipe holds FEED_PIPE_SIZE where the platform sets a pipe size (Linux).
+    The stderr of feed goes to a file, so a tool that writes much of it never blocks the other.
     """
-    with tempfile.TemporaryFile() as feed_stderr:
-        source = subprocess.Popen(
+    with (
+        tempfile.TemporaryFile() as feed_stderr,
+        subprocess.Popen(
             feed, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=feed_stderr, pipesize=FEED_PIPE_SIZE
-        )
+        ) as source,
+    ):
         sink = None
         try:
             sink = subprocess.Popen(args, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            stdout, stderr = sink.communicate(timeout=timeout)
+            try:
+                source.wait(timeout=FEED_EXIT_GRACE)
+                cut_off = False
+            except subprocess.TimeoutExpired:
+                cut_off = True
             if source.stdout:
                 source.stdout.close()
-            stdout, stderr = sink.communicate(timeout=timeout)
             source.wait(timeout=timeout)
         except BaseException:
             for process in (sink, source):
@@ -324,6 +333,7 @@ def run_fed(
         return (
             subprocess.CompletedProcess(args, sink.returncode, stdout, stderr),
             subprocess.CompletedProcess(feed, source.returncode, b"", feed_stderr.read()),
+            cut_off,
         )
 
 
@@ -343,7 +353,7 @@ def run_step(
     you give `output` and it does not exist or is empty after the step. A timeout also
     raises RuntimeError. A failure that `handled` names (an exit code or a stderr text)
     still raises, but logs at DEBUG. With `feed`, the stdout of that command is the
-    step's stdin, and a feed that fails for another reason than a closed pipe adds its
+    step's stdin, and a feed that fails and that the step did not cut off adds its
     name and stderr tail as the last line.
     """
     if output is not None:
@@ -351,13 +361,14 @@ def run_step(
 
     str_args = [str(a) for a in args]
     fed: subprocess.CompletedProcess | None = None
+    cut_off = False
     start = time.monotonic()
     try:
         with console.status(status, spinner="dots") if status else nullcontext():
             if feed is None:
                 p = subprocess.run(str_args, capture_output=True, timeout=timeout)
             else:
-                p, fed = run_fed([str(a) for a in feed], str_args, timeout)
+                p, fed, cut_off = run_fed([str(a) for a in feed], str_args, timeout)
     except subprocess.TimeoutExpired:
         if output is not None:
             output.unlink(missing_ok=True)
@@ -379,6 +390,7 @@ def run_step(
                 "arg_count": len(str_args),
                 "returncode": p.returncode,
                 "feed_returncode": fed.returncode if fed else None,
+                "feed_cut_off": cut_off,
                 "duration_ms": round((time.monotonic() - start) * 1000, 1),
                 "output": str(output) if output else None,
                 "output_size": output.stat().st_size if output and output.exists() else 0,
@@ -390,7 +402,7 @@ def run_step(
         if output is not None:
             output.unlink(missing_ok=True)
         reports = [(label, stderr)] if p.returncode or bad_output else []
-        if fed and fed.returncode and b"Broken pipe" not in fed.stderr:
+        if fed and fed.returncode and not cut_off:
             reports.append((Path(fed.args[0]).name, fed.stderr))
         reports = reports or [(label, stderr)]
         raise RuntimeError(
