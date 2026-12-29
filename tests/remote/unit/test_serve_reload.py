@@ -84,7 +84,7 @@ def test_config_check_that_exits_is_rejected_not_fatal(
 
     with caplog.at_level(logging.ERROR, logger=LOG.name):
         assert _reload(app) is False
-    assert [r.getMessage() for r in caplog.records] == [
+    assert [r.getMessage() for r in caplog.records if r.name == LOG.name] == [
         "Config reload rejected, keeping the running config: filename_replacements must map text to text, not {'&': None}"
     ]
     assert set(app["config"]["users"]) == {"old", "api"}
@@ -143,7 +143,7 @@ def test_job_settings_must_be_whole_numbers_of_1_or_more(
 
     with caplog.at_level(logging.ERROR, logger=LOG.name):
         assert _reload(app) is False
-    assert [r.getMessage() for r in caplog.records] == [
+    assert [r.getMessage() for r in caplog.records if r.name == LOG.name] == [
         f"Config reload rejected, keeping the running config: serve.{key} must be a whole number of 1 or more, not {value!r}"
     ]
     assert set(app["config"]["users"]) == {"old", "api"}

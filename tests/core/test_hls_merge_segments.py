@@ -315,6 +315,8 @@ def dv_records(path: Path) -> list[str]:
 
 def mkv(path: Path) -> Path:
     """`path` muxed by mkvmerge."""
+    if not binaries.MKVToolNix:
+        pytest.skip("requires mkvmerge")
     out = path.with_suffix(".mkv")
     subprocess.run([str(binaries.MKVToolNix), "-q", "-o", str(out), str(path)], check=True)  # nosec B603
     return out

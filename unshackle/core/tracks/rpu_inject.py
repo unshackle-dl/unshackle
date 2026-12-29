@@ -80,7 +80,7 @@ class RpuInjection:
         try:
             self.read_layout()
         except OSError as e:
-            if e.errno != errno.EINVAL:
+            if e.errno not in (errno.EINVAL, errno.EOVERFLOW):
                 raise
             raise ValueError("a box size that no file can have") from None
 

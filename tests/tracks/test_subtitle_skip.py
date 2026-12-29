@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import signal
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -239,7 +240,7 @@ def test_a_failure_in_one_pool_cancels_the_other(failing, error):
 @pytest.mark.skipif(os.name != "posix", reason="the test sends SIGINT to the main thread")
 def test_a_second_ctrl_c_ends_the_wait_for_both_pools(monkeypatch):
     main = threading.main_thread().ident
-    waiting, release = threading.Event(), threading.Event()
+    waiting, release, pressed = threading.Event(), threading.Event(), threading.Event()
     submitted = threading.Semaphore(0)
     ended: list[str] = []
 
@@ -250,7 +251,11 @@ def test_a_second_ctrl_c_ends_the_wait_for_both_pools(monkeypatch):
             return future
 
         def shutdown(self, *args, **kwargs):
+            """Join after the second SIGINT is sent: one that arrives while the join starts to block does not end it."""
             waiting.set()
+            deadline = time.monotonic() + WAIT
+            while not pressed.is_set() and time.monotonic() < deadline:
+                time.sleep(0.001)
             super().shutdown(*args, **kwargs)
 
     monkeypatch.setattr(dl_module, "ThreadPoolExecutor", Pool)
@@ -261,6 +266,7 @@ def test_a_second_ctrl_c_ends_the_wait_for_both_pools(monkeypatch):
             signal.pthread_kill(main, signal.SIGINT)
             assert waiting.wait(WAIT) and DOWNLOAD_CANCELLED.is_set()
             signal.pthread_kill(main, signal.SIGINT)
+            pressed.set()
         release.wait(WAIT)
         ended.append(track.id)
 

@@ -221,7 +221,7 @@ def test_the_cli_help_lists_every_command_file() -> None:
     result = CliRunner().invoke(main, ["--help"])
     names = {path.stem.replace("_", "-") for path in Path(commands.__file__).parents[1].glob("commands/*.py")}
     assert main.list_commands(click.Context(main)) == sorted(names - {"--init--"})
-    assert all(f" {name} " in result.output for name in names - {"--init--"})
+    assert all(f" {name} " in click.unstyle(result.output) for name in names - {"--init--"})
     assert "failed to import" not in result.output
 
 
