@@ -145,20 +145,21 @@ def test_a_paged_file_becomes_an_m4a_file_through_mp4box(tmp_path: Path, monkeyp
     calls: list[list[str]] = []
     streams: list[bytes] = []
 
-    def step(args: list[str | Path], *, output: Path | None, label: str = "") -> bytes:
+    def step(args: list[str | Path], *, output: Path | None, label: str = "", cwd: Path) -> bytes:
         calls.append([str(arg) for arg in args])
-        streams.append(Path(args[4][:-4]).read_bytes())
+        streams.append((cwd / str(args[4])[:-4]).read_bytes())
         output.write_bytes(b"M4A")
         return b""
 
     monkeypatch.setattr(binaries, "MP4Box", Path("MP4Box"))
     monkeypatch.setattr("unshackle.core.drm.clearkey_ctr.run_step", step)
-    path = tmp_path / "track.m4a"
+    (folder := tmp_path / "temp 100%").mkdir()
+    path = folder / "track%.m4a"
     path.write_bytes(ctr_encrypt(TRIMMABLE))
 
     keyed(PAGED_AAC).decrypt(path)
 
-    adts, output = Path(calls[0][4].removesuffix(":psx")), Path(calls[0][-1])
+    adts, output = folder / calls[0][4].removesuffix(":psx"), Path(calls[0][-1])
     assert path.read_bytes() == b"M4A"
     assert streams == [to_adts(TRIMMABLE)]
     assert calls == [
@@ -167,21 +168,22 @@ def test_a_paged_file_becomes_an_m4a_file_through_mp4box(tmp_path: Path, monkeyp
             "-for-test",
             "--moovts=-1",
             "-add",
-            f"{adts}:psx",
+            f"{adts.name}:psx",
             "-edits",
             "1=re0-1000/44100,6081/44100",
             "-new",
             str(output),
         ]
     ]
-    assert adts.parent == output.parent == tmp_path and adts.suffix == ".aac" and output.suffix == ".m4a"
-    assert list(tmp_path.iterdir()) == [path]
+    assert "%" not in adts.name and adts.suffix == ".aac"
+    assert output.parent == folder and output.suffix == ".m4a"
+    assert list(folder.iterdir()) == [path]
 
 
 def test_a_failed_mp4box_step_leaves_one_adts_stream(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def fail(args: list[str | Path], *, output: Path | None, label: str = "") -> bytes:
+    def fail(args: list[str | Path], *, output: Path | None, label: str = "", cwd: Path | None = None) -> bytes:
         raise RuntimeError(f"{label} failed: unknown option")
 
     monkeypatch.setattr(binaries, "MP4Box", Path("MP4Box"))
@@ -197,6 +199,18 @@ def test_a_failed_mp4box_step_leaves_one_adts_stream(
     assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
         "MP4Box failed on track.decrypted.m4a, wrote one ADTS stream"
     ]
+
+
+@pytest.mark.skipif(binaries.MP4Box is None, reason="requires MP4Box")
+def test_mp4box_reads_a_paged_file_in_a_folder_with_a_percent_sign(tmp_path: Path) -> None:
+    (folder := tmp_path / "temp 100%").mkdir()
+    path = folder / "track%20x%.m4a"
+    path.write_bytes(ctr_encrypt(TRIMMABLE))
+
+    keyed(PAGED_AAC).decrypt(path)
+
+    assert path.read_bytes()[4:8] == b"ftyp"
+    assert list(folder.iterdir()) == [path]
 
 
 def test_any_failure_after_the_decrypt_keeps_only_the_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

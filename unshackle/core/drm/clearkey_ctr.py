@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -107,14 +109,16 @@ def rewrite_paged(path: Path) -> None:
     """Replace a decrypted paged AAC file with the M4A file MP4Box makes of it, or with one ADTS stream.
 
     The M4A file declares HE-AACv2, and its edit list skips the coder delay and ends at the sample count of the header
-    page. Without MP4Box, or when its step fails, the file is one ADTS stream, which declares AAC-LC.
+    page. Without MP4Box, or when its step fails, the file is one ADTS stream, which declares AAC-LC. MP4Box runs in
+    the folder of the file and reads the ADTS stream by a name with no "%": GPAC before 2.4 cuts an `-add` path there.
     """
     data = path.read_bytes()
     stream = to_adts(data)
     tool, timing = binaries.MP4Box, cut(data)
     if tool and timing:
         delay, true, rate = timing
-        adts, output = path.with_suffix(".paged.aac"), path.with_suffix(".paged.m4a")
+        adts = path.with_name(f"paged_{os.getpid()}_{threading.get_ident()}.aac")
+        output = path.with_suffix(".paged.m4a")
         try:
             adts.write_bytes(stream)
             run_step(
@@ -123,14 +127,15 @@ def rewrite_paged(path: Path) -> None:
                     "-for-test",
                     "--moovts=-1",
                     "-add",
-                    f"{adts}:psx",
+                    f"{adts.name}:psx",
                     "-edits",
                     f"1=re0-{true}/{rate},{delay}/{rate}",
                     "-new",
-                    output,
+                    output.absolute(),
                 ],
                 output=output,
                 label="paged AAC to M4A",
+                cwd=path.parent,
             )
             output.replace(path)
             return

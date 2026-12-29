@@ -5,7 +5,9 @@ import logging
 import math
 import os
 import re
+import shutil
 import subprocess
+import threading
 import time
 from enum import Enum
 from pathlib import Path
@@ -465,18 +467,26 @@ class Audio(Track):
         """Rewrite the track as an unfragmented .m4a with MP4Box, for the codecs FFmpeg cannot write into MP4.
 
         `chapters` is an OGM chapter file, added after the cut as Nero chapters only: GPAC writes no QuickTime
-        chapter track into an audio-only file.
+        chapter track into an audio-only file. GPAC before 2.4 cuts an `-add` path at its last "%", so MP4Box runs in
+        the folder of the input and reads it by a name with no "%".
         """
         if not binaries.MP4Box:
             raise OSError(f"MP4Box (GPAC) not found, the {getattr(self.codec, 'value', None)} remux needs it")
-        candidate = source.with_name(f"{source.stem}_init.mp4")
+        candidate = source.with_name(f"mp4box_in_{os.getpid()}_{threading.get_ident()}.mp4")
         output = source.with_name(f"{source.stem}_music.m4a")
         try:
             prepared = prepare_for_mp4box(source, candidate, self.id)
+            if "%" in prepared.name:
+                try:
+                    os.link(prepared, candidate)
+                except OSError:
+                    shutil.copyfile(prepared, candidate)
+                prepared = candidate
             run_step(
-                [binaries.MP4Box, "-for-test", "-add", f"{prepared}#audio", "-new", output],
+                [binaries.MP4Box, "-for-test", "-add", f"{prepared.name}#audio", "-new", output.absolute()],
                 output=output,
                 label="music MP4Box remux",
+                cwd=prepared.parent,
             )
             if duration:
                 cut = source.with_name(f"{source.stem}_cut.m4a")

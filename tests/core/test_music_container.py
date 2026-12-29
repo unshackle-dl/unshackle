@@ -11,8 +11,10 @@ either way.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import mutagen
@@ -306,3 +308,47 @@ def test_a_chapter_fault_keeps_the_remux(
     assert chapters_in(track.path) == []
     assert "Chapters skipped for audio track a1" in caplog.text
     assert sorted(p.name for p in tmp_path.iterdir()) == ["track_music.m4a"]
+
+
+@pytest.mark.skipif(binaries.MP4Box is None, reason="requires MP4Box")
+def test_mp4box_reads_a_percent_sign_in_the_folder_and_the_file_name(tmp_path: Path) -> None:
+    (folder := tmp_path / "temp 100%").mkdir()
+    track = make_track(fragmented_mp4(folder / "track%20x%.mp4", "aac"), Audio.Codec.AAC)
+
+    output = track.mp4box_music_container(track.path, 1.0, 2.0)
+
+    assert header_length(output) == pytest.approx(2.0, abs=0.3)
+    assert sorted(p.name for p in folder.iterdir()) == ["track%20x%.mp4", "track%20x%_music.m4a"]
+
+
+@pytest.mark.parametrize("link", [True, False])
+def test_mp4box_gets_no_percent_sign_and_its_alias_goes_when_the_step_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: bool
+) -> None:
+    (folder := tmp_path / "temp 100%").mkdir()
+    track = make_track(fragmented_mp4(folder / "track%.mp4", "aac"), Audio.Codec.AAC)
+    (kept := folder / "kept.mp4").write_bytes(b"kept")
+    os.link(kept, folder / f"mp4box_in_{os.getpid()}_{threading.get_ident()}.mp4")
+    calls: list[tuple[list[str], Path | None]] = []
+
+    def fail(args: list[str | Path], *, cwd: Path | None = None, **kwargs: object) -> bytes:
+        calls.append(([str(a) for a in args], cwd))
+        raise RuntimeError("music MP4Box remux failed")
+
+    monkeypatch.setattr(binaries, "MP4Box", Path("MP4Box"))
+    monkeypatch.setattr("unshackle.core.tracks.audio.run_step", fail)
+    if not link:
+
+        def refuse(source: Path, target: Path) -> None:
+            raise OSError("no hard links on this volume")
+
+        monkeypatch.setattr(os, "link", refuse)
+
+    with pytest.raises(RuntimeError):
+        track.mp4box_music_container(track.path, 0.0, None)
+
+    (command, cwd), *_ = calls
+    added = command[command.index("-add") + 1]
+    assert cwd == folder and "%" not in added
+    assert kept.read_bytes() == b"kept"
+    assert sorted(p.name for p in folder.iterdir()) == ["kept.mp4", "track%.mp4"]

@@ -51,6 +51,22 @@ def test_a_failed_feed_ends_the_error_with_its_name_and_text(tmp_path: Path) -> 
     assert str(raised.value) == f"step failed: \n{Path(sys.executable).name} failed: No such file"
 
 
+@pytest.mark.parametrize(
+    ("feed", "step"),
+    [
+        (None, "open('out.txt', 'w').write(open('in.txt').read())"),
+        ("print(open('in.txt').read(), end='')", "import sys; open('out.txt', 'w').write(sys.stdin.read())"),
+    ],
+)
+def test_the_step_and_its_feed_run_in_the_given_folder(tmp_path: Path, feed: str | None, step: str) -> None:
+    (folder := tmp_path / "temp 100%").mkdir()
+    (folder / "in.txt").write_text("in")
+
+    run_step(python(step), feed=feed and python(feed), output=folder / "out.txt", cwd=folder)
+
+    assert (folder / "out.txt").read_text() == "in"
+
+
 ENDLESS = "import sys\nwhile True: sys.stdout.buffer.write(b'x' * 65536)"
 ENDLESS_IN_OTHER_WORDS = (
     "import os, sys\ntry:\n    while True: sys.stdout.buffer.write(b'x' * 65536)\n"

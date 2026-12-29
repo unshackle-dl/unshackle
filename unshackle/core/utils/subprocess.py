@@ -300,7 +300,7 @@ FEED_EXIT_GRACE = 1.0
 
 
 def run_fed(
-    feed: list[str], args: list[str], timeout: float | None
+    feed: list[str], args: list[str], timeout: float | None, cwd: Path | None = None
 ) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess, bool]:
     """Run args with the stdout of feed as its stdin; the finished args and feed, and True when args cut feed off.
 
@@ -311,12 +311,12 @@ def run_fed(
     with (
         tempfile.TemporaryFile() as feed_stderr,
         subprocess.Popen(
-            feed, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=feed_stderr, pipesize=FEED_PIPE_SIZE
+            feed, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=feed_stderr, pipesize=FEED_PIPE_SIZE, cwd=cwd
         ) as source,
     ):
         sink = None
         try:
-            sink = subprocess.Popen(args, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            sink = subprocess.Popen(args, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
             stdout, stderr = sink.communicate(timeout=timeout)
             try:
                 source.wait(timeout=FEED_EXIT_GRACE)
@@ -349,6 +349,7 @@ def run_step(
     timeout: float | None = None,
     handled: tuple[int | str, ...] = (),
     feed: Sequence[str | Path] | None = None,
+    cwd: Path | None = None,
 ) -> bytes:
     """Operate a CLI step that writes to `output` (when provided). Returns stderr bytes.
 
@@ -357,7 +358,7 @@ def run_step(
     raises RuntimeError. A failure that `handled` names (an exit code or a stderr text)
     still raises, but logs at DEBUG. With `feed`, the stdout of that command is the
     step's stdin, and a feed that fails and that the step did not cut off adds its
-    name and stderr tail as the last line.
+    name and stderr tail as the last line. The step runs in `cwd` when given.
     """
     if output is not None:
         output.unlink(missing_ok=True)
@@ -369,9 +370,9 @@ def run_step(
     try:
         with console.status(status, spinner="dots") if status else nullcontext():
             if feed is None:
-                p = subprocess.run(str_args, capture_output=True, timeout=timeout)
+                p = subprocess.run(str_args, capture_output=True, timeout=timeout, cwd=cwd)
             else:
-                p, fed, cut_off = run_fed([str(a) for a in feed], str_args, timeout)
+                p, fed, cut_off = run_fed([str(a) for a in feed], str_args, timeout, cwd)
     except subprocess.TimeoutExpired:
         if output is not None:
             output.unlink(missing_ok=True)
