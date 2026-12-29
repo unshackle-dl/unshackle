@@ -97,6 +97,14 @@ async def test_server_flags_a_served_pair_with_its_own_vault_name(session, monke
     assert len(vault.flagged) == 1
 
 
+async def test_a_kid_that_was_never_served_is_logged_clean_and_short(session, caplog):
+    with caplog.at_level(logging.WARNING), pytest.raises(APIError):
+        await handlers.session_bad_key_handler({"kid": "ab\r\n\x1b[31m[forged]" + "f" * 500, "key": "v"}, "sess")
+    (record,) = caplog.records
+    assert "never served: ab[31m[forged]" in record.message
+    assert record.message.isprintable() and len(record.message) < 150
+
+
 async def test_server_does_not_flag_a_pair_its_cdm_licensed(session):
     entry, vault = session
     resp = await handlers.session_bad_key_handler({"kid": CDM_KID.hex, "key": "c"}, "sess")

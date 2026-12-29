@@ -15,9 +15,10 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from requests import RequestException, Session
+from requests import RequestException
 
 from unshackle.core.cdm.loader import system_of
+from unshackle.core.secret_session import SecretSession
 
 if TYPE_CHECKING:
     from pywidevine import DeviceTypes, Key
@@ -108,7 +109,7 @@ class HttpCdm(ABC):
         if device_type:
             self.device_type = self.get_device_type_enum(device_type)
         self._sessions: dict[bytes, dict[str, Any]] = {}
-        self._http_session = Session()
+        self._http_session = SecretSession()
         self._http_session.headers.update({"Content-Type": "application/json", **headers})
 
     def get_device_type_enum(self, device_type: str) -> DeviceTypes:

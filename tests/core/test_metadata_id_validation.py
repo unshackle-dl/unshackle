@@ -140,7 +140,7 @@ def test_api_accepts_what_the_cli_accepts(payload: dict) -> None:
     assert refusal(payload) is None
 
 
-@pytest.mark.parametrize("value", ["0", "mal:0", "²"])
+@pytest.mark.parametrize("value", ["0", "mal:0", "²", pytest.param("9" * 5000, id="5000-digits")])
 def test_api_refuses_what_the_cli_refuses(value: str) -> None:
     err = refusal({"anilist_id": value})
     assert err and "anilist" in err

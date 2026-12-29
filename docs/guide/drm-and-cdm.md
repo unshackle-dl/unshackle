@@ -507,7 +507,8 @@ When an HLS playlist references a content key with an `EXT-X-KEY` tag, unshackle
 fetches the content key directly (from the given URI or an inline `data:` URL) and
 decrypts each segment in-process with AES-CBC. There is no device, no CDM, and no
 licence challenge, so you do not set anything up. unshackle decrypts such tracks
-automatically during download.
+automatically during download. Segments before the first `EXT-X-KEY` tag are clear, and unshackle
+keeps them as they are.
 
 The `EXT-X-KEY` URI must return a content key of exactly 16 bytes, or the download stops with an error.
 If a decrypted segment has no valid PKCS7 padding, unshackle keeps the output and
@@ -697,7 +698,8 @@ merged file once. The README of each plugin gives its device files, its tools an
   In a remote session that the client's device licenses, the service on the server reads the
   values that the client sent, so it picks the data that the client's device can license.
   In a remote session that uses the server CDM, the server licenses a plugin DRM that licenses locally
-  with its own plugin device, under the licence cap of the API key. With `--cdm-only`, in a session
+  with its own plugin device, under the licence cap of the API key, and stores the content key in its
+  [key vaults](vaults.md). With `--cdm-only`, in a remote session
   that the client licenses, and for a track above the cap, the client licenses with its own plugin
   device. The plugin data can be bound to the device that the service on the server read, so a
   different client device can fail to read it.
@@ -735,7 +737,9 @@ merged file once. The README of each plugin gives its device files, its tools an
   segment under the init segment of an encrypted segment stops the track with one line, as for the bridge.
 - **Service licence over `--remote`:** the server licenses such a track in a server-CDM remote session, after
   its vaults and under the licence cap, with one licence for each pair of key tag and init segment key ID, and
-  sends only the KIDs and the content keys. The key ID of a pair is that of the `tenc` box of the init segment.
+  sends only the KIDs and the content keys. The server stores each content key in its [key vaults](vaults.md),
+  so the next remote session gets it from there with no licence. A content key with a stand-in KID goes to no
+  vault. The key ID of a pair is that of the `tenc` box of the init segment.
   When the `tenc` key ID is all zeros and the playlist has exactly one key tag of the plugin, the `pssh` boxes
   of the init segment name it. An init segment that names no key ID stops the track with
   `The init segment of track <id> names no Key ID for its <label> key tag`, as on the machine that runs the

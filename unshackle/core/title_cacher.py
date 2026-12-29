@@ -23,7 +23,6 @@ class TitleCacher:
     """
 
     def __init__(self, service_name: str) -> None:
-        self.service_name = service_name
         self.log = logging.getLogger(f"{service_name}.TitleCache")
         self.cacher = Cacher(service_name)
         self.stats = {"hits": 0, "misses": 0, "fallbacks": 0}
@@ -89,11 +88,13 @@ class TitleCacher:
 
         if reset_cache:
             self.log.info(f"Clearing cache for {cache_key}")
-            cache_path = (config.directories.cache / self.service_name / cache_key).with_suffix(".json")
-            if cache_path.exists():
-                cache_path.unlink()
-
-        cache = self.cacher.get(cache_key, version=1)
+            cache = self.cacher.empty_entry(cache_key)
+            try:
+                cache.path.unlink(missing_ok=True)
+            except OSError as e:
+                self.log.warning(f"Cache entry {cache_key} cannot be deleted: {e.strerror}")
+        else:
+            cache = self.cacher.get_refetchable(cache_key, self.log, logging.WARNING)
 
         if cache and not cache.expired:
             self.stats["hits"] += 1
@@ -105,14 +106,6 @@ class TitleCacher:
 
         try:
             titles = fetch_function()
-
-            if titles:
-                self.log.debug(f"Successfully fetched titles for {title_id}, updating cache")
-                cache = self.cacher.get(cache_key, version=1)
-                cache.set(titles, expiration=datetime.now() + timedelta(seconds=config.title_cache_time))
-
-            return titles
-
         except Exception as e:
             if cache and cache.data and cache.expiration:
                 current_time = datetime.now()
@@ -130,14 +123,20 @@ class TitleCacher:
 
                     extended_expiration = current_time + timedelta(minutes=5)
                     if extended_expiration < max_retention_time:
-                        cache.expiration = extended_expiration
-                        cache.set(cache.data, expiration=extended_expiration)
+                        cache.set_refetchable(cache.data, extended_expiration, self.log, logging.WARNING)
 
                     return cache.data
                 else:
                     self.log.error(f"API call failed and cached data for {title_id} exceeded maximum retention time")
 
             raise
+
+        if titles:
+            self.log.debug(f"Successfully fetched titles for {title_id}, updating cache")
+            expiration = datetime.now() + timedelta(seconds=config.title_cache_time)
+            cache.set_refetchable(titles, expiration, self.log, logging.WARNING)
+
+        return titles
 
     def get_cached_provider(
         self,
@@ -152,7 +151,7 @@ class TitleCacher:
             return None
 
         cache_key = self.generate_cache_key(title_id, region, account_hash)
-        cache = self.cacher.get(cache_key, version=1)
+        cache = self.cacher.get_refetchable(cache_key, self.log)
 
         if not cache or not cache.data:
             return None
@@ -204,7 +203,7 @@ class TitleCacher:
             return
 
         cache_key = self.generate_cache_key(title_id, region, account_hash)
-        cache = self.cacher.get(cache_key, version=1)
+        cache = self.cacher.get_refetchable(cache_key, self.log)
 
         if not cache or not cache.data:
             self.log.debug(f"Cannot cache {provider_name} data: no title cache exists for {title_id}")
@@ -237,8 +236,8 @@ class TitleCacher:
             }
 
         setattr(cache.data, f"{provider_name}_data", cache_entry)
-        cache.set(cache.data, expiration=cache.expiration)
-        self.log.debug(f"Cached {provider_name} data for {title_id}")
+        self.log.debug(f"Caching {provider_name} data for {title_id}")
+        cache.set_refetchable(cache.data, cache.expiration, self.log)
 
 
 def get_account_hash(credential: Credential | None, cookie_file: str | None = None) -> str | None:

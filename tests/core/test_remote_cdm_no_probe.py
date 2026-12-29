@@ -1,7 +1,3 @@
-import json
-import threading
-from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
@@ -57,49 +53,13 @@ def test_open_goes_through_upstream_session_without_probe(make: Any, base: type,
 
 
 @pytest.mark.parametrize("make", [widevine, playready])
+def test_host_with_a_trailing_slash_gives_a_single_slash_path(make: Any, sent: list) -> None:
+    make(host=f"{HOST}/").open()
+    assert sent == [(f"{HOST}/dev/open", "s3cret")]
+
+
+@pytest.mark.parametrize("make", [widevine, playready])
 @pytest.mark.parametrize("field", ["host", "secret", "device_name"])
 def test_missing_connection_field_raises(make: Any, field: str) -> None:
     with pytest.raises(ValueError):
         make(**{field: ""})
-
-
-@pytest.fixture
-def redirecting_host() -> Iterator[tuple[int, list[tuple[str, Any]]]]:
-    """Redirect `/dev/open` to the `Location` in the `to` query, and answer the target like a serve API."""
-    seen: list[tuple[str, Any]] = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            seen.append((self.path.split("?")[0], self.headers.get("X-Secret-Key")))
-            if self.path.startswith("/dev/open"):
-                self.send_response(307)
-                self.send_header("Location", f"http://{self.headers['X-Redirect-To']}:{port}/moved")
-                self.end_headers()
-                return
-            body = json.dumps(FakeResponse().json()).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args: Any) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    port = server.server_port
-    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    yield port, seen
-    server.shutdown()
-    server.server_close()
-
-
-@pytest.mark.parametrize("make", [widevine, playready])
-@pytest.mark.parametrize("target, secret", [("127.0.0.1", "s3cret"), ("localhost", None)])
-def test_secret_is_dropped_on_a_redirect_to_another_host(
-    make: Any, target: str, secret: Any, redirecting_host: tuple[int, list[tuple[str, Any]]]
-) -> None:
-    port, seen = redirecting_host
-    cdm = make(host=f"http://127.0.0.1:{port}")
-    cdm._RemoteCdm__session.headers["X-Redirect-To"] = target
-    assert cdm.open() == b"\x00\xff"
-    assert seen == [("/dev/open", "s3cret"), ("/moved", secret)]

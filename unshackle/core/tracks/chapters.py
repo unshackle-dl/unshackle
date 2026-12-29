@@ -12,7 +12,7 @@ from zlib import crc32
 
 from sortedcontainers import SortedKeyList
 
-from unshackle.core.tracks import Chapter
+from unshackle.core.tracks.chapter import Chapter
 from unshackle.core.utils.webvtt import timestamp_ms
 
 OGM_SIMPLE_LINE_1_FORMAT = re.compile(r"^CHAPTER(?P<number>\d+)=(?P<timestamp>\d{2,}:\d{2}:\d{2}\.\d{3})$")

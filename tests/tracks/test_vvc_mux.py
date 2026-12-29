@@ -45,6 +45,7 @@ def video_codecs(path: Path) -> list[str]:
 def test_an_h266_track_is_muxed_as_vvc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     if not binaries.MKVToolNix:
         pytest.skip("needs mkvmerge")
+    monkeypatch.setattr(config, "output_template", {"movies": "{title}.{video}"})
     tracks = vvc_tracks(tmp_path, monkeypatch)
     out, code, _ = tracks.mux("t", delete=False, audio_expected=False, output_path=tmp_path / "out.mkv")
     assert code == 0 and video_codecs(out) == ["V_MPEGI/ISO/VVC"]

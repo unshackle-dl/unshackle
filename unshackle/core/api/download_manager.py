@@ -24,7 +24,14 @@ from unshackle.core.api.job_channel import (
 )
 from unshackle.core.api.sanitize import sanitize_log
 from unshackle.core.credential import Credential
-from unshackle.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_path, redact_text
+from unshackle.core.utils.redact import (
+    REDACTED,
+    URL_USERINFO_RE,
+    mask_content_keys,
+    redact_all,
+    redact_path,
+    redact_text,
+)
 
 if TYPE_CHECKING:
     from unshackle.core.title_source import TitleSource
@@ -105,9 +112,9 @@ def owner_id(api_key: str | None) -> str | None:
 
 
 def _redact_text(text: str | None, parameters: dict[str, Any], service: str | None = None) -> str | None:
-    """Mask proxy userinfo and any known parameter secrets that leaked into a free-text field
+    """Mask proxy userinfo, content keys and any known parameter secrets that leaked into a free-text field
     (error message / details / traceback / job worker stderr) before the API returns the field."""
-    return redact_text(text, secret_values(parameters, service))
+    return redact_text(mask_content_keys(text), secret_values(parameters, service))
 
 
 class JobStatus(Enum):
@@ -285,6 +292,8 @@ def read_job_history(limit: int = 100, service: str | None = None, owner: str | 
             continue
         if owner is not None and entry.get("owner") not in (None, owner):
             continue
+        if "error_message" in entry:
+            entry["error_message"] = mask_content_keys(entry["error_message"])
         entries.append(entry)
     entries.reverse()
     return entries[:limit] if limit and limit > 0 else entries
@@ -389,7 +398,7 @@ def perform_download(
     import click
 
     from unshackle.commands.dl import dl
-    from unshackle.core.api.errors import APIError
+    from unshackle.core.api.errors import APIError, named_code
     from unshackle.core.config import config
     from unshackle.core.remote_protocol import APIErrorCode
     from unshackle.core.services import Services
@@ -464,14 +473,14 @@ def perform_download(
 
     except SystemExit as exc:
         if exc.code != 0:
-            log.error(f"Download exited with code {exc.code}")
+            log.error(f"Download exited with code {sanitize_log(exc.code)}")
             log.debug("Stdout: %s", stdout_capture.getvalue())
             log.debug("Stderr: %s", stderr_capture.getvalue())
             raise APIError(APIErrorCode.DOWNLOAD_ERROR, f"Download failed with exit code {exc.code}") from exc
         outcome = dl_instance.outcome()
 
     except Exception as exc:  # noqa: BLE001 - propagate to caller
-        log.error(f"Download execution failed: {exc}")
+        log.error(f"Download execution failed: {sanitize_log(exc)}")
         log.debug("Stdout: %s", stdout_capture.getvalue())
         log.debug("Stderr: %s", stderr_capture.getvalue())
         raise
@@ -480,11 +489,7 @@ def perform_download(
     if outcome.error is not None:
         # segment URLs carry signed CDN tokens (hmac, session IDs) that redact_text does not match
         detail = redact_all(dl_instance.failure_lines(outcome.error)[1].strip())
-        named = (getattr(e, "error_code", None) for e in (outcome.error, outcome.error.__cause__))
-        code = next(
-            (c for c in named if isinstance(c, APIErrorCode) and c != APIErrorCode.INTERNAL_ERROR),
-            APIErrorCode.WORKER_ERROR,
-        )
+        code = named_code(outcome.error, APIErrorCode.WORKER_ERROR, skip=APIErrorCode.INTERNAL_ERROR)
         raise APIError(code, f"download worker failed: {detail}")
 
     if progress_callback and outcome.skipped_subtitles:
@@ -790,7 +795,8 @@ class DownloadQueueManager:
                     job.status = JobStatus.FAILED
                     job.error_message = str(e)
                     log.error(
-                        f"Job {job.job_id} failed: {_redact_text(job.error_message, job.parameters, job.service)}"
+                        f"Job {job.job_id} failed: "
+                        f"{sanitize_log(_redact_text(job.error_message, job.parameters, job.service))}"
                     )
                 finally:
                     job.completed_time = datetime.now()
@@ -833,7 +839,10 @@ class DownloadQueueManager:
             job.error_code = job.error_code or api_error.error_code.value
             job.error_traceback = job.error_traceback or traceback.format_exc()
 
-            log.error(f"Download failed for job {job.job_id}: {_redact_text(str(e), job.parameters, job.service)}")
+            log.error(
+                f"Download failed for job {job.job_id}: "
+                f"{sanitize_log(_redact_text(str(e), job.parameters, job.service))}"
+            )
             raise
 
     def worker_speed_limit(self) -> float | None:
@@ -888,8 +897,8 @@ class DownloadQueueManager:
             safe_stderr = _redact_text(stderr.strip(), job.parameters, job.service)
             if stdout.strip():
                 log.debug(f"Worker stdout for job {job.job_id}: {safe_stdout}")
-            if stderr.strip():
-                job.worker_stderr = stderr.strip()[-WORKER_STDERR_LIMIT:]
+            if safe_stderr:
+                job.worker_stderr = safe_stderr[-WORKER_STDERR_LIMIT:]
                 if returncode != 0:
                     log.warning(f"Worker stderr for job {job.job_id}: {safe_stderr}")
                 else:

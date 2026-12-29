@@ -669,7 +669,7 @@ async def search(request: web.Request) -> web.Response:
                 description: Profile to use for credentials and cookies (default - None)
               proxy:
                 type: string
-                description: Full proxy URI on a public host, a Control D resolver as controld://<resolver>@dns.controld.com, or a country code when the API key has server_proxy, or tunnel:<id> for a tunnel the same API key opened on /api/tunnel (default - None)
+                description: Full proxy URI on a public host, a Control D resolver as controld://<resolver>@dns.controld.com, or a country code when the API key has server_proxy, or tunnel:<id> for a tunnel the same API key opened on /api/tunnel, at most 2048 characters (default - None)
               no_proxy:
                 type: boolean
                 description: Force disable all proxy use (default - false)
@@ -937,10 +937,10 @@ async def list_tracks(request: web.Request) -> web.Response:
                 description: Title identifier
               wanted:
                 type: string
-                description: Specific episode/season, or song by its number in the track list ("1-5", "2x3" for disc 2 track 3) (optional)
+                description: Specific episode/season, or song by its number in the track list ("1-5", "2x3" for disc 2 track 3), at most 10000 entries in total (optional)
               proxy:
                 type: string
-                description: Full proxy URI on a public host, a Control D resolver as controld://<resolver>@dns.controld.com, or a country code when the API key has server_proxy (default - None)
+                description: Full proxy URI on a public host, a Control D resolver as controld://<resolver>@dns.controld.com, or a country code when the API key has server_proxy, at most 2048 characters (default - None)
               dl_params:
                 type: object
                 description: |
@@ -1105,7 +1105,8 @@ async def download(request: web.Request) -> web.Response:
                   Episodes or seasons to download, as a list or as one comma-separated string, such as `["S01E01",
                   "S01E02"]`. Takes the part form `"S01E01.2"` and the air-date forms `"2026-08-11"` and
                   `"2026-08-01:2026-08-31"`. For a music release, a selector is a number in the track list, `"1-5"` or
-                  `"1,3,7"`, or `"{disc}x{track}"` such as `"2x3"`. An empty list downloads all titles.
+                  `"1,3,7"`, or `"{disc}x{track}"` such as `"2x3"`. The ranges can name at most 10000 entries in
+                  total, the excluded ones too. An empty list downloads all titles.
               latest_episode:
                 type: boolean
                 default: false
@@ -1299,7 +1300,8 @@ async def download(request: web.Request) -> web.Response:
                       type: integer
                 description: >-
                   Add a random delay between title downloads. `true` is 60-120 seconds. `"MIN-MAX"` or `[MIN, MAX]`
-                  sets the window in seconds, such as `"20-40"`. MIN must be 5 or more and not more than MAX.
+                  sets the window in seconds, such as `"20-40"`. MIN must be 5 or more and not more than MAX, and MAX at
+                  most 3600.
               split_audio:
                 type: boolean
                 description: >-
@@ -1340,7 +1342,7 @@ async def download(request: web.Request) -> web.Response:
                   Proxy for all requests. Without `server_proxy` on the API key, it must be a full proxy URI on a
                   public host. With `server_proxy`, it can also be a country code, which the proxy providers of the
                   server resolve. A Control D resolver, `controld://<resolver>@dns.controld.com`, is a full proxy URI:
-                  the server runs a forwarder for it.
+                  the server runs a forwarder for it. At most 2048 characters.
               no_proxy:
                 type: boolean
                 default: false
@@ -1354,7 +1356,7 @@ async def download(request: web.Request) -> web.Response:
               proxy_download:
                 type: string
                 description: >-
-                  Proxy for the downloads only, in the same form as `proxy`. Manifest, licence and authentication
+                  Proxy for the downloads only, in the same form and length as `proxy`. Manifest, licence and authentication
                   requests use `proxy`.
               no_folder:
                 type: boolean
@@ -1389,6 +1391,7 @@ async def download(request: web.Request) -> web.Response:
               workers:
                 type: integer
                 minimum: 1
+                maximum: 64
                 description: >-
                   Maximum threads for each track download, and the limit on its requests at a time unless
                   `max_adaptive_workers` is higher. Without it, a track of small segments can run more requests per
@@ -1402,6 +1405,7 @@ async def download(request: web.Request) -> web.Response:
               max_adaptive_workers:
                 type: integer
                 minimum: 1
+                maximum: 64
                 description: >-
                   The most connections of a track. The connections above `workers`, from `adaptive_workers` and
                   from the extra requests of small segments, come from one budget for the job. Default: `workers`
@@ -1414,6 +1418,7 @@ async def download(request: web.Request) -> web.Response:
               downloads:
                 type: integer
                 minimum: 1
+                maximum: 16
                 default: 1
                 description: >-
                   Number of video and audio tracks to download at the same time. Up to four subtitles download beside
@@ -2090,7 +2095,9 @@ async def maintenance_clear_cache(request: web.Request) -> web.Response:
     Clear the cache directory.
     ---
     summary: Clear cache
-    description: Delete the contents of the cache directory (recreated empty). Freed size is best effort.
+    description: >-
+      Delete the contents of the cache directory, except the completion archives of skip_existing. Freed size is best
+      effort.
     responses:
       '200':
         description: Cache cleared
@@ -2714,6 +2721,8 @@ async def session_license(request: web.Request) -> web.Response:
                 description: >-
                   True to send the challenge to the service's Widevine service certificate hook
                   instead of its licence hook. `license` is then the raw certificate, or null.
+                  A lent-device remote session refuses each challenge but the Widevine service
+                  certificate request.
     responses:
       '200':
         description: >-

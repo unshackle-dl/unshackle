@@ -31,6 +31,11 @@ VAULTS = sorted(
 MODULES = {path.stem: getattr(import_module_by_path(path), path.stem) for path in VAULTS}
 
 
+def pair_text(kid: UUID | str, key: str) -> str:
+    """The ``KID:KEY`` form of a pair for a log line or an error: ``mask_content_keys`` hides a content key only after its KID."""
+    return f"{kid}:{key}".replace("-", "")
+
+
 class KeySource(Protocol):
     """Where a content key came from: a loaded vault, or the server's vaults over --remote."""
 
@@ -263,8 +268,8 @@ class Vaults:
                 answers[kid] = None
             elif key and not self.is_flagged(kid, key):
                 answers[kid] = key
-            elif self.first((vault.name, kid, key), self.warned):
-                log.warning(f"{key} from {vault.name} is flagged bad, skipping")
+            elif key and self.first((vault.name, kid, key), self.warned):
+                log.warning(f"{pair_text(kid, key)} from {vault.name} is flagged bad, skipping")
             if dl:
                 dl.log_vault_query(
                     vault.name,
@@ -339,7 +344,7 @@ class Vaults:
         try:
             vault.flag_bad_key(self.service, kid, key, source)
         except Exception as e:
-            log.debug(f"Could not flag {key} as bad in Vault '{vault.name}': {brief(e)}")
+            log.debug(f"Could not flag {pair_text(kid, key)} as bad in Vault '{vault.name}': {brief(e)}")
 
     def clear_licensed_flags(self, content_keys: dict[UUID, str]) -> list[UUID]:
         """Unflag each pair a licence returned, since the decode check was wrong. Returns their KIDs."""
@@ -391,7 +396,7 @@ class Vaults:
                 if new == key or not self.held_locally(kid, new):
                     self.licensed({kid: new})
             elif new == key and source is sources.get(kid):
-                raise ValueError(f"{key} from {sources[kid].name} was bad and no other source has the key")
+                raise ValueError(f"{pair_text(kid, key)} from {source.name} was bad and no other source has the key")
 
     def _write(self, write: Any) -> None:
         """Queue a vault write on the one writer thread, so a track does not wait on it and writes keep their order."""
@@ -423,7 +428,7 @@ class Vaults:
             try:
                 vault.unflag_bad_key(kid, key)
             except Exception as e:
-                log.debug(f"Could not unflag {key} in Vault '{vault.name}': {brief(e)}")
+                log.debug(f"Could not unflag {pair_text(kid, key)} in Vault '{vault.name}': {brief(e)}")
 
     def _ask_again(self, kids: Iterable[UUID | str]) -> None:
         """Keep the KIDs of a push out of the misses, also the miss of a lookup that still runs."""
@@ -557,7 +562,7 @@ class Vaults:
             return True
 
 
-__all__ = ("KeySource", "Vaults", "flag_stores", "load_config_vaults", "load_run_vaults")
+__all__ = ("KeySource", "Vaults", "flag_stores", "load_config_vaults", "load_run_vaults", "pair_text")
 
 
 def flag_stores(configs: Iterable[dict[str, Any]]) -> list[str]:
@@ -600,7 +605,6 @@ def load_vault(vault_config: dict[str, Any]) -> tuple[str, Vault | BaseException
     except BaseException as e:
         log.debug(f"Failed to load vault: {name} ({type_}): {brief(e)}")
         return name, e
-    log.debug(f"Successfully loaded vault: {name} ({type_})")
     return name, vault
 
 
@@ -647,8 +651,8 @@ def load_run_vaults(service: str, critical: Collection[str]) -> Vaults:
             failed = vaults.settle(loads[i] for i in range(len(configs)))
             if failed:
                 load_log.warning(f"Failed to load {len(failed)} vault(s): {', '.join(failed)}")
-            load_log.info(f"Loaded {len(vaults._vaults)}/{len(configs)} Vaults")
-            load_log.debug(f"Active vaults: {', '.join(vault.name for vault in vaults._vaults) or 'none'}")
+            names = f": {', '.join(vault.name for vault in vaults._vaults)}" if vaults._vaults else ""
+            load_log.info(f"Loaded {len(vaults._vaults)}/{len(configs)} Vaults{names}")
         finally:
             vaults.loaded.set()
 

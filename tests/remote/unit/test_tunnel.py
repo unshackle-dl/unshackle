@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import http.server
+import logging
 import socket
 import socketserver
 import threading
@@ -266,7 +267,35 @@ def test_local_proxy_works_with_a_typed_proxy_and_no_other_proxy_option() -> Non
     require_alone_local_proxy(ctx)
     assert ctx.params["proxy"] == "http://127.0.0.1:8080"
     with pytest.raises(click.UsageError, match="needs --remote"):
-        require_alone_local_proxy(local_proxy_ctx({"remote": False}, set()))
+        require_alone_local_proxy(local_proxy_ctx({"remote": False, "local_proxy": True}, {"local_proxy"}))
+
+
+@pytest.mark.parametrize(
+    ("args", "default_map", "service_dl"),
+    [
+        pytest.param(
+            ["--import", "x.json"], {"remote": True, "local_proxy": True, "proxy": "us"}, {}, id="import-global-dl"
+        ),
+        pytest.param(["--local"], {}, {"remote": True, "local_proxy": True, "proxy": "us"}, id="local"),
+        pytest.param(["--local"], {"remote": True, "local_proxy": True, "proxy": "us"}, {}, id="local-global-dl"),
+    ],
+)
+def test_local_proxy_from_the_config_turns_off_on_a_run_that_is_not_remote(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], default_map: dict, service_dl: dict
+) -> None:
+    """A run that is not remote (--local, or an import, which never routes) keeps its own proxy."""
+    from unshackle.commands.dl import apply_service_dl_overrides, dl
+    from unshackle.core.config import config
+    from unshackle.core.proxies.resolve import require_alone_local_proxy
+    from unshackle.core.services import Services
+
+    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": service_dl}})
+    ctx = dl.cli.make_context("dl", [*args, "EXAMPLE", "title"], default_map=default_map)
+    ctx.params.update(Services.routing(ctx, "EXAMPLE"))
+    apply_service_dl_overrides(ctx, service_dl, logging.getLogger("test"))
+    assert ctx.params["local_proxy"] is True and ctx.params["remote"] is False
+    require_alone_local_proxy(ctx)
+    assert ctx.params["local_proxy"] is False and ctx.params["proxy"] == "us"
 
 
 def test_local_proxy_turns_off_a_proxy_from_the_config_defaults() -> None:

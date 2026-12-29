@@ -110,7 +110,7 @@ def test_the_result_is_logged_once_with_no_reader(
 
     assert [(r.levelname, r.getMessage()) for r in caplog.records if "vault" in r.getMessage().lower()] == [
         ("WARNING", "Failed to load 2 vault(s): dead, gone"),
-        ("INFO", "Loaded 1/3 Vaults"),
+        ("INFO", "Loaded 1/3 Vaults: up"),
     ]
 
 

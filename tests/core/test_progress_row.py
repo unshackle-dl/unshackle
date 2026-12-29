@@ -5,7 +5,7 @@ import pytest
 from rich.console import Console, ConsoleOptions, Group, RenderResult
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeRemainingColumn
 
-from unshackle.core.console import GradientPulseBarColumn, ProgressRow, console
+from unshackle.core.console import GradientPulseBarColumn, ProgressRow, console, use_gradients
 from unshackle.core.tracks import Subtitle, Tracks
 
 
@@ -55,7 +55,17 @@ class Row:
 
 @pytest.fixture
 def row() -> Row:
-    return Row()
+    with use_gradients({}):
+        return Row()
+
+
+def test_a_scrolling_bar_matches_the_full_render_as_the_clock_moves() -> None:
+    with use_gradients({"motion": "scroll", "bar": ("#000000", "#ffffff")}):
+        row = Row()
+    row.update(advance=10)
+    for _ in range(15):
+        assert row.draw() == row.draw_in_full()
+        row.now += 0.09
 
 
 def test_a_finished_row_renders_once(row: Row) -> None:

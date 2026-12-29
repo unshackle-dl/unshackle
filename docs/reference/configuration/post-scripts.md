@@ -23,7 +23,7 @@ is the same as `{command: "...", event: success, mode: file}`.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `command` | required | The command to run, with `{variable}` placeholders |
-| `event` | `success` | `success` when a file was written, `failure` when the download failed |
+| `event` | `success` | `success` when a file was written, `failure` when the download of a title or a later step of it failed |
 | `mode` | `file` | `file`, `season`, or `run`. See [Modes](#modes) |
 | `wait` | `false` | `true` makes unshackle wait for the script to exit before carrying on. See [Waiting for a script](#wait) |
 
@@ -115,7 +115,7 @@ values.
 | `{season_episode}` `{absolute}` `{date}` | As in the filename template: `{season_episode}` keeps the part suffix (`S01E05.Part.1`) while `{episode}` drops it |
 | `{quality}` `{resolution}` `{hdr}` `{hfr}` `{3d}` `{vcodec}` `{acodec}` `{edition}` `{tag}` `{lang_tag}` | As in the filename template, for this file |
 | `{tmdb}` `{imdb}` `{tvdb}` | The tagging IDs in use, otherwise empty. See [Tagging IDs](#tagging-ids) |
-| `{error}` | Failure message. Empty on success |
+| `{error}` | Failure message, with the content key of a decrypt command and of each `KID:KEY` pair masked as `***`. Empty on success |
 
 Every variable from your `output_template` is available here as well, including
 `{video}` and `{audio}`, of which `{vcodec}` and `{acodec}` are aliases.
@@ -134,9 +134,8 @@ Every variable from your `output_template` is available here as well, including
       file, because SDR is the absence of an HDR tag in a filename rather than a tag that
       reads `SDR`. `{edition}`, `{atmos}`, `{multi}`, `{dual}`, `{hfr}` and `{3d}` behave the same
       way. If your script needs the word `SDR`, derive it from an empty `{hdr}` yourself.
-    - The post-script is a `failure` one. A failed download has no output file to read metadata
-      from, so everything that comes from the output file is empty. See
-      [Events](#events).
+    - The post-script is a `failure` one. It describes the title and no output file, so everything
+      that comes from the output file is empty. See [Events](#events).
 
     There is no `{variable?}` conditional here, unlike `output_template`. The token is
     always passed, so the argument list your script receives keeps the same shape on every
@@ -191,8 +190,8 @@ Paths are absolute and separated by a newline, because a newline is the only cha
 cannot appear in a filename on any supported OS. The whole list arrives as a single
 argument, so your template needs no quoting.
 
-When one download writes several outputs (`-q 1080,720`), each output's folder gets its own
-copy of the sidecar files, and each invocation lists the copies sitting beside its own
+When one download writes several outputs (`-q 1080,720`), each output gets its own copy of the
+sidecar files, named after it, and each invocation lists the copies sitting beside its own
 `{filepath}`.
 
 ```python title="Reading {sidecars} in Python"
@@ -217,9 +216,9 @@ subs = [p for p in sys.argv[i].removeprefix("--subs=").split("\n") if p]
     `season` post-script still fires for the episodes that landed, so the folder can be missing
     the skipped episodes. A run that skips every title fails, and then no `season` post-script fires.
 
-    A title that fails stops the whole run. unshackle dispatches the `failure` post-script for
-    that title and then returns. It downloads no further title, and no `season` or `run`
-    post-script fires after that point. This applies to every title type. If one episode of S01
+    A title that fails stops the whole run. unshackle downloads no further title, and no `season` or
+    `run` post-script fires after that point. See [Events](#events) for the `failure` post-script of
+    that title. This applies to every title type. If one episode of S01
     fails, the S01 post-script does not fire at all.
 
 unshackle attaches the post-script to the folder, not to the season, so one season landing in
@@ -253,15 +252,20 @@ season.
 
 ## Events { #events }
 
-`success` runs after the file has moved to its final path. `failure` runs when the download
-fails, with `{filepath}` empty and `{error}` set. Each track of an album is its own title.
-A music `failure` post-script therefore describes the track that failed, not the release.
+`success` runs after the file has moved to its final path. `failure` runs when the download of a
+title fails, or a later step of it, such as the decryption, the mux or the move to the final path.
+`{filepath}` is then empty, also when a file is already at its final path, and `{error}` is set. Each track of an album is its own
+title. A music `failure` post-script therefore describes the track that failed, not the release.
+
+`failure` runs once for a title. When a title has several output files and a later one fails, `success`
+has already run for each file before it. `failure` does not run for a title that fails before its
+download starts, for example in the track selection, or when you stop the run.
 
 !!! warning "`failure` only fires in `file` mode"
     A `failure` entry with `mode: season` or `mode: run` never runs. Leave `mode` at its
     default on a failure entry.
 
-A `failure` post-script has no output file to read metadata from, so it carries only what the
+A `failure` post-script reads no output file, so it carries only what the
 title object already knew: `{title}`, `{title_raw}`, `{title_id}`, `{year}`, `{season}`,
 `{episode}`, `{part}`, `{season_episode}`, `{absolute}`, `{date}`, `{episode_name}`, the music
 release fields such as `{artist}` and `{album}`, `{service}`, the tagging IDs and `{error}`.
@@ -329,7 +333,8 @@ credentials and `token=` / `api_key=` query parameters are also masked.
 
 - No `success` post-script operates under `--no-mux` or `--skip-dl`, because neither writes a
   muxed output. A song is the exception: `--no-mux` does not apply to it, so its post-scripts
-  operate. A `failure` post-script still runs under `--no-mux` if the download itself fails.
+  operate. A `failure` post-script still runs under `--no-mux` if the download or a
+  later step fails.
 - `failure` post-scripts only operate in `file` mode.
 - There is no webhook sender. Call `curl` from a script instead.
 - Script output is not captured. Redirect it inside your own script if you want a log.

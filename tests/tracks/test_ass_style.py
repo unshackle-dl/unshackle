@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pysubs2
 import pytest
+from langcodes import Language
 
 from tests.admission import refusal
 from unshackle.commands.dl import dl, set_subtitle_look, subtitle_look
@@ -137,16 +138,24 @@ def test_a_converter_canvas_is_kept_and_the_style_scales_to_it(tmp_path):
     assert (top.fontname, top.alignment, top.italic) == ("My Font", pysubs2.Alignment.TOP_CENTER, True)
 
 
-def test_a_stripped_styled_track_stays_styled_ass(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("language", "text", "dialogue"),
+    [
+        ("en", VTT, "Hello there."),
+        ("ja", VTT.replace("[door creaks]", "（雷鳴）").replace("Hello", "寒(さみ)い"), "寒(さみ)い there."),
+    ],
+)
+def test_a_stripped_styled_track_stays_styled_ass(tmp_path, monkeypatch, language, text, dialogue):
     monkeypatch.setattr("unshackle.core.config.config.subtitle", {"sdh_method": "auto"}, raising=False)
-    sub = make_sub(tmp_path, "x.vtt", VTT, Codec.WebVTT, sc.build_ass_style({"fontname": "My Font"}))
+    sub = make_sub(tmp_path, "x.vtt", text, Codec.WebVTT, sc.build_ass_style({"fontname": "My Font"}))
+    sub.language = Language.get(language)
     sub.convert(Codec.SubStationAlphav4)
     sub.strip_hearing_impaired()
 
     assert sub.codec == Codec.SubStationAlphav4
     subs = pysubs2.load(str(sub.path))
     assert subs.styles["Default"].fontname == "My Font"
-    assert [e.plaintext for e in subs.events] == ["Hello there."]
+    assert [e.plaintext for e in subs.events] == [dialogue]
 
 
 @pytest.mark.parametrize(

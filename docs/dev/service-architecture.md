@@ -181,8 +181,8 @@ Each subclass adds its own required fields on top of `id_` and `service`:
     `lyrics_suffix`, and `artwork_url`. Read the class for the current list. Give `lyrics` as
     plain text: the tagger embeds it as is. With `synced_lyrics` (timed LRC, SRT or TTML) and
     `lyrics_suffix` (`".lrc"`, `".srt"`, `".ttml"`), unshackle also saves the timed lyrics beside the
-    final audio file under that suffix. To make LRC or SRT text from millisecond times, use
-    `lrc_stamp`, `cues_to_lrc`, `lrc_to_cues` and `cues_to_srt` from `unshackle.core.music`.
+    final audio file under that suffix. A `Song` refuses any other suffix. To make LRC or SRT
+    text from millisecond times, use `lrc_stamp`, `cues_to_lrc`, `lrc_to_cues` and `cues_to_srt` from `unshackle.core.music`.
     You can set these fields in `get_tracks()` too, and a remote client gets them back.
 
     For a playlist whose songs keep the tags of their own album, give `position` (a positive integer,
@@ -430,6 +430,10 @@ not say for which group the file was encoded.
   starts. Plain WebVTT periods and HLS subtitles across `EXT-X-DISCONTINUITY` blocks
   get the same treatment: fVTT through its tfdt, and WebVTT through its cue times, which move to
   the block's playlist start when that puts more cues inside the block.
+  A whole WebVTT file that the periods share downloads once. When the download drops a period
+  that lists the file, unshackle keeps only the cues of each kept period and moves them to
+  the start of that period in the output. The file start of a period is its
+  `presentationTimeOffset`, else its start in the manifest.
 - **HLS** can change its init segment (`EXT-X-MAP`) with no `EXT-X-DISCONTINUITY`. When the new
   init segment needs a header of its own, unshackle merges the segments after the change as a
   separate block and joins the blocks with FFmpeg. A different sample description, timescale,
@@ -764,7 +768,8 @@ prepared, all derived from the Click context (`ctx`) that `dl` passes in.
 - **`self.title_cache`**: a `TitleCacher` that wraps `get_titles` results, keyed by title
   ID, region, and account hash. It serves fresh data within `title_cache_time`, falls back
   to stale data within `title_cache_max_retention` when an API call fails, and `--no-cache`
-  bypasses it. If you put the cookies of a different account into the same cookie file, use
+  bypasses it. A damaged or unwritable cache file gives a one-line warning, and the run
+  continues with the titles that it fetches. If you put the cookies of a different account into the same cookie file, use
   `--reset-cache` once.
 
 [Creating a Service](creating-a-service.md#minimal-service-skeleton) gives a complete minimal service.

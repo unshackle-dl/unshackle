@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from tests.lang_selection.test_kind_only_selection import CountedKeys
 from unshackle.core.api import handlers
 from unshackle.core.api.errors import APIError
 from unshackle.core.titles.episode import Episode
@@ -121,6 +122,18 @@ def split_titles() -> list[Episode]:
     return [ep(1, 1, 1), ep(1, 1, 2), ep(1, 1, 3), ep(1, 2, None)]
 
 
+def test_the_title_filter_logs_no_line_per_title(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("DEBUG", logger="api")
+    result = run_list_tracks(monkeypatch, [ep(number=n) for n in range(1, 51)], wanted="1x7")
+    assert selected(result) == ["1x7"]
+    assert [record.getMessage() for record in caplog.records if record.name == "api"] == [
+        "Filtering 50 titles with 1 wanted episodes",
+        "Found 1 matching titles",
+    ]
+
+
 def test_rest_bare_episode_key_selects_every_part(monkeypatch, split_titles) -> None:
     result = run_list_tracks(monkeypatch, split_titles, wanted="S01E01")
     assert selected(result) == ["1x1.1", "1x1.2", "1x1.3"]
@@ -129,6 +142,15 @@ def test_rest_bare_episode_key_selects_every_part(monkeypatch, split_titles) -> 
 def test_rest_part_key_selects_exactly_one(monkeypatch, split_titles) -> None:
     result = run_list_tracks(monkeypatch, split_titles, wanted="S01E01.2")
     assert selected(result) == ["1x1.2"]
+
+
+def test_a_long_series_does_not_read_the_wanted_keys_for_each_title(monkeypatch) -> None:
+    keys = CountedKeys(SEASON_RANGE.convert("S2E7,S1000-S2000"))
+    monkeypatch.setattr(handlers.SEASON_RANGE, "convert", lambda value: keys)
+    titles = [ep(1 + i // 25, 1 + i % 25) for i in range(1000)]
+    result = run_list_tracks(monkeypatch, titles, wanted="S2E7,S1000-S2000")
+    assert selected(result) == ["2x7"]
+    assert keys.reads <= 2
 
 
 def test_rest_negative_part_key_excludes_only_that_part(monkeypatch, split_titles) -> None:

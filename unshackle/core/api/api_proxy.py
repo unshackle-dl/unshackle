@@ -21,6 +21,7 @@ from unshackle.core.utils.redact import redact_text
 log = logging.getLogger("api")
 
 PROXY_URI = re.compile(r"^(https?://|socks)")
+MAX_PROXY_LENGTH = 2048
 Resolver = Callable[[str], Iterable[str]]
 
 
@@ -51,6 +52,12 @@ class ProxyDecision(NamedTuple):
 
     proxy: str | None
     providers: list
+
+
+def check_text(name: str, value: Any) -> None:
+    """INVALID_INPUT when the parameter ``name`` has a value that is no text or is over the length limit."""
+    if value is not None and not (isinstance(value, str) and len(value) <= MAX_PROXY_LENGTH):
+        raise APIError(APIErrorCode.INVALID_INPUT, f"{name} must be a string of at most {MAX_PROXY_LENGTH} characters.")
 
 
 def host_refusal(proxy: str, resolver: Resolver = system_resolver) -> str | None:
@@ -103,24 +110,22 @@ def decide(
     so the same grant also governs the geofence auto-proxy in ``Service.__init__``. ``client_region`` is what the client
     reports: an identifier, not a security boundary. No region, or an unknown one on either side, never refuses.
     """
+    check_text("proxy", proxy)
+    check_text("client_region", client_region)
     resolved = proxy
-    if (
-        proxy
-        and (PROXY_URI.match(str(proxy)) or str(proxy).startswith(("controld://", "tunnel:")))
-        and server_account()
-    ):
+    if proxy and (PROXY_URI.match(proxy) or proxy.startswith(("controld://", "tunnel:"))) and server_account():
         raise APIError(
             APIErrorCode.FORBIDDEN,
             "A server-account service takes a country code or no proxy, not a proxy URI",
             details={"service": service},
         )
 
-    if isinstance(proxy, str) and not no_proxy and not grant.local_proxy:
+    if proxy and not no_proxy and not grant.local_proxy:
         refusal = host_refusal(proxy, resolver)
         if refusal:
             raise APIError(APIErrorCode.INVALID_PROXY, refusal, details={"service": service})
 
-    if isinstance(proxy, str) and proxy.startswith("tunnel:") and not no_proxy:
+    if proxy and proxy.startswith("tunnel:") and not no_proxy:
         resolved = tunnel_proxy(proxy.removeprefix("tunnel:"), grant.owner)
         if not resolved:
             raise APIError(
@@ -132,7 +137,7 @@ def decide(
     providers: list = initialize_proxy_providers(quiet=True) if grant.server_proxy and not no_proxy else []
 
     if resolved and not no_proxy:
-        is_controld = str(resolved).startswith("controld://")
+        is_controld = resolved.startswith("controld://")
         unstarted = is_controld and not start_forwarder
         try:
             if unstarted:
@@ -157,13 +162,6 @@ def decide(
                 "Proxy URI has no http, https or socks scheme",
                 details={"service": service},
             )
-
-    if client_region is not None and not isinstance(client_region, str):
-        raise APIError(
-            APIErrorCode.INVALID_INPUT,
-            "client_region must be a string country code.",
-            details={"service": service},
-        )
 
     if not resolved and not no_proxy and client_region and (providers or not grant.server_proxy):
         resolved = region_proxy(grant, service, client_region, providers)
@@ -224,10 +222,10 @@ def admit(
     A tunnel belongs to one --remote client run, so a job refuses it. Without ``server_proxy`` the proxy and the
     download proxy get the checks of :func:`decide`; with it, dl resolves them when the job runs.
     """
-    download = params.get("proxy_download")
-    if download is not None and not isinstance(download, str):
-        raise APIError(APIErrorCode.INVALID_INPUT, "proxy_download must be a string.")
-    if any(str(params.get(key) or "").startswith("tunnel:") for key in ("proxy", "proxy_download")):
+    proxy, download = params.get("proxy"), params.get("proxy_download")
+    check_text("proxy", proxy)
+    check_text("proxy_download", download)
+    if any((value or "").startswith("tunnel:") for value in (proxy, download)):
         raise APIError(
             APIErrorCode.INVALID_PROXY,
             "A download job cannot use a tunnel: proxy, because a tunnel belongs to one --remote client run.",
@@ -238,7 +236,7 @@ def admit(
     decide(
         grant,
         service,
-        params.get("proxy"),
+        proxy,
         params.get("client_region"),
         no_proxy,
         resolver,
@@ -271,8 +269,11 @@ def job_providers(params: dict[str, Any]) -> list:
 def geofence_proxy(grant: ProxyGrant, data: dict[str, Any], info: dict) -> dict[str, Any]:
     """``{"proxy": region}`` for a geofenced remote service the request sends no proxy for; else {}.
 
-    The relay's counterpart of a local service's geofence auto-proxy, under the same ``server_proxy`` grant.
+    The relay's counterpart of a local service's geofence auto-proxy, under the same ``server_proxy`` grant. It checks
+    ``proxy`` and ``client_region`` first, because the relay then keys its pool of remote sessions by both.
     """
+    for key in ("proxy", "client_region"):
+        check_text(key, data.get(key))
     if data.get("proxy") or data.get("no_proxy") or not grant.server_proxy:
         return {}
     blocked = {str(r).lower() for r in info.get("geoblock") or []}

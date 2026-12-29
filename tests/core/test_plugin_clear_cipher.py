@@ -255,8 +255,9 @@ def raised_from(cause: Exception) -> Exception:
         (coded(RuntimeError("The licence server answered 429"), APIErrorCode.RATE_LIMITED), APIErrorCode.RATE_LIMITED),
         (raised_from(CustomDRM.Exceptions.EmptyLicense("no key")), APIErrorCode.DRM_ERROR),
         (ValueError("no entitlement"), APIErrorCode.SERVICE_ERROR),
+        (RuntimeError("The licence server answered 429"), APIErrorCode.SERVICE_ERROR),
     ],
-    ids=["coded_class", "coded_instance", "coded_cause", "uncoded"],
+    ids=["coded_class", "coded_instance", "coded_cause", "uncoded", "uncoded_429"],
 )
 async def test_a_failed_file_key_licence_keeps_the_code_its_error_names(
     loaded: None, monkeypatch: pytest.MonkeyPatch, error: Exception, code: APIErrorCode
@@ -272,7 +273,7 @@ async def test_a_failed_file_key_licence_keeps_the_code_its_error_names(
         await licence_answer(monkeypatch, service, track, ONE)
 
     assert refused.value.error_code == code and refused.value.message == str(error)
-    assert refused.value.retryable is (code == APIErrorCode.RATE_LIMITED)
+    assert refused.value.retryable is (code == APIErrorCode.RATE_LIMITED) and refused.value.__cause__ is None
 
 
 async def test_the_licence_cap_refuses_a_clear_cipher_above_it(loaded: None, monkeypatch: pytest.MonkeyPatch) -> None:

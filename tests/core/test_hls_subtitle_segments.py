@@ -32,7 +32,8 @@ def cue(i: int, start: int | None = None) -> str:
 
 
 def fixed(*cues: str) -> bytes:
-    return "".join(cues).replace("&lrm;", "\u200e").encode()
+    """The fixed text of `cues`, joined with the blank line that append_segment writes before a WEBVTT header."""
+    return "\n\n".join(cues).replace("&lrm;", "\u200e").encode()
 
 
 TEXT = [cue(i).encode("cp1252" if i % 2 else "utf8") for i in range(6)]
@@ -79,9 +80,10 @@ def download(
     [
         pytest.param({}, FIXED, id="clear"),
         pytest.param({0: [K1]}, FIXED, id="aes-128"),
+        pytest.param({2: [K1]}, FIXED, id="clear-lead"),
         pytest.param({0: [K1], 3: [K2]}, FIXED, id="two-keys"),
         pytest.param({0: [K1], 2: [NONE], 4: [K1]}, FIXED, id="key-none-key"),
-        pytest.param({0: [MAP, K1]}, INIT + FIXED, id="init-segment"),
+        pytest.param({0: [MAP, K1]}, INIT + b"\n\n" + FIXED, id="init-segment"),
         pytest.param(
             {0: [K1], 3: [DISCONTINUITY]},
             fixed(*(cue(i, i if i < 3 else i + 18) for i in range(6))),
@@ -140,5 +142,5 @@ def test_a_whole_span_decrypter_reads_the_ciphertext_as_the_server_sent_it(
     output = download(server, tmp_path, tags, ciphertext, codec)
 
     assert b"".join(read) == b"".join(ciphertext)
-    plaintext = "".join(cue(i) for i in range(1, len(tags) + 1))
-    assert output == (plaintext.encode("cp1252") if codec == Subtitle.Codec.fVTT else fixed(plaintext))
+    plaintext = [cue(i) for i in range(1, len(tags) + 1)]
+    assert output == ("\n\n".join(plaintext).encode("cp1252") if codec == Subtitle.Codec.fVTT else fixed(*plaintext))

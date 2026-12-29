@@ -27,7 +27,7 @@ from unshackle.core import login, plugins
 from unshackle.core.api import api_proxy, licence_cap, server_keys
 from unshackle.core.api.client_presence import ClientState
 from unshackle.core.api.compression import InflateLimitError, safe_inflate
-from unshackle.core.api.errors import RETRYABLE, APIError, categorize_exception, handle_api_exception
+from unshackle.core.api.errors import RETRYABLE, APIError, categorize_exception, handle_api_exception, named_code
 from unshackle.core.api.input_bridge import InputBridge, NoUserBridge
 from unshackle.core.api.key_policy import KeyPolicy, api_keys, named_services
 from unshackle.core.api.licence_cap import is_whole_number
@@ -53,6 +53,7 @@ from unshackle.core.binaries import binary_version
 from unshackle.core.cacher import Cacher
 from unshackle.core.cdm.choice import choose_cdm, drm_system, is_quality_key, reported_client, service_clients
 from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub
+from unshackle.core.cdm.http_cdm import HttpCdm
 from unshackle.core.cdm.loader import default_device, device_files, device_system
 from unshackle.core.config import config
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
@@ -90,6 +91,7 @@ from unshackle.core.services import Services
 from unshackle.core.session import WreqSession
 from unshackle.core.title_source import carried_keyformats
 from unshackle.core.titles import Episode, Song
+from unshackle.core.titles.title import WantedKeys
 from unshackle.core.tracks import Tracks
 from unshackle.core.tunnel import (
     HEARTBEAT,
@@ -332,11 +334,12 @@ def write_client_cache(cache_data: Any, cache_tag: str, text: bool = False) -> N
     if len(cache_data) > MAX_SESSION_CACHE_KEYS:
         raise APIError(APIErrorCode.INVALID_INPUT, f"{field} must hold at most {MAX_SESSION_CACHE_KEYS} entries")
     files: dict[str, str] = {}
+    skipped: list[str] = []
     budget = MAX_SESSION_CACHE_BYTES
     for key, content in cache_data.items():
         safe_name = safe_cache_key(key)
         if not safe_name:
-            log.warning(f"Rejecting unsafe session cache key: {sanitize_log(key)}")
+            skipped.append(f"unsafe key {key}")
             continue
         if not isinstance(content, str):
             raise APIError(APIErrorCode.INVALID_INPUT, f"{field} values must be strings")
@@ -355,7 +358,7 @@ def write_client_cache(cache_data: Any, cache_tag: str, text: bool = False) -> N
             kind = "text" if text else "compressed text"
             raise APIError(APIErrorCode.INVALID_INPUT, f"cache value {sanitize_log(key)} is not {kind}") from None
         if not safe_cache_payload(decompressed):
-            log.warning(f"Rejecting session cache file {sanitize_log(key)}: it holds a type a peer may not send")
+            skipped.append(f"a type a peer may not send in {key}")
             continue
         files[safe_name] = decompressed
     cache_dir = config.directories.cache / cache_tag
@@ -368,7 +371,11 @@ def write_client_cache(cache_data: Any, cache_tag: str, text: bool = False) -> N
             target.write_text(decompressed, encoding="utf-8")
             digests[safe_name] = hashlib.sha256(target.read_bytes()).hexdigest()
         except OSError as e:
-            log.warning(f"Skipping session cache key {sanitize_log(safe_name)}: {e}")
+            skipped.append(str(e))
+    if skipped:
+        log.warning(
+            f"Skipped {len(skipped)} of {len(cache_data)} session cache files: {sanitize_log('; '.join(skipped))}"
+        )
     with suppress(OSError):
         (cache_dir / CLIENT_DIGESTS).write_text(json.dumps(digests), encoding="utf-8")
 
@@ -785,7 +792,7 @@ def end_reopening(stop: RelayStop) -> None:
     """
     services = [entry.instance for entry in list(_remote_logins.values())]
     services += [lease.service for lease in _remote_pool.values() if lease.service]
-    stop.end(*(s for s in services if s._reopen_lock.locked() and not s.lifetime.ended))
+    stop.end(*(s for s in services if s.lifetime.reopen_lock.locked() and not s.lifetime.ended))
     asyncio.get_running_loop().call_later(LOGIN_WAIT, end_reopening, stop)
 
 
@@ -1708,26 +1715,13 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
 
             if wanted:
                 # Filter titles based on wanted episodes, similar to how dl.py does it
-                matching_titles: list[Any] = []
+                wanted_keys = WantedKeys(wanted)
                 log.debug(f"Filtering {len(titles_list)} titles with {len(wanted)} wanted episodes")
-                for title in titles_list:
-                    if isinstance(title, Episode):
-                        episode_key = f"{title.season}x{title.number}{part_key_suffix(title.part)}"
-                        if title.matches_wanted(wanted):
-                            log.debug(f"Episode {episode_key} matches wanted list")
-                            matching_titles.append(title)
-                        else:
-                            log.debug(f"Episode {episode_key} not in wanted list")
-                    elif isinstance(title, Song):
-                        song_key = "{}x{}".format(*title.listing_number)
-                        if title.matches_wanted(wanted):
-                            log.debug(f"Song {song_key} matches wanted list")
-                            matching_titles.append(title)
-                        else:
-                            log.debug(f"Song {song_key} not in wanted list")
-                    else:
-                        matching_titles.append(title)
-
+                matching_titles = [
+                    title
+                    for title in titles_list
+                    if not isinstance(title, (Episode, Song)) or title.matches_wanted(wanted_keys)
+                ]
                 log.debug(f"Found {len(matching_titles)} matching titles")
 
                 if not matching_titles:
@@ -1763,7 +1757,7 @@ async def list_tracks_handler(data: dict[str, Any], request: web.Request | None 
                             continue
                         except Exception as e:
                             failed_episodes.append(f"S{title.season}E{title.number:02d}{part_key_suffix(title.part)}")
-                            log.debug(f"Error getting tracks for {title.season}x{title.number}: {e}")
+                            log.debug(f"Error getting tracks for {title.season}x{title.number}: {sanitize_log(e)}")
                             continue
 
                     if episodes_data:
@@ -1890,7 +1884,7 @@ async def list_download_jobs_handler(data: dict[str, Any], request: web.Request 
 
         def get_sort_key(job: Any) -> Any:
             """Get the value to sort on, and give a None value a default."""
-            value = getattr(job, sort_by, None)
+            value = job.status.value if sort_by == "status" else getattr(job, sort_by, None)
             if value is None:
                 if sort_by in ["created_time", "started_time", "completed_time"]:
                     from datetime import datetime
@@ -2962,12 +2956,12 @@ def client_config_overlay(
             )
     identity = any(key in allowed and scalar(value) for key, value in supplied.items())
     merged = {k: v for k, v in service_config.items() if not identity or k not in allowed or isinstance(v, dict)}
+    if ignored := ", ".join(key for key in supplied if key not in allowed and key != "preferences"):
+        log.warning(f"Ignoring service_config.{sanitize_log(ignored)}: the service does not take it from a client")
     for key, value in supplied.items():
-        if key == "preferences":
-            continue
         if key not in allowed:
-            log.warning(f"Ignoring service_config.{sanitize_log(str(key))}: the service does not take it from a client")
-        elif isinstance(value, dict):
+            continue
+        if isinstance(value, dict):
             existing = merged.get(key)
             base = existing if isinstance(existing, dict) else {}
             # JSON makes every client key a string, so a server key it spells the same way gives way
@@ -3416,7 +3410,7 @@ async def session_tracks_handler(
                 chapters = await asyncio.to_thread(service_instance.get_chapters, title)
                 session.chapters_by_title[str(title_id)] = chapters if chapters else []
             except (Exception, SystemExit) as e:
-                log.debug("get_chapters failed for title %s: %s", title_id, e)
+                log.debug("get_chapters failed for title %s: %s", title_id, sanitize_log(e))
                 session.chapters_by_title[str(title_id)] = []
 
             snapshot = await asyncio.to_thread(capture, tracks, config.serve.get("compression_level", 1))
@@ -3683,7 +3677,8 @@ def handle_proxy_license(
         raise
     except (Exception, SystemExit) as exc:
         log.exception(f"{sanitize_log(drm_type)} licence request failed for the proxied challenge")
-        raise APIError(APIErrorCode.SERVICE_ERROR, f"Licence request failed: {exc}") from None
+        code = named_code(exc, APIErrorCode.SERVICE_ERROR)
+        raise APIError(code, f"Licence request failed: {exc}", retryable=code in RETRYABLE) from None
 
     keys = {kid: key for kid, key in injected.items() if is_key_pair(kid, key)}
     reply = LicenseReply(license="" if keys else None)
@@ -3841,8 +3836,7 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
             except APIError:
                 raise
             except Exception as e:
-                named = (getattr(c, "error_code", None) for c in (e, e.__cause__))
-                code = next((c for c in named if isinstance(c, APIErrorCode)), APIErrorCode.SERVICE_ERROR)
+                code = named_code(e, APIErrorCode.SERVICE_ERROR)
                 message = redact_all(str(e)) or "Could not license the track"
                 raise APIError(code, message, retryable=code in RETRYABLE) from None
             return web.json_response(LicenseReply(file_keys={track_id: str(key)}))
@@ -3911,7 +3905,10 @@ def license_response(data: LicenseRequest, session: Any, session_id: str, reques
                 pssh_b64 = None
 
         certificate = drm_type == "widevine" and data.get("is_certificate") is True
-        if licensing.server_device and not certificate:
+        certificate_request = certificate and challenge_b64 == base64.b64encode(
+            HttpCdm.service_certificate_challenge
+        ).decode("ascii")
+        if licensing.server_device and not certificate_request:
             denied = server_keys.live_licence_refusal(session, track)
             if denied:
                 raise denied
@@ -3957,7 +3954,10 @@ async def session_bad_key_handler(
     key = str(data.get("key") or "").lower()
     served_key, source = session.served_keys.get(kid, ("", ""))
     if not key or served_key.lower() != key:
-        log.warning(f"Session {sanitize_log(session_id[:12])} reported a bad content key it was never served: {kid}")
+        log.warning(
+            f"Session {sanitize_log(session_id[:12])} reported a bad content key it was never served: "
+            f"{sanitize_log(kid[:32])}"
+        )
         raise APIError(APIErrorCode.INVALID_INPUT, "This session was not served that KID:KEY pair")
     if source == "cdm":
         log.warning(f"Session {sanitize_log(session_id[:12])} reported a CDM key as bad, not flagged: {kid}")

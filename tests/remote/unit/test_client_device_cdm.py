@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -9,10 +11,11 @@ from uuid import UUID
 
 import click
 import pytest
-from pywidevine import DeviceTypes
+from pywidevine import Cdm, DeviceTypes
 from pywidevine.pssh import PSSH
 
-from tests.remote.sessions import hold_session, launch_session, session_entry
+from tests.remote.key_source import remote_session
+from tests.remote.sessions import hold_session, launch_session, session_entry, stub_validated_session
 from unshackle.core.api import handlers, key_policy, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.input_bridge import InputBridge
@@ -123,6 +126,13 @@ def test_the_overlay_keeps_the_server_identity_when_the_client_sends_none() -> N
     assert merged == {"esn": "SERVER", "Kph": "k", "esn_map": {7000: "t", "1": "c"}, "other": 1}
 
 
+def test_the_overlay_names_the_ignored_keys_in_one_short_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    keys = [f"k{n}" for n in range(1000)]
+    handlers.client_config_overlay({}, ("esn",), {"esn": "CLIENT", "preferences": {}, **dict.fromkeys(keys, "")})
+    [line] = caplog.messages
+    assert line == f"Ignoring service_config.{', '.join(keys)[:2000]}: the service does not take it from a client"
+
+
 @pytest.mark.parametrize("supplied", [["esn"], {"esn": ["a"]}, {"esn": {"k": {"nested": 1}}}, {"esn": "x" * 20000}])
 def test_the_overlay_rejects_ill_formed_client_config(supplied: Any) -> None:
     with pytest.raises(APIError):
@@ -171,6 +181,94 @@ def test_a_lent_device_session_never_licenses_live() -> None:
     refusal = server_keys.live_licence_refusal(session_entry(licensing=LicensingMode(Licensor.LENT_DEVICE)), object())
     assert refusal is not None
     assert refusal.details == {"reason": "server_device"}
+
+
+class RelayService:
+    """Records each callback. Its certificate callback answers through its licence callback, as some services do."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, bytes | str]] = []
+
+    def get_widevine_service_certificate(self, *, challenge: bytes, **_: Any) -> bytes:
+        self.calls.append(("certificate", challenge))
+        return self.get_widevine_license(challenge=challenge)
+
+    def get_widevine_license(self, *, challenge: bytes, **_: Any) -> bytes:
+        self.calls.append(("widevine", challenge))
+        return b"LIC"
+
+    def get_playready_license(self, *, challenge: str, **_: Any) -> str:
+        self.calls.append(("playready", challenge))
+        return "LIC"
+
+
+def relay_service(monkeypatch: pytest.MonkeyPatch, licensor: Licensor) -> RelayService:
+    """The service of a validated session of *licensor* with one track, "vid"."""
+    service = RelayService()
+    tracks = {"vid": SimpleNamespace(id="vid", drm=[])}
+    stub_validated_session(
+        monkeypatch, session_entry(licensing=LicensingMode(licensor), service_instance=service, tracks=tracks)
+    )
+    return service
+
+
+def relay_request(drm_type: str, challenge: bytes, certificate: bool) -> Any:
+    return {
+        "track_id": "vid",
+        "drm_type": drm_type,
+        "challenge": base64.b64encode(challenge).decode(),
+        "is_certificate": certificate,
+    }
+
+
+@pytest.mark.parametrize(
+    ("drm_type", "challenge", "certificate"),
+    [
+        pytest.param("playready", b"<challenge/>", True, id="playready-marked-certificate"),
+        pytest.param("playready", Cdm.service_certificate_challenge, True, id="playready-certificate-bytes"),
+        pytest.param("widevine", b"licence-challenge", True, id="widevine-marked-certificate"),
+        pytest.param("widevine", Cdm.service_certificate_challenge + b"\x00", True, id="widevine-longer-request"),
+        pytest.param("widevine", Cdm.service_certificate_challenge, False, id="widevine-unmarked"),
+    ],
+)
+async def test_a_lent_device_session_relays_no_licence_challenge(
+    monkeypatch: pytest.MonkeyPatch, drm_type: str, challenge: bytes, certificate: bool
+) -> None:
+    service = relay_service(monkeypatch, Licensor.LENT_DEVICE)
+    with pytest.raises(APIError) as caught:
+        await handlers.session_license_handler(relay_request(drm_type, challenge, certificate), "sess")
+    assert service.calls == []
+    assert caught.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
+    assert caught.value.details == {"reason": "server_device"}
+
+
+def test_a_lent_device_session_relays_the_certificate_request_of_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = relay_service(monkeypatch, Licensor.LENT_DEVICE)
+    client: Any = remote_session(None, {})
+    client.client = SimpleNamespace(
+        post=lambda route, body: json.loads(asyncio.run(handlers.session_license_handler(body, "sess")).text or "")
+    )
+    request = Cdm.service_certificate_challenge
+    track: Any = SimpleNamespace(id="vid")
+    assert client.get_widevine_service_certificate(challenge=request, title=None, track=track) == b"LIC"
+    assert service.calls == [("certificate", request), ("widevine", request)]
+
+
+@pytest.mark.parametrize(
+    ("drm_type", "certificate", "callback"),
+    [
+        ("widevine", True, "certificate"),
+        ("widevine", False, "widevine"),
+        ("playready", True, "playready"),
+        ("playready", False, "playready"),
+    ],
+)
+async def test_a_client_device_session_relays_each_challenge(
+    monkeypatch: pytest.MonkeyPatch, drm_type: str, certificate: bool, callback: str
+) -> None:
+    service = relay_service(monkeypatch, Licensor.CLIENT_DEVICE)
+    await handlers.session_license_handler(relay_request(drm_type, b"challenge", certificate), "sess")
+    assert service.calls[0][0] == callback
 
 
 def test_a_vault_only_miss_raises_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -348,8 +446,6 @@ def lent_device_session() -> Any:
 
 
 def test_a_lent_device_session_returns_no_cache_at_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    import asyncio
-
     from unshackle.core.api import session_store
 
     session = lent_device_session()

@@ -295,17 +295,24 @@ in two ways:
   that timed out can already have run. A cut-off answer counts as a connection error, so the server
   can run that call twice. The client replaces a lost remote session: it opens a new one, gets the
   titles and the tracks of the current title again, and sends the failed call again. It matches a
-  title by season and episode number, and a track by its attributes, so a new ID on the server
-  changes nothing for the run.
+  track by its attributes, as the server first listed them. When no track matches, the client sends the
+  old ID and the server refuses it with an error.
+
+    A title keeps its ID when the server still lists it. For a title with a new ID, the client compares
+    the season and episode number, the name and year of a movie, or the artist, album, name, disc and
+    track of a song. It compares them as the server first listed them, so `title_map`,
+    `--continuous-episodes`, `--tvdb-order` and `--enrich` change nothing for the match. A song with a
+    playlist position matches by its ID only. When no title or more than one title matches, the client
+    sends the old ID and the server refuses it with an error.
 
 The client waits up to 30 minutes for the server, which covers the drain of a deploy. A Ctrl+C ends
 this wait. The client stops with an error when the new remote session licenses differently from the
 old one, for example after a change to the `server_cdm` grant of the API key. An interactive login
 asks for its input again.
 
-A call that starts while another thread replaces the remote session waits for the new one. When the
-client cannot open a new remote session, each later call stops with `No remote session is open`
-and sends no request. The client does not log in again for each call.
+A call that starts while another thread replaces the remote session waits until the new one has the
+tracks of the current title. When the client cannot open a new remote session, each later call stops
+with `No remote session is open` and sends no request. The client does not log in again for each call.
 
 ## When the client ends a remote session
 
@@ -365,6 +372,12 @@ job that uses a remote server sends the end request for at most 4s, then its wor
 !!! example "`Remote server <url> rejected the API key (HTTP 401)`"
     The server does not know the `api_key` of the `remote_services` entry. Ask the operator for a
     valid API key, or set `auth_headers` when a gateway in front of the server reads another header.
+
+!!! example "`Remote server <url> redirects to <new url>, which gets no API key (HTTP 401)`"
+    The server moved, or a gateway sends its requests to another host. unshackle never sends the
+    API key or a login to another host. If you trust the new host, set it as the `url` of the
+    `remote_services` entry. The line `Refused a redirect to another host, from <url> to <new url>`
+    has the same cause.
 
 !!! example "`403 FORBIDDEN` during a download"
     The request came from a different IP address than the one that created the remote session.

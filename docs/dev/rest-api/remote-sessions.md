@@ -212,7 +212,7 @@ the background, and answers at once with the login state `authenticating`. The b
 | `cache` | The cache files of the service: a map of cache key to the zlib-compressed, base64-encoded file. See [Cache files](#cache-files). |
 | `cache_text` | The same map with each value as the file's text. The client sends it when the map is at most 4 MiB of JSON, else `cache`. When both arrive, the server reads `cache_text`. |
 | `profile` | The credentials profile. At the top level it never means a service's own `--profile` option. |
-| `proxy` | A full proxy URI, `tunnel:<id>` for a `--local-proxy` tunnel, or, with `server_proxy`, a country code or `provider:country`. |
+| `proxy` | A full proxy URI, `tunnel:<id>` for a `--local-proxy` tunnel, or, with `server_proxy`, a country code or `provider:country`. At most 2048 characters. |
 | `no_proxy` | `true` to accept the server's own connection. |
 | `client_region` | The two-letter country code of the client. |
 | `proxy_region` | The country code that the client resolved `proxy` from. For a server-account service, the server matches it against its own accounts. |
@@ -290,7 +290,7 @@ keys from track data, and keeps the cache on the server.
 | Status | Error code | Meaning |
 | --- | --- | --- |
 | `200` | - | Remote session created; the login runs. |
-| `400` | `INVALID_INPUT` | No `service` or `title_id`, a `session_id` that is not the canonical text of a version 4 UUID, a bad `cache`, `plugins`, `cdm_clients` or `preferences` value, or a `proxy_region` that is not a country code. |
+| `400` | `INVALID_INPUT` | No `service` or `title_id`, a `session_id` that is not the canonical text of a version 4 UUID, a bad `cache`, `plugins`, `cdm_clients` or `preferences` value, a `proxy` that is not a string of at most 2048 characters, or a `proxy_region` that is not a country code. |
 | `400` | `INVALID_PARAMETERS` | A bad `range_`, `vcodec`, `quality`, `dl_params` or service option value. |
 | `400` | `INVALID_PROXY` | A proxy that the API key may not use, or a region that differs from the server's. |
 | `403` | `SERVER_CDM_CAPPED` | `quality` asks for more than the licence cap, and the create has no `cdm_type`. |
@@ -573,7 +573,8 @@ write, such as one from a server vault or the server CDM. An older client ignore
 
 **Server-CDM mode** (`mode: "server_cdm"`) licenses on the server with the device of the API key and
 returns the content keys. Use `track_id` for one track or `track_ids` for a batch. The server vault
-answers first. In a client-device or lent-device remote session with `server_vault`, this mode
+answers first, and the server stores each content key that it licenses in its vaults, except one with a
+stand-in KID. In a client-device or lent-device remote session with `server_vault`, this mode
 answers only from the server vault.
 
 === "Single: Response `200`"
@@ -596,9 +597,9 @@ answers only from the server vault.
 | `kid` | The KID that the client found for the track, for the server vault lookup of a single track. It also selects the PSSH that the server licenses, when the server does not license `pssh`. |
 | `drm_type` | `widevine` (default), `playready`, or the id of a DRM plugin that both peers load. In server-CDM mode the server's `cdm` mapping for the service decides the DRM system, and the response `drm_type` names the system that licensed. A mapping with a device for each system takes the system of the device that the remote session loaded. With no mapping, the client's value decides when the track carries that system; else a system that the track carries decides, PlayReady first. A track whose DRM is a whole-file cipher takes `clearkeyctr` with no `pssh`: the service on the server licenses it. A plugin DRM with a whole-file AES-CTR cipher goes in the track list as such a cipher, so the client needs no plugin, and the server licenses it through the service callback under the licence cap. A track of a DRM plugin that licenses locally takes the plugin id with no `pssh` and `mode` `server_cdm`: the server answers in `keys` with the content key from a server vault or from a licence of its own plugin device, only in a server-CDM remote session, and only under the licence cap. A track of a DRM plugin that licenses through the service takes `cenckeys` in the same way: the server licenses it through the service callback, and the client never sends a challenge. |
 | `mode` | `proxy` (default) or `server_cdm`. |
-| `is_certificate` | `true` for a service certificate request (relay mode). |
+| `is_certificate` | `true` for a service certificate request (relay mode). A lent-device remote session relays only such a request, with `drm_type` `widevine` and the Widevine service certificate request as the `challenge`. It refuses each other challenge with `SERVER_CDM_CAPPED`. |
 | `keys` (response) | KID to content key for `track_id`, or track ID to that map for `track_ids`. In relay mode, only the content keys that the licence callback wrote, and absent when it wrote none. |
-| `vault_keys` (response) | The KIDs whose content key came from a server vault, not the CDM. The client proves such a content key with a decode before it trusts it. Absent when each content key came from the CDM. |
+| `vault_keys` (response) | The KIDs whose content key came from a server vault, not from a licence of this remote session. The client proves such a content key with a decode before it trusts it. Absent when each content key came from a licence. |
 | `capped_tracks` (response) | For a batch: the tracks above the licence cap, each with `reason` and `max_height`, and `drm_type` for a plugin DRM that only the server licenses. They get no content keys, and the client licenses them with its own device, or stops such a plugin track with one line. |
 | `failed_tracks` (response) | For a batch: each track of a plugin DRM that only the server licenses and that the server cannot license, with the one line that stops the client. Examples are an init segment that names no key ID and a failed service licence. When the `tenc` key ID of an init segment is all zeros and the playlist has exactly one key tag of the plugin, the server takes the key ID from its `pssh` boxes. |
 | `clear_tracks` (response) | The requested track IDs that carry no DRM, so they have no keys. Absent when each requested track is encrypted. |
@@ -613,13 +614,16 @@ answers only from the server vault.
 | `400` | `INVALID_INPUT` | No `track_id`, no challenge or PSSH, a PSSH that is not a valid PSSH box, or no CDM device for the API key. |
 | `400` | `INVALID_PARAMETERS` | An unsupported `drm_type`. |
 | `403` | `FORBIDDEN` | Server-CDM mode in a remote session that the server CDM does not license and that cannot read the server vault, or a PSSH with a KID that the track does not carry. |
-| `403` | `SERVER_CDM_CAPPED` | A single track that the server does not license live. `details.reason` is `server_cdm_max_height` (above the licence cap, with `max_height`), `client_device` (a client-device remote session), or `server_device` (a lent-device remote session, for a track that no vault holds). |
+| `403` | `SERVER_CDM_CAPPED` | A single track that the server does not license live. `details.reason` is `server_cdm_max_height` (above the licence cap, with `max_height`), `client_device` (a client-device remote session), or `server_device` (a lent-device remote session, for a track that no vault holds or for a relayed licence challenge). |
 | `404` | `TRACK_NOT_FOUND` | An unknown track ID. |
 | `404` | `NO_CONTENT` | The server CDM returned no content keys. |
 | `422` | `SERVICE_ERROR` | The service failed during licensing. |
 | `422` | `DRM_ERROR` | The server could not license the track. |
 | `424` | `NETWORK_ERROR`, `SERVICE_UNAVAILABLE` | The service could not reach its licence server, or the licence server answered `503`. Retryable. |
 | `429` | `RATE_LIMITED` | The licence server of the service answered `429`. Retryable. |
+
+A failed service licence keeps the error code that the failure names, with the status of that code.
+A service failure that names no code is `SERVICE_ERROR`: the server does not take a code from the words of the message.
 
 ### `POST /api/session/{session_id}/keys`
 
@@ -645,8 +649,9 @@ without FFmpeg does not send it.
 
 Report a content key from `vault_keys` that did not decrypt the track (`BadKeyReport`). The server
 flags the pair in each local vault that it holds and reports it to the vault that served it, and the
-next licence for that KID reaches the CDM. When the CDM returns the same pair, the server removes the
-flag, because then the check of the client was wrong. A server with no local SQLite vault cannot store
+next licence for that KID reaches the CDM or the DRM plugin. When the CDM returns the same pair, the server
+removes the flag, because then the check of the client was wrong. A DRM plugin licence that returns the pair
+does not remove the flag, and the server stores the pair in no vault. A server with no local SQLite vault cannot store
 the flag. The server accepts a report only for a pair that it served to that remote session. The
 client never learns the server vault names.
 
@@ -656,7 +661,7 @@ client never learns the server vault names.
 
 | Status | Error code | Meaning |
 | --- | --- | --- |
-| `200` | - | `{"flagged": true}`: the pair is flagged. `{"flagged": false}`: the CDM licensed the pair, so it is not flagged. |
+| `200` | - | `{"flagged": true}`: the pair is flagged. `{"flagged": false}`: a licence of this remote session gave the pair, so it is not flagged. |
 | `400` | `INVALID_INPUT` | This remote session was not served that pair. |
 | `404` | `SESSION_NOT_FOUND` | No such remote session. |
 
@@ -743,5 +748,6 @@ The API key and owner check is in [Conventions](#conventions), the tunnel rules 
 - **A tunnel proxy needs its own credentials.** The SOCKS5 proxy of a tunnel listens on loopback
   only, and needs a username and password for that tunnel, so a raw `socks5h://127.0.0.1:<port>`
   proxy from a client fails.
-- **One log line for each record.** The server strips control characters from each user value
-  before it logs it, so a client cannot forge a log record.
+- **Short user values in the log.** The server strips control characters from each user value in a
+  log message and cuts the value at 2000 characters, so a client cannot forge a log record. A
+  traceback stays whole.

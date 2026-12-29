@@ -11,7 +11,6 @@ from __future__ import annotations
 import functools
 from typing import Any
 
-import requests
 from Crypto.PublicKey import RSA
 from pyplayready import Cdm as PlayReadyCdm
 from pyplayready import RemoteCdm as PlayReadyRemoteCdm
@@ -19,21 +18,14 @@ from pywidevine import Cdm as WidevineCdm
 from pywidevine import RemoteCdm as WidevineRemoteCdm
 from pywidevine.license_protocol_pb2 import ClientIdentification
 
-
-class SecretSession(requests.Session):
-    """Drop the serve API secret on a redirect where requests would drop `Authorization`."""
-
-    def rebuild_auth(self, prepared_request: requests.PreparedRequest, response: requests.Response) -> None:
-        super().rebuild_auth(prepared_request, response)
-        if self.should_strip_auth(response.request.url, prepared_request.url):
-            prepared_request.headers.pop("X-Secret-Key", None)
+from unshackle.core.secret_session import SecretSession
 
 
 def _connect(cdm: Any, drm: str, host: str | None, secret: str | None, device_name: str | None) -> None:
     """Set what upstream `__init__` sets after the probe, on the name-mangled upstream session."""
     if not (host and secret and device_name):
         raise ValueError(f"A {drm} remote CDM needs host, secret and device_name")
-    cdm.host = host
+    cdm.host = host.rstrip("/")
     cdm.device_name = device_name
     cdm._RemoteCdm__session = SecretSession()
     cdm._RemoteCdm__session.headers["X-Secret-Key"] = secret

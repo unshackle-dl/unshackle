@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import random
@@ -16,7 +17,7 @@ from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Lock, current_thread
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, TypedDict
 
 import click
 from click.core import ParameterSource
@@ -97,6 +98,8 @@ from unshackle.core.title_metadata import Enrichment, TitleMetadata, apply_enric
 from unshackle.core.title_source import KeyArrival, TitleSource, carried_keyformats
 from unshackle.core.titles import Movie, Movies, Music, Series, Song, Title_T
 from unshackle.core.titles.episode import Episode
+from unshackle.core.titles.music import LYRICS_SUFFIXES
+from unshackle.core.titles.title import WantedKeys
 from unshackle.core.tracks import Audio, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.dv_fixup import settle_dv_box
@@ -125,6 +128,7 @@ from unshackle.core.utilities import (
     pick_faces,
     resolve_sort_langs,
     strip_style_words,
+    subset_covering_fonts,
     suggest_font_packages,
     time_elapsed_since,
 )
@@ -145,7 +149,7 @@ from unshackle.core.utils.click_types import (
 from unshackle.core.utils.collections import ci_get, merge_dict
 from unshackle.core.utils.hdr10plus import probed_tracks
 from unshackle.core.utils.post_scripts import NO_POST_SCRIPTS, build_context, dispatch, season_context
-from unshackle.core.utils.redact import mask_proxy
+from unshackle.core.utils.redact import mask_content_keys, mask_proxy
 from unshackle.core.utils.selector import select_multiple
 from unshackle.core.utils.subprocess import ffprobe
 from unshackle.core.vaults import Vaults, load_run_vaults
@@ -155,6 +159,9 @@ if TYPE_CHECKING:
 
     from unshackle.core.api.job_channel import ProgressSink
     from unshackle.core.title_source import ServerKeySource
+
+
+P = ParamSpec("P")
 
 
 class SkippedTitle(TypedDict):
@@ -340,7 +347,7 @@ def prepare_subtitles(
         config.directories.temp.mkdir(parents=True, exist_ok=True)
         for subtitle in tracks.subtitles:
             if subtitle.path and subtitle.path.exists() and subtitle.id not in originals:
-                original_path = config.directories.temp / f"sidecar_original_{subtitle.id}{subtitle.path.suffix}"
+                original_path = config.directories.temp / f"sidecar_original_{subtitle.file_id}{subtitle.path.suffix}"
                 shutil.copy2(subtitle.path, original_path)
                 originals[subtitle.id] = original_path
 
@@ -454,6 +461,25 @@ def post_script_group(candidate: Any) -> Any:
     return ("title", id(candidate))
 
 
+def with_title_failure(fn: Callable[Concatenate[dl, P], RunOutcome]) -> Callable[Concatenate[dl, P], RunOutcome]:
+    """Give an error that leaves ``fn`` to ``dl.title_failure``, then raise it unchanged.
+
+    ``fn`` sets ``title_failure`` from the end of the downloads of a title until its files are in their final place.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(self: dl, /, *args: P.args, **kwargs: P.kwargs) -> RunOutcome:
+        self.title_failure = None
+        try:
+            return fn(self, *args, **kwargs)
+        except (Exception, RunStopped) as e:
+            if self.title_failure:
+                self.title_failure(e)
+            raise
+
+    return wrapper
+
+
 def remux_music_tracks(title: Any, log: logging.Logger, sample: tuple[int, int] | None = None) -> None:
     """Remux each audio track of a Song into the container of its codec, cut to ``sample`` when given.
 
@@ -469,6 +495,23 @@ def remux_music_tracks(title: Any, log: logging.Logger, sample: tuple[int, int] 
             track.to_music_container(*window, chapters=title.tracks.chapters)
         except Exception as e:  # noqa: BLE001
             log.warning(f"Could not remux audio track {track.id} for music: {e}")
+
+
+def save_lyrics(song: Song, audio: Path, log: logging.Logger) -> Path | None:
+    """Save the timed lyrics of a song beside its audio file and return their path, or None when nothing is saved.
+
+    A remote server can set any suffix after the Song is made, so a suffix that is not a lyrics format warns here.
+    """
+    suffix = song.lyrics_suffix
+    if not song.synced_lyrics or not suffix:
+        return None
+    if str(suffix).lower() not in LYRICS_SUFFIXES:
+        log.warning(f"Not saving the lyrics of {song.name!r}: {suffix!r} is not a lyrics suffix")
+        return None
+    path = audio.with_suffix(suffix)
+    path.write_text(f"{song.synced_lyrics}\n", encoding="utf-8", errors="replace")
+    log.info(f"Saved lyrics to {path.name}")
+    return path
 
 
 def mux_skipped(no_mux: bool, title: Any) -> bool:
@@ -508,8 +551,8 @@ def cdm_summary(cdm: Any) -> dict[str, Any]:
 def apply_service_dl_overrides(ctx: click.Context, service_dl_config: dict[str, Any], log: logging.Logger) -> None:
     """Apply ``services.<TAG>.dl`` config onto ``ctx.params``. Explicit CLI/env values win.
     The config replaces defaults and global ``dl:`` default_map values.
-    ``remote`` and ``server`` are skipped: they pick the code that runs, so ``Services.resolve_command`` sets
-    them before the service loads, and an API job takes them from its request."""
+    It skips ``ROUTING_PARAMS``: ``Services.resolve_command`` sets them before the service loads, and an API job
+    takes them from its request."""
     params_by_name = {param.name: param for param in ctx.command.params if param.name}
     for name, value in normalize_dl_config(service_dl_config).items():
         if name in ROUTING_PARAMS:
@@ -751,25 +794,30 @@ class dl:
             return sorted(p for p in family_dir.iterdir() if p.suffix.lower() in FONT_SUFFIXES and p.is_file())
         return []
 
-    def attach_subtitle_fonts(self, fonts: Iterable[tuple[str, bool, bool]], title: Title_T) -> tuple[int, list[str]]:
+    def attach_subtitle_fonts(
+        self, fonts: Iterable[tuple[tuple[str, bool, bool], set[str]]], title: Title_T
+    ) -> tuple[int, list[str]]:
         """
         Attach the font files of the faces that subtitles ask for, each file once, from where it is.
 
         A custom font folder named after the family also serves a full name such as "Example Sans Bold". It goes
         through the same choice of faces when a name inside its files matches, else each of its files attaches.
+        A missing script font of SCRIPT_FONTS gets renamed subsets of the installed fonts that cover its text.
 
         Args:
-            fonts: The (name, bold, italic) faces of Subtitle.used_fonts; names compare without case
+            fonts: The (name, bold, italic) faces of Subtitle.used_fonts with their characters; names compare without
+                case
             title: Title object to attach fonts to
 
         Returns:
             Tuple of (font_files_attached_count, missing_fonts_list)
         """
-        wanted: dict[str, tuple[set[str], set[int]]] = {}
-        for name, bold, italic in fonts:
-            names, styles = wanted.setdefault(name.lower(), (set(), set()))
+        wanted: dict[str, tuple[set[str], set[int], set[str]]] = {}
+        for (name, bold, italic), chars in fonts:
+            names, styles, text = wanted.setdefault(name.lower(), (set(), set(), set()))
             names.add(name)
             styles.add(bold | italic << 1)
+            text |= chars
         if not wanted:
             return 0, []
         system_fonts = get_system_fonts()
@@ -778,7 +826,7 @@ class dl:
         missing_fonts = []
         attached: set[Path] = set()
 
-        for names, styles in (wanted[key] for key in sorted(wanted)):
+        for names, styles, text in (wanted[key] for key in sorted(wanted)):
             font_name = min(names, key=lambda name: (name == name.lower(), name))
             files = self.find_custom_font(font_name) or self.find_custom_font(strip_style_words(font_name))
             if files:
@@ -789,9 +837,17 @@ class dl:
                     self.log.info(f"Using '{key}' as fallback for '{font_name}'")
                 files = pick_faces(system_fonts[key], styles)
             else:
-                self.log.warning(f"Subtitle uses font '{font_name}' but it could not be found")
-                missing_fonts.append(font_name)
-                continue
+                made, uncovered = subset_covering_fonts(font_name, styles, text, system_fonts, config.directories.temp)
+                if not made:
+                    self.log.warning(f"Subtitle uses font '{font_name}' but it could not be found")
+                    missing_fonts.append(font_name)
+                    continue
+                families = "', '".join(made)
+                self.log.info(f"Using subsets of '{families}' as fallback for '{font_name}'")
+                files = [path for paths in made.values() for path in paths]
+                if uncovered:
+                    self.log.warning(f"No installed font draws {len(uncovered)} characters of font '{font_name}'")
+                    missing_fonts.append(font_name)
 
             for source in files:
                 if source in attached:
@@ -891,7 +947,7 @@ class dl:
             if not target_codec or subtitle.codec == target_codec:
                 shutil.copy2(source_path, sidecar_path)
             else:
-                temp_path = config.directories.temp / f"sidecar_{subtitle.id}{source_path.suffix}"
+                temp_path = config.directories.temp / f"sidecar_{subtitle.file_id}{source_path.suffix}"
                 shutil.copy2(source_path, temp_path)
 
                 temp_sub = Subtitle(
@@ -1274,7 +1330,7 @@ class dl:
         default=None,
         help="Add a delay between each Title download to act more like a real device. "
         "Use --slow for a 60-120s delay, or --slow MIN-MAX (e.g., --slow 20-40) for a custom range. "
-        "MIN must be at least 5 seconds.",
+        "MIN must be at least 5 seconds, and MAX at most 3600 seconds.",
     )
     @click.option(
         "--list",
@@ -1530,6 +1586,7 @@ class dl:
         # re-raising, so later code can tell the title did not complete: cli_result exits 1
         # on it, and the API worker reads it from the outcome.
         self.download_error: BaseException | None = None
+        self.title_failure: Callable[[BaseException], None] | None
 
         if not config.output_template:
             raise click.ClickException("No 'output_template' in your unshackle.yaml")
@@ -1785,6 +1842,7 @@ class dl:
         """What the run gave back so far, for an embedding caller such as the API job."""
         return RunOutcome(list(self.completed_files), list(self.skipped_subtitles), self.download_error)
 
+    @with_title_failure
     @with_task_temp
     def result(
         self,
@@ -1800,7 +1858,7 @@ class dl:
         channels: float | None,
         no_atmos: bool,
         select_titles: bool,
-        wanted: list[str],
+        wanted: Collection[str],
         latest_episode: bool,
         latest_episodes: int | None,
         lang: list[str],
@@ -2278,6 +2336,7 @@ class dl:
             generate_dv=generate_dv,
         )
 
+        wanted = WantedKeys(wanted or ())
         post_script_pending: dict[Any, int] = {}
         for candidate in titles:
             if title_wanted(candidate, wanted):
@@ -2295,6 +2354,21 @@ class dl:
             if post_script_pending[group_key] <= 0:
                 for folder, context in post_script_last.get(group_key, {}).items():
                     dispatch("success", "season", season_context(context, folder), postscript)
+
+        def dispatch_failure(title: Title_T, e: BaseException) -> None:
+            """Send the failure event of a title, unless a closed terminal stops the run. A fault never replaces ``e``."""
+            if process_exit.hung_up(e):
+                return
+            try:
+                context = build_context(
+                    title,
+                    service=self.service,
+                    ids=metadata.post_script_ids(),
+                    error=mask_content_keys(f"{type(e).__name__}: {e.reason if isinstance(e, RunStopped) else e}"),
+                )
+                dispatch("failure", "file", context, postscript)
+            except Exception as fault:  # noqa: BLE001
+                self.log.warning(f"Failure post-script of {title} did not run: {type(fault).__name__}: {fault}")
 
         def skip_title(title: Any, reason: str, kind_only: bool = False) -> None:
             """Skip a title that has no track the selection asks for, and report it to the API job.
@@ -2617,7 +2691,7 @@ class dl:
             skip_subtitle_mux = subtitle_output_mode == "sidecar" and (title.tracks.videos or title.tracks.audio)
             sidecar_output = subtitle_output_mode in ("sidecar", "both") and not no_mux
             sidecar_original_paths: dict[str, Path] = {}
-            sidecar_files: dict[Path | None, list[Path]] = {}
+            sidecar_files: dict[Path, list[Path]] = {}
             early_subtitles = EarlySubtitles(
                 title.tracks.subtitles,
                 partial(
@@ -2792,17 +2866,7 @@ class dl:
                         },
                     )
 
-                dispatch(
-                    "failure",
-                    "file",
-                    build_context(
-                        title,
-                        service=self.service,
-                        ids=metadata.post_script_ids(),
-                        error=f"{type(e).__name__}: {e}",
-                    ),
-                    postscript,
-                )
+                dispatch_failure(title, e)
                 self.keys.wait_vault_writes()
                 if self.export:
                     self.export.log_summary()
@@ -2820,6 +2884,7 @@ class dl:
             if skip_dl:
                 console.log("Skipped downloads as --skip-dl was used...")
             else:
+                self.title_failure = partial(dispatch_failure, title)
                 dl_time = time_elapsed_since(dl_start_time)
                 console.print(Padding(f"Track downloads finished in [progress.elapsed]{dl_time}[/]", (0, 5)))
 
@@ -2827,10 +2892,10 @@ class dl:
                     early_subtitles.finish()
 
                 with console.status("Checking Subtitles for Fonts..."):
-                    fonts: set[tuple[str, bool, bool]] = set()
+                    fonts: list[tuple[tuple[str, bool, bool], set[str]]] = []
                     for subtitle in [] if no_attachments else title.tracks.subtitles:
                         if subtitle.codec in (Subtitle.Codec.SubStationAlpha, Subtitle.Codec.SubStationAlphav4):
-                            fonts |= Subtitle.used_fonts(subtitle.path.read_text("utf8"))
+                            fonts += Subtitle.used_fonts(subtitle.path.read_text("utf8")).items()
 
                     font_count, missing_fonts = self.attach_subtitle_fonts(fonts, title)
 
@@ -2889,11 +2954,12 @@ class dl:
                                         f"a {cc_lang} subtitle is already there"
                                     )
                                     continue
-                                track_id = f"ccextractor-{video_track.id}"
                                 cc = video_track.ccextractor(
-                                    track_id=track_id,
+                                    track_id=f"ccextractor-{video_track.id}",
                                     out_path=config.directories.temp
-                                    / config.filenames.subtitle.format(id=track_id, language=cc_lang),
+                                    / config.filenames.subtitle.format(
+                                        id=f"ccextractor-{video_track.file_id}", language=cc_lang
+                                    ),
                                     language=cc_lang,
                                     original=False,
                                 )
@@ -3011,14 +3077,16 @@ class dl:
                     for temp_path in sidecar_original_paths.values():
                         temp_path.unlink(missing_ok=True)
                 else:
-                    outputs = [(track.path, None) for track in title.tracks.audio if track.path and track.path.exists()]
+                    outputs = [
+                        (track.path, placement.output_file(track.path, MediaInfo.parse(track.path)))
+                        for track in title.tracks.audio
+                        if track.path and track.path.exists()
+                    ]
 
                 if not skip_mux:
-                    for muxed_path, audio_codec in outputs:
+                    for muxed_path, final_path in outputs:
                         media_info = MediaInfo.parse(muxed_path)
-                        final_path = placement.claim(
-                            placement.folder(media_info), placement.name(media_info), muxed_path.suffix, audio_codec
-                        )
+                        final_path.parent.mkdir(parents=True, exist_ok=True)
                         try:
                             os.replace(muxed_path, final_path)
                         except OSError:
@@ -3052,11 +3120,8 @@ class dl:
                         )
                         if include_sample:
                             self.write_sample(final_path, title, media_info)
-                        if isinstance(title, Song) and title.synced_lyrics and title.lyrics_suffix:
-                            lyrics_path = final_path.with_suffix(title.lyrics_suffix)
-                            lyrics_path.write_text(f"{title.synced_lyrics}\n", encoding="utf-8")
+                        if isinstance(title, Song) and (lyrics_path := save_lyrics(title, final_path, self.log)):
                             sidecar_files.setdefault(muxed_path, []).append(lyrics_path)
-                            self.log.info(f"Saved lyrics to {lyrics_path.name}")
 
                         post_script_context = build_context(
                             title,
@@ -3075,6 +3140,7 @@ class dl:
                             post_script_folders.append(final_path.parent)
                     settle_post_script_group(title)
 
+                self.title_failure = None
                 if archive and receipt_entries and not skip_mux and outputs:
                     archive.record(receipt_entries)
 
@@ -3213,6 +3279,7 @@ class dl:
         length = end - start
         if duration < end:
             start = max(0.0, (duration - length) / 2)
+        source = source.absolute()
         output = source.parent / SAMPLE_DIR / f"{sample_name(source.stem, title)}{source.suffix}"
         output.parent.mkdir(exist_ok=True)
         returncode = subprocess.run(
@@ -3283,7 +3350,7 @@ class dl:
         if quality and cdm_system(cdm) != system:
             cdm = self.get_cdm(self.service, self.profile, drm=system)
         if cdm_system(cdm) != system and (name := default_device(system)):
-            self.log.debug(f"Using the default {system} device {name}")
+            log_event("default_device", service=self.service, context={"system": system, "device": name})
             cdm = self.load_named_cdm(self.service, self.profile, name)
         return cdm
 

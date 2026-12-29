@@ -11,8 +11,10 @@ from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.tracks.video import Video
 from unshackle.core.utils.click_types import (
     QUALITY_LIST,
+    SAMPLE_RANGE,
     SLOW_DELAY_RANGE,
     VIDEO_CODEC_LIST,
+    LanguageRange,
     SeasonRange,
     SubtitleCodecChoice,
 )
@@ -57,11 +59,36 @@ def test_quality_list_accepts_yaml_native_values(value, expected):
         (True, (60, 120)),
         (False, None),
         ("20-40", (20, 40)),
+        ("5-3600", (5, 3600)),
         ((25, 30), (25, 30)),
     ],
 )
-def test_slow_delay_range_accepts_bool(value, expected):
+def test_slow_delay_range_accepts(value, expected):
     assert SLOW_DELAY_RANGE.convert(value, None, None) == expected
+
+
+@pytest.mark.parametrize("value", ["5-3601", [3601, 3601]])
+def test_slow_refuses_a_delay_over_an_hour(value: str | list[int]) -> None:
+    with pytest.raises(click.BadParameter, match=r"^Maximum delay must be at most 3600 seconds, got 3601$"):
+        SLOW_DELAY_RANGE.convert(value, None, None)
+
+
+def test_a_sample_window_takes_18_digits() -> None:
+    assert SAMPLE_RANGE.convert(f"5-{'9' * 18}", None, None) == (5, int("9" * 18))
+
+
+@pytest.mark.parametrize("range_type", [SLOW_DELAY_RANGE, SAMPLE_RANGE], ids=["slow", "sample"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(f"5-{'9' * 19}", id="19-digits"),
+        pytest.param(f"{'9' * 5000}-5", id="5000-digits"),
+        pytest.param("20-40\n", id="newline"),
+    ],
+)
+def test_a_range_refuses_a_long_number_or_a_newline(range_type: click.ParamType, value: str) -> None:
+    with pytest.raises(click.BadParameter, match="is not a valid"):
+        range_type.convert(value, None, None)
 
 
 def parse(*tokens: str) -> list[str]:
@@ -142,10 +169,71 @@ def test_dates_mix_with_season_episode_tokens():
     assert sorted(parse("S01E01", "2026-08-11")) == ["1x1", "2026-08-11"]
 
 
-@pytest.mark.parametrize("tokens", ["S01,-S01E05", "S28E893-S30E2,-S29E04.2", "S01,2026-08-11"])
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        "S01,-S01E05",
+        "S28E893-S30E2,-S29E04.2",
+        "S01,2026-08-11",
+        "2026-08-01:2026-08-03,-2026-08-02",
+        "S1E1-S1E10000",
+        f"S{'9' * 18}E{'9' * 18}",
+    ],
+)
 def test_parsed_keys_pass_through_convert(tokens):
     keys = SeasonRange().convert(tokens)
     assert sorted(SeasonRange().convert(keys)) == sorted(keys)
+
+
+@pytest.mark.parametrize("token", ["!1x1\n", "2026-08-01\n", "S01\n", "S01\n-S02", "!1x1\u0660"])
+def test_a_token_with_a_newline_or_a_key_with_a_foreign_digit_is_refused(token):
+    with pytest.raises(click.BadParameter, match="^Invalid token"):
+        SeasonRange().convert(["S01", token])
+
+
+def test_spaces_around_list_items_are_dropped():
+    assert SeasonRange().convert(" S01E01 ,\t-S01E02 ; S03 ") == ["1x1", "!1x2", "3x0+"]
+    assert SeasonRange().convert("S01, -S01E01\n") == ["1x0+", "!1x1"]
+    assert LanguageRange().convert(" en , -es;fr ") == ["en", "-es", "fr"]
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        ["S1E1-S1E10000"],
+        ["S1-S10000"],
+        ["S1-S3E9997"],
+        ["S1E1-S1E5000", "-S1E1-S1E5000"],
+        ["S1E1-S1E9998", "2026-08-01", "S1E1.1"],
+    ],
+)
+def test_a_call_at_the_entry_cap_parses(tokens):
+    assert len(parse(*tokens)) == SeasonRange.MAX_ENTRIES
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        ["S1E1-S1E20000"],
+        ["S1-S20000"],
+        ["-S1E1-S1E20000"],
+        ["S1-S3E9998"],
+        ["S1E1-S1E6000", "S2E1-S2E6000"],
+        ["S1E1-S1E10000", "S2"],
+        ["S1E1-S1E10000", "S2E1.1-S2E1.2"],
+        ["S1E1-S1E10000", "2026-08-01"],
+        ["S1E1-S1E10000", "2x1"],
+    ],
+)
+def test_a_call_over_the_entry_cap_fails(tokens):
+    with pytest.raises(click.BadParameter, match=r"^Invalid range, [^\n]*more than 10000 entries$"):
+        parse(*tokens)
+
+
+@pytest.mark.parametrize("token", ["S{}", "S1E{}", "S1E1.{}", "{}", "{}x1", "!1x{}"])
+def test_a_number_too_long_for_int_is_a_bad_parameter(token):
+    with pytest.raises(click.BadParameter):
+        parse(token.format("9" * 5000))
 
 
 def test_comma_separated_dates_convert():

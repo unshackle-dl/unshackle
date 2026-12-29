@@ -188,6 +188,15 @@ def remux_vvc(source: Path) -> Path:
     return output
 
 
+def mkvmerge_value(text: str) -> str:
+    """``text``, with a space before it when it has the form of an option.
+
+    mkvmerge also obeys a general option, such as ``--gui-mode``, where it is the value of another option. The
+    next argument then takes its place, so it can become an input file.
+    """
+    return f" {text}" if re.fullmatch(r"-[a-zA-Z?]|--[a-z][\w-]*", text) else text
+
+
 MP4_AUDIO_GROUP = 1
 MP4_SUBTITLE_GROUP = 3
 MP4_UNSUPPORTED_SUBTITLES = (".ass", ".ssa")
@@ -625,7 +634,7 @@ class Tracks:
 
     @staticmethod
     def partition_hybrid_videos(
-        videos: list[Video], non_hybrid_ranges: list[Video.Range]
+        videos: list[Video], non_hybrid_ranges: list[Video.Range], rpu_only: Sequence[Video] = ()
     ) -> tuple[list[Video], list[Video]]:
         """Split videos into hybrid-ingredient candidates and the standalone-deliverable pool.
 
@@ -633,6 +642,7 @@ class Tracks:
         pool when the user explicitly requested their range alongside HYBRID, so for
         example `-r HYBRID` muxes only the hybrid while `-r HYBRID,HDR10P` also delivers
         HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
+        A track in ``rpu_only`` never enters the standalone pool.
         A VIVID track to build on must be HEVC, PQ and of the frame rate of a DV track, with no HEVC
         HDR10 or HDR10+ track in the title: those always have the PQ base that the hybrid needs. Call it
         before a filter by height, or a VIVID track that another height rules out counts as a base.
@@ -651,7 +661,11 @@ class Tracks:
             return any(same_frame_rate(v.fps, rate) for rate in dv_rates)
 
         hybrid_candidates = [v for v in hybrid_candidates if usable(v)]
-        non_hybrid = [v for v in videos if v.range not in ingredient_ranges or v.range in non_hybrid_ranges]
+        non_hybrid = [
+            v
+            for v in videos
+            if v not in rpu_only and (v.range not in ingredient_ranges or v.range in non_hybrid_ranges)
+        ]
         return hybrid_candidates, non_hybrid
 
     @staticmethod
@@ -686,18 +700,24 @@ class Tracks:
         return [v for v in hybrid_selected if v not in lowest]
 
     def select_hybrid(
-        self, tracks: list[Video], quality: list[int], worst: bool = False, generate_dv: bool = False
+        self,
+        tracks: list[Video],
+        quality: list[int],
+        worst: bool = False,
+        generate_dv: bool = False,
+        rpu_only: Sequence[Video] = (),
     ) -> Callable[[Video], bool]:
         """A filter for the hybrid ingredients of each resolution. It sets ``native_hybrid`` on every track.
 
         A track that already carries DV and a PQ base (DV+HDR10P, HDR10+DV, HDR10P+DV, VIVID+DV) is a finished
         hybrid, so its resolution takes that track and no base. One that carries HDR10+ comes first. The other
         resolutions get a base only when a DV track can give it an RPU, or with ``generate_dv``. Each pick follows
-        ``pick_video``, and the DV track is the lowest one, the best of that height.
+        ``pick_video``, and the DV track is the lowest one, the best of that height. One with the frame rate of a base
+        comes first, and ``generate_dv`` takes no other one. A track in ``rpu_only`` is never the hybrid of its resolution.
         """
         natives = {}
         for res in quality:
-            candidates = [v for v in tracks if v.finished_hybrid and at_resolution(v, res)]
+            candidates = [v for v in tracks if v.finished_hybrid and v not in rpu_only and at_resolution(v, res)]
             if candidates:
                 with_hdr10plus = [v for v in candidates if v.carries_hdr10plus]
                 natives[res] = pick_video(with_hdr10plus or candidates, worst)
@@ -730,9 +750,13 @@ class Tracks:
                 base_selected.append(chosen)
 
         lowest_dv = None
-        if dv_tracks and (base_selected or not natives):
-            lowest_height = min(v.height or 0 for v in dv_tracks)
-            lowest_dv = pick_video([v for v in dv_tracks if (v.height or 0) == lowest_height], worst=False)
+        sources = [v for v in dv_tracks if any(same_frame_rate(v.fps, base.fps) for base in base_selected)]
+        if not sources and not (generate_dv and base_selected):
+            sources = dv_tracks
+        if sources and (base_selected or not natives):
+            lowest_height = min(v.height or 0 for v in sources)
+            lowest = [v for v in sources if (v.height or 0) == lowest_height]
+            lowest_dv = pick_video([v for v in lowest if v.native_hybrid] or lowest, worst=False)
 
         def select(x: Video) -> bool:
             if x in base_selected or x.native_hybrid:
@@ -885,7 +909,7 @@ class Tracks:
                 continue
             events.emit(events.Types.TRACK_MULTIPLEX, track=track)
 
-            candidate = config.directories.temp / f"mp4mux_{track.id}_{os.getpid()}_{threading.get_ident()}.mp4"
+            candidate = config.directories.temp / f"mp4mux_{track.file_id}_{os.getpid()}_{threading.get_ident()}.mp4"
             source = prepare_for_mp4box(track.path, candidate, track.id)
             if source == candidate:
                 cleaned.append(candidate)
@@ -1174,9 +1198,9 @@ class Tracks:
             cl.extend(["--split", f"parts:{start:.3f}s-{end:.3f}s"])
 
         if config.muxing.get("set_title", True):
-            cl.extend(["--title", title])
+            cl.extend(["--title", mkvmerge_value(title)])
 
-        remuxed: list[Path] = []
+        cleaned: list[Path] = []
         for i, vt in enumerate(self.videos):
             if not vt.path or not vt.path.exists():
                 raise ValueError("Video Track must be downloaded before muxing...")
@@ -1194,7 +1218,7 @@ class Tracks:
             source = vt.path
             if vt.codec == Video.Codec.VVC and source.suffix.lower() != ".mkv":
                 source = remux_vvc(source)
-                remuxed.append(source)
+                cleaned.append(source)
 
             ids = file_track_ids(source)
             v = ids.get("video", 0)
@@ -1328,11 +1352,11 @@ class Tracks:
             cl.extend(
                 [
                     "--attachment-description",
-                    attachment.description or "",
+                    mkvmerge_value(attachment.description or ""),
                     "--attachment-mime-type",
-                    attachment.mime_type,
+                    mkvmerge_value(attachment.mime_type),
                     "--attachment-name",
-                    attachment.name,
+                    mkvmerge_value(attachment.name),
                     "--attach-file",
                     str(attachment.path.resolve()),
                 ]
@@ -1383,6 +1407,12 @@ class Tracks:
         )
 
         try:
+            # mkvmerge reads each argument that starts with "@" as an options file, also the value of an option
+            if any(arg.startswith("@") for arg in full_command[1:]):
+                options_path = config.directories.temp / f"mkvmerge_{os.getpid()}_{threading.get_ident()}.json"
+                cleaned.append(options_path)
+                options_path.write_text(json.dumps(full_command[1:]), encoding="utf-8")
+                full_command = [full_command[0], f"@{options_path}"]
             errors = []
             warnings = []
             mux_start_time = time.monotonic()
@@ -1440,7 +1470,7 @@ class Tracks:
         finally:
             if chapters_path:
                 chapters_path.unlink()
-            for path in remuxed:
+            for path in cleaned:
                 path.unlink(missing_ok=True)
             if delete:
                 for track in self:

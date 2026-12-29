@@ -1,7 +1,8 @@
 """Each HTTP CDM adapter licenses a title end to end against a loopback stub of its API.
 
 The stub answers the request shapes the adapter sends, so the test covers the wire form of each
-adapter through ``Widevine.get_content_keys`` and ``PlayReady.get_content_keys``.
+adapter through ``Widevine.get_content_keys`` and ``PlayReady.get_content_keys``. The transforms and
+conditions of the custom API are tables of direct calls.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from uuid import UUID
 import pytest
 from pyplayready.system.pssh import PSSH as PlayReadyPssh
 from pywidevine.pssh import PSSH as WidevinePssh
+from requests import RequestException
 
 from unshackle.core.cdm.custom_remote_cdm import CustomRemoteCDM
 from unshackle.core.cdm.decrypt_labs_remote_cdm import DecryptLabsRemoteCDM
@@ -237,3 +239,225 @@ def test_custom_api(api: Api, device: dict[str, Any], drm_of: Callable[[], Any],
     assert "init_data" not in challenge_req and challenge_req["pssh"]
     assert keys_req["session_id"] == "remote-1"
     assert keys_req["license_request"] == b64(CHALLENGE)
+
+
+@pytest.mark.parametrize(
+    ("auth", "sent"),
+    [
+        ({"type": "header", "key": "s3cret"}, "s3cret"),
+        ({"type": "bearer", "bearer_token": "t0ken", "key": "unused"}, "Bearer t0ken"),
+        ({"type": "bearer", "key": "s3cret"}, "Bearer s3cret"),
+        ({"type": "basic", "username": "user", "password": "pass"}, f"Basic {b64(b'user:pass')}"),
+    ],
+    ids=["header", "bearer-token", "bearer-key", "basic"],
+)
+def test_custom_api_auth_header(api: Api, auth: dict[str, str], sent: str) -> None:
+    custom_answers(api)
+    cdm = CustomRemoteCDM(api.url, **{**CUSTOM_CONFIG, "auth": auth})
+
+    cdm.get_license_challenge(cdm.open(), widevine_drm().pssh)
+
+    assert api.requests[0][1]["Authorization"] == sent
+
+
+def test_custom_api_request_mapping_runs_in_its_documented_order(api: Api) -> None:
+    """Each step works on the output of the step before it, so another order sends another body."""
+    custom_answers(api)
+    mapping = {
+        "param_names": {"scheme": "device", "init_data": "pssh"},
+        "static_params": {"device": "static", "tier": "static"},
+        "conditional_params": [
+            {"condition": "device_type == CHROME", "params": {"tier": "chrome"}},
+            {"condition": "is_playready == True", "params": {"tier": "playready"}},
+            {"condition": "init_data exists", "params": {"has_init_data": True}},
+        ],
+        "transforms": [{"param": "tier", "type": "hex_encode"}, {"param": "absent", "type": "hex_encode"}],
+        "nested_params": {"payload": ["pssh", "tier", "absent"], "empty": ["absent"]},
+        "exclude_params": ["tier", "license_type", "absent"],
+    }
+    cdm = CustomRemoteCDM(api.url, **{**CUSTOM_CONFIG, "request_mapping": {"get_request": mapping}})
+    pssh = widevine_drm().pssh
+
+    cdm.get_license_challenge(cdm.open(), pssh)
+
+    assert api.requests[0][2] == {
+        "device": "static",
+        "has_init_data": True,
+        "privacy_mode": True,
+        "payload": {"pssh": pssh.dumps(), "tier": b"chrome".hex()},
+    }
+
+
+def test_custom_api_cached_keys_need_no_licence(api: Api) -> None:
+    """The first response type that matches wins, and an entry with no key is dropped."""
+    keys = [
+        {"id": KID.hex, "value": KEY},
+        {"id": KID_B.hex, "value": KEY_B, "use": "SIGNING"},
+        {"id": KID_B.hex},
+    ]
+    api.answers["/challenge"] = lambda body: {"result": {"source": "cache", "keys": json.dumps(keys)}}
+    mapping = {
+        "fields": {"source": "result.source", "keys": "result.keys", "absent": "result.source.name"},
+        "transforms": [{"field": "keys", "type": "json_parse"}, {"field": "absent", "type": "json_parse"}],
+        "response_types": [
+            {"condition": "source == device", "type": "challenge"},
+            {"condition": "source == cache", "type": "cached_keys"},
+            {"condition": "keys exists", "type": "challenge"},
+        ],
+        "key_fields": {"kid": "id", "key": "value", "type": "use"},
+    }
+    drm: Any = widevine_drm()
+    cdm = CustomRemoteCDM(api.url, endpoints=CUSTOM_CONFIG["endpoints"], response_mapping={"get_request": mapping})
+
+    drm.get_content_keys(cdm, certificate=lambda **_: None, licence=licence_for(None))
+
+    assert drm.content_keys == {KID: KEY}
+    assert [path for path, _, _ in api.requests] == ["/challenge"]
+
+
+def test_custom_api_partial_cache_asks_for_a_licence(api: Api) -> None:
+    """Cached keys that miss a KID use the challenge of the same answer, then merge with the licence keys."""
+    api.answers["/challenge"] = lambda body: {
+        "keys": [{"kid": KID.hex, "key": KEY}],
+        "challenge": b64(CHALLENGE),
+        "session": "remote-1",
+    }
+    api.answers["/keys"] = lambda body: {"keys": [{"kid": KID_B.hex, "key": KEY_B}]}
+    mapping = {
+        "fields": {"keys": "keys", "challenge": "challenge", "session_id": "session"},
+        "response_types": [{"condition": "keys exists", "type": "cached_keys"}],
+    }
+    cdm = CustomRemoteCDM(
+        api.url,
+        endpoints=CUSTOM_CONFIG["endpoints"],
+        response_mapping={"get_request": mapping, "decrypt_response": {"fields": {"keys": "keys"}}},
+    )
+    session_id = cdm.open()
+    cdm.set_required_kids([KID, KID_B], session_id=session_id)
+
+    assert cdm.get_license_challenge(session_id, widevine_drm().pssh) == CHALLENGE
+    cdm.parse_license(session_id, LICENCE)
+
+    assert {k.kid: k.key.hex() for k in cdm.get_keys(session_id, "CONTENT")} == {KID: KEY, KID_B: KEY_B}
+
+
+def test_custom_api_answer_with_no_challenge_and_no_keys_raises(api: Api) -> None:
+    api.answers["/challenge"] = lambda body: {}
+    cdm = CustomRemoteCDM(api.url, endpoints=CUSTOM_CONFIG["endpoints"])
+    with pytest.raises(RequestException, match="did not contain challenge or cached keys"):
+        cdm.get_license_challenge(cdm.open(), widevine_drm().pssh)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_custom_api_licence_request(api: Api, refused: bool) -> None:
+    """The licence request has its own mapping, and its answer can hold the keys as text or a refusal."""
+    custom_answers(api)
+    api.answers["/keys"] = lambda body: (
+        {"status": "failed", "error": "refused"} if refused else {"status": "ok", "keys": f"--key {KID.hex}:{KEY}"}
+    )
+    config = {
+        **CUSTOM_CONFIG,
+        "endpoints": {"get_request": {"path": "/challenge"}, "decrypt_response": "/keys"},
+        "request_mapping": {
+            "decrypt_response": {
+                "param_names": {"license_response": "licence"},
+                "exclude_params": ["scheme", "init_data", "license_request"],
+            }
+        },
+        "response_mapping": {
+            **CUSTOM_CONFIG["response_mapping"],
+            "decrypt_response": {
+                "fields": {"status": "status", "keys": "keys"},
+                "success_conditions": ["status == ok"],
+            },
+        },
+    }
+    cdm = CustomRemoteCDM(api.url, **config)
+    session_id = cdm.open()
+    cdm.get_license_challenge(session_id, widevine_drm().pssh)
+
+    if refused:
+        with pytest.raises(RequestException, match="^License decrypt error: refused$"):
+            cdm.parse_license(session_id, LICENCE)
+    else:
+        cdm.parse_license(session_id, LICENCE)
+        assert [(k.kid, k.key.hex()) for k in cdm.get_keys(session_id, "CONTENT")] == [(KID, KEY)]
+    assert api.requests[1][2] == {"session_id": "remote-1", "licence": b64(LICENCE)}
+
+
+@pytest.mark.parametrize(
+    ("answer", "error_fields", "text"),
+    [
+        ({"error": "refused", "message": "quota used", "details": "refused"}, {}, "refused - quota used"),
+        ({"error": "refused", "info": {"why": "quota used"}}, {"error_fields": ["info.why"]}, "quota used"),
+        ({"message": ""}, {}, "Unknown error"),
+    ],
+    ids=["default-fields", "named-field", "no-text"],
+)
+def test_custom_api_failed_success_condition_raises_the_error_text(
+    api: Api, answer: dict[str, Any], error_fields: dict[str, Any], text: str
+) -> None:
+    api.answers["/challenge"] = lambda body: {"status": "ok", **answer}
+    mapping = {
+        "fields": {"status": "status", "challenge": "challenge"},
+        "success_conditions": ["status == ok", "challenge exists"],
+        **error_fields,
+    }
+    cdm = CustomRemoteCDM(api.url, endpoints=CUSTOM_CONFIG["endpoints"], response_mapping={"get_request": mapping})
+
+    with pytest.raises(RequestException, match=f"^API error: {text}$"):
+        cdm.get_license_challenge(cdm.open(), widevine_drm().pssh)
+
+
+@pytest.mark.parametrize(
+    ("transform", "value", "expected"),
+    [
+        ("base64_encode", b"\xff\x00", "/wA="),
+        ("base64_encode", "é", "w6k="),
+        ("base64_decode", "/wA=", b"\xff\x00"),
+        ("base64_decode", b"raw", b"raw"),
+        ("hex_encode", b"\xff\x00", "ff00"),
+        ("hex_encode", "é", "c3a9"),
+        ("hex_encode", 7, 7),
+        ("hex_decode", "ff00", b"\xff\x00"),
+        ("hex_decode", b"raw", b"raw"),
+        ("json_stringify", {"a": [1, None]}, '{"a": [1, null]}'),
+        ("json_parse", '{"a": [1, null]}', {"a": [1, None]}),
+        ("json_parse", {"a": 1}, {"a": 1}),
+        (
+            "parse_key_string",
+            f"--key {KID.hex}:{KEY}\n\nno pair\n {KID_B.hex} : {KEY_B} \n",
+            [
+                {"kid": KID.hex, "key": KEY, "type": "CONTENT"},
+                {"kid": KID_B.hex, "key": KEY_B, "type": "CONTENT"},
+            ],
+        ),
+        ("parse_key_string", [{"kid": KID.hex}], [{"kid": KID.hex}]),
+        ("no_such_transform", "same", "same"),
+    ],
+)
+def test_custom_api_transforms(transform: str, value: Any, expected: Any) -> None:
+    assert CustomRemoteCDM(host="https://cdm.example").apply_transform(value, transform) == expected
+
+
+@pytest.mark.parametrize(
+    ("condition", "met"),
+    [
+        ("message == 'success'", True),
+        (' data.count == "0" ', True),
+        ("message == refused", False),
+        ("message != refused", True),
+        ("message != success", False),
+        ("data.count exists", True),
+        ("data.absent exists", False),
+        ("message.success exists", False),
+        ("data.empty == null", True),
+        ("message == null", False),
+        ("message != null", True),
+        ("data.empty != null", False),
+        ("message", False),
+    ],
+)
+def test_custom_api_conditions(condition: str, met: bool) -> None:
+    context = {"message": "success", "data": {"count": 0, "empty": None}}
+    assert CustomRemoteCDM(host="https://cdm.example").evaluate_condition(condition, context) is met

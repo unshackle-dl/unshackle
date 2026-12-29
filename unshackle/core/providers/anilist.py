@@ -45,7 +45,7 @@ def parse_anilist_ref(value: int | str) -> tuple[str, int] | None:
             return None
         namespace = "mal"
     # isdecimal, not isdigit: superscripts pass isdigit but crash int()
-    if not text.isdecimal():
+    if not text.isdecimal() or len(text) > 18:
         return None
     number = int(text)
     return (namespace, number) if number > 0 else None
@@ -188,11 +188,7 @@ def western_id_map() -> dict[str, dict]:
     """The anime-lists map from AniList ID to western IDs, downloaded once a week; empty when it cannot load."""
     from unshackle.core.cacher import Cacher
 
-    cache = Cacher("global", ID_MAP_CACHE_KEY)
-    try:
-        cache = cache.get(ID_MAP_CACHE_KEY)
-    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
-        log.debug("Ignoring the unreadable AniList ID map cache: %s", exc)
+    cache = Cacher("global").get_refetchable(ID_MAP_CACHE_KEY, log)
     if cache.data and not cache.expired:
         return cache.data
 
@@ -208,10 +204,7 @@ def western_id_map() -> dict[str, dict]:
     except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
         log.debug("AniList ID map download failed: %s", exc)
         return cache.data or {}
-    try:
-        cache.set(id_map, expiration=ID_MAP_LIFETIME)
-    except OSError as exc:
-        log.debug("AniList ID map not cached: %s", exc)
+    cache.set_refetchable(id_map, ID_MAP_LIFETIME, log)
     return id_map
 
 

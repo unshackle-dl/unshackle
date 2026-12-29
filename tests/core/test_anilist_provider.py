@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -84,6 +85,9 @@ def default_title_language(monkeypatch: pytest.MonkeyPatch) -> None:
         (-3, None),
         ("21.5", None),
         ("²", None),  # superscript two passes isdigit() but crashes int()
+        ("9" * 18, ("id", int("9" * 18))),
+        ("9" * 19, None),
+        pytest.param("9" * 5000, None, id="5000-digits"),
     ],
 )
 def test_parse_anilist_ref(value: Any, expected: tuple[str, int] | None) -> None:
@@ -270,13 +274,23 @@ def test_an_expired_map_still_answers_when_the_download_fails(
     assert anilist.western_id_map() == stale
 
 
-def test_a_damaged_map_cache_is_downloaded_again(id_map: list[str]) -> None:
+def test_a_cut_map_cache_is_downloaded_again(id_map: list[str]) -> None:
+    anilist.western_id_map()
     path = Cacher("global", anilist.ID_MAP_CACHE_KEY).path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{}")
+    path.write_bytes(path.read_bytes()[:40])
+    real_id_map.cache_clear()
 
     assert "21" in anilist.western_id_map()
-    assert id_map == [anilist.ID_MAP_URL]
+    assert id_map == [anilist.ID_MAP_URL] * 2
+
+
+def test_a_map_that_cannot_be_stored_still_answers(monkeypatch: pytest.MonkeyPatch, id_map: list[str]) -> None:
+    def full(*args: Any, **kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", full)
+
+    assert "21" in anilist.western_id_map()
 
 
 @pytest.mark.parametrize(

@@ -106,6 +106,24 @@ jobs:
       - name: Smoke-test wheel
         run: uv run --isolated --no-project --with dist/*.whl unshackle --help
 
+  audit:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          enable-cache: false
+      # pip-audit cannot check the git packages, pyplayready needs cryptography below 46, filelock 4 keeps its lock files
+      - name: Export the runtime packages
+        run: >-
+          uv export --quiet --frozen --no-dev --no-emit-project --no-hashes
+          --no-emit-package mediaexport --no-emit-package subby
+          --no-emit-package cryptography --no-emit-package filelock
+          -o "$RUNNER_TEMP/requirements.txt"
+      - name: Audit
+        run: uvx pip-audit@2.10.1 -r "$RUNNER_TEMP/requirements.txt" --no-deps --disable-pip
+
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

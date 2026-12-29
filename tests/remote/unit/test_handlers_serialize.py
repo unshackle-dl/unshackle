@@ -86,10 +86,15 @@ def subtitle(**overrides) -> Subtitle:
         ("\x1b[31mred\x1b[0m", "[31mred[0m"),
         ("clean", "clean"),
         (12345, "12345"),
+        pytest.param("\x1b" + "9" * 900_000, "9" * 2000, id="long"),
     ],
 )
 def test_sanitize_log(raw, expected: str) -> None:
     assert sanitize_log(raw) == expected
+
+
+def test_sanitize_log_keeps_a_whole_text_with_its_lines() -> None:
+    assert sanitize_log("a\x1b\n" * 5000, keep_lines=True) == "a\n" * 5000
 
 
 def test_serialize_title_episode_named() -> None:

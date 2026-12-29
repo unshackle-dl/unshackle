@@ -35,6 +35,15 @@ def test_failed_provider_is_kept_as_unavailable(caplog: pytest.LogCaptureFixture
     assert "NordVPN proxy provider could not load" in caplog.text
 
 
+def test_one_line_names_the_loaded_providers(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO):
+        load_proxy_providers(OTHERS)
+        load_proxy_providers(OTHERS, quiet=True)
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.INFO] == [
+        "Loaded proxy providers: SurfsharkVPN"
+    ]
+
+
 def test_bare_query_skips_the_failed_provider() -> None:
     uri = resolve_proxy("us", load_proxy_providers(OTHERS))
     assert uri.endswith("@us-dal.prod.surfshark.com:443")

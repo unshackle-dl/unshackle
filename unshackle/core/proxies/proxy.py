@@ -1,7 +1,9 @@
 import functools
+import os
 import time
 from abc import abstractmethod
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TypeVar
 
 CATALOGUE_TTL = 600.0
@@ -28,6 +30,23 @@ def cached_catalogue(fetch: F) -> F:
         return value
 
     return wrapper  # type: ignore[return-value]
+
+
+def write_private(path: Path, content: str) -> None:
+    """Write text to path. The new file has owner-only (0600) permissions."""
+    if hasattr(os, "fchmod"):
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, content.encode("utf-8"))
+        finally:
+            os.close(fd)
+    else:
+        path.write_text(content, encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
 
 
 class Proxy:

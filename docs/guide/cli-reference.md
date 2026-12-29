@@ -5,6 +5,7 @@ A complete reference for every `unshackle` command, subcommand, and flag. This p
 - **[`dl`](#dl)**: the download pipeline (the command you use most).
 - **[`search`](#search)**: find titles on a service.
 - **[`import`](#import)**: rebuild a download from an export file.
+- **[`archive`](#archive)**: list and remove the receipts that `dl --skip-existing` reads.
 - **[`setup`](#setup)**: install the external tools and make a first config.
 - **[`cfg`](#cfg)**, **[`env`](#env)**: manage configuration and the environment.
 - **[`kv`](#kv)**: Key Vault operations.
@@ -124,7 +125,7 @@ unshackle dl -w S01-S03 -v H.265 -a EC3 SERVICE TITLE-ID
 | `--require-video` | - | Video langs that must exist. The title fails even with `--best-available`. Does not select tracks. |
 | `--require-subs` | - | Subtitle langs that must exist. Fails the title if one is missing. `--s-lang` still decides what to keep. |
 | `--skip-missing` | off | Skip a title that misses a required language or track, and continue with the next title. A run with one title, or a run that skips every title, still fails. |
-| `--skip-existing` | off | Skip a resolved video variant recorded in the completion archive. Does not verify that files still exist. |
+| `--skip-existing` | off | Skip a resolved video variant recorded in the completion archive. Does not verify that files still exist: to download one title again, use [`archive remove`](#archive). |
 | `--force` | off | Bypass the completion archive check for this run; does not change overwrite behaviour. |
 | `-fs`, `--forced-subs` | off | Include forced subtitle tracks. Without it, unshackle drops them. |
 | `-fso`, `--forced-subs-only` | off | Keep only forced subtitle tracks; drop the other subtitles. Implies `-fs`. A title with no forced track downloads without subtitles; `--require-subs` fails a title with no forced track in its languages. |
@@ -139,7 +140,7 @@ unshackle dl -w S01-S03 -v H.265 -a EC3 SERVICE TITLE-ID
     [`subtitle.language_priority`](../reference/configuration/download.md#subtitle) in your
     configuration file.
 
-unshackle honours the special language tokens `orig`, `all`, and `best` everywhere it expects a language.
+The language flags and `language_priority` accept the special language tokens `orig`, `all`, and `best`.
 
 ### Title & episode selection
 
@@ -246,7 +247,7 @@ Keep only certain track types, or skip certain track types.
 | `--no-cache` | off | Bypass the title cache. |
 | `--reset-cache` | off | Clear the title cache. |
 | `--list` | off | List the tracks of each title, then stop before track selection. |
-| `--slow` | - | Delay between titles. Bare `--slow` = 60-120 s; `--slow MIN-MAX` (e.g. `--slow 20-40`) = a custom range in seconds, with MIN at least 5 and not more than MAX. |
+| `--slow` | - | Delay between titles. Bare `--slow` = 60-120 s; `--slow MIN-MAX` (e.g. `--slow 20-40`) = a custom range in seconds, with MIN at least 5 and not more than MAX, and MAX at most 3600. |
 
 !!! warning "Some flags cannot be combined"
     `--select-titles` and `--wanted` are mutually exclusive. `--vbitrate` and `--vbitrate-range` (and the audio equivalents) are mutually exclusive.
@@ -303,6 +304,39 @@ unshackle import export.json -r HDR10 --proxy US
 ```
 
 The export file can be an export from `dl --export`, an export from an older version of unshackle, or an export from unidl. The file must name the service it came from.
+
+---
+
+## `archive`
+
+Manage the [completion archive](../reference/configuration/download.md#completion-archive) that `dl --skip-existing` reads.
+
+```
+unshackle archive COMMAND [ARGS]...
+```
+
+| Command | Description |
+|---|---|
+| `unshackle archive list [SERVICE]` | List the archived titles, or only those of one service. |
+| `unshackle archive remove SERVICE TITLE_ID` | Delete every receipt of one title, so that the next `dl --skip-existing` downloads it again. |
+
+`list` prints the title name and the archived variants, and below them the service tag and the title ID that `remove` takes:
+
+```
+My Show S01E01 Pilot  2160p DV H.265, 1080p SDR H.264
+EXAMPLE 81234567
+```
+
+A receipt from an older version of unshackle has no title name, so `list` prints only its variants and its ID.
+`remove` exits with code 1 when the archive has no receipt of that title. Both commands read only the archive of the
+CLI, not the archives of API keys.
+
+```shell title="archive examples"
+unshackle archive list
+unshackle archive list EXAMPLE
+unshackle archive remove EXAMPLE 81234567
+unshackle archive remove EXAMPLE -- -a1b2c3   # an ID that starts with "-"
+```
 
 ---
 
@@ -415,10 +449,16 @@ Shows the location unshackle loaded the configuration file from. If it found no 
 ### `env theme`
 
 ```
-unshackle env theme
+unshackle env theme [NAME]
 ```
 
-Prints a sample of every available CLI theme. Each sample has colour swatches, help text with option rows, and a track listing with video, audio and subtitle entries. It also has log lines, a progress bar, and the gradient pulse bar. unshackle marks the active theme and shows each theme's aliases. Set your choice with the [`theme`](../reference/configuration/misc.md#appearance) config key.
+Without `NAME`, lists every theme with its source (shipped or user), its colours and the active
+mark. A theme file that is not valid shows with the reason. The list also shows the folder of your
+theme files. With `NAME`, prints a sample of that theme: a rule with its name, the banner, colour
+swatches, help text with option rows, a track listing, log lines, a progress bar and a pulse bar.
+In a terminal at least as wide as the console output (see
+[`wide_output`](../reference/configuration/misc.md#appearance)), the sample moves for 5 seconds. Set your choice with
+the [`theme`](../reference/configuration/misc.md#appearance) config key. See [Themes](themes.md).
 
 ### `env clear`
 
@@ -426,7 +466,7 @@ Clear an environment directory. unshackle empties the directory, makes it again,
 
 | Command | Description |
 |---|---|
-| `unshackle env clear cache [SERVICE]` | Clear the cache directory, or only one service's cache subdirectory. |
+| `unshackle env clear cache [SERVICE]` | Clear the cache directory, or only one service's cache subdirectory. A clear of the whole directory keeps the [completion archive](../reference/configuration/download.md#completion-archive). |
 | `unshackle env clear temp` | Clear the temp directory. |
 
 ```shell title="env examples"

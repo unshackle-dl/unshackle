@@ -10,6 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.core.key_resolver import MemoryVault, vaults_of
+from unshackle.vaults.SQLite import SQLite
+
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "unit: fast, mocked tests (default)")
@@ -96,6 +99,24 @@ def isolated_job_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(download_manager, "history_path", lambda: tmp_path / "api_history.jsonl")
     monkeypatch.setattr(download_manager, "download_manager", None)
+
+
+@pytest.fixture(autouse=True)
+def no_cached_pairs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget the pairs that an earlier test stored, or the server skips the vault write of the same pair."""
+    from unshackle.core.api import server_keys
+
+    monkeypatch.setattr(server_keys, "CACHED_PAIRS", set())
+
+
+@pytest.fixture
+def server_vaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SQLite, MemoryVault]:
+    """The vaults of the server: a local SQLite vault, which stores bad-key flags, and a stand-in for a remote vault."""
+    from unshackle.core.api import server_keys
+
+    local, remote = SQLite("local", tmp_path / "local.db"), MemoryVault(local=False, name="remote")
+    monkeypatch.setattr(server_keys, "load_server_vaults", lambda name: vaults_of(local, remote, service=name))
+    return local, remote
 
 
 @pytest.fixture(scope="session")

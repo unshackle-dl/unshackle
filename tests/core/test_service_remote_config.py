@@ -1,4 +1,4 @@
-"""``services.<TAG>.dl`` ``remote`` and ``server`` route a service without ``--remote``. Explicit CLI values win."""
+"""``services.<TAG>.dl`` ``remote``, ``server`` and ``local_proxy`` route a service without ``--remote``. Explicit CLI values win."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import Any, cast
 import click
 import pytest
 
+from unshackle.commands import search as search_module
 from unshackle.commands.dl import dl
 from unshackle.commands.search import search
 from unshackle.core.config import config
@@ -49,12 +50,13 @@ def test_service_remote_routes_to_remote_command(
     monkeypatch: pytest.MonkeyPatch, routed: list[tuple[str, str | None]], command: click.Command
 ) -> None:
     """The typed name matches the config key in any case, as a service only the server has keeps the typed case."""
-    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"remote": True, "server": "box"}}})
+    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"remote": True, "server": "box", "local_proxy": True}}})
     ctx = make_ctx(command)
     group(ctx).resolve_command(ctx, ["example", "title"])
     assert routed == [("remote", "box")]
     assert ctx.params["remote"] is True
     assert ctx.params["server"] == "box"
+    assert ctx.params["local_proxy"] is True
 
 
 @pytest.mark.parametrize(
@@ -82,16 +84,58 @@ def test_routing_precedence(
     assert routed == [expected]
 
 
-def test_invalid_value_names_the_config_key(monkeypatch: pytest.MonkeyPatch, routed: list) -> None:
-    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"remote": "maybe"}}})
+@pytest.mark.parametrize("key", ["remote", "local_proxy"])
+def test_invalid_value_names_the_config_key(monkeypatch: pytest.MonkeyPatch, routed: list, key: str) -> None:
+    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {key: "maybe"}}})
     ctx = make_ctx(dl.cli)
-    with pytest.raises(click.ClickException, match=r"services\.EXAMPLE\.dl\.remote"):
+    with pytest.raises(click.ClickException, match=rf"services\.EXAMPLE\.dl\.{key}"):
         group(ctx).get_command(ctx, "EXAMPLE")
 
 
 def test_import_ignores_service_remote(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"remote": True}}})
+    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"remote": True, "local_proxy": True}}})
     monkeypatch.setattr(Services, "make_import_command", staticmethod(lambda tag, ctx: click.Command(tag)))
-    ctx = make_ctx(dl.cli, ["--import", "export.json"])
+    ctx = make_ctx(dl.cli, ["--import", "export.json"], {"remote": True, "server": "other"})
     group(ctx).resolve_command(ctx, ["EXAMPLE", "title"])
     assert ctx.params["remote"] is False
+    assert ctx.params["server"] is None
+    assert ctx.params["local_proxy"] is False
+
+
+class Launched(Exception):
+    """Stops the search callback at launch, after the checks that read the routing."""
+
+
+@pytest.mark.parametrize(
+    ("services", "args", "expected"),
+    [
+        ({"EXAMPLE": {"dl": {"remote": True, "local_proxy": True}}}, [], (True, True)),
+        ({"EXAMPLE": {"dl": {"remote": True, "local_proxy": True}}}, ["--local"], (False, False)),
+        ({"EXAMPLE": {"dl": {"local_proxy": True}}}, [], (False, False)),
+    ],
+    ids=["remote", "cli-local-wins", "no-remote"],
+)
+def test_search_reads_the_service_local_proxy(
+    monkeypatch: pytest.MonkeyPatch, routed: list, services: dict, args: list[str], expected: tuple[bool, bool]
+) -> None:
+    """A config ``local_proxy`` reaches a remote search and turns off on a local one."""
+    seen: dict[str, Any] = {}
+
+    def launch(ctx: click.Context, *_: Any) -> None:
+        seen.update(ctx.params)
+        raise Launched
+
+    monkeypatch.setattr(config, "services", services)
+    monkeypatch.setattr(search_module, "launch", launch)
+    monkeypatch.setattr(search_module, "load_service_config", lambda *_, **__: {})
+    monkeypatch.setattr(search_module, "load_proxy_providers", lambda: [])
+    with pytest.raises(Launched):
+        search.main([*args, "EXAMPLE", "q"], prog_name="search", standalone_mode=False)
+    assert (seen["remote"], seen["local_proxy"]) == expected
+    assert routed == [("remote" if expected[0] else "local", None)]
+
+
+def test_search_refuses_no_proxy_with_the_service_local_proxy(monkeypatch: pytest.MonkeyPatch, routed: list) -> None:
+    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"remote": True, "local_proxy": True}}})
+    with pytest.raises(click.UsageError, match=r"with --no-proxy\.$"):
+        search.main(["--no-proxy", "EXAMPLE", "q"], prog_name="search", standalone_mode=False)

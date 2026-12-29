@@ -274,6 +274,20 @@ service sees your VPN's IP address. `--local-proxy` needs `--remote` (or a servi
 `--no-proxy-download`. A proxy option from the `dl` config defaults does not count:
 `--local-proxy` turns it off for the run.
 
+To do this on each remote run of a service, set `local_proxy: true` in its
+[`services`](../reference/configuration/services.md#services) `dl` block. `dl` and `search` both read it:
+
+```yaml title="unshackle.yaml"
+services:
+  EXAMPLE:
+    dl:
+      remote: true
+      local_proxy: true
+```
+
+A `local_proxy: true` in the config has no effect on a run that is not remote, such as
+`unshackle import` or `--local`.
+
 Add `--proxy` to send the server's requests through a proxy that your machine connects to. The
 proxy can be on your machine, such as the local port of a VPN app or `hola-proxy`, or any value
 that `--proxy` takes, such as `ca` or `nordvpn:us`:

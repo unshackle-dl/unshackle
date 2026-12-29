@@ -235,7 +235,7 @@ class StreamMux:
         self.waits = {s.id for s in waits}
         self.prepare = prepare
         first = tracks[0]
-        self.output = config.directories.temp / f"{type(first).__name__}_{first.id}.stream.mkv"
+        self.output = config.directories.temp / f"{type(first).__name__}_{first.file_id}.stream.mkv"
         self.subtitles: list[Path] = []
         self.subtitle_ids: list[tuple[int, int, int, int]] = []
         self.process: subprocess.Popen[str] | None = None

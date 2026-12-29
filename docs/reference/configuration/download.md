@@ -55,7 +55,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 | `adaptive_workers` | bool | `true` | Change the connections of a track while it downloads, in segments or as one file in ranged parts: more while more are faster, fewer when fewer are as fast or the server answers 429, a 5xx or a reset, but never fewer than `workers` except on a 429. A single file never gets fewer than `workers`. It starts at `workers` and goes no higher than `max_adaptive_workers`. A segment that waits 1 second for the response hooks takes its track back to `workers`. It does nothing under a `speed_limit`. The CLI flags are `--adaptive-workers` and `--no-adaptive-workers`. |
 | `max_adaptive_workers` | int | `workers`, else `64` | The most connections of a track. The connections above the workers of each track come from one budget of the run (this value minus the workers), which the tracks that download at the same time share equally. unshackle refuses a value below `workers` (or the default worker count). The CLI flag is `--max-adaptive-workers`. |
 | `speed_limit` | str | *(unlimited)* | Total download speed cap across all downloads combined, e.g. `500k`, `5M`, `1.5G` or plain bytes/sec. Values are bytes, not bits (`5M` = 5.0 MB/s). |
-| `slow` | str | *(unset)* | Inter-title delay, e.g. `"20-40"`. |
+| `slow` | str | *(unset)* | Inter-title delay in seconds, e.g. `"20-40"`. At most `3600`. |
 | `best_available` | bool | `false` | Warn instead of failing when a requested resolution, range, video language, or audio language is missing, or when one DRM system does not license under `--all-drm`. The CLI flag is `--best-available`, also spelled `--warn-only`. |
 | `skip_missing` | bool | `false` | Skip a title that misses a required language (`require_audio`, `require_video`, `require_subs`) or a track that a filter asks for, and continue with the next title. A run with one title, or a run that skips every title, still fails. The CLI flag is `--skip-missing`. For REST API jobs, set it in the [`serve`](services.md#serve) block. |
 | `license_first` | bool | `false` | Get the content keys of every track of a title before any track of that title downloads. A failed licence stops the run before that title downloads data. The CLI flag is `--license-first`. A `false` value does not turn off the [`LICENSE_FIRST`](../api/service.md) of a service. For REST API jobs, set it in the [`serve`](services.md#serve) block or send `license_first` in the request. |
@@ -154,7 +154,8 @@ dl:
     config keys it does not know there, `speed_limit` for example. `serve` has its own
     `global_speed_limit`. A `serve` or `services.<TAG>.dl` value that the API refuses in a
     request body, `workers: 0` for example, makes each job that uses it fail at submit with
-    `400 INVALID_PARAMETERS`.
+    `400 INVALID_PARAMETERS`. The API maximum of `workers`, `max_adaptive_workers` and `downloads`
+    does not apply to these values.
 
 ### Service option defaults
 
@@ -192,12 +193,14 @@ in [`services`](services.md#services).
 
 ### Completion archive
 
-`dl.skip_existing: true` opts CLI downloads into an append-only completion archive under
+`dl.skip_existing: true` opts CLI downloads into a completion archive under
 `directories.cache/download-archive/cli.jsonl`. `--skip-existing` enables it for one run;
 `--force` bypasses its check and still records successful full outputs when the archive is enabled.
 
 A receipt holds the canonical service tag, title ID (string or integer), and the resolved video
-quality, range and codec. Selection runs normally before checking the archive: a best-available
+quality, range and codec. It also holds the title name for
+[`unshackle archive list`](../../guide/cli-reference.md#archive); the name takes no part in a match.
+Selection runs normally before checking the archive: a best-available
 720p result can match 720p again, but a later 1080p selection downloads. A different quality,
 range or codec does not match. All selected variants must have receipts to skip the title.
 A higher resolution does not satisfy an explicitly lower request.
@@ -215,8 +218,10 @@ receipt, so each run downloads the same first N titles again.
 
 This is a completion log, not a media inventory: deleting or moving an output does not remove
 its receipt. It does not compare audio or subtitle choices or inspect existing files. Use
-`--force` when an archived variant needs to be downloaded again. It does not import job history,
-and history trimming or deletion does not affect it. Clearing the cache removes these receipts.
+`--force` to download an archived variant again in one run, or
+[`unshackle archive remove`](../../guide/cli-reference.md#archive) to delete the receipts of a title.
+It does not import job history, and history trimming or deletion does not affect it. A clear of the
+cache directory keeps these receipts. To start again with an empty archive, delete its file.
 Concurrent writers lock only local archive I/O; simultaneous downloads may both proceed.
 
 API jobs use separate files named `api-<SHA-256 of caller key>.jsonl` in the same directory.
@@ -376,7 +381,7 @@ in or writes them as sidecar files. See [Subtitles](../../guide/subtitles.md) fo
 | `strip_sdh` | bool or str | `true` | `true` adds a stripped copy of an SDH or CC track when its language has no plain track, and keeps the SDH or CC track too. `replace` removes the SDH and CC tracks of a language that has a plain track, and turns one SDH or CC track into a stripped plain track for a language that has none. Forced tracks stay. `false` makes no stripped copy. A different value, `null` included, gives a warning and acts as `true`. Read [Automatic SDH stripping](../../guide/subtitles.md#automatic-sdh-stripping). |
 | `sdh_method` | str | `"auto"` | The engine that strips SDH cues: `auto`, `subby`, `subtitleedit` or `filter-subs`. See [SDH engines](#sdh-engines). |
 | `preserve_formatting` | bool | `true` | Pass WebVTT cue text through as written. `false` re-encodes it through pycaption, which merges identical cues but flattens styling. unshackle removes WebVTT-only cue markup either way. |
-| `convert_before_strip` | bool | `true` | Convert a subtitle that is not SRT to SRT before `subby` (under `sdh_method: auto` or `subby`) or `filter-subs` strips SDH cues, also when `filter-subs` runs as the fallback of another engine. With `false`, a subtitle that is not SRT stays as it is. |
+| `convert_before_strip` | bool | `true` | Convert a subtitle that is not SRT to SRT before `subby` (under `sdh_method: auto` or `subby`) or `filter-subs` strips SDH cues, also when `filter-subs` runs as the fallback of another engine. With `false`, a subtitle that is not SRT stays as it is, unless it has [full-width brackets](#full-width-brackets). |
 | `conversion_method` | str | `"auto"` | The first conversion backend to try: `auto`, `subtitleedit`, `subby`, `pysubs2` or `pycaption`. `auto` ranks the backends for each conversion. A named backend goes first, and unshackle uses the others only when it cannot convert the pair. See [Conversion backends](#conversion-backends). |
 | `output_mode` | str | `"mux"` | `mux` embeds subtitles in the MKV; `sidecar` writes separate files; `both` writes sidecars and still muxes. |
 | `sidecar_format` | str | `"srt"` | Format for sidecar files when `output_mode` is `sidecar` or `both`. |
@@ -406,6 +411,23 @@ gives `filter-subs`.
 | `subby` | `subby`. unshackle converts a track that is not SRT to SRT first. `filter-subs` runs only when `subby` fails on such a track. | Kept, unless the fallback reaches `filter-subs`. |
 | `subtitleedit` | SubtitleEdit when you install it, otherwise `filter-subs`. | Kept with SubtitleEdit, removed without it. |
 | `filter-subs` | `filter-subs` always. | Removed. |
+
+#### Full-width brackets { #full-width-brackets }
+
+Japanese and Chinese SDH tracks put sound effects and speaker labels in full-width brackets:
+`（雷鳴）`, `（美咲）はい`, `［音乐］`, `【笑声】`, `〔旁白〕`. No engine reads these brackets, so
+unshackle removes them before the engine runs, for each `sdh_method`:
+
+- unshackle converts a track that has full-width brackets to SRT, also with
+  `convert_before_strip: false`. The track stays SRT, unless `ass_style` converts it back to SSA/ASS.
+- unshackle removes each full-width bracket group. Then it removes each line that has no text
+  left (music notes and `～` are not text), and each cue that has no line left.
+- ASCII brackets stay, because a Japanese track writes its ruby readings in them: `寒(さみ)い`.
+- A Japanese track then skips the engine, because each engine also removes ruby readings. A
+  Chinese track goes to the engine, which removes ASCII brackets such as `(敲门声)`.
+
+Dialogue in full-width brackets, such as whispered speech, goes with the sound effects. A Japanese
+track with no full-width brackets goes to the engine, which can remove its ruby readings.
 
 ### Conversion backends { #conversion-backends }
 
@@ -598,6 +620,11 @@ matches. A tag with a region matches only that variant, so `audio: es-419` does 
 `es-ES` audio. `dual`, `multi` and `dubbed` take a bare `true` or `false`, not a quoted string.
 unshackle skips a rule with a condition name it does not know, or with any other value in a
 boolean condition. It logs a warning in each of these cases and tries the next rule.
+
+`orig` is the title's original language, as in `-al orig`. It also matches another regional form of
+that language in the same script, and it matches nothing when the title has no language. On a German
+title, one German track satisfies both entries of `[orig, de]`. The rules do not support `all` and
+`best`.
 
 `dual`, `multi` and `dubbed` carry the same meaning as the
 [filename variables of those names](#dual_multi_mode). Pair one with a language to name a

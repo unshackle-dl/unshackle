@@ -36,6 +36,7 @@ class RemoteSessionLifetime:
     :meth:`release` gives up what is open, and the owner can open again, as a reopen does. :meth:`end` is final.
     Both can run again after an interrupt and from any thread. Of a reopen of another thread they wait only for its DELETE.
     It holds an id from before its create request until the server answers its DELETE or the DELETE fails.
+    ``reopen_lock`` is held while a reopen runs; it is a plain Lock, as a serve at its stop reads ``locked()``.
     """
 
     def __init__(self, client: RemoteClient, save_cache: Callable[[dict[str, str]], None]) -> None:
@@ -48,6 +49,7 @@ class RemoteSessionLifetime:
         self._lock = RLock()
         self._deletes = Lock()
         self._saving = False
+        self.reopen_lock = Lock()
 
     def require_open(self) -> None:
         """Raise when this owner has ended, or when the process stops: it can have ended its owners already."""

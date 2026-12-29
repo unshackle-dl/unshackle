@@ -7,17 +7,18 @@ and optional debug information for the unshackle REST API.
 
 from __future__ import annotations
 
+import json
 import secrets
 import traceback
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeVar
 
 import wreq.exceptions
 from aiohttp import web
 
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.session import error_text, failure_reason
-from unshackle.core.utils.redact import redact_secrets
+from unshackle.core.utils.redact import mask_content_keys, redact_secrets
 
 
 class APIError(Exception):
@@ -143,7 +144,7 @@ def build_error_response(
 
         response_data["debug_info"] = debug_info
 
-    response = web.json_response(response_data, status=http_status)
+    response = web.json_response(text=mask_content_keys(json.dumps(response_data)), status=http_status)
     response["error"] = {"code": error_code, "ref": ref, "message": message}
     return response
 
@@ -165,6 +166,7 @@ CATEGORIES: dict[APIErrorCode, tuple[str, str]] = {
 RETRYABLE = {APIErrorCode.NETWORK_ERROR, APIErrorCode.RATE_LIMITED, APIErrorCode.SERVICE_UNAVAILABLE}
 
 WREQ_ERRORS = tuple(v for v in vars(wreq.exceptions).values() if isinstance(v, type) and issubclass(v, Exception))
+T = TypeVar("T")
 
 
 def categorized(code: APIErrorCode, text: str, context: dict[str, Any]) -> APIError:
@@ -225,22 +227,22 @@ def keyword_code(exc_str: str, root: BaseException) -> APIErrorCode:
     return APIErrorCode.INTERNAL_ERROR
 
 
+def named_code(exc: BaseException, default: T, skip: APIErrorCode | None = None) -> APIErrorCode | T:
+    """The API error code other than ``skip`` that ``exc`` or its ``__cause__`` names (``coded``), else ``default``.
+
+    Never a keyword guess.
+    """
+    named = (getattr(e, "error_code", None) for e in (exc, exc.__cause__))
+    return next((c for c in named if isinstance(c, APIErrorCode) and c is not skip), default)
+
+
 def categorize_exception(
     exc: BaseException,
     context: dict[str, Any] | None = None,
 ) -> APIError:
-    """
-    Categorize a generic exception into a structured APIError; an APIError is returned as it is.
+    """The APIError of an exception; an APIError comes back as it is.
 
-    An exception that names its code (``coded``, or its cause's) gets that code. Any other gets the code
-    that ``keyword_code`` guesses from its message.
-
-    Args:
-        exc: The exception to categorize
-        context: Optional context such as the service tag and the operation type
-
-    Returns:
-        APIError with appropriate error code and details
+    The code is the one that ``named_code`` reads, else the guess of ``keyword_code``.
     """
     if isinstance(exc, APIError):
         return exc
@@ -254,9 +256,8 @@ def categorize_exception(
             retryable=False,
         )
     root = exc.__cause__ or exc
-    for carrier in (exc, root):
-        if isinstance(code := getattr(carrier, "error_code", None), APIErrorCode):
-            return categorized(code, str(carrier), context)
+    if (named := named_code(exc, None)) is not None:
+        return categorized(named, str(exc if getattr(exc, "error_code", None) is named else root), context)
     code = keyword_code(f"{error_text(exc)} {error_text(root)}".lower(), root)
     if isinstance(exc, WREQ_ERRORS):
         return categorized(code, failure_reason(exc), context)

@@ -248,6 +248,11 @@ you want to read along with the songs. For CC tracks, which are often all caps, 
 install SubtitleEdit: `filter-subs` reads all-caps text before a colon as a speaker label and
 removes it, so `MEET ME AT 10:00` becomes `00`.
 
+Japanese and Chinese SDH tracks mark sound effects and speaker labels with full-width brackets,
+such as `（雷鳴）`. No engine reads them, so unshackle removes them first, for each engine, and keeps
+the ruby readings of a Japanese track. Read
+[Full-width brackets](../reference/configuration/download.md#full-width-brackets).
+
 !!! note "Why `convert_before_strip` exists"
     `subby` and `filter-subs` read only SRT. Under `subby`, and under `auto` without SubtitleEdit,
     unshackle converts a track that is not SRT to SRT and strips it with `subby`. `filter-subs`
@@ -454,6 +459,21 @@ Show.S01E01.1080p.WEB.en.srt
 Show.S01E01.1080p.WEB.2.en.srt
 ```
 
+When one title gives more than one output file, each file gets its own copy of the sidecar files,
+named after it. This also applies when two output files differ only in the audio codec or the
+[number](output-and-naming.md) that unshackle adds to the name:
+
+```text
+Show.S01E01.WEB.mkv
+Show.S01E01.WEB.en.srt
+Show.S01E01.WEB.FLAC.mkv
+Show.S01E01.WEB.FLAC.en.srt
+```
+
+Jellyfin and Kodi compare only the start of the name, so they also list the second sidecar file for
+`Show.S01E01.WEB.mkv`. To prevent this, put the audio codec or the quality in the
+[output template](output-and-naming.md).
+
 !!! note "Kodi and region tags"
     Kodi splits a sidecar name at each `.`, `-` and space, and reads the language from the
     end. It reads `pt-BR` as Breton, `fr-CA` as Catalan and `zh-TW` as Twi.
@@ -543,14 +563,32 @@ Liberation Serif or Tinos for Times New Roman, Liberation Mono or Cousine for Co
 Gelasio for Georgia, Carlito for Calibri and Caladea for Cambria. The case of the font name does
 not matter. The log names each substitute once.
 
+Some Arabic, Chinese, Vietnamese, Thai and Korean subtitles ask for a script font that few systems
+have: `Adobe Arabic`, `Arial Unicode MS`, `Noto Sans Thai` or `Noto Sans KR`. When one of these
+fonts is missing, unshackle makes small copies of the installed fonts that have the characters of
+the subtitle, such as Noto Sans Arabic, Noto Sans CJK, Segoe UI or Microsoft YaHei. Each copy holds
+only the characters that the subtitle uses and has the name that the subtitle asks for, because
+the subtitle renderer ignores a font with another name. unshackle writes the copies to the
+`directories.temp` folder, attaches them and deletes them after the mux. The installed fonts do
+not change. The log names the source fonts in one line. libass, the subtitle renderer of mpv, VLC and FFmpeg,
+shows the text with these copies.
+
+A copy takes the place of the real font on playback, also on a system that has the real font. If
+you have the real font, put it in a folder of `directories.fonts` with the family name, for example
+`fonts/Adobe Arabic/AdobeArabic-Regular.otf`. unshackle then attaches that font and makes no copy.
+When no installed font has some of the characters, unshackle logs a warning with the number of
+characters and shows the install advice.
+
 For each other missing font, unshackle logs a warning and attaches nothing. On playback, a system
 without the font shows the text in a fallback font. Where `apt` is on the `PATH`,
 unshackle shows the `apt install` command for the packages that give the missing fonts. On
 other systems it logs one line with the missing fonts that a free package gives.
 
-!!! tip "Install the Microsoft core fonts"
+!!! tip "Install the missing fonts"
     - Debian or Ubuntu: `sudo apt install ttf-mscorefonts-installer` installs Arial, Times New
       Roman, Courier New, Georgia, Trebuchet MS, Verdana and the other core fonts.
+    - Debian or Ubuntu: `sudo apt install fonts-noto-core fonts-noto-cjk` installs the free fonts
+      that unshackle copies for Arabic, Thai, Chinese and Korean subtitles.
     - WSL: Windows has the fonts in `C:\Windows\Fonts`. Link that folder into your font folder:
       `ln -s /mnt/c/Windows/Fonts ~/.local/share/fonts/windows`.
 
@@ -598,7 +636,9 @@ Two keys read as if they control markup, and do not:
   either way.
 - **`convert_before_strip`** applies to SDH stripping, not to your output format. It
   converts the working copy to SRT so `subby` and `filter-subs` can read it. Turning it
-  off leaves the SDH cues in anything that is not already SRT.
+  off leaves the SDH cues in anything that is not already SRT. A track with
+  [full-width brackets](../reference/configuration/download.md#full-width-brackets) is
+  converted all the same.
 
 !!! tip "SubtitleEdit is optional but recommended"
     Several high-fidelity paths (the best-quality conversions and the SubtitleEdit SDH
@@ -631,9 +671,9 @@ knowing when working with subtitle tracks in code:
   `config.subtitle["sdh_method"]`.
 - **`parse(data, codec)`**: the central parser, returning a `pycaption.CaptionSet`. It
   handles the boxed DASH formats, SAMI, and the WebVTT repair helpers.
-- **`used_fonts(text)`**: returns the `(name, bold, italic)` faces that the `Dialogue`
-  lines of an ASS/SSA subtitle can ask for. `dl` attaches the font files of these faces at
-  mux time.
+- **`used_fonts(text)`**: returns a dict that maps each `(name, bold, italic)` face that the
+  `Dialogue` lines of an ASS/SSA subtitle can ask for to the characters of the lines that use
+  it. `dl` attaches the font files of these faces at mux time.
 
 The conversion backends (`SubtitleEditBackend`, `SubbyBackend`, `Pysubs2Backend`,
 `PycaptionBackend`) each have a small protocol (`is_available()`, `can_convert()`,

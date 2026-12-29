@@ -63,6 +63,8 @@ For each error response, the server logs one `WARNING` line on the `api` logger:
 Error ref 7f3a2c: SERVICE_ERROR 422 POST /api/session/<id>/license service=EXAMPLE user=alice: Licence request failed: ...
 ```
 
+The line holds the first 2000 characters of the message. The reply holds the full message.
+
 On an API key with `shared: true`, `user` also gives the `X-Client-Id` value and the UTC time the request
 arrived: `user=tier1 member=<id> at=2026-12-16T17:00:00Z`.
 
@@ -198,6 +200,10 @@ exception that is not an `APIError` bubbles up, the server gives it a code in tw
 Categorised errors include a `reason` tag inside `details` (such as
 `"network_connectivity"` or `"drm_failure"`) so a client can react without parsing
 the message text.
+
+**Licence and download worker failures.** The licence route of a remote session and a failed
+download worker use step 1 only. A failure that names no code gets `SERVICE_ERROR` on the
+licence route and `WORKER_ERROR` in a download job, whatever its message says.
 
 **Invalid JSON bodies.** If a `POST` endpoint receives a body that is not valid JSON,
 the server returns `INVALID_INPUT` (400) with the parse error in

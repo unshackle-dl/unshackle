@@ -19,6 +19,9 @@ ADMIN = ProxyGrant(local_proxy=True)
 SERVER_PROXY = ProxyGrant(server_proxy=True, local_proxy=True)
 
 
+NOT_SHORT_TEXT = [["x"], 0, pytest.param("us" + "9" * 2047, id="2049-characters")]
+
+
 def answer(address):
     """A resolver that answers every host name with ``address``."""
     return lambda host: {address}
@@ -100,6 +103,26 @@ def test_a_country_code_is_refused_without_server_proxy(server_region, no_provid
     assert error.details == {"service": "EXAMPLE"}
 
 
+@pytest.mark.parametrize("no_proxy", [False, True])
+@pytest.mark.parametrize("grant", [PLAIN, SERVER_PROXY])
+@pytest.mark.parametrize("proxy", NOT_SHORT_TEXT)
+def test_a_proxy_that_is_no_short_text_is_refused_before_any_use(no_providers, grant, proxy, no_proxy):
+    error = refusal(grant, proxy, no_proxy=no_proxy)
+    assert error.error_code == APIErrorCode.INVALID_INPUT
+    assert error.message == "proxy must be a string of at most 2048 characters."
+
+
+@pytest.mark.parametrize("proxy", [None, ""])
+def test_no_proxy_value_is_no_proxy(no_providers, proxy):
+    assert decide(PLAIN, "EXAMPLE", proxy) == (proxy, [])
+
+
+def test_a_proxy_at_the_length_limit_passes(no_providers):
+    proxy = "http://user:" + "p" * 2021 + "@host.example:1"
+    assert len(proxy) == 2048
+    assert decide(PLAIN, "EXAMPLE", proxy, resolver=answer("8.8.8.8")).proxy == proxy
+
+
 def test_no_proxy_skips_the_checks_and_loads_no_providers(no_providers):
     assert decide(SERVER_PROXY, "EXAMPLE", "us", "ca", no_proxy=True) == ("us", [])
     assert decide(PLAIN, "EXAMPLE", "http://127.0.0.1:8080", no_proxy=True) == ("http://127.0.0.1:8080", [])
@@ -127,9 +150,9 @@ def test_no_client_region_never_refuses(server_region, monkeypatch, grant):
 
 
 @pytest.mark.parametrize("grant", [PLAIN, SERVER_PROXY])
-def test_a_client_region_that_is_no_string_is_refused(providers, grant):
-    providers("http://ca.proxy:8080")
-    assert refusal(grant, client_region=1).error_code == APIErrorCode.INVALID_INPUT
+@pytest.mark.parametrize("client_region", NOT_SHORT_TEXT)
+def test_a_client_region_that_is_no_short_text_is_refused(no_providers, grant, client_region):
+    assert refusal(grant, client_region=client_region).error_code == APIErrorCode.INVALID_INPUT
 
 
 @pytest.mark.parametrize("client_region", ["localhost:8080", "ftp://127.0.0.1:21", "United States"])
@@ -253,10 +276,14 @@ class TestAdmit:
         with pytest.raises(APIError, match="tunnel"):
             admit(grant, "EXAMPLE", {key: "tunnel:t1"})
 
-    def test_a_download_proxy_that_is_no_string_is_refused(self):
+    @pytest.mark.parametrize("key", ["proxy", "proxy_download"])
+    @pytest.mark.parametrize("grant", [PLAIN, SERVER_PROXY])
+    @pytest.mark.parametrize("value", NOT_SHORT_TEXT)
+    def test_a_proxy_that_is_no_short_text_is_refused(self, grant, key, value):
         with pytest.raises(APIError) as exc_info:
-            admit(SERVER_PROXY, "EXAMPLE", {"proxy_download": 1})
+            admit(grant, "EXAMPLE", {key: value})
         assert exc_info.value.error_code == APIErrorCode.INVALID_INPUT
+        assert exc_info.value.message == f"{key} must be a string of at most 2048 characters."
 
 
 @pytest.mark.parametrize(("stamp", "refused"), [(False, True), (True, False), (None, True)])
@@ -289,3 +316,12 @@ def test_a_geofenced_remote_service_gets_its_first_allowed_region_as_proxy():
     assert geofence_proxy(SERVER_PROXY, {"no_proxy": True}, fenced) == {}
     assert geofence_proxy(SERVER_PROXY, {}, {"tag": "EXAMPLE"}) == {}
     assert geofence_proxy(ADMIN, {}, fenced) == {}
+
+
+@pytest.mark.parametrize("key", ["proxy", "client_region"])
+@pytest.mark.parametrize("value", NOT_SHORT_TEXT)
+def test_a_relayed_request_refuses_a_value_that_is_no_short_text(key, value):
+    """The relay keys its pool of remote sessions by both values before it decides the proxy."""
+    with pytest.raises(APIError) as exc_info:
+        geofence_proxy(PLAIN, {key: value}, {"tag": "EXAMPLE"})
+    assert exc_info.value.error_code == APIErrorCode.INVALID_INPUT

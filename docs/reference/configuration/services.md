@@ -18,7 +18,9 @@ Per-service configuration, keyed by the service tag in any case (for example `EX
   [`dl`](download.md#dl) block. A service's own options go in the global `dl` block, see
   [service option defaults](download.md#service-option-defaults). Set `remote: true` to send the `dl` and `search` runs of that
   service to a [remote server](#remote_services) without `--remote`. Add `server` to select one of
-  several servers. On the command line, `--local` and `--server` override these keys. A REST API job ignores both keys.
+  several servers, and `local_proxy: true` to also
+  [send the server's requests through your machine](../../guide/proxies-and-vpn.md#send-the-servers-requests-through-your-machine).
+  On the command line, `--local` and `--server` override these keys. A REST API job ignores these keys.
   A REST API job takes the other keys that it accepts as download parameters as its defaults,
   above the `serve` defaults and below the values that the request sends.
   See [making a service remote by default](../../guide/remote-sessions.md#making-a-service-remote-by-default).
@@ -158,6 +160,11 @@ When the server answers `401` to each name, or `403` with a JSON body and no `er
 run stops with one line: `Remote server <url> rejected the API key (HTTP 401)`. When the server
 does not answer, `dl --remote` keeps a service command with no service options, so `--help` still
 works.
+
+The API key goes only to the host in `url`. When the server redirects to a different host, port or
+scheme, the new host gets no API key, and unshackle refuses a redirect that would send a login
+again. A redirect from `http` to `https` on the default ports keeps the API key. Set `url` to the
+final address.
 
 `timeout` is the time in seconds that the client waits for data from the server. The
 default is `120`. The server sends a heartbeat every 30 seconds while it gets titles, tracks

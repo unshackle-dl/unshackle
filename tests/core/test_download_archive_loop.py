@@ -1,25 +1,35 @@
 """Exercise the real selection, publication and completion loop with an in-memory service."""
 
+import contextlib
+import errno
 import gc
 import inspect
 import logging
+import sys
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import UUID
 
 import click
 import pytest
 import requests
 
-from unshackle.commands.dl import dl
+from tests.core.key_resolver import decrypt_with_a_bad_vault_key
+from unshackle.commands.dl import dl, with_title_failure
+from unshackle.commands.env import clear_directory
+from unshackle.core import process_exit
 from unshackle.core.config import config
 from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
 from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
 from unshackle.core.download_archive import DownloadArchive
 from unshackle.core.drm import verify
+from unshackle.core.run_plan import RunStopped
 from unshackle.core.title_source import TitleSource
 from unshackle.core.titles import Episode, Series
 from unshackle.core.tracks import Audio, Tracks, Video
+from unshackle.core.utils.subprocess import ToolFailed, run_tool
 from unshackle.core.vaults import Vaults
 
 
@@ -220,6 +230,14 @@ def test_a_failure_line_with_rich_markup_prints_as_it_is(run, monkeypatch):
     assert "the body is [/b] [red]no" in printed.get()
 
 
+def test_a_cache_clear_keeps_the_receipt_and_a_removal_downloads_again(run):
+    run()
+    assert clear_directory(config.directories.cache) == (0, 0)
+    assert run().already_present
+    assert DownloadArchive(config.directories.cache).remove("EXAMPLE", "example-episode-1") == 1
+    assert run().completed_files
+
+
 def test_new_best_quality_downloads_instead_of_skipping(run):
     run(height=720)
     count = len(run.downloads)
@@ -321,23 +339,26 @@ def test_api_scopes_and_unowned_worker_do_not_use_cli_archive(run):
     assert run(scope="api-unowned").completed_files
 
 
-def test_mux_failure_does_not_record(monkeypatch, run):
+def test_mux_failure_does_not_record(monkeypatch, run, events):
     monkeypatch.setattr(Tracks, "mux", lambda *a, **k: (Path("unused.mkv"), 2, ["mux failed"]))
-    with pytest.raises(SystemExit) as exc:
+    with pytest.raises(RunStopped) as exc:
         run()
     assert exc.value.code == 1
+    assert exc.value.reason.startswith("mkvmerge failed (exit 2): mux failed")
+    assert events == [("failure", f"RunStopped: {exc.value.reason}")]
     assert not DownloadArchive(config.directories.cache).path.exists()
 
 
-def test_download_failure_does_not_record(monkeypatch, run):
+def test_download_failure_does_not_record(monkeypatch, run, events):
     import unshackle.commands.dl as module
 
     def fail(*a, **k):
         raise RuntimeError("test download failure")
 
     monkeypatch.setattr(module, "download_tracks_in_passes", fail)
-    result = run()
+    result = run(count=2)
     assert result.download_error is not None
+    assert events == [("failure", "RuntimeError: test download failure")]
     assert not DownloadArchive(config.directories.cache).path.exists()
 
 
@@ -354,7 +375,7 @@ def test_missing_requested_quality_still_fails(run):
     assert exc.value.code == 1
 
 
-def test_partial_publication_of_multiple_variants_does_not_record(monkeypatch, run):
+def test_partial_publication_of_multiple_variants_does_not_record(monkeypatch, run, events):
     import unshackle.commands.dl as module
 
     get_tracks = EXAMPLE.get_tracks
@@ -393,6 +414,7 @@ def test_partial_publication_of_multiple_variants_does_not_record(monkeypatch, r
     with pytest.raises(OSError, match="second variant failed"):
         run(quality=[720, 1080])
     assert len(published) == 1 and published[0].exists()
+    assert events == [("success", ""), ("failure", "OSError: second variant failed")]
     assert not DownloadArchive(config.directories.cache).path.exists()
 
 
@@ -466,3 +488,119 @@ def test_a_season_cut_short_by_max_downloads_gets_no_season_event(monkeypatch, r
     events.clear()
     run(count=3, max_downloads=3, skip_existing=False)
     assert events == ["file", "file", "file", "season", "run"]
+
+
+@pytest.fixture
+def events(monkeypatch, run):
+    import unshackle.commands.dl as module
+
+    sent = []
+    monkeypatch.setattr(
+        module,
+        "dispatch",
+        lambda event, mode, context, *a: sent.append((event, context["error"])) if mode == "file" else None,
+    )
+    return sent
+
+
+DL = "unshackle.commands.dl"
+
+
+@pytest.mark.parametrize(
+    ("targets", "flags"),
+    [
+        ([f"{DL}.remux_music_tracks"], {}),
+        ([f"{DL}.Tracks.mux"], {}),
+        ([f"{DL}.MediaInfo.parse"], {}),
+        ([f"{DL}.os.replace", f"{DL}.shutil.move"], {}),
+        ([f"{DL}.shutil.move"], {"no_mux": True}),
+        ([f"{DL}.tags.tag_file"], {}),
+    ],
+    ids=["remux", "mux", "parse", "move", "no_mux_move", "tag"],
+)
+@pytest.mark.parametrize("error", [OSError("disk failed"), click.ClickException("no hybrid")], ids=["os", "click"])
+def test_a_failure_after_the_download_sends_one_event_and_keeps_its_error(
+    monkeypatch, run, events, targets, flags, error
+):
+    for target in targets:
+        monkeypatch.setattr(target, Mock(side_effect=error))
+    with pytest.raises(type(error)) as exc:
+        run(count=2, **flags)
+    assert exc.value is error
+    assert events == [("failure", f"{type(error).__name__}: {error}")]
+
+
+@pytest.mark.parametrize("target", [f"{DL}.download_tracks_in_passes", f"{DL}.Tracks.mux"], ids=["download", "mux"])
+def test_the_failure_event_masks_the_content_key_of_a_decrypt_error(monkeypatch, run, events, target):
+    kid, key = "fedcba9876543210fedcba9876543210", "0123456789abcdef0123456789abcdef"
+    command = [sys.executable, "-c", "raise SystemExit(1)", "--key", f"{kid}:{key}", "in.mp4"]
+    monkeypatch.setattr(target, lambda *a, **k: run_tool("mp4decrypt", command, "mp4decrypt"))
+    with contextlib.suppress(ToolFailed):
+        run()
+    ((event, text),) = events
+    assert event == "failure"
+    assert text.startswith("ToolFailed: mp4decrypt failed (exit 1); command: ")
+    assert text.endswith(f" --key {kid}:*** in.mp4")
+
+
+def test_the_failure_event_masks_a_bad_vault_key_and_keeps_its_kid(monkeypatch, run, events, tmp_path):
+    kid, key = UUID("fedcba98-7654-3210-fedc-ba9876543210"), "0123456789abcdef0123456789abcdef"
+    monkeypatch.setattr(
+        f"{DL}.download_tracks_in_passes",
+        lambda *a, **k: decrypt_with_a_bad_vault_key(monkeypatch, tmp_path / "video.mp4", kid, key),
+    )
+    run()
+    assert events == [
+        ("failure", f"ValueError: {kid.hex}:*** from memory was bad and no other source has the key"),
+    ]
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(143)], ids=["interrupt", "signal"])
+def test_a_stopped_mux_sends_no_failure_event(monkeypatch, run, events, error):
+    monkeypatch.setattr(Tracks, "mux", Mock(side_effect=error))
+    with pytest.raises(type(error)):
+        run()
+    assert events == []
+
+
+def test_a_closed_terminal_sends_no_failure_event(monkeypatch, run, events):
+    monkeypatch.setattr(process_exit.Stop, "terminals", [-1])
+    monkeypatch.setattr(Tracks, "mux", Mock(side_effect=OSError(errno.EIO, "write failed")))
+    with pytest.raises(OSError):
+        run()
+    assert events == []
+
+
+def test_a_run_does_not_report_the_title_of_an_earlier_run():
+    reports = []
+    cmd = SimpleNamespace(title_failure=reports.append)
+    with pytest.raises(RuntimeError):
+        with_title_failure(Mock(side_effect=RuntimeError("login failed")))(cmd)
+    assert reports == []
+
+
+@pytest.mark.parametrize("flags", [{}, {"skip_dl": True}])
+def test_a_title_that_fails_before_its_download_sends_no_failure_event(monkeypatch, run, events, flags):
+    get_tracks = EXAMPLE.get_tracks
+    monkeypatch.setattr(
+        EXAMPLE, "get_tracks", lambda self, title: get_tracks(self, title) if title.number == 1 else Tracks()
+    )
+    with pytest.raises(RunStopped):
+        run(count=2, **flags)
+    assert events == ([] if flags else [("success", "")])
+
+
+def test_a_failed_receipt_after_the_move_sends_no_failure_event(monkeypatch, run, events):
+    monkeypatch.setattr(DownloadArchive, "record", Mock(side_effect=OSError("archive failed")))
+    with pytest.raises(OSError, match="archive failed"):
+        run()
+    assert events == [("success", "")]
+
+
+def test_a_fault_in_the_failure_event_keeps_the_error_of_the_title(monkeypatch, run):
+    error = OSError("disk failed")
+    monkeypatch.setattr(f"{DL}.tags.tag_file", Mock(side_effect=error))
+    monkeypatch.setattr(f"{DL}.dispatch", Mock(side_effect=ValueError("bad entry")))
+    with pytest.raises(OSError) as exc:
+        run()
+    assert exc.value is error

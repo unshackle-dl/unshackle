@@ -175,7 +175,7 @@ request and response in full.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/maintenance/clear-cache` | Clear the cache directory. |
+| `POST` | `/api/maintenance/clear-cache` | Clear the cache directory, except the completion archives. |
 | `POST` | `/api/maintenance/clear-temp` | Clear the temp directory. |
 | `POST` | `/api/maintenance/refresh-services` | `git pull` each configured service repository and re-import the services that changed. |
 

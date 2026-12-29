@@ -114,7 +114,7 @@ def test_a_body_json_cannot_encode_goes_unchanged_to_requests() -> None:
     assert RemoteClient.json_payload(data) == {"json": data}
 
 
-def test_the_client_withholds_a_cache_file_the_server_refuses(tmp_path, monkeypatch) -> None:
+def test_the_client_withholds_a_cache_file_the_server_refuses(tmp_path, monkeypatch, caplog) -> None:
     cache_dir = tmp_path / TAG
     cache_dir.mkdir()
     (cache_dir / "plain.json").write_text('{"token": "a"}', encoding="utf-8")
@@ -123,7 +123,9 @@ def test_the_client_withholds_a_cache_file_the_server_refuses(tmp_path, monkeypa
     monkeypatch.setattr(config.directories, "cache", tmp_path)
     stub = SimpleNamespace(service_tag=TAG, log=logging.getLogger("test"))
 
-    assert RemoteService.load_cache_files(stub, None) == {"plain": '{"token": "a"}'}
+    with caplog.at_level(logging.DEBUG, logger="test"):
+        assert RemoteService.load_cache_files(stub, None) == {"plain": '{"token": "a"}'}
+    assert caplog.messages == ["Withheld 2 cache file(s) from the remote server"]
 
 
 def collected(tmp_path, monkeypatch, sent: dict, change) -> dict:

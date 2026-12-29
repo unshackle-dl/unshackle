@@ -81,7 +81,7 @@ from unshackle.core.utilities import is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.bitrate import ranged_get
 from unshackle.core.utils.redact import safe_display_url
-from unshackle.core.utils.webvtt import shift_webvtt, webvtt_block_offsets
+from unshackle.core.utils.webvtt import cut_webvtt, shift_webvtt, webvtt_block_offsets
 from unshackle.core.utils.xml import load_xml
 
 WIDEVINE_URN = f"urn:uuid:{WIDEVINE_ID}"
@@ -141,6 +141,30 @@ def rebase_webvtt_files(groups: list[list[Path]], bounds_ms: list[int]) -> None:
             continue
         for path, text in zip(group, parts, strict=True):
             path.write_bytes(shift_webvtt(text, offset).encode("utf8"))
+
+
+def cut_webvtt_files(paths: list[Path], windows: list[tuple[int, int, int]]) -> None:
+    """Rewrite each WebVTT file with only the cues of the windows of cut_webvtt."""
+    for path in paths:
+        path.write_bytes(cut_webvtt(try_ensure_utf8(path.read_bytes()).decode("utf8"), windows).encode("utf8"))
+
+
+def shared_file_windows(
+    windows: list[tuple[float | None, float | None, float | None, float]],
+) -> list[tuple[int, int, int]] | None:
+    """The (file start, duration, output start) in ms of each kept period over one file that every period shares.
+
+    Each window is (output start, duration, Period start, presentationTimeOffset) in seconds. The file start is the
+    presentationTimeOffset when a period sets one, else the Period start. None when a time is unknown.
+    """
+    use_pto = any(pto for *_, pto in windows)
+    times = [(pto if use_pto else start, duration, out) for out, duration, start, pto in windows]
+    if any(t is None for window in times for t in window):
+        logging.getLogger("DASH").debug("Shared WebVTT file not cut: a period has no known start or duration")
+        return None
+    return [
+        (round(cast(float, s) * 1000), round(cast(float, d) * 1000), round(cast(float, o) * 1000)) for s, d, o in times
+    ]
 
 
 def mdhd_timescale(init_data: bytes) -> int | None:
@@ -575,7 +599,6 @@ class DASH:
                     try:
                         if mime_type == "application/mp4" or content_type == "application":
                             # likely mp4-boxed subtitles
-                            # TODO: It may not actually be subtitles
                             real_codec = Subtitle.Codec.from_mime(codecs or "")
                             content_type = "text"
                             mime_type = f"application/mp4; codecs='{real_codec.value.lower()}'"
@@ -822,6 +845,8 @@ class DASH:
         content_periods = [p for p in all_periods if DASH.is_content_period(p, filtered_period_ids)]
         period_count = len(content_periods)
         durations = dict(zip(map(id, all_periods), DASH.period_durations(manifest), strict=True))
+        starts = dict(zip(map(id, all_periods), DASH.period_starts(manifest), strict=True))
+        windows: list[tuple[float | None, float | None, float | None, float]] = []
         content_timing: list[tuple[float | None, float | None]] = []
         elapsed: float | None = 0.0
         for content_period in content_periods:
@@ -885,6 +910,9 @@ class DASH:
 
             # the mean length: p_durations holds start times for a SegmentTimeline
             long_segments |= 0 < len(p_segments) * LONGEST_SEGMENT < (content_timing[period_idx][1] or 0)
+            pto = DASH.presentation_time_offset(matched_as, matched_rep)
+            if p_segments:
+                windows.append((*content_timing[period_idx], starts[id(content_period)], pto))
             first_segment = len(segments)
             for seg in p_segments:
                 if seg not in seen_segments:
@@ -895,7 +923,6 @@ class DASH:
                 if out_start is None or duration is None:
                     timed = False
                 else:
-                    pto = DASH.presentation_time_offset(matched_as, matched_rep)
                     period_starts[first_segment] = (out_start, duration, pto)
                 last = spans[-1] if spans else None
                 if splits and last and last.shape and known[2][:-1] == last.shape and isinstance(known[2][-1], tuple):
@@ -918,7 +945,6 @@ class DASH:
         if config.sample and not segment_durations and not isinstance(track, Subtitle):
             raise click.ClickException("--sample cannot cut this track: the server sent no segment index for it.")
 
-        # TODO: Should we floor/ceil/round, or is int() ok?
         track.data["dash"]["timescale"] = int(segment_timescale)
         track.data["dash"]["segment_durations"] = segment_durations
 
@@ -973,6 +999,34 @@ class DASH:
         )
         known_timing = timed and len(period_starts) > 1
         rebase_vtt = known_timing and is_text_subtitle and track.codec == Subtitle.Codec.WebVTT
+        shared_vtt = (
+            is_text_subtitle
+            and track.codec == Subtitle.Codec.WebVTT
+            and not config.sample
+            and len(segments) == 1
+            and DASH.merge_segment_templates(adaptation_set, representation) is None
+            and any(
+                (found := DASH.resolve_representation(period, rep_id, adaptation_set))
+                and DASH.get_period_segments(period, *found, manifest, track, track.url, session, probe_kid=False)[1]
+                == segments
+                for period in all_periods
+                if not DASH.is_content_period(period, filtered_period_ids)
+            )
+        )
+        vtt_windows = shared_file_windows(windows) if shared_vtt else None
+
+        def rebase_periods(segment_files: list[Path]) -> None:
+            firsts = sorted(period_starts)
+            groups: list[list[Path]] = [[] for _ in firsts]
+            for segment_file in segment_files:
+                groups[bisect_right(firsts, int(segment_file.stem)) - 1].append(segment_file)
+            last_start, last_duration, _ = period_starts[firsts[-1]]
+            bounds = [*(period_starts[i][0] for i in firsts), last_start + last_duration]
+            rebase_webvtt_files(groups, [round(t * 1000) for t in bounds])
+
+        prepare = (
+            rebase_periods if rebase_vtt else partial(cut_webvtt_files, windows=vtt_windows) if vtt_windows else None
+        )
 
         rebase: PeriodRebase | None = None
         timescale = mdhd_timescale(init_data) if known_timing and init_data and not is_text_subtitle else None
@@ -1039,7 +1093,7 @@ class DASH:
                     kids=kids,
                     rolling_merge=use_rolling_merge,
                     stateful_merge=rebase is not None,
-                    merge_rewrites=rebase_vtt,
+                    merge_rewrites=prepare is not None,
                 ),
             )
             adopt_first(first, output_dir, store)
@@ -1102,17 +1156,8 @@ class DASH:
             store.merging()
             check_merged(merger, len(segments), track, "DASH", store)
         else:
+            merge_downloaded(track, ctx, "DASH", store, init_data, append, prepare)
 
-            def rebase_periods(segment_files: list[Path]) -> None:
-                firsts = sorted(period_starts)
-                groups: list[list[Path]] = [[] for _ in firsts]
-                for segment_file in segment_files:
-                    groups[bisect_right(firsts, int(segment_file.stem)) - 1].append(segment_file)
-                last_start, last_duration, _ = period_starts[firsts[-1]]
-                bounds = [*(period_starts[i][0] for i in firsts), last_start + last_duration]
-                rebase_webvtt_files(groups, [round(t * 1000) for t in bounds])
-
-            merge_downloaded(track, ctx, "DASH", store, init_data, append, rebase_periods if rebase_vtt else None)
         check_boxes(track, ctx, save_path, None if decrypter else drm)
 
         trim(save_path, kids=kids)
@@ -1369,12 +1414,11 @@ class DASH:
         return True
 
     @staticmethod
-    def period_durations(manifest: ElementTree) -> list[float | None]:
-        """The duration in seconds of every Period, None where the manifest does not give it.
+    def period_starts(manifest: ElementTree) -> list[float | None]:
+        """The start in seconds of every Period, None where the manifest does not give it.
 
         A Period without @start starts at 0 when it is the first, else where the previous Period
-        ends (ISO/IEC 23009-1 5.3.2.1). A Period without @duration lasts to the next Period's start,
-        or to the end of the presentation. A duration that is not positive counts as unknown.
+        ends (ISO/IEC 23009-1 5.3.2.1).
         """
         periods = manifest.findall("Period")
         starts: list[float | None] = []
@@ -1388,6 +1432,17 @@ class DASH:
                 starts.append(cast(float, starts[-1]) + DASH.pt_to_sec(previous.get("duration")))
             else:
                 starts.append(None)
+        return starts
+
+    @staticmethod
+    def period_durations(manifest: ElementTree) -> list[float | None]:
+        """The duration in seconds of every Period, None where the manifest does not give it.
+
+        A Period without @duration lasts to the next Period's start (DASH.period_starts), or to the end of the
+        presentation. A duration that is not positive counts as unknown.
+        """
+        periods = manifest.findall("Period")
+        starts = DASH.period_starts(manifest)
         total = manifest.get("mediaPresentationDuration")
         durations: list[float | None] = []
         for i, (period, start) in enumerate(zip(periods, starts, strict=True)):
@@ -1617,7 +1672,6 @@ class DASH:
                             None,
                         )
                     )
-                    # TODO: Should we floor/ceil/round, or is int() ok?
                     segment_durations.append(int(segment_duration))
         elif segment_list is not None:
             segment_timescale = float(segment_list.get("timescale") or 1)

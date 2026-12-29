@@ -772,6 +772,13 @@ def test_build_title_refuses_a_bad_song_position(position: Any) -> None:
         build_title({**REST_SONG, "position": position}, "EXAMPLE", "fallback-id")
 
 
+@pytest.mark.parametrize("suffix", [".bat", "lrc", 5])
+def test_a_bad_lyrics_suffix_of_a_peer_does_not_stop_the_listing(suffix: Any) -> None:
+    """dl warns and saves no lyrics for such a song."""
+    title = build_title({**REST_SONG, "lyrics_suffix": suffix}, "EXAMPLE", "fallback-id")
+    assert (title.name, title.lyrics_suffix) == ("Example Song", suffix)
+
+
 def test_apply_title_fields_keeps_the_song_position() -> None:
     title = song()
     apply_title_fields(title, {"position": 9, "genre": "Jazz"})

@@ -108,6 +108,11 @@ the vault has no entry, whatever its status, except HTTP 429. In `decrypt_labs` 
 vault for that KID again for the next track. Each other error status except 429 means that the
 vault has no entry.
 
+`host` can be an address that redirects to another host. The password, token or API key then goes to
+the new host too. In `json` and `decrypt_labs` mode, the redirect must be an HTTP 307 or 308: a 301 or
+302 changes the `POST` to a `GET` with no body. In `query` mode, the redirect must keep the query
+parameters.
+
 ### `API` { #api }
 
 | Field | Required | Description |

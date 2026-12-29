@@ -42,6 +42,13 @@ ASS_STYLE_COLUMNS = (
 )
 ASS_SECTIONS = ("[script info]", "[v4 styles]", "[v4+ styles]", "[events]", "[fonts]")
 ASS_EVENT_COLUMNS = ("layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text")
+FULL_WIDTH_SDH = re.compile(
+    "|".join(f"{a}[^（）［］【】〔〕\n]*{b}" for a, b in zip("（［【〔", "）］】〕", strict=True))
+)
+FORMAT_TAG = re.compile(r"<[^>]*>|\{[^}]*\}")
+AN_TAG = r"\{\\an\d\}"
+SRT_LINE_LEAD = re.compile(rf"((?:[\s\u200e\u200f]|{AN_TAG})*)(-\s*)?")
+NO_DIALOGUE = re.compile(r"[\s♪♫～〜]*")
 
 # silence srt library INFO logging
 logging.getLogger("srt").setLevel(logging.ERROR)
@@ -172,7 +179,9 @@ class Subtitle(Track):
     # WebVTT sanitization patterns (compiled once for performance)
     CUE_ID_PATTERN = re.compile(r"^[A-Za-z]+\d+$")
     TIMING_START_PATTERN = re.compile(r"^\d+:\d+[:\.]")
-    TIMING_LINE_PATTERN = re.compile(r"^((?:\d+:)?\d+:\d+[.,]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[.,]\d+)(.*)$")
+    TIMING_LINE_PATTERN = re.compile(
+        r"^[\s\ufeff\u200b\u200e\u200f]*((?:\d+:)?\d+:\d+[.,]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[.,]\d+)(.*)$"
+    )
     LINE_POS_PATTERN = re.compile(r"line:(\d+(?:\.\d+)?%?)")
 
     def __init__(
@@ -349,8 +358,9 @@ class Subtitle(Track):
         elif self.codec == Subtitle.Codec.WebVTT:
             text = self.path.read_text("utf8")
             text = Subtitle.strip_webvtt_timestamp_map(text)
+            text = rebase_webvtt(text, *self.dash_offset_ms())
+            text = Subtitle.sanitize_webvtt_timestamps(text)
             if self.descriptor == Track.Descriptor.DASH:
-                text = rebase_webvtt(text, *self.dash_offset_ms())
                 if len(self.data["dash"]["segment_durations"]) > 1:
                     text = merge_segmented_webvtt(
                         text,
@@ -365,7 +375,6 @@ class Subtitle(Track):
                         timescale=1,  # ?
                     )
 
-            text = Subtitle.sanitize_webvtt_timestamps(text)
             text = Subtitle.sanitize_webvtt_cue_identifiers(text)
             text = Subtitle.merge_overlapping_webvtt_cues(text)
             text = Subtitle.strip_webvtt_cue_classes(text)
@@ -551,7 +560,7 @@ class Subtitle(Track):
     @staticmethod
     def sanitize_webvtt_timestamps(text: str) -> str:
         """
-        Fix invalid timestamps in WebVTT files, particularly negative timestamps.
+        Set each negative time of a timing line to 00:00:00.000. Cue text stays as it is.
 
         Parameters:
             text: The WebVTT text as string
@@ -559,7 +568,14 @@ class Subtitle(Track):
         Returns:
             Sanitized WebVTT text
         """
-        return re.sub(r"(-\d+:\d+:\d+\.\d+)", "00:00:00.000", text)
+
+        def clamp(time: re.Match[str]) -> str:
+            return "00:00:00.000" if "-" in time[0] else time[0]
+
+        return "\n".join(
+            re.sub(r"(?<!\d)(?:-?\d+:){1,2}-?\d+\.\d+", clamp, line) if "-->" in line else line
+            for line in text.split("\n")
+        )
 
     @staticmethod
     def is_cue_identifier(lines: list[str], i: int) -> bool:
@@ -662,6 +678,9 @@ class Subtitle(Track):
         This merges them into single cues with proper line ordering based on the
         line: position (lower percentage = higher on screen = first line).
 
+        A line of white space is cue text. A line between it and the next timing line is the
+        identifier of the next cue.
+
         Parameters:
             text: The WebVTT text as string
 
@@ -699,9 +718,13 @@ class Subtitle(Track):
 
                 content_lines = []
                 i += 1
-                while i < len(lines) and lines[i].strip() and "-->" not in lines[i]:
+                while i < len(lines) and lines[i].strip("\r") and "-->" not in lines[i]:
                     content_lines.append(lines[i])
                     i += 1
+                if i < len(lines) and "-->" in lines[i] and content_lines[1:] and not content_lines[-2].strip():
+                    content_lines.pop()
+                while content_lines and not content_lines[-1].strip():
+                    content_lines.pop()
 
                 cues.append(
                     {
@@ -772,8 +795,8 @@ class Subtitle(Track):
         """
         More thorough sanitization of WebVTT files that corrects multiple potential issues.
 
-        This is lossy, so use it only as a fallback once normal parsing has failed. This method discards
-        everything before the WEBVTT header line and reduces the header itself to a bare "WEBVTT" line.
+        This is lossy, so use it only as a fallback once normal parsing has failed. This method reduces
+        the header line to a bare "WEBVTT" line, and adds one when the text has none.
         Negative timestamps become 00:00:00.000, and it pads timestamps that have no hours field to
         HH:MM:SS.mmm.
 
@@ -783,25 +806,14 @@ class Subtitle(Track):
         Returns:
             Sanitized WebVTT text
         """
-        # Make sure we have a proper WEBVTT header
-        if not text.strip().startswith("WEBVTT"):
+        text = Subtitle.sanitize_webvtt_timestamps(text.lstrip())
+        if not text.startswith("WEBVTT"):
             text = "WEBVTT\n\n" + text
 
-        lines = text.split("\n")
-        sanitized_lines = []
+        sanitized_lines = ["WEBVTT"]
         timestamp_pattern = re.compile(r"^((?:\d+:)?\d+:\d+\.\d+)\s+-->\s+((?:\d+:)?\d+:\d+\.\d+)")
 
-        header_done = False
-        for line in lines:
-            if not header_done:
-                if line.startswith("WEBVTT"):
-                    sanitized_lines.append("WEBVTT")
-                    header_done = True
-                continue
-
-            if "-" in line and "-->" in line:
-                line = re.sub(r"(-\d+:\d+:\d+\.\d+)", "00:00:00.000", line)
-
+        for line in text.split("\n")[1:]:
             match = timestamp_pattern.match(line)
             if match:
                 start_time = match.group(1)
@@ -846,9 +858,10 @@ class Subtitle(Track):
         return None if method == "auto" else method or None
 
     @staticmethod
-    def used_fonts(text: str) -> set[tuple[str, bool, bool]]:
+    def used_fonts(text: str) -> dict[tuple[str, bool, bool], set[str]]:
         """
-        The fonts that the Dialogue lines of an ASS/SSA subtitle can ask for, each as (name, bold, italic).
+        The fonts that the Dialogue lines of an ASS/SSA subtitle can ask for, each as (name, bold, italic), with the
+        characters of the lines that use it, outside the override blocks.
 
         A line asks for the font of its style, of each \\r style and of each \\fn name in its override blocks. A \\b or
         \\i tag opens both values for the fonts of that line. Sections and style names follow libass: a style name
@@ -881,7 +894,7 @@ class Subtitle(Track):
                 event = dict(zip(columns, value.split(",", len(columns) - 1), strict=False))
                 lines.append((event.get("style", ""), event.get("text", "")))
 
-        fonts: set[tuple[str, bool, bool]] = set()
+        fonts: dict[tuple[str, bool, bool], set[str]] = {}
         for style_name, body in lines:
             tags = "".join(re.findall(r"\{[^}]*\}", body))
             named = (n.strip().lstrip("*") for n in (style_name, *re.findall(r"\\\s*r([^\\}]*)", tags)) if n.strip())
@@ -893,14 +906,16 @@ class Subtitle(Track):
             wanted = [*used, *((n.lstrip("@"), values) for n in overrides if n != "0")]
             any_bold = (False, True) if re.search(r"\\\s*b\d", tags) else None
             any_italic = (False, True) if re.search(r"\\\s*i\d", tags) else None
-            fonts.update(
+            chars = set(re.sub(r"\{[^}]*\}|\\[Nn]", "", body).replace("\\h", "\xa0"))
+            for face in (
                 (name.strip(), nb, ni)
                 for name, faces in wanted
                 if name.strip()
                 for b, i in faces
                 for nb in any_bold or (b,)
                 for ni in any_italic or (i,)
-            )
+            ):
+                fonts.setdefault(face, set()).update(chars)
         return fonts
 
     @staticmethod
@@ -1083,17 +1098,20 @@ class Subtitle(Track):
         Segmented VTT when merged may have the WEBVTT headers part of the next caption
         as they were not separated far enough from the previous caption and ended up
         as caption text rather than the header for the next segment.
+
+        A header starts a line or touches the text before it, and white space follows it. This stays
+        ambiguous: cue text such as "(WEBVTT format)" reads as a header, and a header after a segment
+        that ends in a space reads as cue text.
         """
         if isinstance(data, bytes):
             data = try_ensure_utf8(data).decode("utf8")
         elif not isinstance(data, str):
             raise ValueError(f"Expecting data to be a str, not {data!r}")
 
-        text = (
-            data.replace("WEBVTT", "\n\nWEBVTT").replace("\r", "").replace("\n\n\n", "\n \n\n").replace("\n\n<", "\n<")
+        text = re.sub(
+            r"(?m)(?:^[^\S\n]*|(?<=\S))\ufeff?WEBVTT(?=\s|\ufeff|WEBVTT|$)", "\n\nWEBVTT", data.replace("\r", "")
         )
-
-        return text
+        return text.replace("\n\n\n", "\n \n\n").replace("\n\n<", "\n<")
 
     @staticmethod
     def merge_same_cues(caption_set: pycaption.CaptionSet) -> None:
@@ -1304,6 +1322,10 @@ class Subtitle(Track):
         """
         Remove the SDH captions.
 
+        Full-width bracket SDH, which no SDH method finds, goes first: the track becomes SRT and
+        strip_full_width_sdh runs. A Japanese track then skips the SDH method, because each method also removes the
+        ruby readings that the track writes in ASCII brackets.
+
         The 'sdh_method' setting in config gives the SDH stripping method:
         - 'auto' (default): subby for SRT; otherwise SubtitleEdit, or SRT conversion and subby; filter-subs last
         - 'subby': subby, after SRT conversion of a non-SRT track
@@ -1313,6 +1335,22 @@ class Subtitle(Track):
         if not self.path or not self.path.exists():
             raise ValueError("You must download the subtitle track first.")
 
+        styled_codec = self.codec if self.ass_style else None
+        text = self.path.read_text("utf-8", errors="replace")
+        full_width = bool(FULL_WIDTH_SDH.search(text))
+        if full_width:
+            if self.codec != Subtitle.Codec.SubRip:
+                self.convert(Subtitle.Codec.SubRip, forced=True)
+                text = self.path.read_text("utf-8", errors="replace")
+            self.path.write_text(self.strip_full_width_sdh(text), encoding="utf-8")
+        if not (full_width and self.language.language == "ja"):
+            self.strip_with_sdh_method()
+        if styled_codec and self.codec != styled_codec and self.path.read_text("utf-8", errors="replace").strip():
+            self.convert(styled_codec)
+
+    def strip_with_sdh_method(self) -> None:
+        """Strip SDH with the method that the 'sdh_method' setting gives."""
+        assert self.path is not None
         sdh_method = config.subtitle.get("sdh_method", "auto")
         was_srt = self.codec == Subtitle.Codec.SubRip
 
@@ -1350,7 +1388,6 @@ class Subtitle(Track):
                 format=output_format,
             )
         else:
-            styled_codec = self.codec if self.ass_style else None
             if config.subtitle.get("convert_before_strip", True) and not was_srt:
                 # subby and filter-subs read SRT only; force the (possibly lossy) conversion so content and
                 # codec label stay in sync. convert() relabels path/codec only on real conversion.
@@ -1366,8 +1403,48 @@ class Subtitle(Track):
                     self.strip_with_filter_subs()
             else:
                 self.strip_with_filter_subs()
-            if styled_codec and self.codec != styled_codec and self.path.read_text("utf-8", errors="replace").strip():
-                self.convert(styled_codec)
+
+    @staticmethod
+    def strip_full_width_sdh(text: str) -> str:
+        """
+        Remove each full-width bracket group, such as （雷鳴） or a （美咲） speaker label, from SRT text.
+
+        Only the bracket width tells a label from a ruby reading in ASCII brackets (寒(さみ)い), so ASCII brackets
+        stay. A line left with no text but tags, music notes or ～ goes, and so does a cue left with no line. A cue
+        of two speakers left with one line loses its hyphen. A dropped line gives its {\\anN} tag to the first line
+        that stays. A block with no timing line is text of the cue before it.
+        """
+        cues: list[tuple[str, list[str]]] = []
+        for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
+            lines = block.split("\n")
+            at = next((i for i, line in enumerate(lines[:2]) if Subtitle.TIMING_LINE_PATTERN.match(line)), None)
+            if at is not None:
+                cues.append((lines[at], lines[at + 1 :]))
+            elif cues:
+                cues[-1][1].extend(lines)
+        out: list[str] = []
+        for timing, lines in cues:
+            kept: list[list[str]] = []
+            tags, dashes = "", 0
+            for line in lines:
+                lead = SRT_LINE_LEAD.match(line)
+                assert lead is not None
+                dashes += bool(lead[2])
+                body = line[lead.end() :]
+                while (cut := FULL_WIDTH_SDH.sub("", body)) != body:
+                    body = cut.strip()
+                if NO_DIALOGUE.fullmatch(FORMAT_TAG.sub("", body)):
+                    tags += "".join(re.findall(AN_TAG, lead[1]))
+                else:
+                    kept.append([lead[1], lead[2] or "", body])
+            if not kept:
+                continue
+            if len(kept) == 1 and dashes > 1:
+                kept[0][1] = ""
+            if not re.search(AN_TAG, kept[0][0]):
+                kept[0][0] = tags + kept[0][0]
+            out.append("\n".join([str(len(out) + 1), timing, *("".join(line) for line in kept)]))
+        return "\n\n".join(out) + "\n" if out else ""
 
     def strip_with_subby(self) -> None:
         """Strip SDH from this SRT file with subby."""

@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 import random
 import re
 import sys
@@ -14,7 +13,7 @@ from typing import Any
 import requests
 
 from unshackle.core.config import config
-from unshackle.core.proxies.proxy import Proxy, cached_catalogue
+from unshackle.core.proxies.proxy import Proxy, cached_catalogue, write_private
 
 log = logging.getLogger("proxies.expressvpn")
 
@@ -517,20 +516,3 @@ def jwt_expired(token: str | None) -> bool:
     if not expires_at:
         return False
     return time.time() >= (int(expires_at) - 300)
-
-
-def write_private(path: Path, content: str) -> None:
-    """Write text to path. The new file has owner-only (0600) permissions."""
-    if hasattr(os, "fchmod"):
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            os.write(fd, content.encode("utf-8"))
-        finally:
-            os.close(fd)
-    else:
-        path.write_text(content, encoding="utf-8")
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass

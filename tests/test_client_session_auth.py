@@ -198,6 +198,7 @@ def test_remote_get_tracks_scopes_server_cookies():
     service = object.__new__(RemoteService)
     service.__dict__.update(
         _tracks_by_title={},
+        _first_tracks={},
         _chapters_by_title={},
         _title_alias={},
         _server_cdm_request=None,

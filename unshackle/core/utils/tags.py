@@ -46,7 +46,7 @@ def apply_tags(path: Path, tags: dict[str, str]) -> None:
     try:
         tag_start = time.monotonic()
         result = subprocess.run(
-            [str(binaries.Mkvpropedit), str(path), "--tags", f"global:{tmp_path}"],
+            [str(binaries.Mkvpropedit), str(Path(path).absolute()), "--tags", f"global:{tmp_path}"],
             check=False,
             capture_output=True,
             text=True,

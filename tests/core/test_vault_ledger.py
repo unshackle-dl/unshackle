@@ -8,6 +8,8 @@ from uuid import UUID
 import pytest
 
 from tests.core.key_resolver import MemoryVault, vaults_of
+from unshackle.core.utils.redact import mask_content_keys
+from unshackle.core.vaults import pair_text
 from unshackle.vaults.SQLite import SQLite
 
 KID = UUID(int=1)
@@ -146,6 +148,13 @@ def test_the_same_key_again_from_its_vault_raises() -> None:
 
     with pytest.raises(ValueError, match="from memory was bad and no other source has the key"):
         vaults.relicensed({KID: BAD}, {KID: BAD}, {KID: remote})
+
+
+def test_a_pair_text_hides_its_key_behind_the_mask_in_each_form_a_vault_gives() -> None:
+    kid, key = UUID("fedcba98-7654-3210-fedc-ba9876543210"), "0123456789abcdef0123456789abcdef"
+    for given in (kid, str(kid), kid.hex):
+        for form in (key, key.upper(), str(UUID(key))):
+            assert mask_content_keys(pair_text(given, form)) == f"{kid.hex}:***"
 
 
 def test_a_licence_key_is_stored_then_sent_to_the_server_vault_and_its_flag_waits_for_both() -> None:

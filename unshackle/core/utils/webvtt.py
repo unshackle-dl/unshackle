@@ -126,6 +126,16 @@ def trim_webvtt(text: str, low_ms: int, high_ms: int) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
+def cut_webvtt(text: str, windows: list[tuple[int, int, int]]) -> str:
+    """Join the cues of each (file start, duration, output start) window in ms, in order, moved to its output start.
+
+    A cue that two adjacent windows cut becomes one cue again; merge_segmented_webvtt drops cue ids and NOTE blocks.
+    """
+    return merge_segmented_webvtt(
+        "\n\n".join(shift_webvtt(trim_webvtt(text, start, start + length), at) for start, length, at in windows)
+    )
+
+
 def webvtt_block_offsets(texts: list[str], bounds_ms: list[int]) -> list[int]:
     """The cue shift in ms of each WebVTT discontinuity block or period, so cues that restart land in its window.
 

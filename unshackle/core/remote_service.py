@@ -20,6 +20,7 @@ import sys
 import time
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from copy import copy
 from dataclasses import replace
 from functools import partial
 from http.cookiejar import CookieJar
@@ -93,6 +94,7 @@ from unshackle.core.remote_protocol import (
 )
 from unshackle.core.run_plan import session_request
 from unshackle.core.search_result import SearchResult
+from unshackle.core.secret_session import RedirectRefused, SecretSession, changed_host, origin
 from unshackle.core.session import MAX_BACKOFF, record_requests
 from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch, TitleSource
 from unshackle.core.titles import Title_T, Titles_T, remap_titles
@@ -102,8 +104,9 @@ from unshackle.core.titles.music import Song
 from unshackle.core.tracks import Chapters, Tracks
 from unshackle.core.tracks.track import Track
 from unshackle.core.tunnel import PROXY_PORTS, TunnelClient, parse_retry_after
+from unshackle.core.utilities import log_event
 from unshackle.core.utils import run_proxy
-from unshackle.core.utils.collections import ci_get
+from unshackle.core.utils.collections import ci_get, flatten
 from unshackle.core.utils.redact import redact_path, redact_text, safe_display_url
 from unshackle.core.utils.service_params import service_options
 from unshackle.core.wire import apply_tracks_reply, build_chapters, build_music, build_title
@@ -340,7 +343,7 @@ class RemoteClient:
         if self._session is None:
             from unshackle.core import __version__
 
-            self._session = requests.Session()
+            self._session = SecretSession()
             record_requests(self._session)
             self._session.headers["User-Agent"] = f"unshackle/{__version__}"
             if self.api_key:
@@ -386,8 +389,9 @@ class RemoteClient:
                 f"The remote server's answer to {endpoint} was cut off", ClientErrorKind.CONNECT
             ) from None
         except requests.RequestException as e:
+            reason = e if isinstance(e, RedirectRefused) else type(e).__name__
             raise RemoteError(
-                f"Request to remote server failed on {endpoint}: {type(e).__name__}", ClientErrorKind.UNKNOWN
+                f"Request to remote server failed on {endpoint}: {reason}", ClientErrorKind.UNKNOWN
             ) from None
         try:
             detail = resp.json()
@@ -405,9 +409,13 @@ class RemoteClient:
         if resp.status_code >= 400 or late_error:
             if "error_code" not in detail and (resp.status_code == 401 or (resp.status_code == 403 and detail)):
                 server_url = safe_display_url(self.server_url)
+                reason = (
+                    f"redirects to {origin(resp.url)}, which gets no API key"
+                    if changed_host(resp)
+                    else "rejected the API key"
+                )
                 raise RemoteError(
-                    f"Remote server {server_url} rejected the API key (HTTP {resp.status_code})",
-                    APIErrorCode.AUTH_FAILED,
+                    f"Remote server {server_url} {reason} (HTTP {resp.status_code})", APIErrorCode.AUTH_FAILED
                 )
             page_title = re.search(r"<title>(.*?)</title>", resp.text, re.S) if not detail else None
             fallback = f"HTTP {resp.status_code}: {page_title.group(1).strip()}" if page_title else resp.text
@@ -458,7 +466,7 @@ class RemoteClient:
         while True:
             resp = getattr(self.session, method)(url, timeout=timeout, **kwargs)
             # servers differ on which header carries the key, so retry the rest before giving up
-            if resp.status_code == 401 and self.next_auth_header():
+            if resp.status_code == 401 and not changed_host(resp) and self.next_auth_header():
                 continue
             if (
                 not background
@@ -525,13 +533,22 @@ def segment_uri_filter(uris: Iterable[Any]) -> Callable[[Any], bool]:
 def title_key(title: Title_T) -> tuple:
     """What tells a title apart from the others in one listing, other than its id: a service may vary the id per listing.
 
+    A movie and a song have their name in it, so a title with another name does not match on its year or track number.
     A song with a position has only its id: an edited playlist gives that number to another song.
     """
     if isinstance(title, Episode):
         return (title.season, title.number, title.part)
     if isinstance(title, Song):
-        return (title.id,) if title.position else (title.disc, title.track)
-    return (getattr(title, "year", None),)
+        return (title.id,) if title.position else (title.artist, title.album, title.name, title.disc, title.track)
+    return (title.name, title.year)
+
+
+def ids_by_key(titles: Iterable[Title_T]) -> dict[tuple, list[str]]:
+    """The ids of the titles under each ``title_key``."""
+    ids: dict[tuple, list[str]] = {}
+    for title in titles:
+        ids.setdefault(title_key(title), []).append(str(title.id))
+    return ids
 
 
 def resolve_auth_headers(svc: dict, server_name: str) -> list[str]:
@@ -1007,7 +1024,9 @@ class RemoteService(TitleSource):
         self._service_params = service_params or {}
         self.log = logging.getLogger(service_tag)
         self._titles: Titles_T | None = None
+        self._first_ids: dict[tuple, list[str]] = {}
         self._tracks_by_title: dict[str, Tracks] = {}
+        self._first_tracks: dict[str, list[AnyTrack]] = {}
         self._chapters_by_title: dict[str, list] = {}
         self.lifetime = RemoteSessionLifetime(self.client, self.save_session_cache)
         self.client_licensed: set[str] = set()  # track ids this machine's device licenses by challenge relay
@@ -1019,10 +1038,10 @@ class RemoteService(TitleSource):
         # what a login waiting on the user (a pair code, an approval link) last showed; None otherwise
         self.auth_notice: str | None = None
         self.auth_qr: str | None = None
-        self._reopen_lock = Lock()
         self._current_title: Title_T | None = None
         # client title and track id -> the id a reopened session gave the same title or track
         self._title_alias: dict[str, str] = {}
+        self._moved_ids: set[str] = set()
         self._track_alias: dict[str, str] = {}
 
         self.session = requests.Session()
@@ -1370,7 +1389,7 @@ class RemoteService(TitleSource):
     def session_call(self, call: Callable[[str | None], T]) -> T:
         """Run ``call`` with the session id, and once more on a new session when the server lost the old one.
 
-        A nested call never waits for a reopen: it can come from the reopen, which holds ``_reopen_lock``.
+        A nested call never waits for a reopen: it can come from the reopen, which holds the lifetime's ``reopen_lock``.
         """
         if _mute.recovering:
             return call(self._session_id or self.lifetime.require_session())
@@ -1391,10 +1410,15 @@ class RemoteService(TitleSource):
         return call(self.live_session_id())
 
     def live_session_id(self) -> str:
-        """The id of the open remote session; with none, wait for a reopen in progress and raise when it leaves none."""
-        if (session_id := self._session_id) is not None:
+        """The id of the open remote session; with none or during a reopen, wait for the reopen and raise when it leaves none.
+
+        A reopen opens its remote session before it maps the old track ids, so a set id alone does not show its end.
+        The id is read before ``locked()``: read after it, the id can be of a new remote session with no track ids mapped.
+        """
+        session_id = self._session_id
+        if session_id is not None and not self.lifetime.reopen_lock.locked():
             return session_id
-        with self._reopen_lock:
+        with self.lifetime.reopen_lock:
             session_id = self.lifetime.require_session()
         require_run()
         return session_id
@@ -1414,7 +1438,7 @@ class RemoteService(TitleSource):
         The same session takes the call again only after a connect error, an answer cut off after its headers
         included, as a timed-out call may have run.
         """
-        with self._reopen_lock:
+        with self.lifetime.reopen_lock:
             if self._session_id != session_id:  # another thread already reopened it
                 return self._session_id is not None
             if session_id is None or not self.wait_for_server(accepting=False):
@@ -1465,10 +1489,14 @@ class RemoteService(TitleSource):
     def reopen(self) -> bool:
         """Open a new remote session after the release of the last one, and load the current title's tracks on it again.
 
-        A track the new remote session gives another id keeps its old one here, and calls translate it.
+        A title or track the new remote session gives another id keeps its old one here, and calls translate it.
+        Titles match by their keys in the first listing, and tracks by their copies from it, as dl changes the title
+        and track objects in place. A title or track with no match keeps its id, which the server then refuses.
         """
         grants = self.licence_path()
         self._segment_filters.clear()
+        self._title_alias.clear()
+        self._track_alias.clear()
         if not self.wait_for_server(accepting=True):
             return False
         try:
@@ -1478,21 +1506,26 @@ class RemoteService(TitleSource):
                     "titles", []
                 )
                 with malformed_answer("titles"):
-                    fresh_titles = [build_title(t, self.service_tag, self.title_id) for t in listing]
-                for old in self._titles or []:
-                    same = [t for t in fresh_titles if title_key(t) == title_key(old)]
-                    if len(same) == 1 and str(same[0].id) != str(old.id):
-                        self._title_alias[str(old.id)] = str(same[0].id)
+                    fresh_ids = ids_by_key(build_title(info, self.service_tag, self.title_id) for info in listing)
+                kept = set(flatten(self._first_ids.values())) & set(flatten(fresh_ids.values()))
+                for key, old in self._first_ids.items():
+                    new = fresh_ids.get(key, [])
+                    if len(old) == len(new) == 1 and kept.isdisjoint(old + new):
+                        self._moved_ids.add(old[0])
+                        self._title_alias[old[0]] = new[0]
                 title = self._current_title
                 require_run()
                 if title is not None:
-                    held = self._tracks_by_title.pop(str(title.id), None)
+                    tracks_by_title, first_tracks = self._tracks_by_title, self._first_tracks
+                    held = tracks_by_title.pop(str(title.id), None)
+                    first = first_tracks.get(str(title.id), [])
                     try:
                         fresh = list(self.get_tracks(title))
                     finally:  # dl holds the old track objects, so the cache keeps them
                         if held is not None:
-                            self._tracks_by_title[str(title.id)] = held
-                    for track in held or []:
+                            tracks_by_title[str(title.id)] = held
+                            first_tracks[str(title.id)] = first
+                    for track in first:
                         match = match_track(track, fresh)
                         if match is not None and str(match.id) != str(track.id):
                             self._track_alias[str(track.id)] = str(match.id)
@@ -1508,7 +1541,7 @@ class RemoteService(TitleSource):
 
     def reopen_after_drain(self) -> None:
         """Release the remote session before the server's announced restart, so its drain can end, then open a new one."""
-        with self._reopen_lock:
+        with self.lifetime.reopen_lock:
             self.log.info("The remote server restarts for an update, reopening the session after it")
             self.lifetime.release()
             self._current_title = None
@@ -1531,6 +1564,8 @@ class RemoteService(TitleSource):
         result = cast(TitlesReply, self.session_call(lambda sid: self.client.get(TITLES_ROUTE.format(session_id=sid))))
         with malformed_answer("titles"):
             titles_list = [build_title(t, self.service_tag, self.title_id) for t in result.get("titles") or []]
+            self._first_ids = ids_by_key(titles_list)
+        self.drop_aliases(set(flatten(self._first_ids.values())))
         first = titles_list[0] if titles_list else None
         if isinstance(first, Episode):
             self._titles = Series(titles_list)
@@ -1540,6 +1575,23 @@ class RemoteService(TitleSource):
         else:
             self._titles = Movies(titles_list)
         return self._titles
+
+    def drop_aliases(self, listed: set[str]) -> None:
+        """Drop the alias of each ``listed`` id, and the tracks and chapters of each that had one since its last listing.
+
+        The alias goes before this replaces the caches, and :meth:`get_tracks` takes the caches before it reads the
+        alias, so a call that still runs under the alias stores its tracks in the old ones. A reopen does the same.
+        """
+        back = self._moved_ids & listed
+        if not back:
+            return
+        tracks, first_tracks = self._tracks_by_title.copy(), self._first_tracks.copy()
+        chapters = self._chapters_by_title.copy()
+        for title_id in back:
+            self._title_alias.pop(title_id, None)
+            self.forget_title(title_id, tracks, first_tracks, chapters)
+        self._tracks_by_title, self._first_tracks, self._chapters_by_title = tracks, first_tracks, chapters
+        self._moved_ids -= back
 
     def get_titles_cached(self, title_id: str | None = None) -> Titles_T:
         """Apply the client's local title_map to titles fetched from the remote server.
@@ -1553,14 +1605,15 @@ class RemoteService(TitleSource):
     def get_tracks(self, title: Title_T) -> Tracks:
         """Load the tracks of a title; a new title on a draining server reopens first.
 
-        Not inside a reopen, which holds ``_reopen_lock`` and loads its title on the draining server.
+        Not inside a reopen, which holds the lifetime's ``reopen_lock`` and loads its title on the draining server.
         """
         title_id = str(title.id)
         if title_id not in self._tracks_by_title and not _mute.recovering and self.server_draining():
             self.reopen_after_drain()
         self._current_title = title
-        if title_id in self._tracks_by_title:
-            return self._tracks_by_title[title_id]
+        tracks_by_title, first_tracks, chapters = self._tracks_by_title, self._first_tracks, self._chapters_by_title
+        if title_id in tracks_by_title:
+            return tracks_by_title[title_id]
         result = self.session_call(
             lambda sid: self.client.post(
                 TRACKS_ROUTE.format(session_id=sid),
@@ -1583,13 +1636,22 @@ class RemoteService(TitleSource):
             if not track.url:
                 track.resolve_url = partial(self.track_url, track)
 
-        self._tracks_by_title[title_id] = tracks
-        self._chapters_by_title[title_id] = result.get("chapters", [])
+        tracks_by_title[title_id] = tracks
+        first_tracks[title_id] = [copy(track) for track in tracks]
+        chapters[title_id] = result.get("chapters", [])
 
         return tracks
 
     def release_tracks(self, title: Title_T) -> None:
-        self._tracks_by_title.pop(str(title.id), None)
+        self.forget_title(str(title.id), self._tracks_by_title, self._first_tracks, self._chapters_by_title)
+
+    def forget_title(self, title_id: str, tracks: dict, first_tracks: dict, chapters: dict) -> None:
+        """Drop the title from these caches, with the track aliases and segment filters of its tracks."""
+        tracks.pop(title_id, None)
+        chapters.pop(title_id, None)
+        for track in first_tracks.pop(title_id, []):
+            self._track_alias.pop(str(track.id), None)
+            self._segment_filters.pop(str(track.id), None)
 
     def remote_segment_filter(self, track_id: str) -> Callable[[Any], bool]:
         """The server's ``OnSegmentFilter`` result for one HLS track, fetched on first use.
@@ -2124,25 +2186,29 @@ class RemoteService(TitleSource):
 
         relevant = cache_key_filter(self.service_tag, profile)
         files: dict[str, str] = {}
+        withheld: dict[str, str] = {}
         size = 0
         for f in sorted(cache_dir.rglob("*.json")):
             key = f.relative_to(cache_dir).as_posix()[: -len(".json")]
             if f.stem.startswith("titles_") or not safe_cache_key(key):
                 continue
             if not relevant(key):
-                self.log.debug(f"Withholding cache file from the remote server: {key}")
+                withheld[key] = "other profile"
                 continue
             content = f.read_bytes()
             try:
                 text = content.decode("utf-8")
             except UnicodeDecodeError:
-                self.log.debug(f"Withholding cache file that is not UTF-8 text from the remote server: {key}")
+                withheld[key] = "not UTF-8 text"
                 continue
             if safe_cache_payload(text):
                 files[key] = text
                 size += len(content)
             else:
-                self.log.debug(f"Withholding cache file the remote server refuses: {key}")
+                withheld[key] = "refused by the server"
+        if withheld:
+            self.log.debug(f"Withheld {len(withheld)} cache file(s) from the remote server")
+            log_event("remote_cache_withheld", service=self.service_tag, context={"files": withheld})
         if size > MAX_SESSION_CACHE_BYTES:
             self.log.warning(
                 f"The {self.service_tag} cache has {size} bytes to send and a remote server takes "

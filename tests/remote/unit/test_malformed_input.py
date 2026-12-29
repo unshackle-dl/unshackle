@@ -47,6 +47,21 @@ def test_a_cache_value_that_is_not_compressed_is_invalid_input(tmp_path: Any, mo
     assert e.value.error_code == APIErrorCode.INVALID_INPUT
 
 
+def test_a_cache_map_with_refused_files_is_one_short_log_line(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(handlers.config.directories, "cache", tmp_path)
+    long_key = "9" * 900_000
+    handlers.write_client_cache({"../a": "{}", "b": '{"py/function": "x"}', "c": "{}", long_key: "{}"}, "tag", True)
+    handlers.write_client_cache({f"../{long_key}{n}": "{}" for n in range(200)}, "tag", True)
+    first, second = caplog.messages
+    assert first.startswith(
+        "Skipped 3 of 4 session cache files: unsafe key ../a; a type a peer may not send in b; [Errno"
+    )
+    assert second.startswith("Skipped 200 of 200 session cache files: unsafe key ../999")
+    assert max(len(first), len(second)) < 2100
+
+
 def test_a_challenge_that_is_not_base64_is_invalid_input() -> None:
     with pytest.raises(APIError) as e:
         handlers.handle_proxy_license(None, None, None, "!!notb64", "widevine")
@@ -118,9 +133,7 @@ def test_malformed_titles_from_the_server_are_one_remote_error(answer: dict[str,
 def test_malformed_tracks_from_the_server_are_one_remote_error(answer: dict[str, Any]) -> None:
     from unshackle.core.titles import Movie
 
-    service = RemoteService.__new__(RemoteService)
-    service._tracks_by_title = {}
-    service._title_alias = {}
+    service = make_service()
     service.server_draining = lambda: False  # type: ignore[method-assign]
     service.session_call = lambda call: answer  # type: ignore[method-assign]
     with pytest.raises(RemoteError):
@@ -153,7 +166,7 @@ async def test_a_title_id_that_is_not_a_string_is_invalid_input(title_id: Any) -
     assert e.value.error_code == APIErrorCode.INVALID_INPUT
 
 
-@pytest.mark.parametrize("wanted", ["zzz", "S01E05-S01E02", [5], {"a": 1}])
+@pytest.mark.parametrize("wanted", ["zzz", "S01E05-S01E02", [5], {"a": 1}, "S1E1-S1E20000", ["S1-S6000", "S1-S6000"]])
 async def test_garbage_wanted_is_invalid_input_at_submit(wanted: Any) -> None:
     with pytest.raises(APIError) as e:
         await handlers.download_handler({"service": "EXAMPLE", "title_id": "t", "wanted": wanted})

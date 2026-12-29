@@ -8,6 +8,7 @@ client's own plugin device. The client decrypts each segment with its own copy o
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -35,6 +36,7 @@ from unshackle.core.remote_protocol import APIErrorCode, LicensingMode, Licensor
 from unshackle.core.tracks import Video
 from unshackle.core.tracks.track import DownloadContext, Track
 from unshackle.core.wire import build_tracks, serialize_video_track
+from unshackle.vaults.SQLite import SQLite
 
 pytestmark = pytest.mark.unit
 
@@ -161,6 +163,19 @@ def test_a_track_the_batch_did_not_key_asks_the_licence_route_for_it(
 
     assert output == b"".join(PLAIN)
     assert posts == [{"drm_type": "example", "mode": "server_cdm", "track_id": "vid"}]
+
+
+def test_a_second_session_needs_no_plugin_device_for_a_key_the_server_licensed(
+    server_track: Video, device: ExampleDevice, server_vaults: tuple[SQLite, MemoryVault]
+) -> None:
+    """The second remote session has no device, so only the server vault can give it the content key."""
+    second_track = copy.deepcopy(server_track)
+    first = server_keys.resolve_batch(server_of(server_track, device=device), ["vid"], "widevine", KeyPolicy())
+    second = server_keys.resolve_batch(server_of(second_track), ["vid"], "widevine", KeyPolicy())
+
+    assert first.keys == second.keys == {"vid": {KID.hex: KEY}}
+    assert first.vault_keys == [] and second.vault_keys == [KID.hex]
+    assert [vault.get_key(KID, "SimpleNamespace") for vault in server_vaults] == [KEY, KEY]
 
 
 def test_the_licence_cap_refuses_a_plugin_track_above_it(server_track: Video, device: ExampleDevice) -> None:

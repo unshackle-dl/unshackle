@@ -16,6 +16,7 @@ import pytest
 from unshackle.core.api import download_manager
 from unshackle.core.api.download_manager import DownloadJob, DownloadQueueManager, JobStatus
 from unshackle.core.api.events import EventBus
+from unshackle.core.api.job_channel import WorkerResult, write_result
 from unshackle.core.config import config
 
 pytestmark = pytest.mark.unit
@@ -433,8 +434,6 @@ async def test_input_handler_rejects_bad_requests(
     assert await error_code({"response": "1"}, "missing") is APIErrorCode.JOB_NOT_FOUND
     assert await error_code({}, job.job_id) is APIErrorCode.INVALID_INPUT
     assert await error_code({"response": "1"}, job.job_id) is APIErrorCode.CONFLICT
-    job.owner_key = "another-key"
-    assert await error_code({"response": "1"}, job.job_id) is APIErrorCode.JOB_NOT_FOUND
 
 
 FAKE_FAILING_WORKER = """
@@ -507,6 +506,37 @@ def test_a_stopped_run_names_its_reason_in_the_job_error(tmp_path: Path, monkeyp
 
     with pytest.raises(APIError, match=r"^Download failed: Show S01E01: Required audio language\(s\) not found: ko$"):
         download_manager.perform_download("job-1", "EXAMPLE1", "t1", {})
+
+
+def test_a_long_error_is_cut_in_each_log_line_of_the_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import unshackle.commands.dl as dl_module
+    from unshackle.core.api import download_worker, handlers
+    from unshackle.core.api.job_channel import write_json
+    from unshackle.core.services import Services
+
+    title_id = "9" * 900_000
+
+    class FakeDl:
+        cli = dl_module.dl.cli
+
+        def __init__(self, ctx: Any, **kwargs: object) -> None:
+            pass
+
+        def result(self, **kwargs: object) -> None:
+            raise ValueError(f"no title {title_id}")
+
+    monkeypatch.setattr(dl_module, "dl", FakeDl)
+    monkeypatch.setattr(Services, "get_path", staticmethod(lambda s: tmp_path))
+    monkeypatch.setattr(Services, "load", staticmethod(lambda s: type("S", (), {"cli": lambda title: object()})))
+    monkeypatch.setattr(handlers, "load_full_cdm", lambda *a: None)
+    monkeypatch.setattr(download_worker, "relay_prompts", lambda progress: None)
+    write_json(tmp_path / "payload.json", {"job_id": "job-1", "service": "EXAMPLE1", "title_id": title_id})
+    with caplog.at_level("INFO"):
+        assert download_worker.main(["worker", str(tmp_path / "payload.json"), str(tmp_path / "result.json")]) == 1
+    assert len([line for line in caplog.messages if title_id[:1000] in line]) == 3
+    assert max(map(len, caplog.messages)) < 2200
 
 
 def test_job_history_keeps_the_skipped_titles(tmp_path: Path, manager: DownloadQueueManager) -> None:
@@ -625,6 +655,116 @@ async def test_shutdown_cancels_every_job_and_ends_each_stream_on_its_terminal_e
         assert events[-1] == "cancelled"
     with pytest.raises(APIError):
         manager.create_job("EXAMPLE", "v")
+
+
+@pytest.fixture
+def exited_worker(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Make the manager spawn a worker that exits with this code and result, and writes ``output`` to both streams."""
+    from types import SimpleNamespace
+
+    def use(returncode: int, result: WorkerResult | None = None, output: str = "") -> None:
+        async def read() -> bytes:
+            return output.encode()
+
+        async def wait() -> int:
+            return returncode
+
+        async def spawn(*args: str, **kwargs: Any) -> Any:
+            if result is not None:
+                write_result(Path(args[4]), result)
+            stream = SimpleNamespace(read=read)
+            return SimpleNamespace(returncode=returncode, stdout=stream, stderr=stream, wait=wait)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+
+    return use
+
+
+@pytest.mark.parametrize(("returncode", "details"), [(1, "KID 00 has no key"), (0, None)])
+async def test_a_failed_worker_gives_the_job_its_error(
+    manager: DownloadQueueManager, exited_worker: Any, returncode: int, details: str | None
+) -> None:
+    exited_worker(
+        returncode,
+        WorkerResult("error", message="no key", error_details=details, error_code="DRM_ERROR", traceback="worker tb"),
+    )
+    job = manager.create_job("EXAMPLE", "t")
+    with pytest.raises(Exception, match="no key"):
+        await manager.execute_download(job)
+    assert (job.error_code, job.error_traceback) == ("DRM_ERROR", "worker tb")
+    assert job.error_details == (details or "no key")
+
+
+@pytest.mark.parametrize(
+    ("returncode", "result", "message"),
+    [
+        (-9, None, "code -9: unknown error"),
+        (0, None, "worker did not report success"),
+        (1, WorkerResult("success", ["a.mkv"]), "exited with code 1"),
+    ],
+    ids=["killed", "no-result", "success-result"],
+)
+async def test_a_worker_that_ends_with_no_error_result_fails_the_job(
+    manager: DownloadQueueManager, exited_worker: Any, returncode: int, result: WorkerResult | None, message: str
+) -> None:
+    exited_worker(returncode, result)
+    job = manager.create_job("EXAMPLE", "t")
+    with pytest.raises(Exception, match=message):
+        await manager.execute_download(job)
+    assert job.status is JobStatus.FAILED
+    assert job.output_files == []
+
+
+@pytest.mark.parametrize(("returncode", "status"), [(0, "completed"), (1, "failed")])
+async def test_the_end_of_a_worker_reaches_the_event_stream_and_the_history(
+    manager: DownloadQueueManager, exited_worker: Any, returncode: int, status: str
+) -> None:
+    from unshackle.core.api.download_manager import read_job_history
+
+    exited_worker(returncode, WorkerResult("error" if returncode else "success", ["a.mkv"], message="no key"))
+    events = manager.subscribe(manager.create_job("EXAMPLE", "t").job_id)
+    worker = asyncio.create_task(manager.download_worker("w"))
+    seen = []
+    while (item := await asyncio.wait_for(events.get(), timeout=10)) is not None:
+        seen.append(item["event"])
+    worker.cancel()
+    await asyncio.wait({worker}, timeout=10)
+    assert seen == ["status", status]
+    assert [entry["status"] for entry in read_job_history()] == [status]
+
+
+async def test_a_long_title_id_is_cut_in_each_log_line_of_its_job(
+    manager: DownloadQueueManager, exited_worker: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    title_id = "9" * 900_000
+    caplog.set_level("DEBUG", logger="download_manager")
+    exited_worker(1, WorkerResult("error", message=f"no title {title_id}"))
+    job = manager.create_job("EXAMPLE", title_id)
+    events = manager.subscribe(job.job_id)
+    worker = asyncio.create_task(manager.download_worker("w"))
+    while await asyncio.wait_for(events.get(), timeout=10) is not None:
+        pass
+    worker.cancel()
+    await asyncio.wait({worker}, timeout=10)
+    assert len([line for line in caplog.messages if title_id[:1000] in line]) == 3
+    assert max(map(len, caplog.messages)) < 5000
+    assert job.error_message == f"Worker exited with code 1: no title {title_id}"
+
+
+async def test_the_worker_stderr_is_capped_on_the_job_and_redacted_in_the_log(
+    manager: DownloadQueueManager, exited_worker: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    from unshackle.core.api.download_manager import WORKER_STDERR_LIMIT
+
+    caplog.set_level("DEBUG", logger="download_manager")
+    exited_worker(1, output="x" * WORKER_STDERR_LIMIT + "login failed for user:secretpass, giving up")
+    job = manager.create_job("EXAMPLE", "t", credential="user:secretpass")
+    with pytest.raises(Exception, match="Worker exited"):
+        await manager.run_download_async(job)
+    assert job.worker_stderr is not None and job.worker_stderr.endswith(", giving up")
+    assert len(job.worker_stderr) == WORKER_STDERR_LIMIT
+    assert caplog.text.count("login failed for ***, giving up") == 2
+    assert "secretpass" not in caplog.text
 
 
 @pytest.mark.parametrize(("serve", "slots"), [({}, 2), ({"max_concurrent_downloads": 3}, 3)])

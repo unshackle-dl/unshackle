@@ -30,6 +30,10 @@ import aiohttp
 import certifi
 from aiohttp import WSCloseCode, WSMsgType, web
 from multidict import CIMultiDict
+from requests.models import REDIRECT_STATI
+from yarl import URL
+
+from unshackle.core.secret_session import RedirectRefused, is_other_host
 
 log = logging.getLogger("tunnel")
 
@@ -511,6 +515,33 @@ def refusal(e: aiohttp.WSServerHandshakeError) -> str:
     return "HTTP 429, the API key already has the maximum number of tunnels open"
 
 
+def server_session(server_url: str, headers: dict[str, str]) -> aiohttp.ClientSession:
+    """A client session that refuses a redirect to another host, where aiohttp would send the ``X-Secret-Key`` along.
+
+    ``ws_connect`` cannot turn redirects off. The middleware runs for each hop, and on an https upgrade it puts back
+    the ``Authorization`` of ``headers``, which aiohttp drops. It also refuses a redirect from https back to http.
+    """
+
+    async def guard(request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType) -> aiohttp.ClientResponse:
+        old_url, new_url = str(URL(server_url)), str(request.url)
+        if is_other_host(old_url, new_url):
+            raise aiohttp.ClientError(str(RedirectRefused(old_url, new_url)))
+        if request.url.scheme == "https":
+            for name, value in headers.items():
+                request.headers.setdefault(name, value)
+        response = await handler(request)
+        if request.url.scheme == "https" and response.status in REDIRECT_STATI:
+            location = response.headers.get("Location") or response.headers.get("URI") or ""
+            with contextlib.suppress(ValueError):
+                target = URL(location)
+                if target.scheme == "http":
+                    response.close()
+                    raise aiohttp.ClientError(str(RedirectRefused(new_url, str(target))))
+        return response
+
+    return aiohttp.ClientSession(headers=headers, middlewares=(guard,))
+
+
 def run_loop(main: Callable[[], Coroutine[Any, Any, None]]) -> None:
     """Run ``main()`` on an event loop of its own, for a daemon thread that an atexit handler stops.
 
@@ -582,7 +613,7 @@ class TunnelClient:
 
     async def connect(self) -> None:
         backoff = 1
-        async with aiohttp.ClientSession(headers=self.headers) as http:
+        async with server_session(self.url, self.headers) as http:
             while True:
                 try:
                     url = f"{self.url}?id={self.id}" if self.id else self.url

@@ -31,7 +31,8 @@ def type_text(schema: dict[str, Any]) -> str:
         return ", ".join(f"`{value}`" for value in schema["enum"])
     if schema["type"] == "array":
         return type_text(schema["items"]) + "[]"
-    return schema["type"] + (f" ≥ {schema['minimum']}" if "minimum" in schema else "")
+    bounds = [f" {sign} {schema[key]}" for sign, key in (("≥", "minimum"), ("≤", "maximum")) if key in schema]
+    return schema["type"] + "".join(bounds)
 
 
 def render(schema: dict[str, Any]) -> str:

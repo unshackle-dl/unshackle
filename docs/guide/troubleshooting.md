@@ -292,7 +292,7 @@ unshackle env clear cache EXAMPLE    # clear just one service's cache subdirecto
 unshackle env clear temp             # clear the temp working directory
 ```
 
-Each command reports how many files it removed and how much space it freed, then recreates the empty directory.
+Each command reports how many files it removed and how much space it freed, then recreates the empty directory. `env clear cache` keeps the [completion archive](../reference/configuration/download.md#completion-archive) of `dl --skip-existing`.
 
 !!! tip "Cache-related weirdness"
     If a service keeps returning stale titles or metadata even after the source changed, clear that service's cache with `unshackle env clear cache <SERVICE>`. See [Vaults](vaults.md) for the separate, persistent key-vault store, which `env clear` does **not** touch.
@@ -312,7 +312,7 @@ Each command reports how many files it removed and how much space it freed, then
     **Inspect:** enable `debug_keys` and operate unshackle with `-d`. Then examine the JSON debug log's `drm_*` and `vault_*` operations to see which content keys unshackle fetched, and from where. Also make sure that boltcutter, shaka-packager (or `mp4decrypt`) show a sane version in the `download_init` binary-versions entry. See [DRM & CDM](drm-and-cdm.md).
 
 !!! example "A vault served a wrong content key"
-    **Symptom:** a warning names a content key and the vault it came from, either `was bad, trying other vaults` (the decode check failed) or `is flagged bad, skipping` (an earlier run flagged it). The download stops with `The content key from the vault did not decrypt the track; run again`, `was bad and no other source has the key`, or `No vault or CDM produced a content key that decrypts the track` when no source is left to try. If the licence returns the same content key that the check flagged, unshackle keeps the key and the download continues. The warning `Licence returned the same content key for KID <kid>, keeping it` then shows that the decode check failed for a different cause.
+    **Symptom:** a warning shows a `KID:KEY` pair and the vault it came from, either `was bad, trying other vaults` (the decode check failed) or `is flagged bad, skipping` (an earlier run flagged it). The download stops with `The content key from the vault did not decrypt the track; run again`, `was bad and no other source has the key`, or `No vault or CDM produced a content key that decrypts the track` when no source is left to try. If the licence returns the same content key that the check flagged, unshackle keeps the key and the download continues. The warning `Licence returned the same content key for KID <kid>, keeping it` then shows that the decode check failed for a different cause.
 
     With per-segment decryption, unshackle tests a content key from a vault on the first segments of the track. A track whose check fails after the download downloads again, so its progress starts from zero.
 
@@ -331,7 +331,7 @@ Each command reports how many files it removed and how much space it freed, then
 !!! example "A plugin DRM track stops after its decryption"
     **Symptom:** the download of a track of a DRM plugin stops with `The <label> content key of KID <kid> does not decrypt track <id>`, and unshackle keeps no output file.
 
-    **Inspect:** FFmpeg could not decode the decrypted track. The content key is wrong, or the platform changed its format and the plugin decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Read the README of the plugin for its other decrypter. See [DRM plugins](drm-and-cdm.md#drm-plugins).
+    **Inspect:** FFmpeg could not decode the decrypted track. The content key is wrong, or the platform changed its format and the plugin decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Over `--remote`, the server stores the content key at the licence, before this check, so a vault of the server can hold the wrong pair. Read the README of the plugin for its other decrypter. See [DRM plugins](drm-and-cdm.md#drm-plugins).
 
 !!! example "The licence of a track fails"
     **Symptom:** the download stops with a line like `EXAMPLE Widevine license failed: HTTPError: 404 Client Error: Not Found for url: <url>`. The content key tree of the track shows the same line.

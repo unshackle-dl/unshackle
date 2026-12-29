@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
 import zlib
+from contextlib import suppress
 from datetime import datetime
 from os import stat_result
 from pathlib import Path
@@ -61,6 +63,11 @@ class Cacher:
         """
         return bool(self.expiration and self.expiration.timestamp() < time.time() + 1e-6)
 
+    def empty_entry(self, key: str, version: int = 1) -> Cacher:
+        """Make an entry without data for a cache key, under the tag that ``route`` gives the key."""
+        tag = self.route[1] if self.route and key.startswith(self.route[0]) else self.service_tag
+        return Cacher(tag, key, version, route=self.route)
+
     def get(self, key: str, version: int = 1) -> Cacher:
         """
         Get the cached data of the service by cache key.
@@ -68,8 +75,7 @@ class Cacher:
         :param version: the config data version you expect to use.
         :returns: Cache object containing the cached data or None if the file does not exist.
         """
-        tag = self.route[1] if self.route and key.startswith(self.route[0]) else self.service_tag
-        cache = Cacher(tag, key, version, route=self.route)
+        cache = self.empty_entry(key, version)
         if cache.path.is_file():
             data = jsonpickle.loads(cache.path.read_text(encoding="utf8"))
             payload = data.copy()
@@ -120,11 +126,41 @@ class Cacher:
             if os.name == "nt"
             else self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         )
-        target.write_text(jsonpickle.dumps(payload))
-        if target != self.path:
-            os.replace(target, self.path)
+        try:
+            target.write_text(jsonpickle.dumps(payload))
+            if target != self.path:
+                os.replace(target, self.path)
+        except BaseException:
+            if target != self.path:
+                with suppress(OSError):
+                    target.unlink(missing_ok=True)
+            raise
 
         return self.data
+
+    def get_refetchable(self, key: str, log: logging.Logger, level: int = logging.DEBUG) -> Cacher:
+        """
+        Like `get`, but an entry that cannot be read is one log line and counts as missing.
+        Only for data that can be fetched again, not for logins or device identities.
+        """
+        try:
+            return self.get(key)
+        except Exception as e:
+            log.log(level, f"Cache entry {key} cannot be read: {type(e).__name__}")
+            return self.empty_entry(key)
+
+    def set_refetchable(
+        self, data: Any, expiration: EXP_T | None, log: logging.Logger, level: int = logging.DEBUG
+    ) -> None:
+        """
+        Like `set`, but an entry that cannot be written is one log line.
+        Only for data that can be fetched again, not for logins or device identities.
+        """
+        try:
+            self.set(data, expiration)
+        except Exception as e:
+            reason = getattr(e, "strerror", None) or type(e).__name__
+            log.log(level, f"Cache entry {self.key} cannot be written: {reason}")
 
     def stat(self) -> stat_result:
         """

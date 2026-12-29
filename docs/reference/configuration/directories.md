@@ -18,7 +18,7 @@ directories:
 |-----|------|---------|:-----------:|---------|
 | `downloads` | path | `<repo>/downloads` | Yes | Default output directory for finished files. |
 | `temp` | path | `<repo>/temp` | Yes | Temporary working files during download/decrypt/mux. |
-| `cache` | path | `<data>/cache` | Yes | Generic cache, title cache, the update-check store, and the binaries that a zip DRM plugin extracts. |
+| `cache` | path | `<data>/cache` | Yes | Generic cache, title cache, the [completion archive](download.md#completion-archive), the update-check store, and the binaries that a zip DRM plugin extracts. |
 | `cookies` | path | `<data>/cookies` | Yes | Per-service cookie files (and VPN cookie files). |
 | `logs` | path | `<data>/logs` | Yes | Log files. |
 | `exports` | path | `<data>/exports` | Yes | Export JSON files. |
@@ -26,6 +26,7 @@ directories:
 | `prds` | path | `<data>/PRDs` | Yes | PRD files (PlayReady devices, `.prd`). |
 | `plugins` | path | `unshackle/plugins` | Yes | Plugins that add a DRM system or a device file format: zip files or folders (see [DRM plugins](../../guide/drm-and-cdm.md#drm-plugins)). |
 | `dcsl` | path | `<data>/DCSL` | Yes | DCSL data. |
+| `themes` | path | `<data>/themes/custom` | Yes | Your [theme files](../../guide/themes.md) (`<name>.yaml`). |
 | `commands` | path | `unshackle/commands` | Yes | CLI command modules. |
 | `services` | list \| path | `[unshackle/services]` | Yes | Service search paths and/or remote repo specs (see below). |
 | `vaults` | path | `unshackle/vaults` | Yes | Vault backend modules. |

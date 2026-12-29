@@ -79,9 +79,10 @@ def test_a_job_adapts_its_workers_unless_the_request_or_the_config_turns_it_off(
 
 def test_routing_and_unknown_keys_are_ignored(env):
     baseline = env()
-    params = env(dl={"remote": True, "server": "x", "speed_limit": "1M"})
+    params = env(dl={"remote": True, "server": "x", "local_proxy": True, "speed_limit": "1M"})
     assert params.get("remote") == baseline.get("remote")
     assert params.get("server") == baseline.get("server")
+    assert params.get("local_proxy") == baseline.get("local_proxy")
     assert "speed_limit" not in params
 
 
