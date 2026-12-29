@@ -408,7 +408,9 @@ def mux_title(
                     reason = tool_reason("\n".join(e.removeprefix("#GUI#error") for e in error_lines))
                     failure = f"{tool} failed ({exit_text}){f': {reason}' if reason else ''}"
                 elif not failed and (return_code == 1 or errors):
-                    log.warning("mkvmerge had at least one warning or error, continuing anyway...")
+                    log.warning(
+                        f"{'MP4Box' if muxed_path.suffix == '.mp4' else 'mkvmerge'} had at least one warning or error, continuing anyway..."
+                    )
                 for line in errors:
                     if failed and line in error_lines:
                         log.debug(line)

@@ -15,7 +15,7 @@ from unshackle.core.mux_step import mux_title
 from unshackle.core.placement import Placement
 from unshackle.core.run_plan import RunStopped
 from unshackle.core.titles import Movie
-from unshackle.core.tracks import Video
+from unshackle.core.tracks import Tracks, Video
 from unshackle.core.tracks import tracks as tracks_module
 
 pytestmark = pytest.mark.skipif(not Path("/bin/sh").exists(), reason="needs a POSIX shell for the mkvmerge stub")
@@ -99,6 +99,19 @@ def test_a_path_line_with_the_word_progress_is_not_a_percentage(
     )
 
     assert (returncode, errors, seen) == (0, [], [42])
+
+
+def test_a_warning_of_an_mp4_mux_names_mp4box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def mp4_mux(self: Tracks, *args: Any, output_path: Path, **kwargs: Any) -> tuple[Path, int, list[str]]:
+        output_path.with_suffix(".mp4").write_bytes(b"mp4")
+        return output_path.with_suffix(".mp4"), 1, []
+
+    monkeypatch.setattr(Tracks, "mux", mp4_mux)
+    mux(tmp_path, monkeypatch, "exit 0")
+
+    assert "MP4Box had at least one warning or error, continuing anyway..." in caplog.messages
 
 
 def test_the_stop_names_a_nearly_full_temp_volume_read_before_the_temp_files_go(

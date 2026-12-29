@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -55,6 +56,8 @@ if TYPE_CHECKING:
     from unshackle.core.stream_mux import StreamMux
 
 MP4BOX_PROGRESS = re.compile(r"\((\d{1,3})/100\)")
+# GPAC prints this at exit 0 when HOME is not writable, and runs on with a temporary config
+MP4BOX_NO_CONFIG_DIR = re.compile(r'Cannot create directory ".*\.gpac"')
 MP4BOX_OPEN_FAILED = re.compile(r"error while opening|Error opening file|Invalid IsoMedia File", re.I)
 
 
@@ -884,9 +887,22 @@ class Tracks:
 
             candidate = config.directories.temp / f"mp4mux_{track.id}_{os.getpid()}_{threading.get_ident()}.mp4"
             source = prepare_for_mp4box(track.path, candidate, track.id)
-            sources.append(source)
             if source == candidate:
                 cleaned.append(candidate)
+            # GPAC before 2.4 cuts an -add path at its last "%" (old duration syntax) and has no escape for it
+            mp4box_source = source.absolute()
+            if "%" in str(mp4box_source):
+                alias = config.directories.temp / (
+                    f"mp4mux_in{len(sources)}_{os.getpid()}_{threading.get_ident()}{source.suffix}"
+                )
+                alias.unlink(missing_ok=True)
+                try:
+                    os.link(source, alias)
+                except OSError:
+                    shutil.copyfile(source, alias)
+                cleaned.append(alias)
+                mp4box_source = Path(alias.name)
+            sources.append(mp4box_source)
 
             delay = round((track.sample_start - sample_base) * 1000) if config.sample else 0
             moov = read_top_level_box(source, b"moov")
@@ -902,7 +918,10 @@ class Tracks:
                 flags = "" if moov else ":tkhd=enable,movie,preview:ID=-1"
             only = f"#{'video' if isinstance(track, Video) else 'audio'}" if track.data.get("own_stream_only") else ""
             cl.extend(
-                ["-add", f"{source}{only}:lang={track.mux_language}{flags}" + (f":delay={delay}" if delay else "")]
+                [
+                    "-add",
+                    f"{mp4box_source}{only}:lang={track.mux_language}{flags}" + (f":delay={delay}" if delay else ""),
+                ]
             )
             name = "" if isinstance(track, Video) else (track.get_track_name() or "")
             if name:
@@ -920,7 +939,7 @@ class Tracks:
                 title=sanitize_filename(title), random=f"{self.chapters.id}_{os.getpid()}_{threading.get_ident()}"
             )
             self.chapters.dump(chapters_path, fallback_name=config.chapter_fallback_name)
-            cl.extend(["-chapqt" if stereo else "-chap", str(chapters_path)])
+            cl.extend(["-chapqt" if stereo else "-chap", str(chapters_path.absolute())])
 
         if self.attachments:
             log_event(
@@ -938,6 +957,7 @@ class Tracks:
         else:
             output_path = output_path.with_suffix(".mp4")
 
+        output_path = output_path.absolute()
         full_command = [*cl, "-new", str(output_path)]
         own_paths = re.compile("|".join(re.escape(str(p)) for p in (output_path, *sources, *(s.name for s in sources))))
 
@@ -962,6 +982,7 @@ class Tracks:
             mux_start_time = time.monotonic()
             p = subprocess.Popen(
                 full_command,
+                cwd=config.directories.temp,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -976,6 +997,8 @@ class Tracks:
                 percent = MP4BOX_PROGRESS.search(line)
                 if percent:
                     progress(total=100, completed=int(percent.group(1)))
+                elif MP4BOX_NO_CONFIG_DIR.search(line):
+                    continue
                 elif "error" in (text := own_paths.sub("", line).lower()) or "not supported" in text:
                     errors.append(line)
 

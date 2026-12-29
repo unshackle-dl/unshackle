@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import io
 import itertools
+import os
+import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -154,6 +157,7 @@ def test_a_3d_mp4_mux_writes_quicktime_chapters(tmp_path: Path, mp4box_commands:
         ("Error importing {source}:lang=en: Requested URL is not valid", True),
         ("Failure while importing {source}: Feature Not Supported", True),
         ("Saving {output}: Error: I/O Error", True),
+        ('Cannot create directory "/home/user/.gpac": last error 13', False),
     ],
 )
 def test_an_mp4_mux_ignores_its_own_paths_when_it_looks_for_errors(
@@ -167,6 +171,60 @@ def test_an_mp4_mux_ignores_its_own_paths_when_it_looks_for_errors(
     monkeypatch.setattr(tracks_module.subprocess, "Popen", lambda *args, **kwargs: process)
     _, returncode, errors = Tracks(video)._mux_mp4(title="Film", output_path=folder / "out.mkv")
     assert (returncode, errors) == (0, [line] if is_error else [])
+
+
+def test_an_mp4_mux_gives_mp4box_no_percent_sign_in_an_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mp4box_commands: list[list[str]]
+) -> None:
+    (temp := tmp_path / "temp 100%").mkdir()
+    monkeypatch.setattr(config.directories, "temp", temp)
+    video = stereo_video(temp, stereo=False)
+    assert video.path is not None
+    video.path = video.path.rename(temp / "v%20x.mp4")
+    (kept := temp / "kept.mp4").write_bytes(b"kept")
+    os.link(kept, temp / f"mp4mux_in0_{os.getpid()}_{threading.get_ident()}.mp4")
+    calls: list[dict[str, Any]] = []
+    fake_popen = tracks_module.subprocess.Popen
+
+    def popen(command: list[str], **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return fake_popen(command)
+
+    monkeypatch.setattr(tracks_module.subprocess, "Popen", popen)
+
+    Tracks(video)._mux_mp4(title="Film", output_path=tmp_path / "out.mkv")
+
+    command = mp4box_commands[0]
+    assert calls[0]["cwd"] == temp and "%" not in command[command.index("-add") + 1]
+    assert kept.read_bytes() == b"kept"
+    assert sorted(p.name for p in temp.iterdir()) == ["kept.mp4"]
+
+
+@pytest.mark.skipif(not (binaries.MP4Box and binaries.FFMPEG and binaries.FFProbe), reason="needs MP4Box and FFmpeg")
+def test_an_mp4_mux_reads_a_percent_sign_in_the_folder_and_the_file_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (temp := tmp_path / "temp 100%").mkdir()
+    monkeypatch.setattr(config.directories, "temp", temp)
+    monkeypatch.setattr(config, "sample", None)
+    source = temp / "v%20x%.mp4"
+    subprocess.run(
+        [str(binaries.FFMPEG), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=24", "-t", "1"]
+        + ["-c:v", "libx264", "-pix_fmt", "yuv420p", source],
+        check=True,
+    )  # nosec B603
+    video = Video(url="https://x.example/v.mp4", language="en", codec=Video.Codec.AVC, id_="v")
+    video.path = source
+
+    output, returncode, errors = Tracks(video)._mux_mp4(title="Film", output_path=tmp_path / "out%" / "Film 50%.mkv")
+
+    assert (returncode, errors) == (0, [])
+    probe = subprocess.run(
+        [str(binaries.FFProbe), "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", output],
+        capture_output=True,
+        check=True,
+    )  # nosec B603
+    assert probe.stdout.split() == [b"h264"]
 
 
 def test_2d_ranks_over_3d_at_one_resolution_and_the_signatures_differ(tmp_path: Path) -> None:
