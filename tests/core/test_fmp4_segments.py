@@ -271,6 +271,7 @@ def check(path: Path, track: Any = None, drm: CustomDRM | None = None) -> None:
                 "size-0": with_mdat(MEDIA, lambda b: bytes(4) + b[4:]),
                 "size-64": with_mdat(MEDIA, lambda b: struct.pack(">I4sQ", 1, b"mdat", len(b) + 8) + b[8:]),
                 "cut-mdat": MEDIA[:-40],
+                "unknown": MEDIA + box(b"EXMP", bytes(9)),
                 "zero-padding": MEDIA + bytes(5),
                 "long-zero-padding": MEDIA + bytes(64),
                 "mfra": MEDIA + box(b"mfra", bytes(8)),
@@ -305,6 +306,23 @@ def test_data_that_is_not_a_box_names_its_place(tmp_path: Path, body: bytes, aft
         check(path)
 
     stopped(error, f"at byte {len(MOOV + MEDIA)}")
+
+
+@pytest.mark.parametrize(
+    "media",
+    [MEDIA, box(b"moof", box(b"mfhd", bytes(8)) + box(b"traf", bytes(2272))) + box(b"mdat", b"\x65" * 90)],
+    ids=["short-moof", "moof-2304"],
+)
+@pytest.mark.parametrize("pad", range(1, 8))
+def test_zero_padding_before_more_fragments_names_its_place(tmp_path: Path, pad: int, media: bytes) -> None:
+    """Zero padding reads as a box header of size 0, or of a size that lands the walk inside the next moof."""
+    path = tmp_path / "track.mp4"
+    path.write_bytes(MOOV + media + bytes(pad) + media * 2)
+
+    with pytest.raises(click.ClickException) as error:
+        check(path)
+
+    stopped(error, f"at byte {len(MOOV + media)}")
 
 
 def test_the_place_is_right_when_the_page_claims_less_than_the_file_holds(tmp_path: Path) -> None:

@@ -448,7 +448,8 @@ least one and no track is left.
 - **Data that is not MP4** in the merged segments of a DASH, HLS or ISM track with an fMP4 init segment stops the
   track with `DOWNLOAD_ERROR`, for example an HTML error page with status 200. unshackle reads the top-level box
   headers of the merged file: before the decrypt for CENC, after it for AES-128 and for a DRM plugin with its own
-  cipher. Zero padding and a last `mdat` box that the server cut off give no error. Text subtitles get no check,
+  cipher. Zero bytes at the end of the file and a last `mdat` box that the server cut off give no error. Zero
+  padding between two segments stops the track. Text subtitles get no check,
   and neither does a DASH or ISM track that a DRM plugin decrypts as one whole file with its own cipher.
 - **DASH segments that are byte ranges of one file** can download as one file. The track stops with
   `DOWNLOAD_ERROR` when a `SegmentList` file has no byte of the last segment, or when a `SegmentBase` file is shorter

@@ -11,6 +11,7 @@ from copy import copy
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -123,6 +124,7 @@ def iter_top_level_boxes(path: Path) -> Iterable[tuple[bytes, int, int]]:
 TOP_LEVEL_BOXES = frozenset(
     b"ftyp styp moov moof mdat sidx ssix emsg prft free skip wide uuid meta mfra pdin udta".split()
 )
+MOOF_CHILDREN = frozenset(b"mfhd traf tfhd tfdt trun senc saiz saio sbgp sgpd subs".split())
 
 
 class NotMP4(click.ClickException):
@@ -132,20 +134,24 @@ class NotMP4(click.ClickException):
 def not_mp4(path: Path, name: str) -> NotMP4 | None:
     """The error for `path`, shown as `name`, when its top-level boxes do not reach its end, as after an HTML page.
 
-    This reads only box headers. Zero bytes end the walk and are no error, as padding. Neither is a last mdat, mfra,
-    free or skip box that the end cuts off.
+    This reads only box headers. Zero bytes to the end are no error, as padding. Neither is a last mdat, mfra, free or
+    skip box that the end cuts off. A header of size 0 runs to the end only with a known box type, and a box that
+    lives only inside a moof ends the walk: padding before a moof can make the walk land on one.
     """
-    boxes = list(iter_top_level_boxes(path))
+    boxes = list(takewhile(lambda box: box[0] not in MOOF_CHILDREN, iter_top_level_boxes(path)))
     kind, at, size = boxes[-1] if boxes else (b"", 0, 0)
     left = path.stat().st_size - at - size
-    if not left or (left < 0 and kind in (b"mdat", b"mfra", b"free", b"skip")):
+    if (not left and kind in TOP_LEVEL_BOXES) or (left < 0 and kind in (b"mdat", b"mfra", b"free", b"skip")):
         return None
     with path.open("rb") as f:
+        f.seek(at)
+        if not left and any(f.read(4)):
+            return None
         if left > 0:
             at += size
-            f.seek(at)
-            if not any(f.read(8)):
-                return None
+        f.seek(at)
+        if left >= 0 and not any(chunk.strip(b"\0") for chunk in iter(partial(f.read, 1 << 20), b"")):
+            return None
         # a page can claim less than the file holds, and then the walk ends in later bytes
         at = next((offset for kind, offset, _ in boxes if kind not in TOP_LEVEL_BOXES), at)
         f.seek(at)
