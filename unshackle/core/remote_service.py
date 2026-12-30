@@ -1183,7 +1183,10 @@ class RemoteService(TitleSource):
             self.open_session(credential)
 
     def open_session(self, credential: Credential | None) -> None:
-        """Make the remote session and wait for its login; what it opens belongs to ``lifetime``."""
+        """Make the remote session and wait for its login; what it opens belongs to ``lifetime``.
+
+        ``--cdm-only`` needs a local device, except in a run whose DRM plugin needs none: the server CDM licenses that run.
+        """
         self.credential = credential
         params = self.ctx.parent.params if self.ctx.parent else {}
         profile = params.get("profile")
@@ -1248,11 +1251,13 @@ class RemoteService(TitleSource):
         cdm = self.local_cdm
         cdm_name = params.get("cdm_name")
         cdm_only = bool(params.get("cdm_only"))
-        if cdm_only and cdm is None:
-            raise click.ClickException(f"--cdm-only over --remote needs a local CDM for {self.service_tag}")
+        plugin_drm = getattr(self.ctx.obj, "plugin_drm", None)
+        plugin = plugins.get(plugin_drm)
+        no_device = f"--cdm-only over --remote needs a local CDM for {self.service_tag}"
+        if cdm_only and cdm is None and (not plugin_drm or getattr(plugin, "licensing", None) == "local"):
+            raise click.ClickException(no_device)
         expected = self.expected_server_cdm
         cdm_entry = cdm is not None and self.ctx.obj.cdm_entry and expected is None
-        plugin_drm = getattr(self.ctx.obj, "plugin_drm", None)
         if not (cdm_entry or cdm_name or plugin_drm or expected is not None) and ci_get(config.cdm, self.service_tag):
             self.log.warning(
                 f"The cdm entry for {self.service_tag} did not load a device for this remote session, "
@@ -1282,7 +1287,7 @@ class RemoteService(TitleSource):
                 create_data["cdm_system_id"] = system_id
             if device_type := getattr(getattr(cdm, "device_type", None), "name", None):
                 create_data["cdm_device_type"] = device_type
-        elif plugin := plugins.get(plugin_drm):
+        elif plugin:
             create_data["cdm_type"] = plugin.id
         service_config = dict(self._client_config) if cdm is not None else {}
         if self._client_preferences:
@@ -1309,6 +1314,8 @@ class RemoteService(TitleSource):
             raise RemoteError("The remote server sent malformed session: another session_id", ClientErrorKind.UNKNOWN)
         self.lifetime.adopt(create_data["session_id"])
         answer = LicensingMode.from_created(result)
+        if cdm_only and cdm is None and not answer.server_cdm:
+            raise click.ClickException(no_device)
         self.adopt_session_cdm(
             replace(answer, server_vault=False, served=frozenset()) if cdm_only else answer, expected
         )

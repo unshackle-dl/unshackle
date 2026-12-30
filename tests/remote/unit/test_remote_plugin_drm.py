@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import dataclasses
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import click
 import pytest
 
 import unshackle.core.cdm as cdm_mod
-from tests.drm_plugins import EXAMPLE, FLAGGED
+from tests.drm_plugins import EXAMPLE, FLAGGED, ExampleDevice
 from tests.remote.sessions import launch_session
+from tests.remote.unit.test_server_vault_push import NO_DEVICE, cdm_only_client
 from unshackle.core import plugins
 from unshackle.core.api import handlers, key_policy, routes, server_keys
 from unshackle.core.api.errors import APIError
@@ -21,6 +24,7 @@ from unshackle.core.config import config
 from unshackle.core.remote_protocol import APIErrorCode, Licensor
 from unshackle.core.run_plan import session_request
 from unshackle.core.service import Service
+from unshackle.core.title_source import KeyArrival
 
 pytestmark = pytest.mark.unit
 
@@ -123,3 +127,54 @@ def test_the_server_builds_only_the_plugin_device_for_a_plugin_session(
     handlers.load_full_cdm("EXAMPLE", None, "example")
 
     assert built == builds
+
+
+SERVICE_LICENSED = dataclasses.replace(FLAGGED, licensing="service")
+
+
+@pytest.mark.parametrize("flag", [True, False], ids=["flag", "sole_drm"])
+def test_cdm_only_of_a_plugin_run_with_no_device_leaves_the_licence_to_the_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flag: bool
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": SERVICE_LICENSED})
+    svc = cdm_only_client(monkeypatch, tmp_path, None, {"server_cdm": True}, "example", flag)
+    try:
+        svc.authenticate()
+        assert "server_cdm" not in svc.posts[0]
+        assert svc.posts[0]["cdm_type"] == "example"
+        assert svc.posts[0].get("dl_params", {}).get("plugin_drm") == ("example" if flag else None)
+        assert svc.key_arrival is KeyArrival.SERVER
+    finally:
+        svc.close()
+
+
+@pytest.mark.parametrize(
+    ("plugin", "created", "posts"),
+    [(SERVICE_LICENSED, {"server_cdm": False, "server_vault": True}, 1), (FLAGGED, {"server_cdm": True}, 0)],
+    ids=["no_server_cdm", "plugin_needs_a_device"],
+)
+def test_cdm_only_of_a_plugin_run_with_no_device_stops_when_the_server_cdm_cannot_license_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, plugin: plugins.DrmPlugin, created: dict, posts: int
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": plugin})
+    svc = cdm_only_client(monkeypatch, tmp_path, None, created, "example", True)
+    try:
+        with pytest.raises(click.ClickException, match=NO_DEVICE):
+            svc.authenticate()
+        assert len(svc.posts) == posts
+    finally:
+        svc.close()
+
+
+def test_cdm_only_of_a_plugin_run_with_its_device_still_declines_the_server_cdm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": FLAGGED})
+    device = ExampleDevice(tmp_path / "device.exd")
+    svc = cdm_only_client(monkeypatch, tmp_path, device, {"server_cdm": False, "server_vault": True}, "example", True)
+    try:
+        svc.authenticate()
+        assert (svc.posts[0]["server_cdm"], svc.posts[0]["cdm_type"]) == (False, "example")
+        assert (svc.key_arrival, svc.licensing.server_vault) == (KeyArrival.CALLBACK, False)
+    finally:
+        svc.close()

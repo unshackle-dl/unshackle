@@ -40,6 +40,7 @@ LATE = UUID("77777777-2222-3333-4444-555555555555")
 NULL = UUID("88888888-2222-3333-4444-555555555555")
 KEY = "ab" * 16
 OTHER_KEY = "cd" * 16
+NO_DEVICE = "^--cdm-only over --remote needs a local CDM for EXAMPLE$"
 
 
 class Remote(SQLite):
@@ -269,15 +270,25 @@ async def test_a_client_cannot_replace_a_content_key_a_local_vault_holds(server)
     assert server.remote.get_key(LICENSED, "EXAMPLE") is None
 
 
-def cdm_only_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cdm: Any, created: dict) -> RemoteService:
-    """A real RemoteService for a ``--cdm-only`` run whose server answers session create with ``created``."""
+def cdm_only_client(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cdm: Any,
+    created: dict,
+    plugin_drm: str | None = None,
+    flag: bool = False,
+) -> RemoteService:
+    """A real RemoteService for a ``--cdm-only`` run whose server answers session create with ``created``.
+
+    ``plugin_drm`` is the DRM plugin of the run; ``flag`` also puts it in the dl params, as its dl flag does.
+    """
     monkeypatch.setattr(config, "credentials", {})
     monkeypatch.setattr(config.directories, "cookies", tmp_path / "cookies")
     monkeypatch.setattr(config.directories, "cache", tmp_path / "cache")
     monkeypatch.setattr(remote_channel, "open_channel", lambda service: SimpleNamespace(close=lambda: None))
-    obj = SimpleNamespace(cdm=cdm, cdm_entry=False, proxy_providers=[])
+    obj = SimpleNamespace(cdm=cdm, cdm_entry=False, proxy_providers=[], plugin_drm=plugin_drm)
     parent = click.Context(click.Command("dl"), obj=obj)
-    parent.params = {"no_proxy": True, "cdm_only": True}
+    parent.params = {"no_proxy": True, "cdm_only": True, **({"plugin_drm": plugin_drm} if flag else {})}
     ctx = click.Context(click.Command("EXAMPLE"), parent=parent, obj=obj)
     svc = RemoteService(ctx, "EXAMPLE", "example-1", "http://server", "key", {"_server_cdm": True})
     posts: list = []
@@ -305,7 +316,7 @@ def test_cdm_only_declines_the_server_cdm_and_its_vault(monkeypatch, tmp_path) -
 
 def test_cdm_only_without_a_local_cdm_fails_before_the_session(monkeypatch, tmp_path) -> None:
     svc = cdm_only_client(monkeypatch, tmp_path, None, {})
-    with pytest.raises(click.ClickException, match="needs a local CDM for EXAMPLE"):
+    with pytest.raises(click.ClickException, match=NO_DEVICE):
         svc.authenticate()
     assert svc.posts == []
 

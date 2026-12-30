@@ -690,6 +690,12 @@ merged file once. The README of each plugin gives its device files, its tools an
   plugin and loads no Widevine or PlayReady device. When unshackle does not load that plugin, no device loads and
   no load line shows. Then a track of a local run stops with `No DRM plugin '<id>' is installed`, and a
   `--remote` run and an import get their content keys as before.
+
+  With `--cdm-only` over `--remote`, a run of the flag, or of such a service, needs no device on this machine when
+  its plugin licenses through the service: the server CDM licenses the plugin and sends the content keys. The
+  client reads no key vault, but the key vault of the server can answer first. When the server does not give
+  the remote session its CDM, or the plugin needs a device and this machine has none, the run stops with
+  `--cdm-only over --remote needs a local CDM for <TAG>`. A run with a plugin device licenses with that device.
 - **Devices:** a plugin device file is `<name><suffix>`, with the suffix that the plugin sets. A plugin
   can carry its own device files and name a default device. unshackle looks for a device in
   `directories.wvds`, then in `directories.prds`, then in the device files of the plugin, so your own

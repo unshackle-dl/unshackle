@@ -1344,6 +1344,8 @@ async def download(request: web.Request) -> web.Response:
                 description: >-
                   Get content keys only from the CDM (`true`) or only from key vaults (`false`). With `remote`, `true`
                   licenses each track with the CDM of this server and uses no CDM or key vault of the remote server.
+                  The exception is a run with a DRM plugin that licenses through the service and has no device on
+                  this server: the CDM of the remote server licenses it, and its key vault can answer first.
               proxy:
                 type: string
                 description: >-
