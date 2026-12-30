@@ -43,14 +43,14 @@ class EXAMPLE(Service):
         PlayReady:
             SL3000: 2160p
         ClearKey: 1080p (DRM-free fallback)
-        FairPlay (--fairplay): 2160p
+        FairPlay (dl --fairplay): 2160p
 
     Tips:
         - Input may be a full URL or a bare ID/slug:
             https://domain.com/details/20914   ->   20914
         - -m / --movie forces movie parsing when the API type is ambiguous.
         - -d / --device selects a client profile block from config.yaml.
-        - --fairplay licenses the HLS asset with FairPlay through the fairplay DRM plugin.
+        - dl --fairplay (before the tag) licenses the HLS asset with FairPlay through the fairplay DRM plugin.
 
     Feature map (where to look):
         __init__              TrackRequest read/override, CDM-aware codec gating
@@ -59,7 +59,7 @@ class EXAMPLE(Service):
         search                SearchResult generator
         get_titles            Movies / Series + data passthrough
         get_tracks            DASH variant fan-out (default) + HLS/ISM alternates
-        fetch_fairplay_hls    --fairplay: HLS FairPlay asset, licence URLs in track.extra
+        fetch_fairplay_hls    dl --fairplay: HLS FairPlay asset, licence URLs in track.extra
         fetch_dash_manifest  range override, HDR10+ flip, DV-composite, Atmos,
                               descriptive audio, channel fixups, cover-art attachment,
                               VUI normalise, bitrate-window awareness,
@@ -96,6 +96,8 @@ class EXAMPLE(Service):
     # VAULT_TAG: store/read keys under a different vault namespace than this service's tag.
     # Lets sibling services share one key vault. Omit to use the service's own tag.
     VAULT_TAG = "DIFFERENT_NAME"
+    # PLUGIN_DRMS: the DRM plugins with a licence path here; `dl --<flag>` of one sets self.plugin_drm before __init__.
+    PLUGIN_DRMS = ("fairplay",)
 
     # Map our API's range strings <-> unshackle's Video.Range enum.
     VIDEO_RANGE_MAP = {
@@ -117,20 +119,17 @@ class EXAMPLE(Service):
         default="android_tv",
         help="Client profile block to use from config.yaml.",
     )
-    @click.option("--fairplay", is_flag=True, default=False, help="License the HLS asset with FairPlay, not DASH.")
     @click.pass_context
     def cli(ctx: click.Context, **kwargs: Any) -> EXAMPLE:
         return EXAMPLE(ctx, **kwargs)
 
-    def __init__(
-        self, ctx: click.Context, title: str, movie: bool = False, device: str = "android_tv", fairplay: bool = False
-    ) -> None:
+    def __init__(self, ctx: click.Context, title: str, movie: bool = False, device: str = "android_tv") -> None:
         # Store CLI args BEFORE super().__init__ if the base needs them; here order
         # doesn't matter, but storing first is the common convention.
         self.title = title
         self.movie = movie
         self.device = device
-        self.fairplay = fairplay
+        self.fairplay = self.plugin_drm == "fairplay"
         self.license_data: dict[str, Any] = {}
 
         # super().__init__ wires up self.config, self.log, self.session (wreq TLS),
@@ -146,9 +145,9 @@ class EXAMPLE(Service):
         # inspecting the object - never hand-roll `isinstance` checks in a service.
         # Many services pick a device profile / manifest variant off this, because a
         # PlayReady box and a Widevine box often need different stream endpoints.
-        # --fairplay licenses through the fairplay DRM plugin, so the CDM picks no profile and clamps nothing.
-        self.is_playready = not fairplay and is_playready_cdm(self.cdm)
-        self.is_widevine = not fairplay and is_widevine_cdm(self.cdm)
+        # dl --fairplay licenses through the fairplay DRM plugin, so the CDM picks no profile and clamps nothing.
+        self.is_playready = not self.fairplay and is_playready_cdm(self.cdm)
+        self.is_widevine = not self.fairplay and is_widevine_cdm(self.cdm)
 
         # Swap the client profile to match the CDM - a PlayReady box and a Widevine
         # box frequently register as different device types with the service.

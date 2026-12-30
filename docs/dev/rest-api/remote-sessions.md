@@ -234,8 +234,10 @@ leaves that remote session open. A remote session ends when the client opens no 
 create.
 
 `dl_params` holds `lang`, `v_lang`, `a_lang` and `s_lang` (arrays of language strings), `acodec` (an
-array of audio codec names or `dl -a` aliases such as `ddp`), and `forced_subs` and `exact_lang`
-(booleans). The service reads them from `ctx.parent.params`, never as service options, so a service
+array of audio codec names or `dl -a` aliases such as `ddp`), `forced_subs` and `exact_lang`
+(booleans), and `plugin_drm`, the id of the DRM plugin that the `dl` flag of the client asks for. The server
+refuses a `plugin_drm` of a plugin that it does not load, or that has no `dl` flag, with `INVALID_PARAMETERS`, and
+loads the device of that plugin in place of its Widevine or PlayReady device. The service reads them from `ctx.parent.params`, never as service options, so a service
 option with the same name does not get them. The server uses the `dl` default for each absent value:
 `lang` is `["orig"]`, `s_lang` is `["all"]`, `v_lang`, `a_lang` and `acodec` are `[]`, and `forced_subs` and `exact_lang` are
 `false`. An empty array is a valid value and stays empty. The server does not get the `dl` mode flags

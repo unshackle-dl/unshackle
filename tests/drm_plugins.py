@@ -5,6 +5,7 @@ Both use a repeating XOR of the content key, so a test can build ciphertext with
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -73,6 +74,7 @@ EXAMPLE = DrmPlugin(
     version="1.0",
     device_facts=("device_name",),
 )
+FLAGGED = dataclasses.replace(EXAMPLE, dl_flag="example")
 OTHER = DrmPlugin(
     id="other",
     label="OTHER",

@@ -17,6 +17,7 @@ import pytest
 from click.testing import CliRunner
 
 from tests.drm_plugins import ExampleDevice
+from unshackle.commands.dl import dl
 from unshackle.commands.env import env
 from unshackle.core import plugins
 from unshackle.core.api import handlers
@@ -263,12 +264,18 @@ def plugin_checks() -> dict[str, tuple[str, str]]:
 
 @pytest.fixture
 def mixed_plugins(plugin_dir: Path) -> None:
-    """A DRM plugin with a version, a device plugin, which has none, and a plugin that raises."""
+    """A DRM plugin with a version and a dl flag, one with neither flag, a device plugin, and a flagged plugin that raises."""
     source_plugin(
         plugin_dir,
         "example",
         "from unshackle.core.plugins import DrmPlugin\n"
-        'PLUGIN = DrmPlugin("example", "EXAMPLE", "held", "own", "track", print, version="1.2.3")\n',
+        'PLUGIN = DrmPlugin("example", "EXAMPLE", "held", "own", "track", print, version="1.2.3", dl_flag="example")\n',
+    )
+    source_plugin(
+        plugin_dir,
+        "example_plain",
+        "from unshackle.core.plugins import DrmPlugin\n"
+        'PLUGIN = DrmPlugin("example_plain", "PLAIN", "held", "own", "track", print, version="2.0")\n',
     )
     source_plugin(
         plugin_dir,
@@ -276,19 +283,27 @@ def mixed_plugins(plugin_dir: Path) -> None:
         "from unshackle.core.plugins import DevicePlugin\n"
         'PLUGIN = DevicePlugin("example_v9", "widevine", ".exw", print)\n',
     )
-    source_plugin(plugin_dir, "other", "raise RuntimeError('needs [red] API')\n")
+    source_plugin(
+        plugin_dir,
+        "other",
+        "from unshackle.core.plugins import DrmPlugin\n"
+        'PLUGIN = DrmPlugin("other", "OTHER", "held", "own", "track", print, dl_flag="other")\n'
+        "raise RuntimeError('needs [red] API')\n",
+    )
 
 
 def test_env_check_shows_the_version_of_each_plugin_and_the_reason_of_a_failed_one(mixed_plugins: None) -> None:
     rows = {line.split()[0]: line.split()[1:] for line in env_check().split("Plugins")[1].splitlines() if line.split()}
 
-    assert rows["example"][:2] == ["✓", "1.2.3"] and rows["example_v9"][:2] == ["✓", "-"]
-    assert rows["other"] == ["✗", "-", "RuntimeError:", "needs", "[red]", "API"]
+    assert rows["example"] == ["✓", "1.2.3", "--example", "-"] and rows["example_plain"] == ["✓", "2.0", "-", "-"]
+    assert rows["example_v9"] == ["✓", "-", "-", "-"]
+    assert rows["other"][:6] == ["✗", "-", "-", "RuntimeError:", "needs", "[red]"]
 
 
 def test_the_health_checks_show_each_plugin_and_warn_of_a_failed_one(mixed_plugins: None) -> None:
     assert plugin_checks() == {
-        "plugin:example": ("ok", "1.2.3"),
+        "plugin:example": ("ok", "1.2.3, dl --example"),
+        "plugin:example_plain": ("ok", "2.0"),
         "plugin:example_v9": ("ok", "loaded"),
         "plugin_failure:other": ("warn", "RuntimeError: needs [red] API"),
     }
@@ -372,3 +387,17 @@ def test_the_export_form_of_a_plugin_drm_round_trips_without_its_keys(example_pl
         {"key": "aa" * 16},
         {},
     )
+
+
+def test_dl_has_the_flag_of_each_loaded_plugin_and_none_of_a_failed_one(mixed_plugins: None) -> None:
+    help_text = CliRunner().invoke(dl.cli, ["--help"], terminal_width=200).output
+
+    assert "--example" in help_text and "--other" not in help_text
+    assert dl.cli.make_context("dl", ["--example", "EXAMPLE", "t"]).params["plugin_drm"] == "example"
+    with pytest.raises(click.NoSuchOption, match="--other"):
+        dl.cli.make_context("dl", ["--other", "EXAMPLE", "t"])
+
+
+def test_dl_has_no_plugin_flag_with_no_plugin(plugin_dir: Path) -> None:
+    with pytest.raises(click.NoSuchOption, match="--example"):
+        dl.cli.make_context("dl", ["--example", "EXAMPLE", "t"])

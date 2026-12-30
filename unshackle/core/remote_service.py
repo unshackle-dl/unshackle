@@ -1253,7 +1253,8 @@ class RemoteService(TitleSource):
             raise click.ClickException(f"--cdm-only over --remote needs a local CDM for {self.service_tag}")
         expected = self.expected_server_cdm
         cdm_entry = cdm is not None and self.ctx.obj.cdm_entry and expected is None
-        if not (cdm_entry or cdm_name or expected is not None) and ci_get(config.cdm, self.service_tag):
+        plugin_drm = params.get("plugin_drm")
+        if not (cdm_entry or cdm_name or plugin_drm or expected is not None) and ci_get(config.cdm, self.service_tag):
             self.log.warning(
                 f"The cdm entry for {self.service_tag} did not load a device for this remote session, "
                 "so the server decides who licenses it"
@@ -1282,6 +1283,8 @@ class RemoteService(TitleSource):
                 create_data["cdm_system_id"] = system_id
             if device_type := getattr(getattr(cdm, "device_type", None), "name", None):
                 create_data["cdm_device_type"] = device_type
+        elif plugin_drm:
+            create_data["cdm_type"] = plugin_drm
         service_config = dict(self._client_config) if cdm is not None else {}
         if self._client_preferences:
             service_config["preferences"] = self._client_preferences

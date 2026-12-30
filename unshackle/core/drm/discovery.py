@@ -9,8 +9,10 @@ from typing import Any
 import click
 import m3u8
 
+from unshackle.core import plugins
 from unshackle.core.drm import own_cipher
 from unshackle.core.drm.cenc import cenc_key
+from unshackle.core.drm.custom import custom_drm
 from unshackle.core.drm.playready import PlayReady
 from unshackle.core.drm.widevine import Widevine
 from unshackle.core.manifests import DASH, HLS, ISM
@@ -141,10 +143,27 @@ def ensure_track_drm(
     With ``bridge`` (the service has a FairPlay bridge hook) a FairPlay-only HLS track gets the bridged stubs; an EXT-X-KEY
     tag whose KEYFORMAT is in ``claims`` gets the DRM of the plugin that claims it (``Track.load_drm_from_playlist``),
     and of the failures it raises only the coded ClickException of a track that the server cannot license.
+    An HLS track whose ``drm_preference`` names a plugin of ``claims`` takes that plugin's DRM in place of the
+    Widevine or PlayReady DRM of the master playlist, as the local key plan does; it keeps its DRM when the media
+    playlist gives no DRM of the plugin.
     """
-    if track.drm:
-        return
+    held = track.drm
+    if held:
+        preferred = plugins.get(getattr(track, "drm_preference", None))
+        hls = getattr(track, "descriptor", None) is Track.Descriptor.HLS
+        claimed = hls and preferred and set(preferred.keyformats) & set(claims)
+        if not (claimed and all(isinstance(d, (Widevine, PlayReady)) for d in held)):
+            return
+    track.drm = None
+    try:
+        find_track_drm(track, session, init_data, bridge, claims)
+    finally:
+        if held and not custom_drm(track):
+            track.drm = held
 
+
+def find_track_drm(track: Any, session: Any, init_data: bytes | None, bridge: bool, claims: Collection[str]) -> None:
+    """Read the DRM of a track that has none, in the order ``ensure_track_drm`` gives."""
     if track.data.get("dash"):
         rep = track.data["dash"].get("representation")
         ada = track.data["dash"].get("adaptation_set")

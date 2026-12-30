@@ -571,6 +571,12 @@ def test_open_session_posts_what_session_request_builds() -> None:
     assert sent["dl_params"]["lang"] == ["en"]
 
 
+def test_a_plugin_drm_run_with_no_device_names_the_plugin_as_its_device_system() -> None:
+    data = _sent_create_data({"plugin_drm": "example"}, {})
+    assert data["cdm_type"] == "example"
+    assert data["dl_params"]["plugin_drm"] == "example"
+
+
 @pytest.mark.parametrize("no_proxy, expected", [(False, {"all": "http://proxy.example:8080"}), (True, {})])
 def test_the_client_session_downloads_through_the_proxy_it_sends(
     monkeypatch: pytest.MonkeyPatch, no_proxy: bool, expected: dict

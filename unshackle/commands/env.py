@@ -284,11 +284,14 @@ def check(verbose: bool) -> None:
         table.add_column("Plugin", style="cyan", overflow="fold")
         table.add_column("Status", justify="center", width=6)
         table.add_column("Version", style="text2", overflow="fold")
+        table.add_column("dl flag", style="text2", overflow="fold")
         table.add_column("Failure", style="text2", overflow="fold")
         for name, plugin in loaded.items():
-            table.add_row(name, "[green]✓[/green]", escape(str(getattr(plugin, "version", "") or "")) or none, none)
+            version = escape(str(getattr(plugin, "version", "") or "")) or none
+            flag = getattr(plugin, "dl_flag", None)
+            table.add_row(name, "[green]✓[/green]", version, f"--{flag}" if flag else none, none)
         for name, reason in failed.items():
-            table.add_row(escape(name), "[yellow]✗[/yellow]", none, escape(reason))
+            table.add_row(escape(name), "[yellow]✗[/yellow]", none, none, escape(reason))
         print_wide(table)
 
 

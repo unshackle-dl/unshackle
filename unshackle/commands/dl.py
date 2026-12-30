@@ -35,12 +35,13 @@ from unshackle.core import binaries, login, plugins, process_exit
 from unshackle.core.cdm.choice import (
     cdm_entry_names_device,
     choose_cdm,
+    drm_system,
     quality_key,
     reported_client,
     service_clients,
 )
 from unshackle.core.cdm.detect import cdm_label, cdm_system, cdm_type_stub, is_remote_cdm
-from unshackle.core.cdm.loader import default_device
+from unshackle.core.cdm.loader import default_device, device_system
 from unshackle.core.config import (
     check_filename_replacements,
     config,
@@ -90,7 +91,7 @@ from unshackle.core.proxies.resolve import (
 )
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.run_plan import PlanError, RunOutcome, RunStopped, bitrate_range, check_options
-from unshackle.core.service import grow_session_pool
+from unshackle.core.service import check_plugin_drm, grow_session_pool
 from unshackle.core.services import ROUTING_PARAMS, Services, help_run
 from unshackle.core.stream_mux import StreamMux, streamable
 from unshackle.core.temp import low_free_space, temp_root, with_task_temp
@@ -181,8 +182,11 @@ class SkippedSubtitle(TypedDict):
 
 
 def normalize_dl_config(dl_config: dict[str, Any]) -> dict[str, Any]:
-    """Map aliased config keys (e.g. ``range``) to their Click parameter names (``range_``)."""
-    return {DL_OPTION_ALIASES.get(key, key): value for key, value in dl_config.items()}
+    """Map aliased config keys (e.g. ``range``) to their Click parameter names (``range_``), without ``plugin_drm``.
+
+    A run licenses with a DRM plugin only when its command line or REST job asks for it.
+    """
+    return {DL_OPTION_ALIASES.get(key, key): value for key, value in dl_config.items() if key != "plugin_drm"}
 
 
 def convert_scc(subtitle: Subtitle, sub_format: Subtitle.Codec | str | None) -> Subtitle.Codec:
@@ -772,9 +776,33 @@ class DiskCheck:
                 )
 
 
+class DlCommand(Services):
+    """The dl command, with the ``--<word>`` flag of each loaded DRM plugin that declares one."""
+
+    def get_params(self, ctx: click.Context) -> list[click.Parameter]:
+        """The dl options, then each plugin flag, which sets ``plugin_drm`` to its plugin id, then the help option."""
+        params = super().get_params(ctx)
+        flags = plugin_flags(tuple(plugin for plugin in plugins.plugins().values() if plugin.dl_flag))
+        return [*params[:-1], *flags, *params[-1:]]
+
+
+@functools.cache
+def plugin_flags(flagged: tuple[plugins.DrmPlugin, ...]) -> tuple[click.Option, ...]:
+    """The dl flag of each plugin, the same objects on each call: click orders the parsed options by identity."""
+    return tuple(
+        click.Option(
+            [f"--{plugin.dl_flag}", "plugin_drm"],
+            flag_value=plugin.id,
+            help=plugin.dl_flag_help or f"License with the {plugin.label} DRM plugin.",
+        )
+        for plugin in flagged
+    )
+
+
 class dl:
     title_source: TitleSource | None = None
     followed_client: str | None = None
+    plugin_drm: str | None = None
 
     def find_custom_font(self, font_name: str) -> list[Path]:
         """
@@ -977,7 +1005,7 @@ class dl:
 
     @click.command(
         short_help="Download, Decrypt, and Mux tracks for titles from a Service.",
-        cls=Services,
+        cls=DlCommand,
         context_settings=dict(**context_settings, default_map=normalize_dl_config(config.dl)),
     )
     @click.option(
@@ -1747,6 +1775,9 @@ class dl:
             return
 
         self.cdm_override = ctx.params.get("cdm_name")
+        self.plugin_drm = ctx.params.get("plugin_drm")
+        if self.plugin_drm and not self.is_remote and not Services.is_import(ctx):
+            check_plugin_drm(Services.load(self.service), self.plugin_drm)
         cdm_only = ctx.params.get("cdm_only")
 
         if cdm_only:
@@ -1766,6 +1797,8 @@ class dl:
             self.cdm = self.load_run_cdm()
             if self.cdm:
                 self.log_loaded_cdm(self.cdm)
+            elif plugin := plugins.get(self.plugin_drm):
+                self.log.info(f"Licensing with the {plugin.label} DRM plugin and no CDM")
 
         if ctx.params.get("local_proxy"):
             require_alone_local_proxy(ctx)
@@ -2636,19 +2669,9 @@ class dl:
                 else:
                     self.log.info(f"Using server CDM ({cdm_label(self.cdm)}); no local CDM required")
 
-            video_tracks = title.tracks.videos
             if not server_cdm_type:
                 self.follow_cdm_client()
-            if video_tracks and not server_cdm_type:
-                highest_quality = max((track.height for track in video_tracks if track.height), default=0)
-                system = cdm_system(self.cdm)
-                if highest_quality > 0 and system:
-                    quality_based_cdm = self.get_cdm(self.service, self.profile, drm=system, quality=highest_quality)
-                    if quality_based_cdm and quality_based_cdm != self.cdm:
-                        self.log.debug(
-                            f"Pre-selecting the {system} CDM for the highest quality {highest_quality}p of all video tracks"
-                        )
-                        self.cdm = quality_based_cdm
+                self.preselect_cdm(title.tracks.videos)
 
             title_all_drm = all_drm and not server_cdm_type
             if all_drm and server_cdm_type and DOWNLOAD_ALL_DRM.is_set():
@@ -3346,13 +3369,28 @@ class dl:
         the other system, the ``widevine`` or ``playready`` config key selects the device. A plugin system
         that the config names no device of gets the plugin's default device.
         """
-        cdm = self.get_cdm(self.service, self.profile, drm=system, quality=quality)
+        cdm = self.get_cdm(self.service, self.profile, drm=system, quality=quality, same_system=True)
         if quality and cdm_system(cdm) != system:
-            cdm = self.get_cdm(self.service, self.profile, drm=system)
+            cdm = self.get_cdm(self.service, self.profile, drm=system, same_system=True)
         if cdm_system(cdm) != system and (name := default_device(system)):
             log_event("default_device", service=self.service, context={"system": system, "device": name})
             cdm = self.load_named_cdm(self.service, self.profile, name)
         return cdm
+
+    def preselect_cdm(self, videos: Sequence[Video]) -> None:
+        """Make the device of the run's DRM system for the highest video height the run device; a plugin flag keeps its."""
+        if self.plugin_drm:
+            return
+        highest_quality = max((track.height for track in videos if track.height), default=0)
+        system = cdm_system(self.cdm)
+        if not highest_quality or not system:
+            return
+        quality_based_cdm = self.get_cdm(self.service, self.profile, drm=system, quality=highest_quality)
+        if quality_based_cdm and quality_based_cdm != self.cdm:
+            self.log.debug(
+                f"Pre-selecting the {system} CDM for the highest quality {highest_quality}p of all video tracks"
+            )
+            self.cdm = quality_based_cdm
 
     @property
     def cdm_client(self) -> str | None:
@@ -3385,9 +3423,12 @@ class dl:
         return () if self.cdm_override else service_clients(config.cdm, self.service, config.credentials)
 
     def load_run_cdm(self) -> Any:
-        """The device of the run with no quality known; raises a ClickException when it does not load."""
+        """The device of the run with no quality known, of the requested DRM plugin when there is one.
+
+        Raises a ClickException when it does not load.
+        """
         try:
-            return self.get_cdm(self.service, self.profile)
+            return self.cdm_for(self.plugin_drm) if self.plugin_drm else self.get_cdm(self.service, self.profile)
         except ValueError as e:
             if self.debug_logger:
                 self.debug_logger.log_error("load_cdm", e, service=self.service)
@@ -3417,11 +3458,13 @@ class dl:
         profile: str | None = None,
         drm: str | None = None,
         quality: int | None = None,
+        same_system: bool = False,
     ) -> Any:
         """
         Get CDM for a specified service (either Local or Remote CDM).
         Now supports quality-based selection when the caller gives a quality.
         With no ``drm``, an entry gives the DRM system that it lists first.
+        With ``same_system``, a named device of another DRM system than ``drm`` gives None and does not load.
         Raises a ValueError if there is a problem getting a CDM.
         """
         # A per-request override (set by the REST API per job) takes precedence over the
@@ -3444,6 +3487,8 @@ class dl:
             from unshackle.core.cdm import load_cdm
 
             return load_cdm(cdm_name, service_name=service)
+        if same_system and device_system(cdm_name) not in (None, drm_system(drm)):
+            return None
         return self.load_named_cdm(service, profile, cdm_name)
 
     def load_named_cdm(self, service: str, profile: str | None, cdm_name: str) -> Any:

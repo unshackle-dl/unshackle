@@ -15,6 +15,7 @@ from requests.adapters import HTTPAdapter, Retry
 from rich.padding import Padding
 from rich.rule import Rule
 
+from unshackle.core import plugins
 from unshackle.core.cacher import Cacher
 from unshackle.core.config import config
 from unshackle.core.console import console, prompt_user, show_notice, show_qr
@@ -134,6 +135,18 @@ class TrackRequest:
 T = TypeVar("T")
 
 
+def check_plugin_drm(service: "type[Service]", plugin_drm: str | None) -> None:
+    """Stop the run when it asks for the DRM plugin ``plugin_drm`` and ``service`` declares no licence path for it."""
+    if plugin_drm and plugin_drm not in service.PLUGIN_DRMS:
+        plugin = plugins.get(plugin_drm)
+        raise coded(
+            click.ClickException(
+                f"{service.__name__} cannot license with the {plugin.label if plugin else plugin_drm} DRM plugin"
+            ),
+            APIErrorCode.INVALID_PARAMETERS,
+        )
+
+
 class Service(TitleSource):
     """The Service Base Class.
 
@@ -169,11 +182,15 @@ class Service(TitleSource):
         DAILY: The catalogue is date-based, so dl names episodes by air date. `Title.daily` overrides it.
         LICENSE_FIRST: Every run of the service licenses each track of a title before any track downloads, as with
             `dl --license-first`, locally and over `--remote`. The user cannot turn it off; `--skip-dl` skips it.
+        PLUGIN_DRMS: The ids of the DRM plugins that the service has a licence path for. A run with the dl flag of
+            another plugin stops before the service is made.
         cdm_client: The client kind the service uses, such as `"tv"` or `"web"`; it picks the device of a `cdm` entry
             keyed by it. Set it when the service knows it: in `__init__`, `authenticate()` or `get_tracks()`.
         cdm_clients: The client kinds the run can license with, in lower case, such as `("tv", "web")`: the client keys
             of the `cdm` entry that the licence reads. Core sets it before `__init__` runs. Read it to pick a client
             path, then set `cdm_client` to the kind of that path.
+        plugin_drm: The id of the DRM plugin whose dl flag the run gives, else None. Core sets it before `__init__`
+            runs. Take the licence path of that plugin when it is set.
         config (dict): The `config.yaml` of the service with the `services.<TAG>` block of `unshackle.yaml`
             merged over it.
         log (logging.Logger): A logger named after the service class.
@@ -198,12 +215,17 @@ class Service(TitleSource):
     CLIENT_CONFIG: tuple[str, ...] = ()
     SERVER_DEVICE_OPTIONS: tuple[str, ...] = ()
     IDENTITY_CACHE: tuple[str, ...] = ()
+    PLUGIN_DRMS: tuple[str, ...] = ()
     cdm_client: str | None = None
     cdm_clients: tuple[str, ...] = ()
+    plugin_drm: str | None = None
 
     def __new__(cls, ctx: click.Context | None = None, *args: Any, **kwargs: Any) -> Self:
+        plugin_drm = (getattr(getattr(ctx, "parent", None), "params", None) or {}).get("plugin_drm")
+        check_plugin_drm(cls, plugin_drm)
         service = super().__new__(cls)
         service.cdm_clients = tuple(getattr(getattr(ctx, "obj", None), "cdm_clients", ()))
+        service.plugin_drm = plugin_drm
         return service
 
     def __init__(self, ctx: click.Context) -> None:

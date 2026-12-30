@@ -1,0 +1,95 @@
+"""A remote session that asks for a DRM plugin by the dl flag: the server honours it only with its own plugin loaded."""
+
+from __future__ import annotations
+
+import dataclasses
+from functools import partial
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import unshackle.core.cdm as cdm_mod
+from tests.drm_plugins import EXAMPLE, FLAGGED
+from tests.remote.sessions import launch_session
+from unshackle.core import plugins
+from unshackle.core.api import handlers, key_policy, server_keys
+from unshackle.core.api.errors import APIError
+from unshackle.core.api.key_policy import KeyPolicy
+from unshackle.core.cdm import loader
+from unshackle.core.config import config
+from unshackle.core.remote_protocol import APIErrorCode, Licensor
+from unshackle.core.run_plan import session_request
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The parent context the served service gets and the DRM system of each device the server loads."""
+    seen: dict[str, Any] = {"loads": []}
+
+    def instantiate(parent_ctx: Any, *a: Any) -> Any:
+        seen["ctx"] = parent_ctx
+        return SimpleNamespace(authenticate=lambda cookies, credential: None)
+
+    monkeypatch.setattr(key_policy, "load_service_config", lambda tag: {})
+    monkeypatch.setattr(handlers, "resolve_handler_proxy", lambda *a: (None, []))
+    monkeypatch.setattr(handlers, "load_full_cdm", lambda *a, **_: seen["loads"].append(a[2]))
+    monkeypatch.setattr(handlers.Services, "load", lambda tag: SimpleNamespace())
+    monkeypatch.setattr(handlers, "instantiate_service", instantiate)
+    monkeypatch.setattr(handlers, "request_policy", lambda request: KeyPolicy({"server_cdm": True}))
+    return seen
+
+
+def test_the_server_gives_the_requested_plugin_to_the_service_and_loads_its_device(
+    monkeypatch: pytest.MonkeyPatch, served: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": FLAGGED})
+    body = session_request({"plugin_drm": "example"}, {})
+
+    launch_session("EXAMPLE", "t", {**body, "cdm_type": "widevine"}, licensor=Licensor.SERVER_CDM)
+
+    assert body["dl_params"] == {"plugin_drm": "example"}
+    assert served["ctx"].params["plugin_drm"] == "example"
+    assert served["loads"] == ["example"]
+
+
+def test_a_server_without_the_plugin_answers_one_coded_line(
+    monkeypatch: pytest.MonkeyPatch, served: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": EXAMPLE})
+
+    with pytest.raises(APIError) as e:
+        launch_session("EXAMPLE", "t", {"dl_params": {"plugin_drm": "example"}}, licensor=Licensor.SERVER_CDM)
+
+    assert e.value.error_code is APIErrorCode.INVALID_PARAMETERS
+    assert e.value.message == "No loaded DRM plugin with a dl flag has the id 'example'"
+    assert "ctx" not in served
+
+
+def test_a_plugin_device_of_the_session_leaves_the_server_device_order_to_the_tracks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "cdm", {"EXAMPLE": {"widevine": "wv_a", "playready": "pr_b"}})
+    track = SimpleNamespace(drm=[type("PlayReady", (), {})()])
+    candidates = partial(server_keys.server_drm_candidates, "EXAMPLE", KeyPolicy({}), "example", [track])
+
+    assert candidates("example") == candidates(None) == ["playready", "widevine"]
+    assert candidates("widevine") == ["widevine", "playready"]
+
+
+@pytest.mark.parametrize(("default", "builds"), [("EXAMPLE_DEFAULT", ["EXAMPLE_DEFAULT"]), (None, [])])
+def test_the_server_builds_only_the_plugin_device_for_a_plugin_session(
+    monkeypatch: pytest.MonkeyPatch, default: str | None, builds: list[str]
+) -> None:
+    built: list[str] = []
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": dataclasses.replace(FLAGGED, default_device=default)})
+    monkeypatch.setattr(config, "cdm", {"EXAMPLE": "wv_device"})
+    monkeypatch.setattr(handlers, "device_system", lambda name, *a: "widevine" if name.startswith("wv_") else "example")
+    monkeypatch.setattr(loader, "find_device", lambda name, *a, **k: name == default and object())
+    monkeypatch.setattr(cdm_mod, "load_cdm", lambda name, **_: built.append(name) or SimpleNamespace(name=name))
+
+    handlers.load_full_cdm("EXAMPLE", None, "example")
+
+    assert built == builds

@@ -8,7 +8,7 @@ from typing import Any
 import click
 from click.core import ParameterSource
 
-from unshackle.core import providers
+from unshackle.core import plugins, providers
 from unshackle.core.dl_options import DL_OPTION_API_NAMES, FORWARDED_DL_PARAMS, cast_dl_params
 from unshackle.core.downloaders import default_max_workers, parse_speed_limit
 from unshackle.core.providers.anilist import parse_anilist_ref
@@ -191,6 +191,8 @@ def cast_plan(params: Mapping[str, Any], sent: Collection[str]) -> RunPlan:
     except click.BadParameter as e:
         raise PlanError(e.message) from None
     cast.update(cdm_name=params.get("cdm"), remote=bool(params.get("remote")), server=params.get("remote"))
+    if cast["plugin_drm"] is not None and not plugins.flagged(cast["plugin_drm"]):
+        raise PlanError(f"No loaded DRM plugin with a dl flag has the id {str(cast['plugin_drm'])[:64]!r}")
     sources = {
         name: ParameterSource.COMMANDLINE if PLAN_API_NAMES.get(name, name) in sent else ParameterSource.DEFAULT
         for name in cast
@@ -230,7 +232,12 @@ def session_request(params: Mapping[str, Any], service_params: dict[str, Any]) -
             if key in params:
                 dl_params[key] = bool(params[key])
         elif params.get(key) is not None:
-            dl_params[key] = [c.name if option.remote == "audio_codecs" else str(c) for c in params[key]]
+            value = params[key]
+            dl_params[key] = (
+                value
+                if option.remote == "value"
+                else [c.name if option.remote == "audio_codecs" else str(c) for c in value]
+            )
     if dl_params:
         body["dl_params"] = dl_params
     body["service_params"] = service_params

@@ -154,6 +154,7 @@ def server_drm_candidates(
     """
     app_config = policy.cdm_config()
     client = client_drm_type if client_drm_type in SYSTEMS else None
+    loaded = loaded if loaded in SYSTEMS else None
     settled = detect_cdm_type_for_service(service_tag, app_config, cdm_client)
     if settled:
         order = [settled]

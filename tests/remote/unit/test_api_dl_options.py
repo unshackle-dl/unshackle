@@ -25,7 +25,7 @@ CLI_ONLY = {DL_OPTION_ALIASES.get(name, name) for name, option in DL_OPTIONS.ite
 
 def test_the_table_decides_every_dl_option():
     """A new dl option fails here until DL_OPTIONS says whether the REST API takes it."""
-    cli_names = {p.name for p in dl.cli.params}
+    cli_names = {p.name for p in dl.cli.params} | {"plugin_drm"}
     assert {DL_OPTION_ALIASES.get(name, name) for name in DL_OPTIONS} == cli_names
     assert set(cast_dl_params(dl.cli, {})) == cli_names - CLI_ONLY
 

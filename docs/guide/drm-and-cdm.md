@@ -651,7 +651,8 @@ unshackle dl --skip-dl --all-drm --export EXAMPLE 81234567
 
 A DRM system that is not built in comes from a plugin. A plugin is a zip file or a folder that holds
 one Python package. Put it in [`directories.plugins`](../reference/configuration/directories.md).
-unshackle loads the plugins once per process, at the first DRM lookup, and never from a peer or a URL.
+unshackle loads the plugins once per process, when `dl` reads its options or at the first DRM lookup, and never
+from a peer or a URL.
 Restart `unshackle serve` after you add or replace a plugin.
 
 A plugin that does not load gives one warning that names its file and the full error. A track that needs that plugin
@@ -667,6 +668,21 @@ a plugin that licenses locally, at the licence step of a download, after the vau
 track: `--list` sends no licence, and `--vaults-only` and `--cdm-only` apply. A plugin decrypts each segment and then the merged file, or the
 merged file once. The README of each plugin gives its device files, its tools and its limits.
 
+- **The `dl` flag:** a plugin can give `dl` a flag of its own, `--<word>`, that makes the run license with the
+  plugin. Put the flag before the service tag: `unshackle dl --<word> EXAMPLE <title>`. `dl --help` shows the flag
+  only while unshackle loads the plugin; without it, the flag is an unknown option. With the flag, `dl` loads the
+  plugin device (the device that the `cdm` mapping names for the plugin, else the default device of the plugin)
+  and no Widevine or PlayReady device. The load log names that device, or says
+  `Licensing with the <label> DRM plugin and no CDM` for a plugin with no device. A Widevine or PlayReady track of
+  the run loads its device at its licence step. `--cdm <name>` still names a device of its own DRM system: a
+  Widevine device licenses only the Widevine tracks of the run.
+
+  The service must declare a licence path for the plugin. Without one, the run stops before the service starts with
+  `<service> cannot license with the <label> DRM plugin`. Without the flag, a run behaves as before, and the
+  `dl` config block cannot set the flag. A plugin whose word is already a `dl` option does not load.
+  Over `--remote`, the client sends the request to the server, which refuses it with
+  `No loaded DRM plugin with a dl flag has the id '<id>'` when it does not load that plugin. A REST download
+  job takes the plugin id as `plugin_drm`.
 - **Devices:** a plugin device file is `<name><suffix>`, with the suffix that the plugin sets. A plugin
   can carry its own device files and name a default device. unshackle looks for a device in
   `directories.wvds`, then in `directories.prds`, then in the device files of the plugin, so your own

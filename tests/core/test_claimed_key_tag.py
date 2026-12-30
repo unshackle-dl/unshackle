@@ -42,6 +42,7 @@ from unshackle.core.cdm.detect import cdm_type_stub
 from unshackle.core.constants import DOWNLOAD_CANCELLED
 from unshackle.core.drm import CustomDRM, PlayReady, Widevine, cenc, key_resolution, verify
 from unshackle.core.drm.custom import PEER_KEYS
+from unshackle.core.drm.discovery import ensure_track_drm
 from unshackle.core.manifests import HLS
 from unshackle.core.manifests.hls_key_plan import HlsKeyPlan, served_drms, uri_kid
 from unshackle.core.plugins import DrmPlugin
@@ -1190,3 +1191,59 @@ def test_without_a_preference_for_the_plugin_the_widevine_and_playready_tags_giv
 
     assert track.drm is not None
     assert [type(drm) for drm in track.drm] == [Widevine, PlayReady]
+
+
+@pytest.mark.parametrize(
+    ("claims", "drm_types"), [({"com.example.claimed"}, [CustomDRM]), (set(), [Widevine, PlayReady])]
+)
+def test_on_the_server_a_preference_for_the_plugin_replaces_the_widevine_drm_of_the_master_playlist(
+    claimed: None, claims: set[str], drm_types: list[type]
+) -> None:
+    track = prefetched(None)
+    assert track.load_drm_from_playlist(claims={"com.example.claimed"}) is True
+    track.drm_preference = "claimed"
+
+    ensure_track_drm(track, claims=claims)
+
+    assert [type(drm) for drm in track.drm or []] == drm_types
+
+
+def held_widevine(track: Video) -> list[Any]:
+    """The Widevine and PlayReady DRM that the master playlist gives the track, with the plugin preferred after."""
+    assert track.load_drm_from_playlist(claims={"com.example.claimed"}) is True
+    track.drm_preference = "claimed"
+    assert track.drm is not None
+    return track.drm
+
+
+def test_on_the_server_a_track_keeps_its_drm_when_the_reread_fails_or_gives_no_plugin_drm(
+    claimed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    track = prefetched(None)
+    held = held_widevine(track)
+
+    monkeypatch.setattr(
+        Video, "load_drm_from_playlist", lambda *a, **k: (_ for _ in ()).throw(click.ClickException("x"))
+    )
+    with pytest.raises(click.ClickException):
+        ensure_track_drm(track, claims={"com.example.claimed"})
+    assert track.drm is held
+
+    monkeypatch.setattr(Video, "load_drm_from_playlist", lambda self, *a, **k: setattr(self, "drm", [Widevine]) or True)
+    ensure_track_drm(track, claims={"com.example.claimed"})
+    assert track.drm is held
+
+
+@pytest.mark.parametrize("change", ["custom", "dash"])
+def test_on_the_server_a_track_with_a_plugin_drm_or_of_dash_is_not_read_again(claimed: None, change: str) -> None:
+    track = prefetched(None)
+    held = held_widevine(track)
+    if change == "custom":
+        held.append(CustomDRM("claimed", kids=[KID]))
+    else:
+        track.descriptor = Track.Descriptor.DASH
+    track.data["hls"] = {}
+
+    ensure_track_drm(track, claims={"com.example.claimed"})
+
+    assert track.drm is held

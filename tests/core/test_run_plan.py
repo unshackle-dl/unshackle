@@ -8,7 +8,9 @@ from typing import Any
 import pytest
 from click.core import ParameterSource
 
+from tests.drm_plugins import EXAMPLE, FLAGGED
 from unshackle.commands.dl import apply_service_dl_overrides, dl
+from unshackle.core import plugins
 from unshackle.core.api.errors import categorize_exception
 from unshackle.core.config import config
 from unshackle.core.dl_options import FORWARDED_DL_PARAMS
@@ -176,16 +178,17 @@ def test_the_served_plan_reads_what_session_request_sends(args: tuple[str, ...],
     body = session_request(sent, {})
     plan = served_plan(body, "http://proxy", "work")
     forwarded = [*SESSION_DL_KEYS, *(key for key, _ in FORWARDED_DL_PARAMS), "no_proxy"]
-    assert {k: plan.params[k] for k in forwarded} == {k: sent[k] for k in forwarded}
+    assert {k: plan.params[k] for k in forwarded} == {k: sent.get(k) for k in forwarded}
     assert (plan.params["proxy"], plan.params["profile"]) == ("http://proxy", "work")
     assert plan.sources["range_"] is ParameterSource.COMMANDLINE
     assert plan.sources["workers"] is ParameterSource.DEFAULT
     assert session_request(served_plan(body).params, {}) == body
 
 
-def test_every_forwarded_option_round_trips_off_its_default() -> None:
+def test_every_forwarded_option_round_trips_off_its_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """A new ``remote=`` kind fails here until session_request and served_plan both carry it."""
-    off_default = {"langs": ["es-419", "ko"], "audio_codecs": [Audio.Codec.EC3], "flag": True}
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": FLAGGED})
+    off_default = {"langs": ["es-419", "ko"], "audio_codecs": [Audio.Codec.EC3], "flag": True, "value": "example"}
     sent = {**cli_params(), **{key: off_default[str(option.remote)] for key, option in FORWARDED_DL_PARAMS}}
     params = served_plan(session_request(sent, {})).params
     assert {key: params[key] for key, _ in FORWARDED_DL_PARAMS} == {key: sent[key] for key, _ in FORWARDED_DL_PARAMS}
@@ -266,3 +269,18 @@ def test_no_proxy_counts_by_truth_value_as_the_proxy_gate_reads_it(value: Any, e
 def test_the_served_plan_refuses_an_unknown_value(data: dict[str, Any], key: str) -> None:
     with pytest.raises(PlanError, match=f"Invalid {key}"):
         served_plan({**data, "service_params": {}})
+
+
+def test_a_plugin_drm_reaches_a_job_and_a_served_service_only_when_this_machine_loaded_the_plugin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": FLAGGED})
+    assert api_plan({"plugin_drm": "example"}).params["plugin_drm"] == "example"
+    assert served_plan({"dl_params": {"plugin_drm": "example"}}).params["plugin_drm"] == "example"
+    assert api_plan({}).params["plugin_drm"] is None
+
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": EXAMPLE})
+    for plan in (lambda: api_plan({"plugin_drm": "example"}), lambda: served_plan({"dl_params": {"plugin_drm": [1]}})):
+        with pytest.raises(PlanError, match="^No loaded DRM plugin with a dl flag has the id ") as e:
+            plan()
+        assert categorize_exception(e.value).error_code is APIErrorCode.INVALID_PARAMETERS

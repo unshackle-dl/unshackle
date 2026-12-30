@@ -243,6 +243,13 @@ accepted URL/ID formats and options there.
     licenses it at the licence step. To pick streams by the device, read the
     device with `ctx.obj.cdm_for("<plugin id>")`.
     `ctx.obj.cdm_for` is `None` where nothing licenses, for example in a search.
+
+    A DRM plugin can give `dl` a flag of its own, such as `dl --<word>`, that asks for its licence path. Name
+    the plugin id in `PLUGIN_DRMS`, and read `self.plugin_drm` (the plugin id, or `None`; set before `__init__`
+    runs) to pick that path. Do not add a service option for it. With the flag, `ctx.obj.cdm` is the plugin
+    device or `None`, never a Widevine or PlayReady device. A run with the flag of a plugin that
+    `PLUGIN_DRMS` does not name stops before the service starts.
+
     A service with two client APIs, such as a TV API and a web API, reads the client kinds of the
     `cdm` entry in `self.cdm_clients` (set before `__init__` runs), selects its API, and sets
     `self.cdm_client` to the kind of that API (a value that is not in `cdm_clients` counts as no

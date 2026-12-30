@@ -300,7 +300,7 @@ missing or a vault's credentials expired. This finds that before a job does.
 `failing` (a required one
 is). Player binaries are not checked: a headless server never has one and it plays nothing.
 Each check is `ok`, `warn` or `fail`. Check ids are the binary names, `cdm`,
-`plugin:<id>` (a loaded plugin with its version), `plugin_failure:<name>` (a `warn` with the
+`plugin:<id>` (a loaded plugin with its version, and the `dl` flag that it gives as `, dl --<word>`), `plugin_failure:<name>` (a `warn` with the
 reason why the plugin in that folder or zip file did not load),
 `vault:<name>` (the vault's configured `name`, so two vaults of the same type stay apart),
 `bad_keys` and `proxies`. `bad_keys` warns when the vaults hold no `SQLite` entry, because only

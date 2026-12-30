@@ -1325,6 +1325,12 @@ async def download(request: web.Request) -> web.Response:
                   License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. A DRM system
                   sends a challenge only for a KID that no key vault has, unless `cdm_only` is true. Not valid with
                   `cdm`, which selects one device.
+              plugin_drm:
+                type: string
+                description: >-
+                  The id of a DRM plugin of this server to license with, as the dl flag of that plugin does. The
+                  service must have a licence path for it. The server refuses a plugin that it has not loaded with
+                  INVALID_PARAMETERS.
               export:
                 type: boolean
                 default: false
@@ -2326,6 +2332,11 @@ async def session_create(request: web.Request) -> web.Response:
                   exact_lang:
                     type: boolean
                     default: false
+                  plugin_drm:
+                    type: string
+                    description: |
+                      The id of the DRM plugin that the client's dl flag asks for. The server refuses a
+                      plugin that it has not loaded with INVALID_PARAMETERS.
               server_cdm:
                 type: boolean
                 description: |

@@ -40,6 +40,7 @@ BUILT_IN = ("widevine", "playready", "clearkey", "clearkeycenc", "clearkeyctr", 
 DEVICE_SYSTEMS = ("widevine", "playready")
 DRM_TYPES = ("FairPlay",)
 ID = re.compile(r"[a-z][a-z0-9_]*")
+FLAG = re.compile(r"[a-z][a-z0-9-]*")
 BUNDLE_PLATFORMS = {
     ("linux", "x86_64"): "linux-x86_64",
     ("linux", "aarch64"): "linux-aarch64",
@@ -85,6 +86,8 @@ class DrmPlugin:
     ``version`` goes to a remote server with the id. ``device_facts`` names the device attributes a service may read
     to pick streams; a remote client sends their values, never a path or a device file, so that a server whose session
     the client's device licenses gives the service a stand-in with them.
+    ``dl_flag`` is the word of the ``dl --<word>`` flag that makes a run license with this plugin, with
+    ``dl_flag_help`` as its help text; dl has the flag only while the registry holds the plugin.
     """
 
     id: str
@@ -106,10 +109,14 @@ class DrmPlugin:
     keyformats: tuple[str, ...] = ()
     drm_type: str | None = None
     clear_cipher: Callable[[CustomDRM], ClearKeyCTR] | None = None
+    dl_flag: str | None = None
+    dl_flag_help: str = ""
 
     def __post_init__(self) -> None:
         if not ID.fullmatch(self.id):
             raise ValueError(f"Bad DRM plugin id {self.id!r}")
+        if self.dl_flag is not None and not FLAG.fullmatch(self.dl_flag):
+            raise ValueError(f"Bad dl flag {self.dl_flag!r} of DRM plugin {self.id!r}")
         if self.licensing not in ("held", "local", "service") or self.media not in ("cenc", "own"):
             raise ValueError(f"Bad licensing or media of DRM plugin {self.id!r}")
         if self.mode not in ("segment", "track"):
@@ -209,6 +216,12 @@ def get(plugin_id: Any) -> DrmPlugin | None:
     return plugins().get(plugin_id) if isinstance(plugin_id, str) else None
 
 
+def flagged(plugin_id: Any) -> DrmPlugin | None:
+    """The loaded plugin that adds the DRM system ``plugin_id`` when it has a dl flag, else None."""
+    plugin = get(plugin_id)
+    return plugin if plugin and plugin.dl_flag else None
+
+
 def claiming(keyformat: str | None) -> DrmPlugin | None:
     """The loaded plugin that licenses the EXT-X-KEY KEYFORMAT ``keyformat``, or None."""
     wanted = (keyformat or "").lower()
@@ -234,6 +247,8 @@ def load_folder(folder: Path) -> dict[str, DrmPlugin | DevicePlugin]:
             if not (path.suffix == ".zip" or (path / "__init__.py").is_file()):
                 continue
             plugin = load_plugin(path)
+            if isinstance(plugin, DrmPlugin) and plugin.dl_flag and plugin.dl_flag in dl_words(found):
+                raise ValueError(f"dl already has the option --{plugin.dl_flag}")
         except (Exception, SystemExit) as e:
             log.warning(f"DRM plugin {path.name} failed to load: {e!r}")
             FAILURES[path.stem] = load_reason(e)
@@ -244,6 +259,18 @@ def load_folder(folder: Path) -> dict[str, DrmPlugin | DevicePlugin]:
             continue
         found[plugin.id] = plugin
     return found
+
+
+def dl_words(found: dict[str, DrmPlugin | DevicePlugin]) -> set[str]:
+    """The words of the long dl options, with the flags of the plugins in ``found``."""
+    from unshackle.commands.dl import dl
+
+    options = {opt for param in dl.cli.params for opt in (*param.opts, *param.secondary_opts)}
+    return (
+        {"help"}
+        | {opt[2:] for opt in options if opt.startswith("--")}
+        | {plugin.dl_flag for plugin in found.values() if isinstance(plugin, DrmPlugin) and plugin.dl_flag}
+    )
 
 
 def load_reason(error: BaseException) -> str:
@@ -352,6 +379,7 @@ __all__ = (
     "bundled_tool",
     "claiming",
     "failures",
+    "flagged",
     "get",
     "load_folder",
     "load_plugin",

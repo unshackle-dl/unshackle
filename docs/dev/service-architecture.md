@@ -569,7 +569,8 @@ tag, and two tags never share one key ID. A clear init segment takes no stand-in
 
 unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
 when `track.drm_preference` names the plugin id. A preference that names a plugin also turns off the
-[FairPlay bridge](#the-fairplay-bridge-hook) for that track.
+[FairPlay bridge](#the-fairplay-bridge-hook) for that track. Over `--remote`, the server follows the same preference:
+it licenses the tag of the plugin also when the master playlist gives the track a Widevine or PlayReady DRM.
 
 A plugin can name the DRM type that such a track shows, for example `FairPlay`, in the content-key tree, the logs and
 the REST track list, also over a label that a peer sends. That name changes no licence and no decryption. Before the
@@ -615,8 +616,10 @@ stops with `Cannot license the <label> DRM of track <id> over --remote or an imp
 
 The EXAMPLE service shows native FairPlay through the private `fairplay` DRM plugin. FairPlay is opt-in:
 
-- The `--fairplay` flag makes `get_tracks()` request the HLS FairPlay asset. Without the flag, the service
-  requests the DASH asset for Widevine or PlayReady.
+- The service declares `PLUGIN_DRMS = ("fairplay",)`. The `dl --fairplay` flag of the plugin sets
+  `self.plugin_drm` to `"fairplay"` before `__init__` runs, and `dl` loads no Widevine or PlayReady device at the
+  start. With it, `get_tracks()` requests the HLS FairPlay asset. Without it, the service requests the DASH asset
+  for Widevine or PlayReady. The service has no option of its own for FairPlay.
 - `get_tracks()` puts the certificate URL and the licence URL of the asset in `track.extra`, and sets
   `track.drm_preference = "fairplay"` on the FairPlay tracks.
 - `get_fairplay_service_certificate` and `get_fairplay_license` read these URLs from `track.extra`.

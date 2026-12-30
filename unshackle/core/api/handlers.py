@@ -999,7 +999,9 @@ def launch_served(
             )
         else:
             follows_client = True
-        cdm_type = data.get("cdm_type") if follows_client else None
+        dl_params = data.get("dl_params")
+        requested = plugins.flagged(dl_params.get("plugin_drm")) if isinstance(dl_params, dict) else None
+        cdm_type = requested.id if requested else (data.get("cdm_type") if follows_client else None)
         cdm = load_full_cdm(service, profile, cdm_type, key_config)
         if drm_system(cdm_type) in (None, "widevine", "playready"):
             followed_name = choose_cdm(key_config.cdm, service, profile, cdm_type).name
@@ -2368,6 +2370,8 @@ def run_health_checks(checks: list[dict[str, Any]] | None = None) -> list[dict[s
 
     for plugin_id, plugin in plugins.registry().items():
         version = str(getattr(plugin, "version", "") or "loaded")
+        if flag := getattr(plugin, "dl_flag", None):
+            version += f", dl --{flag}"
         checks.append(health_check(f"plugin:{plugin_id}", f"plugin {plugin_id}", lambda v=version: ("ok", v)))
     for name, reason in plugins.failures().items():
         checks.append(health_check(f"plugin_failure:{name}", f"plugin {name}", lambda r=reason: ("warn", r)))

@@ -11,7 +11,7 @@ from unshackle.core.utils.service_params import cast_service_options
 DL_OPTION_ALIASES = {"range": "range_", "list": "list_"}
 DL_OPTION_API_NAMES = {click_name: api_name for api_name, click_name in DL_OPTION_ALIASES.items()}
 
-RemoteKind = Literal["langs", "audio_codecs", "flag"]
+RemoteKind = Literal["langs", "audio_codecs", "flag", "value"]
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,7 @@ DL_OPTIONS: dict[str, ApiOption | None] = {
     "split_audio": ApiOption(None),
     "skip_dl": ApiOption(False),
     "license_first": ApiOption(False),
+    "plugin_drm": ApiOption(None, remote="value"),
     "all_drm": ApiOption(False),
     "export": ApiOption(False),
     "cdm_only": ApiOption(None),
@@ -127,6 +128,7 @@ DL_OPTIONS: dict[str, ApiOption | None] = {
 """Every dl option, by its API and config name (``DL_OPTION_ALIASES`` gives the click name where it differs).
 
 An option the REST API takes has an ``ApiOption``; a ``CLI_ONLY`` option never reaches dl from the API.
+``plugin_drm`` has a click option only while a DRM plugin with a dl flag is loaded, and no config name.
 """
 
 DEFAULT_DOWNLOAD_PARAMS: dict[str, Any] = {name: option.default for name, option in DL_OPTIONS.items() if option}
