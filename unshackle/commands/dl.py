@@ -1798,7 +1798,7 @@ class dl:
             if self.cdm:
                 self.log_loaded_cdm(self.cdm)
             elif plugin := plugins.get(self.plugin_drm):
-                self.log.info(f"Licensing with the {plugin.label} DRM plugin and no CDM")
+                self.log.info(f"Licensing with the {plugin.label} DRM plugin")
 
         if ctx.params.get("local_proxy"):
             require_alone_local_proxy(ctx)

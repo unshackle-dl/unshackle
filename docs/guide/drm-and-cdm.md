@@ -673,7 +673,7 @@ merged file once. The README of each plugin gives its device files, its tools an
   only while unshackle loads the plugin; without it, the flag is an unknown option. With the flag, `dl` loads the
   plugin device (the device that the `cdm` mapping names for the plugin, else the default device of the plugin)
   and no Widevine or PlayReady device. The load log names that device, or says
-  `Licensing with the <label> DRM plugin and no CDM` for a plugin with no device. A Widevine or PlayReady track of
+  `Licensing with the <label> DRM plugin` for a plugin with no device. A Widevine or PlayReady track of
   the run loads its device at its licence step. `--cdm <name>` still names a device of its own DRM system: a
   Widevine device licenses only the Widevine tracks of the run.
 

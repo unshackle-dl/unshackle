@@ -107,7 +107,7 @@ def test_a_plugin_with_no_device_runs_with_no_cdm(
 
     assert builds == []
     assert run.cdm is None
-    assert "Licensing with the EXAMPLE DRM plugin and no CDM" in caplog.text
+    assert "Licensing with the EXAMPLE DRM plugin" in caplog.text
 
 
 def test_the_plugin_device_follows_the_client_kind_and_no_other_device_loads(
