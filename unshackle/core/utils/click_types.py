@@ -168,6 +168,7 @@ class ContextData:
         cdm_for: Callable[[str, int | None], Any] | None = None,
         cdm_clients: tuple[str, ...] = (),
         follow_client: Callable[[Any], None] | None = None,
+        plugin_drm: str | None = None,
     ) -> None:
         self.config = config
         self.cdm = cdm
@@ -178,6 +179,7 @@ class ContextData:
         self.cdm_for = cdm_for
         self.cdm_clients = cdm_clients
         self.follow_client = follow_client
+        self.plugin_drm = plugin_drm
 
 
 SECONDS_RANGE = re.compile(r"(\d{1,18})-(\d{1,18})")

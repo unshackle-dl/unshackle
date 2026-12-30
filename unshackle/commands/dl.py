@@ -92,7 +92,7 @@ from unshackle.core.proxies.resolve import (
 from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.run_plan import PlanError, RunOutcome, RunStopped, bitrate_range, check_options
 from unshackle.core.service import check_plugin_drm, grow_session_pool
-from unshackle.core.services import ROUTING_PARAMS, Services, help_run
+from unshackle.core.services import ROUTING_PARAMS, Services, ensure_loaded, help_run
 from unshackle.core.stream_mux import StreamMux, streamable
 from unshackle.core.temp import low_free_space, temp_root, with_task_temp
 from unshackle.core.title_metadata import Enrichment, TitleMetadata, apply_enrich
@@ -1775,9 +1775,10 @@ class dl:
             return
 
         self.cdm_override = ctx.params.get("cdm_name")
-        self.plugin_drm = ctx.params.get("plugin_drm")
-        if self.plugin_drm and not self.is_remote and not Services.is_import(ctx):
-            check_plugin_drm(Services.load(self.service), self.plugin_drm)
+        self.plugin_drm = self.run_plugin_drm(ctx)
+        if self.plugin_drm and not ctx.params.get("plugin_drm") and ctx.params.get("all_drm"):
+            ctx.params["all_drm"] = False
+            self.log.warning(f"--all-drm is ignored: {self.service} licenses with one DRM plugin only")
         cdm_only = ctx.params.get("cdm_only")
 
         if cdm_only:
@@ -1850,6 +1851,7 @@ class dl:
                 cdm_entry=self.cdm_from_service_entry(),
                 cdm_for=self.cdm_for,
                 cdm_clients=self.run_cdm_clients(),
+                plugin_drm=self.plugin_drm,
             ),
         )
 
@@ -3378,7 +3380,7 @@ class dl:
         return cdm
 
     def preselect_cdm(self, videos: Sequence[Video]) -> None:
-        """Make the device of the run's DRM system for the highest video height the run device; a plugin flag keeps its."""
+        """Make the device of the run's DRM system for the highest video height the run device; a plugin DRM run keeps its."""
         if self.plugin_drm:
             return
         highest_quality = max((track.height for track in videos if track.height), default=0)
@@ -3421,6 +3423,27 @@ class dl:
     def run_cdm_clients(self) -> tuple[str, ...]:
         """The client kinds of the service's ``cdm`` entry, without its credential profile names; none with ``--cdm``."""
         return () if self.cdm_override else service_clients(config.cdm, self.service, config.credentials)
+
+    def run_plugin_drm(self, ctx: click.Context) -> str | None:
+        """The DRM plugin of the run: the dl flag's, else the ``SOLE_DRM`` of the service.
+
+        Over ``--remote`` the server's service list gives ``SOLE_DRM``, and a failed list leaves its error to the
+        remote session create. An import reads it from a service that loads on this machine.
+        """
+        flag = ctx.params.get("plugin_drm")
+        if not self.is_remote and not Services.is_import(ctx):
+            return check_plugin_drm(Services.load(self.service), flag)
+        if flag:
+            return flag
+        if not self.is_remote:
+            return getattr(ensure_loaded(self.service), "SOLE_DRM", None)
+        from unshackle.core.remote_service import find_remote_service
+
+        try:
+            services = Services.fetch_remote_services(ctx.params.get("server")) or []
+        except click.ClickException:
+            return None
+        return (find_remote_service(services, self.service) or {}).get("sole_drm")
 
     def load_run_cdm(self) -> Any:
         """The device of the run with no quality known, of the requested DRM plugin when there is one.

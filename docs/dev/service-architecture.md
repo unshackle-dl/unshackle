@@ -620,6 +620,8 @@ The EXAMPLE service shows native FairPlay through the private `fairplay` DRM plu
   `self.plugin_drm` to `"fairplay"` before `__init__` runs, and `dl` loads no Widevine or PlayReady device at the
   start. With it, `get_tracks()` requests the HLS FairPlay asset. Without it, the service requests the DASH asset
   for Widevine or PlayReady. The service has no option of its own for FairPlay.
+- A service whose every encrypted track carries the DRM of one plugin sets `SOLE_DRM` to the plugin id in place of
+  `PLUGIN_DRMS`. Each run of it then licenses as with the flag of that plugin, so the user gives no flag.
 - `get_tracks()` puts the certificate URL and the licence URL of the asset in `track.extra`, and sets
   `track.drm_preference = "fairplay"` on the FairPlay tracks.
 - `get_fairplay_service_certificate` and `get_fairplay_license` read these URLs from `track.extra`.

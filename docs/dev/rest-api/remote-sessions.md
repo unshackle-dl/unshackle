@@ -237,7 +237,9 @@ create.
 array of audio codec names or `dl -a` aliases such as `ddp`), `forced_subs` and `exact_lang`
 (booleans), and `plugin_drm`, the id of the DRM plugin that the `dl` flag of the client asks for. The server
 refuses a `plugin_drm` of a plugin that it does not load, or that has no `dl` flag, with `INVALID_PARAMETERS`, and
-loads the device of that plugin in place of its Widevine or PlayReady device. The service reads them from `ctx.parent.params`, never as service options, so a service
+loads the device of that plugin in place of its Widevine or PlayReady device. A service with `SOLE_DRM`
+(`sole_drm` in `/api/services`) gets the same device load with no `plugin_drm`; the client then sends the plugin id
+as `cdm_type` only when it loads that plugin. The service reads them from `ctx.parent.params`, never as service options, so a service
 option with the same name does not get them. The server uses the `dl` default for each absent value:
 `lang` is `["orig"]`, `s_lang` is `["all"]`, `v_lang`, `a_lang` and `acodec` are `[]`, and `forced_subs` and `exact_lang` are
 `false`. An empty array is a valid value and stays empty. The server does not get the `dl` mode flags

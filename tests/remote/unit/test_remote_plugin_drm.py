@@ -1,4 +1,4 @@
-"""A remote session that asks for a DRM plugin by the dl flag: the server honours it only with its own plugin loaded."""
+"""A remote session of a DRM plugin, by the dl flag or the service's SOLE_DRM: the server loads only its device."""
 
 from __future__ import annotations
 
@@ -13,13 +13,14 @@ import unshackle.core.cdm as cdm_mod
 from tests.drm_plugins import EXAMPLE, FLAGGED
 from tests.remote.sessions import launch_session
 from unshackle.core import plugins
-from unshackle.core.api import handlers, key_policy, server_keys
+from unshackle.core.api import handlers, key_policy, routes, server_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.api.key_policy import KeyPolicy
 from unshackle.core.cdm import loader
 from unshackle.core.config import config
 from unshackle.core.remote_protocol import APIErrorCode, Licensor
 from unshackle.core.run_plan import session_request
+from unshackle.core.service import Service
 
 pytestmark = pytest.mark.unit
 
@@ -66,6 +67,35 @@ def test_a_server_without_the_plugin_answers_one_coded_line(
     assert e.value.error_code is APIErrorCode.INVALID_PARAMETERS
     assert e.value.message == "No loaded DRM plugin with a dl flag has the id 'example'"
     assert "ctx" not in served
+
+
+@pytest.mark.parametrize(
+    ("loaded", "licensor", "loads"),
+    [
+        ({"example": EXAMPLE}, Licensor.SERVER_CDM, ["example"]),
+        ({}, Licensor.SERVER_CDM, []),
+        ({"example": EXAMPLE}, Licensor.NO_DEVICE, ["example"]),
+        ({"example": EXAMPLE}, Licensor.CLIENT_DEVICE, []),
+    ],
+)
+def test_the_server_loads_no_widevine_or_playready_device_for_a_sole_plugin_service(
+    monkeypatch: pytest.MonkeyPatch, served: dict[str, Any], loaded: dict, licensor: Licensor, loads: list[str]
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", loaded)
+    monkeypatch.setattr(handlers.Services, "load", lambda tag: SimpleNamespace(SOLE_DRM="example"))
+
+    launch_session("EXAMPLE", "t", {"cdm_type": "widevine"}, licensor=licensor)
+
+    assert served["loads"] == loads
+
+
+def test_the_service_list_names_the_sole_plugin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(routes, "SERVICE_DETAILS", {})
+    sole = {"EXAMPLE": "example", "OTHER": None}
+    monkeypatch.setattr(routes.Services, "load", lambda tag: type(tag, (Service,), {"SOLE_DRM": sole[tag]}))
+
+    assert routes.service_details("EXAMPLE")["sole_drm"] == "example"
+    assert "sole_drm" not in routes.service_details("OTHER")
 
 
 def test_a_plugin_device_of_the_session_leaves_the_server_device_order_to_the_tracks(

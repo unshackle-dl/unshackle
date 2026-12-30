@@ -130,6 +130,7 @@ Field notes:
 | `has_search` | Whether the service supports `POST /api/search`. |
 | `anonymous_search` | Whether `POST /api/search` operates with no login for this service. The server then ignores `credentials` and `cookies` on a search. |
 | `has_drm` | Whether the service overrides a Widevine or PlayReady licence hook. |
+| `sole_drm` | The id of the DRM plugin that licenses every encrypted track of the service (`SOLE_DRM`). Absent otherwise. A `--remote` client then loads no Widevine or PlayReady device for the service. |
 | `pending_update` | Set to `true` while a service repository refresh waits for this service's jobs to finish before it swaps in the new code. Absent otherwise. |
 | `server_accounts` | Present when the server lends its own accounts for this service: `{regions: ["ca", "gb"], global: bool}`, the regions those accounts cover. A client sends no credentials, cookies, or cache for such a service. |
 | `auth_methods` | Declared or inferred auth methods, e.g. `["cookies"]`, `["credentials"]`. |

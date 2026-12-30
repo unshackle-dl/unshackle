@@ -645,6 +645,8 @@ unshackle dl --skip-dl --all-drm --export EXAMPLE 81234567
       route: the DRM system of the track's `drm_preference`, else of the configured CDM, licenses it.
     - A remote session that the server CDM licenses, and `unshackle import`. unshackle
       shows a warning and ignores the flag.
+    - A service that licenses every encrypted track with one DRM plugin, when you give no
+      plugin flag. unshackle shows a warning and ignores the flag.
     - A remote CDM that stores content keys can answer without a challenge to the service.
 
 ## DRM plugins
@@ -683,6 +685,11 @@ merged file once. The README of each plugin gives its device files, its tools an
   Over `--remote`, the client sends the request to the server, which refuses it with
   `No loaded DRM plugin with a dl flag has the id '<id>'` when it does not load that plugin. A REST download
   job takes the plugin id as `plugin_drm`.
+
+  A service that licenses every encrypted track with one plugin needs no flag: each run of it licenses with that
+  plugin and loads no Widevine or PlayReady device. When unshackle does not load that plugin, no device loads and
+  no load line shows. Then a track of a local run stops with `No DRM plugin '<id>' is installed`, and a
+  `--remote` run and an import get their content keys as before.
 - **Devices:** a plugin device file is `<name><suffix>`, with the suffix that the plugin sets. A plugin
   can carry its own device files and name a default device. unshackle looks for a device in
   `directories.wvds`, then in `directories.prds`, then in the device files of the plugin, so your own

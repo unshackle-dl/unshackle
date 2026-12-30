@@ -135,9 +135,12 @@ class TrackRequest:
 T = TypeVar("T")
 
 
-def check_plugin_drm(service: "type[Service]", plugin_drm: str | None) -> None:
-    """Stop the run when it asks for the DRM plugin ``plugin_drm`` and ``service`` declares no licence path for it."""
-    if plugin_drm and plugin_drm not in service.PLUGIN_DRMS:
+def check_plugin_drm(service: "type[Service]", plugin_drm: str | None) -> str | None:
+    """The DRM plugin a run of ``service`` licenses with: the dl flag's ``plugin_drm``, else ``SOLE_DRM``.
+
+    Stops the run when the flag names a plugin that ``service`` declares no licence path for.
+    """
+    if plugin_drm and plugin_drm not in (*service.PLUGIN_DRMS, service.SOLE_DRM):
         plugin = plugins.get(plugin_drm)
         raise coded(
             click.ClickException(
@@ -145,6 +148,7 @@ def check_plugin_drm(service: "type[Service]", plugin_drm: str | None) -> None:
             ),
             APIErrorCode.INVALID_PARAMETERS,
         )
+    return plugin_drm or service.SOLE_DRM
 
 
 class Service(TitleSource):
@@ -184,13 +188,15 @@ class Service(TitleSource):
             `dl --license-first`, locally and over `--remote`. The user cannot turn it off; `--skip-dl` skips it.
         PLUGIN_DRMS: The ids of the DRM plugins that the service has a licence path for. A run with the dl flag of
             another plugin stops before the service is made.
+        SOLE_DRM: The id of the DRM plugin whose DRM every encrypted track of the service carries. A run with no
+            dl flag licenses with it, as with its flag, so no Widevine or PlayReady device loads at the start.
         cdm_client: The client kind the service uses, such as `"tv"` or `"web"`; it picks the device of a `cdm` entry
             keyed by it. Set it when the service knows it: in `__init__`, `authenticate()` or `get_tracks()`.
         cdm_clients: The client kinds the run can license with, in lower case, such as `("tv", "web")`: the client keys
             of the `cdm` entry that the licence reads. Core sets it before `__init__` runs. Read it to pick a client
             path, then set `cdm_client` to the kind of that path.
-        plugin_drm: The id of the DRM plugin whose dl flag the run gives, else None. Core sets it before `__init__`
-            runs. Take the licence path of that plugin when it is set.
+        plugin_drm: The id of the DRM plugin whose dl flag the run gives, else `SOLE_DRM`. Core sets it before
+            `__init__` runs. Take the licence path of that plugin when it is set.
         config (dict): The `config.yaml` of the service with the `services.<TAG>` block of `unshackle.yaml`
             merged over it.
         log (logging.Logger): A logger named after the service class.
@@ -216,13 +222,14 @@ class Service(TitleSource):
     SERVER_DEVICE_OPTIONS: tuple[str, ...] = ()
     IDENTITY_CACHE: tuple[str, ...] = ()
     PLUGIN_DRMS: tuple[str, ...] = ()
+    SOLE_DRM: str | None = None
     cdm_client: str | None = None
     cdm_clients: tuple[str, ...] = ()
     plugin_drm: str | None = None
 
     def __new__(cls, ctx: click.Context | None = None, *args: Any, **kwargs: Any) -> Self:
-        plugin_drm = (getattr(getattr(ctx, "parent", None), "params", None) or {}).get("plugin_drm")
-        check_plugin_drm(cls, plugin_drm)
+        flag = (getattr(getattr(ctx, "parent", None), "params", None) or {}).get("plugin_drm")
+        plugin_drm = check_plugin_drm(cls, flag)
         service = super().__new__(cls)
         service.cdm_clients = tuple(getattr(getattr(ctx, "obj", None), "cdm_clients", ()))
         service.plugin_drm = plugin_drm

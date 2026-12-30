@@ -1001,21 +1001,25 @@ def launch_served(
             follows_client = True
         dl_params = data.get("dl_params")
         requested = plugins.flagged(dl_params.get("plugin_drm")) if isinstance(dl_params, dict) else None
-        cdm_type = requested.id if requested else (data.get("cdm_type") if follows_client else None)
-        cdm = load_full_cdm(service, profile, cdm_type, key_config)
-        if drm_system(cdm_type) in (None, "widevine", "playready"):
-            followed_name = choose_cdm(key_config.cdm, service, profile, cdm_type).name
+        plugin_id = requested.id if requested else getattr(service_module, "SOLE_DRM", None)
+        if plugin_id:
+            cdm = load_full_cdm(service, profile, plugin_id, key_config) if plugins.get(plugin_id) else None
+        else:
+            cdm_type = data.get("cdm_type") if follows_client else None
+            cdm = load_full_cdm(service, profile, cdm_type, key_config)
+            if drm_system(cdm_type) in (None, "widevine", "playready"):
+                followed_name = choose_cdm(key_config.cdm, service, profile, cdm_type).name
 
-            def follow_client(served: Any) -> None:
-                """Load the server's device for the client kind that ``served`` reports, when it names another device."""
-                nonlocal followed_name
-                kind = reported_client(served)
-                name = choose_cdm(key_config.cdm, service, profile, cdm_type, client=kind).name
-                if name == followed_name:
-                    return
-                parent_ctx.obj.cdm = load_full_cdm(service, profile, cdm_type, key_config, cdm_client=kind)
-                followed_name = name
-                log.info(f"Loaded {cdm_label(parent_ctx.obj.cdm)} CDM {name} for {service} client {kind}")
+                def follow_client(served: Any) -> None:
+                    """Load the server's device for the client kind ``served`` reports, when it names another device."""
+                    nonlocal followed_name
+                    kind = reported_client(served)
+                    name = choose_cdm(key_config.cdm, service, profile, cdm_type, client=kind).name
+                    if name == followed_name:
+                        return
+                    parent_ctx.obj.cdm = load_full_cdm(service, profile, cdm_type, key_config, cdm_client=kind)
+                    followed_name = name
+                    log.info(f"Loaded {cdm_label(parent_ctx.obj.cdm)} CDM {name} for {service} client {kind}")
 
     server_licenses = session.licensing.server_cdm if session else policy.allows("server_cdm", service)
     service_instance: Any = None

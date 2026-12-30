@@ -1,4 +1,4 @@
-"""The dl flag of a DRM plugin: a run licenses with the plugin and loads no Widevine or PlayReady device first."""
+"""A run that licenses with a DRM plugin, by its dl flag or by the service's SOLE_DRM, loads no Widevine or PlayReady device first."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import unshackle.core.cdm as cdm_mod
 from tests.core.key_resolver import key_table, stand_in_service, vaults_of
 from tests.drm_plugins import EXAMPLE
 from tests.drm_plugins import FLAGGED as EXAMPLE_FLAG
+from tests.drm_plugins import OTHER
 from unshackle.commands.dl import dl, normalize_dl_config
 from unshackle.core import plugins
 from unshackle.core.cdm import loader
@@ -26,6 +27,7 @@ from unshackle.core.drm import Widevine
 from unshackle.core.drm.key_resolution import ContentKeyResolver
 from unshackle.core.plugins import load_folder
 from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.run_plan import api_plan
 from unshackle.core.service import Service
 from unshackle.core.services import Services
 
@@ -84,6 +86,153 @@ def flagged_run(**params: Any) -> dl:
     return dl(ctx, no_proxy=True)
 
 
+@pytest.fixture
+def sole(monkeypatch: pytest.MonkeyPatch, builds: list[str]) -> list[str]:
+    """``builds``, with the EXAMPLE service declaring the EXAMPLE plugin as the DRM of all its tracks."""
+    monkeypatch.setattr(Services.load("EXAMPLE"), "PLUGIN_DRMS", ())
+    monkeypatch.setattr(Services.load("EXAMPLE"), "SOLE_DRM", "example")
+    return builds
+
+
+def sole_run(**params: Any) -> dl:
+    """dl of the EXAMPLE service with no plugin flag."""
+    return flagged_run(plugin_drm=None, **params)
+
+
+def test_the_run_of_a_service_with_one_plugin_drm_builds_no_widevine_or_playready_device(
+    sole: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="download"):
+        run = sole_run()
+
+    assert sole == ["EXAMPLE_DEFAULT"], "the run of a service with one plugin DRM builds the configured device first"
+    assert run.plugin_drm == "example"
+    assert [r.message for r in caplog.records if r.message.startswith("Loaded")] == [
+        "Loaded EXAMPLE CDM: EXAMPLE_DEFAULT"
+    ]
+
+
+def test_a_sole_plugin_with_no_device_logs_that_it_licenses(
+    sole: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": dataclasses.replace(EXAMPLE, default_device=None)})
+
+    with caplog.at_level(logging.INFO, logger="download"):
+        run = sole_run()
+
+    assert sole == []
+    assert run.cdm is None
+    assert "Licensing with the EXAMPLE DRM plugin" in caplog.text
+
+
+@pytest.mark.parametrize("failures", [{}, {"example": "ImportError: broken"}])
+def test_a_sole_plugin_that_is_not_loaded_builds_no_device(
+    sole: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failures: dict[str, str]
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {})
+    monkeypatch.setattr(plugins, "FAILURES", failures)
+
+    with caplog.at_level(logging.INFO, logger="download"):
+        run = sole_run()
+
+    assert sole == []
+    assert run.cdm is None
+    assert not [r.message for r in caplog.records if r.message.startswith(("Loaded", "Licensing"))]
+
+
+def test_the_title_device_pick_of_a_sole_plugin_run_builds_no_other_device(
+    sole: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "cdm", {"EXAMPLE": {"tv": "EXAMPLE_TV", "web": "wv_web", ">=1080": "wv_hd"}})
+    run = sole_run()
+    run.title_source = SimpleNamespace(cdm_client="web", cdm_clients=("tv", "web"))
+
+    run.follow_cdm_client()
+    run.preselect_cdm([SimpleNamespace(height=2160)])
+
+    assert sole == ["EXAMPLE_DEFAULT"]
+    assert run.cdm.device_name == "EXAMPLE_DEFAULT"
+
+
+def test_all_drm_on_a_sole_plugin_run_is_ignored_with_one_line(
+    sole: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="download"):
+        sole_run(all_drm=True)
+
+    assert [r.message for r in caplog.records] == ["--all-drm is ignored: EXAMPLE licenses with one DRM plugin only"]
+    assert sole == ["EXAMPLE_DEFAULT"]
+
+
+def test_an_import_of_a_sole_plugin_service_builds_no_device(sole: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {})
+
+    assert sole_run(import_file="export.json").plugin_drm == "example"
+    assert sole == []
+
+
+def test_an_import_of_a_service_that_fails_to_load_still_starts(
+    sole: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unshackle.commands import dl as dl_module
+
+    monkeypatch.setattr(dl_module, "ensure_loaded", lambda tag: None)
+
+    assert sole_run(import_file="export.json").plugin_drm is None
+
+
+@pytest.mark.parametrize(("listed", "expected"), [({"sole_drm": "example"}, []), ({}, ["wv_device"])])
+def test_a_remote_client_takes_the_sole_plugin_from_the_server_list(
+    sole: list[str], monkeypatch: pytest.MonkeyPatch, listed: dict[str, str], expected: list[str]
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {})
+    monkeypatch.setattr(Services, "fetch_remote_services", lambda server: [{"tag": "EXAMPLE", **listed}])
+
+    sole_run(remote=True)
+
+    assert sole == expected
+
+
+def test_a_remote_client_whose_service_list_fails_loads_as_before(
+    sole: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(server: str | None) -> list:
+        raise click.ClickException("Multiple remote services configured")
+
+    monkeypatch.setattr(Services, "fetch_remote_services", refused)
+
+    assert sole_run(remote=True).plugin_drm is None
+    assert sole == ["wv_device"]
+
+
+def test_a_rest_job_of_a_sole_plugin_service_builds_no_widevine_or_playready_device(sole: list[str]) -> None:
+    ctx = api_plan({"cdm_only": True, "no_proxy": True}).context(dl.cli, "EXAMPLE")
+
+    dl(ctx=ctx, **ctx.params)
+
+    assert sole == ["EXAMPLE_DEFAULT"]
+
+
+def test_the_service_takes_its_sole_plugin_unless_a_flag_of_a_listed_plugin_overrides_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": FLAGGED, "other": dataclasses.replace(OTHER, dl_flag="other")})
+
+    class Sole(Service):
+        SOLE_DRM = "example"
+        get_titles = get_tracks = get_chapters = print
+
+    def made(cls: type[Service], flag: str | None) -> str | None:
+        return cls.__new__(
+            cls, SimpleNamespace(parent=SimpleNamespace(params={"plugin_drm": flag}), obj=None)
+        ).plugin_drm
+
+    assert made(Sole, None) == made(Sole, "example") == "example"
+    with pytest.raises(click.ClickException, match="^Sole cannot license with the OTHER DRM plugin$"):
+        made(Sole, "other")
+    assert made(type("Listed", (Sole,), {"PLUGIN_DRMS": ("other",)}), "other") == "other"
+
+
 def test_a_plugin_drm_run_builds_no_widevine_or_playready_device(
     builds: list[str], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -123,10 +272,19 @@ def test_the_plugin_device_follows_the_client_kind_and_no_other_device_loads(
     assert run.cdm.device_name == "EXAMPLE_DEFAULT"
 
 
+RUNS = pytest.mark.parametrize(("setup", "run_of"), [("builds", flagged_run), ("sole", sole_run)])
+
+
+@RUNS
 def test_a_widevine_track_of_the_run_loads_its_device_at_the_licence_step(
-    builds: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    setup: str,
+    run_of: Any,
 ) -> None:
-    run = flagged_run()
+    builds = request.getfixturevalue(setup)
+    run = run_of()
     used: list[Any] = []
 
     def get_content_keys(self: Widevine, cdm: Any, **_: Any) -> None:
@@ -171,9 +329,13 @@ def test_the_dl_config_never_asks_for_a_plugin() -> None:
     assert normalize_dl_config({"plugin_drm": "example", "range": ["HDR10"]}) == {"range_": ["HDR10"]}
 
 
-def test_a_cdm_device_of_its_own_system_serves_only_that_system(builds: list[str]) -> None:
-    """``--cdm`` names a Widevine device: the plugin flag still licenses with the plugin's own device."""
-    run = flagged_run(cdm_name="wv_named")
+@RUNS
+def test_a_cdm_device_of_its_own_system_serves_only_that_system(
+    request: pytest.FixtureRequest, setup: str, run_of: Any
+) -> None:
+    """``--cdm`` names a Widevine device: the run still licenses with the plugin's own device."""
+    builds = request.getfixturevalue(setup)
+    run = run_of(cdm_name="wv_named")
 
     assert builds == ["EXAMPLE_DEFAULT"]
     assert run.cdm_for("widevine").name == "wv_named"

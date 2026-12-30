@@ -7,7 +7,9 @@ import zlib
 
 import pytest
 
+from tests.drm_plugins import EXAMPLE, FLAGGED
 from tests.remote.sessions import hold_session, session_entry
+from unshackle.core import plugins
 from unshackle.core.manifests.snapshot import match_track
 from unshackle.core.remote_service import RemoteService
 from unshackle.core.run_plan import session_request
@@ -531,7 +533,7 @@ class _SentCreate(Exception):
     pass
 
 
-def _remote_service(parent_params: dict, service_params: dict) -> RemoteService:
+def _remote_service(parent_params: dict, service_params: dict, obj: object = None) -> RemoteService:
     """A RemoteService whose session create raises _SentCreate with the request body."""
     import logging
     from types import SimpleNamespace
@@ -542,7 +544,7 @@ def _remote_service(parent_params: dict, service_params: dict) -> RemoteService:
         raise _SentCreate(data)
 
     svc = object.__new__(RemoteService)
-    svc.ctx = SimpleNamespace(parent=SimpleNamespace(params={"no_proxy": True, **parent_params}), obj=None)
+    svc.ctx = SimpleNamespace(parent=SimpleNamespace(params={"no_proxy": True, **parent_params}), obj=obj)
     svc.service_tag = "EXAMPLE"
     svc.title_id = "t1"
     svc._server_accounts = {"global": True}
@@ -557,9 +559,9 @@ def _remote_service(parent_params: dict, service_params: dict) -> RemoteService:
     return svc
 
 
-def _sent_create_data(parent_params: dict, service_params: dict) -> dict:
+def _sent_create_data(parent_params: dict, service_params: dict, obj: object = None) -> dict:
     with pytest.raises(_SentCreate) as exc:
-        _remote_service(parent_params, service_params).authenticate()
+        _remote_service(parent_params, service_params, obj).authenticate()
     return exc.value.args[0]
 
 
@@ -571,10 +573,35 @@ def test_open_session_posts_what_session_request_builds() -> None:
     assert sent["dl_params"]["lang"] == ["en"]
 
 
-def test_a_plugin_drm_run_with_no_device_names_the_plugin_as_its_device_system() -> None:
-    data = _sent_create_data({"plugin_drm": "example"}, {})
+def test_a_plugin_drm_run_with_no_device_names_the_plugin_as_its_device_system(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": FLAGGED})
+    data = _sent_create_data({"plugin_drm": "example"}, {}, SimpleNamespace(cdm=None, plugin_drm="example"))
     assert data["cdm_type"] == "example"
     assert data["dl_params"]["plugin_drm"] == "example"
+
+
+@pytest.mark.parametrize(("loaded", "cdm_type"), [({"example": EXAMPLE}, "example"), ({}, None)])
+def test_a_sole_plugin_run_sends_its_plugin_only_when_it_is_loaded_and_has_no_cdm_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, loaded: dict, cdm_type: str | None
+) -> None:
+    from types import SimpleNamespace
+
+    from unshackle.core.config import config
+
+    monkeypatch.setattr(plugins, "PLUGINS", loaded)
+    monkeypatch.setattr(config, "cdm", {"EXAMPLE": "wv_device"})
+    svc = _remote_service({}, {}, SimpleNamespace(cdm=None, plugin_drm="example", cdm_entry=False))
+    svc._server_cdm_request = None
+
+    with pytest.raises(_SentCreate) as exc:
+        svc.authenticate()
+    data = exc.value.args[0]
+
+    assert data.get("cdm_type") == cdm_type
+    assert "plugin_drm" not in data.get("dl_params", {})
+    assert "did not load a device" not in caplog.text
 
 
 @pytest.mark.parametrize("no_proxy, expected", [(False, {"all": "http://proxy.example:8080"}), (True, {})])

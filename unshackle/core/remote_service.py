@@ -42,7 +42,7 @@ from rich.padding import Padding
 from rich.rule import Rule
 from rich.spinner import Spinner
 
-from unshackle.core import login, process_exit
+from unshackle.core import login, plugins, process_exit
 from unshackle.core.cdm.choice import SYSTEMS
 from unshackle.core.config import config
 from unshackle.core.console import SyncLive, console
@@ -139,7 +139,6 @@ def session_plugins(cdm_for: Callable[..., Any] | None) -> dict[str, ClientPlugi
 
     A fact is the plain value of an attribute that the plugin names in ``device_facts``, never a path or a device file.
     """
-    from unshackle.core import plugins
     from unshackle.core.cdm.detect import plugin_device
 
     listed: dict[str, ClientPlugin] = {}
@@ -1253,7 +1252,7 @@ class RemoteService(TitleSource):
             raise click.ClickException(f"--cdm-only over --remote needs a local CDM for {self.service_tag}")
         expected = self.expected_server_cdm
         cdm_entry = cdm is not None and self.ctx.obj.cdm_entry and expected is None
-        plugin_drm = params.get("plugin_drm")
+        plugin_drm = getattr(self.ctx.obj, "plugin_drm", None)
         if not (cdm_entry or cdm_name or plugin_drm or expected is not None) and ci_get(config.cdm, self.service_tag):
             self.log.warning(
                 f"The cdm entry for {self.service_tag} did not load a device for this remote session, "
@@ -1283,8 +1282,8 @@ class RemoteService(TitleSource):
                 create_data["cdm_system_id"] = system_id
             if device_type := getattr(getattr(cdm, "device_type", None), "name", None):
                 create_data["cdm_device_type"] = device_type
-        elif plugin_drm:
-            create_data["cdm_type"] = plugin_drm
+        elif plugin := plugins.get(plugin_drm):
+            create_data["cdm_type"] = plugin.id
         service_config = dict(self._client_config) if cdm is not None else {}
         if self._client_preferences:
             service_config["preferences"] = self._client_preferences

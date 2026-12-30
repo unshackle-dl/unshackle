@@ -452,6 +452,8 @@ def service_details(tag: str) -> dict[str, Any]:
         service_data["client_config"] = list(client_config)
     service_data["has_search"] = getattr(service_module, "search", None) is not _BaseService.search
     service_data["anonymous_search"] = bool(getattr(service_module, "ANONYMOUS_SEARCH", False))
+    if sole_drm := getattr(service_module, "SOLE_DRM", None):
+        service_data["sole_drm"] = sole_drm
     service_data["has_drm"] = (
         getattr(service_module, "get_widevine_license", None) is not _BaseService.get_widevine_license
         or getattr(service_module, "get_playready_license", None) is not _BaseService.get_playready_license
@@ -3490,7 +3492,7 @@ async def dashboard_services(request: web.Request) -> web.Response:
                 additionalProperties:
                   description: >
                     The `/api/services` catalogue fields (help, url, title_regex, cli_params,
-                    needs_auth, auth_methods, has_search, anonymous_search, has_drm, client_config).
+                    needs_auth, auth_methods, has_search, anonymous_search, has_drm, client_config, sole_drm).
                     A service with no loaded module, or whose catalogue entry fails, gets only
                     help, url and title_regex, all null.
       '401':
