@@ -3686,7 +3686,7 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 <tbody>
 <tr>
 <td><code>--cdm-only</code></td>
-<td>Read no key vault, and get each content key that the run does not already hold from a licence. Over <code>--remote</code>, your own CDM licenses each track, and the run uses neither the server CDM nor the server vault. A run with no local CDM fails, and so does a remote session on the server's device. The exception is a <a href="../drm-and-cdm/#drm-plugins">DRM plugin</a> run whose plugin licenses through the service: the server CDM licenses it.</td>
+<td>Read no key vault, and get each content key that the run does not already hold from a licence. Over <code>--remote</code>, your own CDM licenses each track, and the run uses neither the server CDM nor the server vault. A run with no local CDM fails, and so does a remote session on the server's device. The exception is a <a href="../drm-and-cdm/#drm-plugins">DRM plugin</a> run whose plugin licenses through the service: the server vault or the server CDM gives its content keys.</td>
 </tr>
 <tr>
 <td><code>--vaults-only</code></td>
@@ -3707,6 +3707,10 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 <tr>
 <td><code>--&lt;word&gt;</code></td>
 <td>The flag of a loaded <a href="../drm-and-cdm/#drm-plugins">DRM plugin</a> that declares one: get the licences from that plugin, and load no Widevine or PlayReady device at the start. <code>dl --help</code> lists the flags of the loaded plugins. Over <code>--remote</code> the run also takes the flag of a plugin that only the server loads; <code>dl --help</code> does not list it. The service must have a licence path for the plugin.</td>
+</tr>
+<tr>
+<td><code>--no-&lt;word&gt;</code></td>
+<td>Ignore the plugin flag word that <a href="../../reference/configuration/services/"><code>services.&lt;TAG&gt;.dl</code></a> sets to <code>true</code> for the service, for this run. Each <code>--&lt;word&gt;</code> flag has one.</td>
 </tr>
 <tr>
 <td><code>--all-drm</code></td>

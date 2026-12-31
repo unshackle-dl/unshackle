@@ -4222,7 +4222,7 @@ an HTTP caller would be remote code execution. You configure post-scripts only i
 <li><code>cdm</code> (per-request CDM device name): allowed only if <code>serve.cdm_overrides</code> is <code>true</code> or a list containing that device name.</li>
 <li><code>credential</code> (<code>"user:pass"</code>) and <code>credentials</code> (a map): allowed only if <code>serve.allow_job_credentials</code> is truthy (off by default).</li>
 </ul>
-<p>On the server, unshackle merges the effective parameters in this order: defaults → <code>serve:</code> config overrides → service-specific defaults → your request body. Only your request body sets <code>plugin_drm</code>: the server ignores it in <code>serve:</code> and <code>services.&lt;TAG&gt;.dl</code>.</p>
+<p>On the server, unshackle merges the effective parameters in this order: defaults → <code>serve:</code> config overrides → service-specific defaults → your request body. Only your request body sets <code>plugin_drm</code>: the server ignores it, and a DRM plugin flag word, in <code>serve:</code> and <code>services.&lt;TAG&gt;.dl</code>.</p>
 <p>The server checks each <code>serve:</code> and <code>services.&lt;TAG&gt;.dl</code> value that a job uses with the rules of a request body. A bad value refuses the job with <code>400 INVALID_PARAMETERS</code>, and the message starts with the config block, for example <code>serve: workers must be a positive integer</code>. A value that your request body replaces is not checked. The maximum of <code>workers</code>, <code>max_adaptive_workers</code> and <code>downloads</code> applies to a request body only, not to these config values.</p>
 </div>
 <table>

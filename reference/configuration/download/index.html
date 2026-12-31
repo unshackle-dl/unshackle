@@ -2850,8 +2850,8 @@ applies to that service only.</p>
 <p>The <a href="../services/#serve"><code>serve</code></a> block accepts most of the same <code>dl</code> option keys at its top level
 to set server-wide download defaults for every request it handles. The API ignores the
 config keys it does not know there, <code>speed_limit</code> for example. <code>serve</code> has its own
-<code>global_speed_limit</code>. Only a request body sets <code>plugin_drm</code>: the API ignores it in <code>serve</code> and
-in <code>services.&lt;TAG&gt;.dl</code>. A <code>serve</code> or <code>services.&lt;TAG&gt;.dl</code> value that the API refuses in a
+<code>global_speed_limit</code>. Only a request body sets <code>plugin_drm</code>: the API ignores it and the plugin
+flag words in <code>serve</code> and in <code>services.&lt;TAG&gt;.dl</code>. A <code>serve</code> or <code>services.&lt;TAG&gt;.dl</code> value that the API refuses in a
 request body, <code>workers: 0</code> for example, makes each job that uses it fail at submit with
 <code>400 INVALID_PARAMETERS</code>. The API maximum of <code>workers</code>, <code>max_adaptive_workers</code> and <code>downloads</code>
 does not apply to these values.</p>

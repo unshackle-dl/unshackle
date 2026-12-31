@@ -3382,8 +3382,11 @@ merged file once. The README of each plugin gives its device files, its tools an
   Widevine device licenses only the Widevine tracks of the run.</li>
 </ul>
 <p>The service must declare a licence path for the plugin. Without one, the run stops before the service starts with
-  <code>&lt;service&gt; cannot license with the &lt;label&gt; DRM plugin</code>. Without the flag, a run behaves as before, and the
-  <code>dl</code> config block cannot set the flag. A plugin whose word is already a <code>dl</code> option does not load.
+  <code>&lt;service&gt; cannot license with the &lt;label&gt; DRM plugin</code>. Without the flag, a run behaves as before. To make the
+  plugin the default of one service on the command line, set its word to <code>true</code> in
+  <a href="../../reference/configuration/services/"><code>services.&lt;TAG&gt;.dl</code></a>; <code>--no-&lt;word&gt;</code> turns that default off for one run.
+  The global <code>dl</code> block does not take the word. A plugin whose word or <code>no-&lt;word&gt;</code> is already a <code>dl</code> option does not
+  load.
   Over <code>--remote</code>, the client sends the request to the server, which refuses it with
   <code>No loaded DRM plugin with a dl flag has the id '&lt;id&gt;'</code> when it does not load that plugin. A REST download
   job takes the plugin id as <code>plugin_drm</code>, from its request body only: the job ignores a <code>plugin_drm</code> in <code>serve</code>
@@ -3395,7 +3398,8 @@ merged file once. The README of each plugin gives its device files, its tools an
   <code>--remote</code> run and an import get their content keys as before.</p>
 <p>With <code>--cdm-only</code> over <code>--remote</code>, a run of the flag, or of such a service, needs no device on this machine when
   its plugin licenses through the service: the server CDM licenses the plugin and sends the content keys. The
-  client reads no key vault, but the key vault of the server can answer first. When the server does not give
+  client reads no key vault, but the key vault of the server can answer first. A content key from it that does not
+  decode goes back to the server, which flags it and licenses again. When the server does not give
   the remote session its CDM, or the plugin needs a device and this machine has none, the run stops with
   <code>--cdm-only over --remote needs a local CDM for &lt;TAG&gt;</code>. A run with a plugin device licenses with that device.
 - <strong>Devices:</strong> a plugin device file is <code>&lt;name&gt;&lt;suffix&gt;</code>, with the suffix that the plugin sets. A plugin

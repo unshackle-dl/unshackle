@@ -2220,7 +2220,11 @@
   service to a <a href="#remote_services">remote server</a> without <code>--remote</code>. Add <code>server</code> to select one of
   several servers, and <code>local_proxy: true</code> to also
   <a href="../../../guide/proxies-and-vpn/#send-the-servers-requests-through-your-machine">send the server's requests through your machine</a>.
-  On the command line, <code>--local</code> and <code>--server</code> override these keys. A REST API job ignores these keys and <code>plugin_drm</code>.
+  On the command line, <code>--local</code> and <code>--server</code> override these keys. The flag word of a
+  <a href="../../../guide/drm-and-cdm/#drm-plugins">DRM plugin</a> set to <code>true</code> (<code>&lt;word&gt;: true</code>) makes each command-line run of
+  the service license with that plugin, as <code>--&lt;word&gt;</code> does. <code>false</code> or an empty value does nothing. Two words set to
+  <code>true</code> log one warning, and neither applies. A plugin flag on the command line wins, and <code>--no-&lt;word&gt;</code> turns the
+  word off for one run. A REST API job ignores these keys, the plugin flag words and <code>plugin_drm</code>.
   A REST API job takes the other keys that it accepts as download parameters as its defaults,
   above the <code>serve</code> defaults and below the values that the request sends.
   See <a href="../../../guide/remote-sessions/#making-a-service-remote-by-default">making a service remote by default</a>.</li>
