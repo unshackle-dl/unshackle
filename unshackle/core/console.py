@@ -8,7 +8,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sized
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime
 from functools import lru_cache
 from itertools import pairwise
@@ -266,28 +266,52 @@ class ComfyConsole(Console):
         )
         if log_renderer:
             self._log_render = log_renderer
-        self._live_locks = threading.local()
+        self._held_locks = threading.local()
 
     def __enter__(self) -> "ComfyConsole":
-        """Hold the root live area's lock until this thread's outermost write ends, as a repaint does. A repaint by
-        the refresh thread between the render and the write of a print that changed the frame height leaves a stale
-        row."""
-        roots = self._live_stack[:1]
-        lock: AbstractContextManager[Any] = roots[0]._lock if roots else nullcontext()
-        lock.__enter__()
+        """Hold the root live area's lock until this thread's outermost write ends, as a repaint does. With no live
+        area, hold the console's lock too, so no live area starts between the render hooks a print copies and its
+        write, and a stopping root's last write stays whole."""
+        while True:
+            root, idle = self._root(), not self._live_stack
+            locks = [lock for lock in (root and root._lock, idle and self._lock) if lock]
+            for lock in locks:
+                lock.acquire()
+            if (self._root(), not self._live_stack) == (root, idle):
+                break
+            for lock in reversed(locks):
+                lock.release()
         try:
             super().__enter__()
         except BaseException:
-            lock.__exit__(None, None, None)
+            for lock in reversed(locks):
+                lock.release()
             raise
-        self._live_locks.__dict__.setdefault("held", []).append(lock)
+        self._held_locks.__dict__.setdefault("held", []).append(locks)
         return self
 
     def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
         try:
             super().__exit__(exc_type, exc_value, traceback)
         finally:
-            self._live_locks.held.pop().__exit__(None, None, None)
+            for lock in reversed(self._held_locks.held.pop()):
+                lock.release()
+
+    def _root(self) -> Live | None:
+        """The root live area, or a stopping root that still has its render hook."""
+        if self._live_stack:
+            return self._live_stack[0]
+        return next((hook for hook in self._render_hooks if isinstance(hook, Live)), None)
+
+    def print(self, *objects: Any, **kwargs: Any) -> None:
+        """Print as Rich does, with the render hooks copied inside `with self`."""
+        with self:
+            super().print(*objects, **kwargs)
+
+    def log(self, *objects: Any, _stack_offset: int = 1, **kwargs: Any) -> None:
+        """Log as Rich does, with the render hooks copied inside `with self`."""
+        with self:
+            super().log(*objects, _stack_offset=_stack_offset + 1, **kwargs)
 
     def status(  # type: ignore[override]
         self,
