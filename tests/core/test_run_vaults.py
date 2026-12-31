@@ -65,6 +65,10 @@ def remote(name: str, **kwargs: Any) -> dict[str, Any]:
     return {"type": "Remote", "name": name, **kwargs}
 
 
+def load_lines(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
+    return [(r.levelname, r.getMessage()) for r in caplog.records if r.name == vaults_module.load_log.name]
+
+
 def test_a_reader_waits_for_the_whole_load_and_sees_the_config_order(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gate: Event
 ) -> None:
@@ -102,16 +106,82 @@ def test_the_result_is_logged_once_with_no_reader(
     vaults = load(
         monkeypatch, remote("dead", gate=gate, error="refused"), remote("up"), remote("gone", error="no host")
     )
-    assert not [r for r in caplog.records if "vault" in r.getMessage().lower()]
+    assert load_lines(caplog) == []
 
     gate.set()
     assert vaults.loaded.wait(WAIT)
     assert len(vaults) == 1
 
-    assert [(r.levelname, r.getMessage()) for r in caplog.records if "vault" in r.getMessage().lower()] == [
+    assert load_lines(caplog) == [
         ("WARNING", "Failed to load 2 vault(s): dead, gone"),
         ("INFO", "Loaded 1/3 Vaults: up"),
     ]
+
+
+def test_a_load_that_ends_after_the_set_up_holds_its_result_until_the_first_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, gate: Event
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    vaults = load(monkeypatch, remote("dead", gate=gate, error="refused"), remote("up"))
+    vaults.setup_over = True
+
+    gate.set()
+    assert vaults.loaded.wait(WAIT)
+    assert load_lines(caplog) == [("WARNING", "Failed to load 1 vault(s): dead")]
+
+    assert [v.name for v in vaults.vaults] == ["up"]
+    assert len(vaults) == 1
+    assert load_lines(caplog) == [("WARNING", "Failed to load 1 vault(s): dead"), ("INFO", "Loaded 1/2 Vaults: up")]
+
+
+def test_readers_at_the_same_time_log_the_held_result_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, gate: Event
+) -> None:
+    caplog.set_level(logging.INFO)
+    vaults = load(monkeypatch, remote("slow", gate=gate))
+    vaults.setup_over = True
+
+    with ThreadPoolExecutor(4) as pool:
+        reads = [pool.submit(len, vaults) for _ in range(4)]
+        assert not any(read.done() for read in reads)
+        gate.set()
+        assert [read.result(WAIT) for read in reads] == [1] * 4
+
+    assert load_lines(caplog) == [("INFO", "Loaded 1/1 Vaults: slow")]
+
+
+@pytest.mark.usefixtures("example_service")
+def test_the_dl_set_up_ends_before_the_service_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    runs: list[Vaults] = []
+    seen: list[bool] = []
+
+    def connect(service: str, critical: set[str]) -> Vaults:
+        runs.append(load_run_vaults(service, critical))
+        seen.append(runs[0].setup_over)
+        return runs[0]
+
+    monkeypatch.setattr("unshackle.commands.dl.load_run_vaults", connect)
+
+    result = run_dl(monkeypatch, tmp_path, None, "--list", authenticate=lambda *a, **k: seen.append(runs[0].setup_over))
+
+    assert result.exit_code == 0
+    assert seen == [False, True]
+
+
+def test_a_cancelled_wait_keeps_the_held_result_for_the_next_reader(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    vaults = Vaults("EXAMPLE")
+    vaults.held = "Loaded 0/1 Vaults"
+    vaults.loaded.clear()
+    DOWNLOAD_CANCELLED.set()
+
+    with pytest.raises(DownloadCancelled):
+        vaults.wait_loaded(cancellable=True)
+    assert load_lines(caplog) == []
+
+    vaults.loaded.set()
+    assert len(vaults) == 0
+    assert load_lines(caplog) == [("INFO", "Loaded 0/1 Vaults")]
 
 
 def test_a_cancel_ends_the_wait_for_a_dead_vault(monkeypatch: pytest.MonkeyPatch, gate: Event) -> None:

@@ -1977,6 +1977,8 @@ class dl:
                 plugin_drm=self.plugin_drm,
             ),
         )
+        with self.vaults.lock:
+            self.vaults.setup_over = True
 
         if repack:
             config.repack = True

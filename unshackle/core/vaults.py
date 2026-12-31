@@ -69,6 +69,10 @@ class Vaults:
         self._vaults: list[Vault] = []
         self.loaded = Event()
         self.loaded.set()
+        self.setup_over = False
+        """Set when the dl set-up output ends; a load that ends later holds its Loaded line in ``held``."""
+        self.held: str | None = None
+        """The Loaded line of a late load, which the first reader after the load logs."""
         self.sources: dict[UUID | str, tuple[str, KeySource]] = {}
         self.flagged: set[tuple[UUID | str, str]] = set()
         self.candidates: dict[UUID | str, list[tuple[str, KeySource]]] = {}
@@ -86,12 +90,19 @@ class Vaults:
     def wait_loaded(self, cancellable: bool = False) -> None:
         """Block until a background load has ended, or with ``cancellable`` raise DownloadCancelled on a cancel.
 
-        A menu that reads the terminal in raw mode calls it first, because the log line of the load breaks its screen.
-        The wait has a timeout because Windows holds Ctrl+C back during a wait with none.
+        The first caller after a late load logs its held Loaded line. A menu that reads the terminal in raw mode
+        calls it first, because the log line of the load breaks its screen. The wait has a timeout because Windows
+        holds Ctrl+C back during a wait with none.
         """
         while not self.loaded.wait(0.5):
             if cancellable and DOWNLOAD_CANCELLED.is_set():
                 raise DownloadCancelled()
+        if self.held is None:
+            return
+        with self.lock:
+            line, self.held = self.held, None
+        if line:
+            load_log.info(line)
 
     @property
     def vaults(self) -> list[Vault]:
@@ -632,7 +643,8 @@ def load_run_vaults(service: str, critical: Collection[str]) -> Vaults:
     """The config's vaults for a dl run, which waits only for a vault whose lower-case type is in ``critical``.
 
     A critical vault that fails to load raises. Each other vault loads on its own daemon thread, so a dead one never
-    holds the exit. A reader of the vaults waits for the whole load, whose result goes to the log when it ends.
+    holds the exit. A reader of the vaults waits for the whole load. Its result goes to the log when it ends, but
+    once ``setup_over`` is set the Loaded line waits for the first reader (``Vaults.wait_loaded``).
     """
     vaults = Vaults(service)
     configs = list(config.key_vaults)
@@ -659,7 +671,12 @@ def load_run_vaults(service: str, critical: Collection[str]) -> Vaults:
             if failed:
                 load_log.warning(f"Failed to load {len(failed)} vault(s): {', '.join(failed)}")
             names = f": {', '.join(vault.name for vault in vaults._vaults)}" if vaults._vaults else ""
-            load_log.info(f"Loaded {len(vaults._vaults)}/{len(configs)} Vaults{names}")
+            line = f"Loaded {len(vaults._vaults)}/{len(configs)} Vaults{names}"
+            with vaults.lock:
+                if vaults.setup_over:
+                    vaults.held = line
+                else:
+                    load_log.info(line)
         finally:
             vaults.loaded.set()
 

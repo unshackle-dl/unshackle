@@ -26,8 +26,10 @@ has these fields, plus the fields of its backend:
 
 `dl` connects each `MySQL`, `HTTP` and `API` vault in the background, so a slow vault does not delay the
 start. The first request for a content key and the `--select-titles` menu wait until every vault has connected
-or failed. The warning about a vault that failed appears at that time. A run that ends before that,
-such as `--list-titles`, shows no vault lines, and `dl SERVICE --help` loads no vault.
+or failed. The warning about a vault that failed appears when the load ends. The line that lists the loaded vaults
+shows with the start-up lines when the load ends there, and otherwise at the `--select-titles` menu or the first
+request for a content key. So a run that does not read the vaults, such as `--list-titles`, can end with no such
+line, and `dl SERVICE --help` loads no vault.
 
 ```yaml title="unshackle.yaml"
 key_vaults:
