@@ -6,6 +6,155 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 This changelog is automatically generated using [git-cliff](https://git-cliff.org).
 
+## [8.0.0] - 2026-12-31
+
+### Features
+
+- *downloader*: [**breaking**] Add boltcutter, the native downloader of --native-downloader, and bump version to 8.0.0
+- *downloader*: Run response hooks, guard auth, CA folders and attachments on boltcutter, refuse an uncopyable adapter only for the URLs it serves, and move to job protocol 6
+- *downloader*: Route each boltcutter request and redirect hop to its SSLCiphers adapter, client certificate included
+- *downloader*: Run the response hooks of a requests session on boltcutter
+- *session*: Run response hooks on RnetSession and in the native downloader
+- *drm*: Add the boltcutter decrypter and make it the default
+- *downloader*: Add --max-adaptive-workers and share one connection budget across tracks
+- *download*: Let boltcutter merge and decrypt segmented tracks while they download
+- *config*: Turn merge_segments and decrypt_segments on by default
+- *ism*: Let boltcutter decrypt Smooth Streaming segments while they download
+- *mux*: Mux the title while its tracks download (muxing.during_download)
+- *hls*: License every EXT-X-KEY tag before the first media segment
+- *drm*: Let a DRM plugin hand a peer and an export a core ClearKeyCTR
+- *plugins*: Add bundled_tool, the shared lookup of a binary that a DRM plugin carries
+- *dl*: Adapt the workers of a segmented track by default
+- *serve*: Set the download job count and retention in the serve config
+- *session*: [**breaking**] Replace rnet with wreq 0.13.1 and add the iOS 26 presets
+- *service*: Add Service.side_session and session(browser_headers=False) for a second client identity
+- *drm*: Add a dl flag that a DRM plugin contributes to license a run with it
+- *service*: Let a service declare the one DRM plugin that licenses all its tracks
+- *service*: Draw a Device Pairing panel for wait_for_approval and request_input rows, locally and over --remote
+
+### Bug Fixes
+
+- *downloader*: Keep response hooks and uncopyable adapters on the Python path, and probe a guard auth on each URL of the batch
+- *downloader*: Fail a boltcutter job that ends ok short of files, and probe a session with a batch URL
+- *downloader*: Keep each segment racer's partial at one .!dev name
+- *downloader*: Keep a session class that overrides how it sends, and an auth that reads item headers or cookies, on the Python downloader
+- *downloader*: Name the URL of a failed boltcutter segment, and say once at info level why a batch stays on the Python downloader
+- *downloader*: Name the URL of every failed boltcutter segment, not only of a status error
+- *downloader*: Keep a session that replaces a send method on the Python downloader, and read the guard probe's cookies once per folder
+- *downloader*: Send the netrc logins to boltcutter for its redirect hops
+- *drm*: Test a vault content key on the first segments and flag only the failing pair
+- *dash*: License and decrypt each content key span of a multi-period track on its own
+- *hls*: Decrypt the segments of the old key before the init segment changes
+- *hls*: Keep the clear segments before the first key clear and behind the init segment
+- *hls*: Start a merge block where the init segment changes to one that needs its own header
+- *hls*: Remux H.265 merge blocks with other parameter sets in band before the FFmpeg join
+- *hls*: Give the FFmpeg join the media length of each block that does not start at 0
+- *hls*: Keep the Dolby Vision box and every open-GOP frame of an FFmpeg join
+- *hls*: Add no gap when FFmpeg joins MPEG-TS blocks
+- *hls*: Read every packet for the length of an MPEG-TS block
+- *hls*: Plan each merge block before the merge so a clear run keeps its init segment
+- *hls*: Stop or warn when the FFmpeg join leaves out merge blocks
+- *drm*: License each content key span with its own DRM
+- *hls*: Fix the text of subtitle segments after their decrypt and leave boxed ones alone
+- *serve*: Give a licence callback the DRM of the key it licenses
+- *manifests*: Stop a track whose merged segments hold data that is not MP4
+- *serve*: Send the content keys a licence callback wrote in the relay reply
+- *downloader*: Resume a .!dev partial sequentially, redo a ranged leftover in parts, and close a helper on any start error or cut event line
+- *api*: Report a refused licence when the track holds the content key of another KID
+- *downloader*: Withdraw the merge checkpoint before a decrypt rewrites the output
+- *hls*: Check a plugin track for leftover encryption after a whole-file decrypt
+- *serve*: Keep the named error code of a failed whole-file cipher licence
+- *plugins*: Tell a device file format apart from a DRM system
+- *plugins*: Keep the reason of a plugin that failed to load and show it
+- *ism*: Decrypt a fragment that sets its own KID with the content key of that KID
+- *drm*: Decrypt a fragment that names its own KID with the content key of that KID in DASH and HLS
+- *hybrid*: Stop the crop detection at once on a cancel
+- *dash*: Keep long segments of a multi-period track out of the merge in boltcutter
+- *hls*: Start no further AES-128 key request after one has failed
+- *drm*: Keep a good vault key when Ctrl+C stops the content key check
+- *downloader*: Close the event pipe of boltcutter so that a stopped batch ends at once
+- *mux*: Read only the progress lines of mkvmerge as mux progress
+- *mux*: Ignore the file paths in MP4Box output when looking for errors
+- *downloader*: Give a hooked batch with a request timeout no fan-out share
+- *dl*: Stop the sibling tracks wherever a track fails
+- *drm*: Check the content keys of segments that an earlier run decrypted
+- *hls*: Decrypt an AES-128 track after the download when boltcutter refuses the merge
+- *dash*: Stop a one-file download that is cut short
+- *drm*: Stage the first round of segments only with the default downloader
+- *drm*: Decrypt an encrypted WebM track with shaka-packager when decryption is mp4decrypt
+- *drm*: Guard the SIGINT mask by platform and correct the types of the bench scripts
+- *dash*: Take the Key IDs of a period with no default_KID from its own PSSH
+- *mux*: Give MP4Box an input path with no percent sign and name MP4Box in its mux warning
+- *subprocess*: Tell a feed cut off by its step from a failed feed by exit order, not the OS words
+- *tracks*: Refuse zero padding between fMP4 fragments in the merged-file box check
+- *api*: Name INTERNAL_ERROR at the raise site of a failed tool step
+- *mp4box*: Give the music remux and paged AAC steps an input name with no percent sign
+- *tests*: Make five tests hold on the CI runners and refuse an impossible box size on macOS
+- *downloader*: Pin boltcutter 1.6.1 and send a header value that is not ASCII as the session kind does
+- *hls*: Make one video track for a playlist that several variants share
+- *drm*: Report a failed licence callback in one line with no traceback
+- *dash*: Take the KIDs of a later period only from its own ContentProtection
+- *dl*: Shorten the line of a run that licenses with a DRM plugin
+- *remote*: Let --cdm-only license a device-less DRM plugin run on the server CDM
+
+### Documentation
+
+- *downloader*: List what keeps a batch on the Python downloader and the debug line that says why, and name the problem in two refusal reasons
+- *drm*: Say that a wrong vault key downloads the track again in the same run
+
+### Performance Improvements
+
+- *downloader*: Read the Cookie header of a boltcutter job once per scheme, host and folder
+- *downloader*: Fan out small segments, hedge stalls and split the tail with job protocol 9
+- *drm*: Stage the first round, skip the tested window and decode the key check windows at once
+- *mux*: Pipe the RPU, take it from a delivered DV track and delete each video after its last reader
+- *hls*: Fetch the AES-128 keys of a rotating playlist up to 8 at a time
+- *dash*: Merge and decrypt a multi-period track in boltcutter and move its decode times in place
+- *hybrid*: Inject the RPU straight into a fragmented MP4 base
+- *subtitles*: Convert the subtitles of a title in parallel
+- *cli*: Import only the command that runs
+- *subtitles*: Read fragmented WebVTT and TTML boxes with struct in place of pymp4
+- *tracks*: Correct a wrong HDR VUI in place in the sample entry
+- *hls*: Decrypt AES-128 segments as they land when boltcutter does not merge the track
+- *hls*: Merge a video with discontinuities in boltcutter and join its blocks in place
+- *dash*: Merge and decrypt a one-file track in boltcutter while it downloads
+- *dv*: Signal Dolby Vision in the init segment of a composite track instead of a raw H.265 demux
+- *downloader*: Read the Cookie header of an rnet job once per scheme, host and folder
+- *downloader*: Download single files of 16 MiB and more in ranged parallel parts
+- *dl*: Connect the remote key vaults in the background
+- *downloader*: Prepare the request of a boltcutter job once per folder
+- *hls*: Fetch the media playlist of a selected track once
+- *vaults*: Look up all missing kids at once and remember a miss for the run
+- *serve*: Keep only the newest progress event of a job in the event history
+- *services*: List the services directory once and check slow disks on threads
+- *dl*: Download the subtitles of a title beside its video and audio
+- *imports*: Load the subtitle and CDM libraries on first use
+- *dl*: Free the tracks and manifest of a title when the next one starts
+- *downloader*: Give hooked and speed-limited batches a share of the run budget
+- *providers*: Look up the metadata IDs and the album cover once per run
+- *console*: Draw a track row of the download table only when it changed
+- *subtitles*: Convert the subtitles while the video still downloads
+- *downloader*: Give a single file in ranged parts a share of the run budget
+- *dash*: Let the ranges of an encrypted one-file track use adaptive workers
+
+### Changes
+
+- *downloader*: [**breaking**] Delete the Python downloader so boltcutter runs every batch
+- *dash*: Cut the Python range verdict to answered_range for the SegmentBase init
+- *downloader*: Dispatch boltcutter events by kind and log an unknown kind
+- *session*: Rename the rnet names to wreq and keep RnetSession and RnetResponse as aliases
+
+### Builds
+
+- *deps*: Pin boltcutter 0.3.0 and keep its wheel hashes only in uv.lock
+- *deps*: Bump boltcutter to 1.1.0, job protocol 8
+- *deps*: Bump boltcutter to 1.2.0, job protocol 9
+- *deps*: Bump boltcutter to 1.3.0
+- *deps*: Bump boltcutter to 1.3.1
+- *deps*: Bump boltcutter to 1.4.0
+- *deps*: Bump boltcutter to 1.5.0
+- *deps*: Bump boltcutter to 1.6.0
+
 ## [7.2.0] - 2026-12-31
 
 ### Features
