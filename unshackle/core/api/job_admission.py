@@ -13,7 +13,12 @@ from unshackle.core.api import api_proxy, handlers, licence_cap
 from unshackle.core.api.download_manager import plan_keys, stamped_keys
 from unshackle.core.api.errors import APIError
 from unshackle.core.config import config
-from unshackle.core.dl_options import DEFAULT_DOWNLOAD_PARAMS, DL_OPTION_ALIASES, DL_OPTION_API_NAMES
+from unshackle.core.dl_options import (
+    DEFAULT_DOWNLOAD_PARAMS,
+    DL_OPTION_ALIASES,
+    DL_OPTION_API_NAMES,
+    NO_CONFIG_DEFAULT,
+)
 from unshackle.core.remote_protocol import APIErrorCode
 from unshackle.core.run_plan import PlanError, api_plan, cast_plan
 from unshackle.core.services import ROUTING_PARAMS, Services
@@ -81,7 +86,11 @@ def job_spec(data: dict[str, Any], server: str | None, request: web.Request | No
     data = check_parameters(data)
     service = data["service"]
     sent = {k: v for k, v in data.items() if k not in ENVELOPE_KEYS}
-    serve_defaults = {k: v for k, v in (config.serve or {}).items() if k in DEFAULT_DOWNLOAD_PARAMS and v is not None}
+    serve_defaults = {
+        k: v
+        for k, v in (config.serve or {}).items()
+        if k in DEFAULT_DOWNLOAD_PARAMS and k != NO_CONFIG_DEFAULT and v is not None
+    }
     # A relayed job gets no local service overrides, so none of its keys may count as defaults.
     service_defaults = {} if server else service_dl_defaults(service)
     check_defaults("serve", serve_defaults, {**service_defaults, **sent}, data)
@@ -278,7 +287,7 @@ def service_dl_defaults(service: str) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in ((ci_get(config.services, service) or {}).get("dl") or {}).items():
         key = DL_OPTION_API_NAMES.get(key, key)
-        if value is None or key in ROUTING_PARAMS:
+        if value is None or key in ROUTING_PARAMS or key == NO_CONFIG_DEFAULT:
             continue
         if key not in DEFAULT_DOWNLOAD_PARAMS:
             log.debug("Ignoring services.%s.dl key %r: not an API download parameter", service, key)

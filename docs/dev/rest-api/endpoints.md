@@ -486,7 +486,7 @@ profile, never a service's own `--profile` option.
     - `cdm` (per-request CDM device name): allowed only if `serve.cdm_overrides` is `true` or a list containing that device name.
     - `credential` (`"user:pass"`) and `credentials` (a map): allowed only if `serve.allow_job_credentials` is truthy (off by default).
 
-    On the server, unshackle merges the effective parameters in this order: defaults → `serve:` config overrides → service-specific defaults → your request body.
+    On the server, unshackle merges the effective parameters in this order: defaults → `serve:` config overrides → service-specific defaults → your request body. Only your request body sets `plugin_drm`: the server ignores it in `serve:` and `services.<TAG>.dl`.
 
     The server checks each `serve:` and `services.<TAG>.dl` value that a job uses with the rules of a request body. A bad value refuses the job with `400 INVALID_PARAMETERS`, and the message starts with the config block, for example `serve: workers must be a positive integer`. A value that your request body replaces is not checked. The maximum of `workers`, `max_adaptive_workers` and `downloads` applies to a request body only, not to these config values.
 

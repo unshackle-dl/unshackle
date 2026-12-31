@@ -59,7 +59,7 @@ from unshackle.core.constants import (
     RunCancel,
     context_settings,
 )
-from unshackle.core.dl_options import DL_OPTION_ALIASES
+from unshackle.core.dl_options import DL_OPTION_ALIASES, NO_CONFIG_DEFAULT
 from unshackle.core.downloaders import (
     default_max_workers,
     format_speed,
@@ -182,11 +182,9 @@ class SkippedSubtitle(TypedDict):
 
 
 def normalize_dl_config(dl_config: dict[str, Any]) -> dict[str, Any]:
-    """Map aliased config keys (e.g. ``range``) to their Click parameter names (``range_``), without ``plugin_drm``.
-
-    A run licenses with a DRM plugin only when its command line or REST job asks for it.
-    """
-    return {DL_OPTION_ALIASES.get(key, key): value for key, value in dl_config.items() if key != "plugin_drm"}
+    """Map aliased config keys (e.g. ``range``) to their Click parameter names (``range_``), without
+    ``plugin_drm`` (``NO_CONFIG_DEFAULT``)."""
+    return {DL_OPTION_ALIASES.get(key, key): value for key, value in dl_config.items() if key != NO_CONFIG_DEFAULT}
 
 
 def convert_scc(subtitle: Subtitle, sub_format: Subtitle.Codec | str | None) -> Subtitle.Codec:
@@ -1524,7 +1522,7 @@ class dl:
         default=None,
         help=(
             "Max workers/threads to download with per-track, and the limit on its requests at a time unless "
-            "--max-adaptive-workers is higher. Default depends on the downloader."
+            "--max-adaptive-workers is higher. Default: CPU threads + 4, at most 16."
         ),
     )
     @click.option(

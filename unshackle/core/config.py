@@ -157,7 +157,7 @@ class Config:
         downloader_cfg = kwargs.get("downloader")
         if downloader_cfg and downloader_cfg != "requests":
             warnings.warn(
-                f"downloader '{downloader_cfg}' is deprecated, using the requests downloader",
+                f"config key downloader ('{downloader_cfg}') is ignored",
                 DeprecationWarning,
                 stacklevel=2,
             )

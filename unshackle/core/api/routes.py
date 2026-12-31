@@ -1342,7 +1342,8 @@ async def download(request: web.Request) -> web.Response:
                 description: >-
                   The id of a DRM plugin of this server to license with, as the dl flag of that plugin does. The
                   service must have a licence path for it. The server refuses a plugin that it has not loaded with
-                  INVALID_PARAMETERS.
+                  INVALID_PARAMETERS. Only the request body sets it: the server ignores it in serve and in
+                  services.<TAG>.dl.
               export:
                 type: boolean
                 default: false

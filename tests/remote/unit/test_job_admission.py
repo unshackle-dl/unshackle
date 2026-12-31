@@ -128,6 +128,21 @@ def test_a_bad_config_default_that_a_later_layer_replaces_is_not_read(server, mo
     assert (params["workers"], params["imdb_id"]) == (4, "tt1")
 
 
+@pytest.mark.parametrize(
+    ("serve", "services"),
+    [({"plugin_drm": "exampledrm"}, {}), ({}, {"EXAMPLE": {"dl": {"plugin_drm": "exampledrm"}}})],
+    ids=["serve", "services"],
+)
+def test_a_job_takes_plugin_drm_from_its_body_only(server, monkeypatch, serve, services):
+    from unshackle.core import run_plan
+
+    monkeypatch.setattr(run_plan.plugins, "flagged", lambda plugin_id: plugin_id == "exampledrm")
+    monkeypatch.setattr(handlers.config, "serve", serve)
+    monkeypatch.setattr(handlers.config, "services", services)
+    assert admit({}).params["plugin_drm"] is None
+    assert admit({"plugin_drm": "exampledrm"}).params["plugin_drm"] == "exampledrm"
+
+
 def test_a_relayed_job_does_not_read_the_local_service_defaults(server, monkeypatch):
     async def relay(data, request):
         return "box", {"tag": "EXAMPLE"}, {**data, "service": "EXAMPLE"}
