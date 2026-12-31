@@ -2329,8 +2329,10 @@ has these fields, plus the fields of its backend:</p>
 </table>
 <p><code>dl</code> connects each <code>MySQL</code>, <code>HTTP</code> and <code>API</code> vault in the background, so a slow vault does not delay the
 start. The first request for a content key and the <code>--select-titles</code> menu wait until every vault has connected
-or failed. The warning about a vault that failed appears at that time. A run that ends before that,
-such as <code>--list-titles</code>, shows no vault lines, and <code>dl SERVICE --help</code> loads no vault.</p>
+or failed. The warning about a vault that failed appears when the load ends. The line that lists the loaded vaults
+shows with the start-up lines when the load ends there, and otherwise at the <code>--select-titles</code> menu or the first
+request for a content key. So a run that does not read the vaults, such as <code>--list-titles</code>, can end with no such
+line, and <code>dl SERVICE --help</code> loads no vault.</p>
 <div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">key_vaults</span><span class="p">:</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SQLite</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Local</span>
