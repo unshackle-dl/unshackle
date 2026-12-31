@@ -20,7 +20,8 @@ from typing import TYPE_CHECKING, Any, cast
 import aiohttp
 from aiohttp import WSMsgType
 
-from unshackle.core.console import prompt_user, show_notice, show_qr
+from unshackle.core.api.sanitize import safe_panel, sanitize_log
+from unshackle.core.console import SyncLive, pairing_live, prompt_user, show_notice, show_qr
 from unshackle.core.remote_protocol import (
     CHANNEL_ROUTE,
     CHANNEL_SESSION_GONE,
@@ -30,6 +31,7 @@ from unshackle.core.remote_protocol import (
     ChannelMessage,
     ClientErrorKind,
     LogRecord,
+    PairingPanel,
 )
 from unshackle.core.remote_service import RemoteError, cancelled, pause, quiet, require_run, ws_headers
 from unshackle.core.tunnel import HEARTBEAT, refusal, retry_after, run_loop, server_session
@@ -68,11 +70,27 @@ class ServerMessages:
         self.log_lock = Lock()
         self.cdm_lock = Lock()
         self.cdm_sessions: dict[str, bytes] = {}
+        self.panel: SyncLive | None = None
+        self.panel_lock = Lock()
+        self.logging_in = True
+
+    def show_panel(self, panel: PairingPanel | None) -> bool:
+        """Replace the drawn panel with *panel*, or only remove it for None; True when this terminal draws *panel*.
+
+        Only a login in progress draws one: login_done removes it before the status spinner of the login stops.
+        """
+        with self.panel_lock:
+            draws = panel and self.logging_in and self.service._input_bridge is None
+            live = pairing_live(panel["rows"], panel["title"]) if panel and draws else None
+            if self.panel is not None:
+                self.panel.stop()
+            self.panel = live
+            if live is not None:
+                live.start(refresh=True)
+        return live is not None
 
     def show_logs(self, records: list[LogRecord]) -> None:
         """Log the service's server-side records here, each once: a record that a reconnect brought again is skipped."""
-        from unshackle.core.api.sanitize import sanitize_log
-
         with self.log_lock:
             for record in records:
                 seq = record.get("seq") if isinstance(record, dict) else None
@@ -82,7 +100,11 @@ class ServerMessages:
                 if seq <= self.log_seq:
                     continue
                 message = sanitize_log(record.get("message", ""), keep_lines=True)
-                self.service.log.log(LEVELS.get(str(record.get("level", "INFO")), logging.INFO), message)
+                level = LEVELS.get(str(record.get("level", "INFO")), logging.INFO)
+                panel = safe_panel(record.get("panel"))
+                if panel is not None and self.show_panel(panel):
+                    level = logging.DEBUG
+                self.service.log.log(level, message)
                 if qr := server_qr(record.get("qr")):
                     self.service.auth_qr = qr
                     if self.service._input_bridge is None:
@@ -101,15 +123,23 @@ class ServerMessages:
         )
         return answer
 
-    def ask_user(self, prompt: str, qr: object = None) -> str:
-        """Ask the user the server's prompt, with control characters stripped as the server text can hold any."""
-        from unshackle.core.api.sanitize import sanitize_log
+    def ask_user(self, prompt: str, qr: object = None, panel: object = None) -> str:
+        """Ask the user the server's prompt, with control characters stripped as the server text can hold any.
 
+        The prompt text starts with the rows of its panel as text lines, so a client that draws the panel asks the
+        panel's own prompt under it.
+        """
         prompt = sanitize_log(prompt, keep_lines=True)
         code = server_qr(qr)
+        checked = safe_panel(panel)
+        self.show_panel(None)
         bridge = self.service._input_bridge
         try:
-            return str(bridge.request_input(prompt, qr=code) if bridge else prompt_user(prompt, code))
+            if bridge:
+                return str(bridge.request_input(prompt, qr=code, panel=checked))
+            if checked and "prompt" in checked:
+                return prompt_user(checked["prompt"], code, checked["rows"], checked["title"])
+            return prompt_user(prompt, code)
         except EOFError:
             raise RemoteError("Remote auth needs interactive input but stdin is closed", ClientErrorKind.AUTH) from None
 
@@ -136,6 +166,8 @@ class ServerMessages:
 
     def login_done(self) -> None:
         self.close_cdm_sessions()
+        self.logging_in = False
+        self.show_panel(None)
         if self.service.auth_notice is not None or self.service.auth_qr is not None:
             self.service.auth_notice = self.service.auth_qr = None
             show_notice(None)
@@ -282,7 +314,9 @@ class WebSocketChannel:
             if cdm_call:
                 answer["response"] = json.dumps(self.messages.answer_cdm(data.get("call") or {}))
             else:
-                answer["response"] = self.messages.ask_user(str(data.get("prompt") or "Enter input: "), data.get("qr"))
+                answer["response"] = self.messages.ask_user(
+                    str(data.get("prompt") or "Enter input: "), data.get("qr"), data.get("panel")
+                )
         except (Exception, RemoteError) as e:  # an unanswered ask would hold the service thread until it times out
             if isinstance(e, RemoteError):
                 self.failure = e
@@ -301,6 +335,7 @@ class WebSocketChannel:
     def wait_auth(self, timeout: float = AUTH_TIMEOUT) -> None:
         """Wait for the login state on the channel, while another thread answers the server's prompts and CDM calls."""
         deadline = time.monotonic() + timeout
+        self.messages.logging_in = True
         try:
             while time.monotonic() < deadline:
                 require_run()
@@ -335,6 +370,7 @@ class WebSocketChannel:
                 self.loop.call_soon_threadsafe(self.task.cancel)
             self.thread.join(5)
         self.messages.close_cdm_sessions()
+        self.messages.show_panel(None)
 
 
 def open_channel(service: RemoteService) -> WebSocketChannel:

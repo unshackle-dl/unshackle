@@ -355,9 +355,9 @@ Each message is a JSON text frame with a `type` field (`ChannelMessage`):
 
 | `type` | From | Fields | Meaning |
 |---|---|---|---|
-| `prompt` | server | `id`, `prompt`, `qr` | The service asks the user for input. `qr`, when present, is the text of a QR code to draw with it. |
+| `prompt` | server | `id`, `prompt`, `qr`, `panel` | The service asks the user for input. `qr`, when present, is the text of a QR code to draw with it. `panel`, when present, is an object with `title`, `rows` (label to value) and `prompt` (the prompt without the rows): the client draws the panel above that prompt. The `prompt` field of the message starts with the same rows as text lines, for a client that does not draw. |
 | `cdm_call` | server | `id`, `call` | The service calls the client's CDM. `call` is an object with `op`, the CDM operation, and its arguments. |
-| `log` | server | `seq`, `level`, `message`, `ts`, `qr` | One record of the service log. `qr`, when present, is the text of a QR code to draw under the message. |
+| `log` | server | `seq`, `level`, `message`, `ts`, `qr`, `panel` | One record of the service log. `qr`, when present, is the text of a QR code to draw under the message. `panel`, when present, holds the rows of `message` (see `prompt`): the client draws it until the login ends or the next panel or prompt comes. |
 | `status` | server | `status`, `error` | The login state, on attach and at each change. |
 | `drain` | server | `draining` | The operator started or stopped a drain before a restart. |
 | `answer` | client | `id`, `response`, `error` | The answer to the `prompt` or `cdm_call` with this `id`. The answer to a CDM call is its JSON object as a string. `error` says why the client cannot answer a prompt, and the service stops at once. |

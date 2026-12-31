@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from unshackle.core.remote_protocol import APIErrorCode, AuthStatus, coded
+from unshackle.core.remote_protocol import APIErrorCode, AuthStatus, PairingPanel, coded
 
 if TYPE_CHECKING:
     from unshackle.core.api.session_channel import SessionChannel
@@ -35,6 +35,7 @@ class Ask:
     prompt: str
     cdm_call: dict[str, Any] | None = None
     qr: str | None = None
+    panel: PairingPanel | None = None
     response: str | None = None
     error: str | None = None  # the client could not answer, and says why
     picked_up: threading.Event = field(default_factory=threading.Event)
@@ -63,16 +64,28 @@ class InputBridge:
             self.cut = True
             raise RuntimeError("Session was cancelled")
 
-    def _open(self, prompt: str, cdm_call: dict[str, Any] | None = None, qr: str | None = None) -> Ask:
+    def _open(
+        self,
+        prompt: str,
+        cdm_call: dict[str, Any] | None = None,
+        qr: str | None = None,
+        panel: PairingPanel | None = None,
+    ) -> Ask:
         """Register an ask and offer it to the attached channel; call it with the lock held."""
         self._require_active()
-        ask = Ask(uuid.uuid4().hex, prompt, cdm_call, qr)
+        ask = Ask(uuid.uuid4().hex, prompt, cdm_call, qr, panel)
         if self.channel is not None and self.channel.offer(ask):
             ask.picked_up.set()
         self._asks[ask.id] = ask
         return ask
 
-    def request_input(self, prompt: str, timeout: float = AUTH_INPUT_TIMEOUT, qr: str | None = None) -> str:
+    def request_input(
+        self,
+        prompt: str,
+        timeout: float = AUTH_INPUT_TIMEOUT,
+        qr: str | None = None,
+        panel: PairingPanel | None = None,
+    ) -> str:
         """Block until the remote client submits a response for *prompt*.
 
         After authentication only an attached session channel can carry a prompt.
@@ -85,7 +98,7 @@ class InputBridge:
             if self._status == AuthStatus.AUTHENTICATED and not (self.channel and self.channel.attached):
                 self._require_active()
                 raise RuntimeError(f"Remote mode cannot relay a prompt after authentication: {prompt}")
-            ask = self._open(prompt, qr=qr)
+            ask = self._open(prompt, qr=qr, panel=panel)
         try:
             # cancel() and an answer both set the event, so a single wait returns on signal-or-cancel
             if not ask.answered.wait(timeout=timeout):
@@ -215,7 +228,13 @@ NO_USER_MESSAGE = "This login needs the user, and only a download job or a remot
 class NoUserBridge(InputBridge):
     """Bridge for a request with no channel to the user: a login step that needs the user fails at once."""
 
-    def request_input(self, prompt: str, timeout: float = AUTH_INPUT_TIMEOUT, qr: str | None = None) -> str:
+    def request_input(
+        self,
+        prompt: str,
+        timeout: float = AUTH_INPUT_TIMEOUT,
+        qr: str | None = None,
+        panel: PairingPanel | None = None,
+    ) -> str:
         raise coded(RuntimeError(NO_USER_MESSAGE), APIErrorCode.AUTH_FAILED)
 
     def ensure_active(self) -> None:

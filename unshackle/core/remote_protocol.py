@@ -383,6 +383,17 @@ class TrackKeys(TypedDict):
     keys: dict[str, str]
 
 
+class PairingPanel(TypedDict):
+    """Label and value rows that a client with a terminal draws as a panel under ``title``; the text has them too.
+
+    ``prompt`` is the prompt without the rows, for a client that draws the panel above it.
+    """
+
+    title: str
+    rows: dict[str, str]
+    prompt: NotRequired[str]
+
+
 class LogRecord(TypedDict):
     """One service log record; ``qr`` is the text of a QR code the client draws below the message."""
 
@@ -391,6 +402,7 @@ class LogRecord(TypedDict):
     message: str
     ts: float
     qr: NotRequired[str]
+    panel: NotRequired[PairingPanel]
 
 
 class TitlesReply(TypedDict):
@@ -426,6 +438,7 @@ class ChannelPrompt(TypedDict):
     id: str
     prompt: str
     qr: NotRequired[str]
+    panel: NotRequired[PairingPanel]
 
 
 class ChannelCdmCall(TypedDict):

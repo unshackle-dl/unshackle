@@ -21,7 +21,7 @@ from collections import deque
 from collections.abc import Callable, MutableMapping
 from typing import Any
 
-from unshackle.core.api.sanitize import sanitize_log
+from unshackle.core.api.sanitize import safe_panel, sanitize_log
 from unshackle.core.remote_protocol import LogRecord
 
 MAX_RECORDS = 500
@@ -40,7 +40,7 @@ class SessionLogBuffer:
         self._lock = threading.Lock()
         self.listener: Callable[[LogRecord], None] | None = None
 
-    def append(self, level: int, message: str, qr: str | None = None) -> None:
+    def append(self, level: int, message: str, qr: str | None = None, panel: object = None) -> None:
         with self._lock:
             self._seq += 1
             record = LogRecord(
@@ -51,6 +51,8 @@ class SessionLogBuffer:
             )
             if qr:
                 record["qr"] = qr
+            if checked := safe_panel(panel):
+                record["panel"] = checked
             self._records.append(record)
             if self.listener is not None:
                 self.listener(record)
@@ -98,8 +100,9 @@ class SessionLogMirror(logging.LoggerAdapter):
             if isinstance(exc_info, tuple) and exc_info[1] is not None:
                 cause = "".join(traceback.format_exception_only(exc_info[0], exc_info[1])).strip()
                 message = f"{message} | {cause}"
-        qr = (kwargs.get("extra") or {}).get("qr")
-        self.buffer.append(level, message, qr if isinstance(qr, str) else None)
+        extra = kwargs.get("extra") or {}
+        qr = extra.get("qr")
+        self.buffer.append(level, message, qr if isinstance(qr, str) else None, extra.get("panel"))
         super().log(level, msg, *args, **kwargs)
 
     def process(self, msg: Any, kwargs: MutableMapping[str, Any]) -> tuple[Any, MutableMapping[str, Any]]:

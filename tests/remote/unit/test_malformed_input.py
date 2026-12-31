@@ -241,7 +241,9 @@ def test_server_text_loses_its_control_characters() -> None:
 def test_a_relayed_login_prompt_loses_its_control_characters() -> None:
     service = RemoteService.__new__(RemoteService)
     asked: list[tuple[str, str | None]] = []
-    service._input_bridge = SimpleNamespace(request_input=lambda prompt, qr=None: asked.append((prompt, qr)) or "1234")
+    service._input_bridge = SimpleNamespace(
+        request_input=lambda prompt, qr=None, panel=None: asked.append((prompt, qr)) or "1234"
+    )
     assert ServerMessages(service).ask_user("Code\x1b[2J:\n", {"not": "text"}) == "1234"
     assert asked == [("Code[2J:\n", None)]
 

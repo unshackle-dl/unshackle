@@ -1,7 +1,8 @@
 import logging
 import time
 from abc import abstractmethod
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar
 from typing import TYPE_CHECKING, Any, Self, TypeVar
@@ -18,12 +19,20 @@ from rich.rule import Rule
 from unshackle.core import plugins
 from unshackle.core.cacher import Cacher
 from unshackle.core.config import config
-from unshackle.core.console import console, prompt_user, show_notice, show_qr
+from unshackle.core.console import (
+    console,
+    pairing_lines,
+    pairing_live,
+    pairing_prompt,
+    prompt_user,
+    show_notice,
+    show_qr,
+)
 from unshackle.core.constants import DownloadCancelled
 from unshackle.core.credential import Credential
 from unshackle.core.launch import launch_keys
 from unshackle.core.proxies.resolve import pick_proxy
-from unshackle.core.remote_protocol import APIErrorCode, coded
+from unshackle.core.remote_protocol import APIErrorCode, PairingPanel, coded
 from unshackle.core.search_result import SearchResult
 from unshackle.core.session import (
     BACKOFF_FACTOR,
@@ -531,20 +540,32 @@ class Service(TitleSource):
         # Store credential for cache key generation
         self.credential = credential
 
-    def request_input(self, prompt: str, qr: str | None = None) -> str:
+    def request_input(
+        self, prompt: str, qr: str | None = None, rows: Mapping[str, str] | None = None, title: str = ""
+    ) -> str:
         """Request interactive input from the user.
 
         Locally, prompts through the shared rich console so the prompt renders alongside
         Live progress. A remote session relays it through its :class:`InputBridge`, and a
         REST download job relays it through ``prompt_user`` to the job's ``input_prompt``.
         *qr* is the text of a QR code for the user to scan; the terminal that asks the user draws it.
+        *rows* (label to value, such as a list of profiles) show as a panel titled *title* above the prompt on the
+        terminal that asks the user, and as text lines at the start of the prompt everywhere else.
         """
+        rows = {str(label): str(value) for label, value in rows.items()} if rows else None
         if self._input_bridge is not None:
-            return self._input_bridge.request_input(prompt, qr=qr)
-        return prompt_user(prompt, qr)
+            panel = PairingPanel(title=title, rows=rows, prompt=prompt) if rows else None
+            return self._input_bridge.request_input(pairing_prompt(prompt, rows), qr=qr, panel=panel)
+        return prompt_user(prompt, qr, rows, title)
 
     def wait_for_approval(
-        self, message: str, check: Callable[[], T | None], timeout: float, interval: float = 3.0, qr: str | None = None
+        self,
+        message: str | Mapping[str, str],
+        check: Callable[[], T | None],
+        timeout: float,
+        interval: float = 3.0,
+        qr: str | None = None,
+        title: str = "Device Pairing",
     ) -> T:
         """Show ``message``, then call ``check`` until it returns a value.
 
@@ -553,22 +574,34 @@ class Service(TitleSource):
         seconds. Raises TimeoutError after ``timeout`` seconds, and RuntimeError when the
         remote session no longer exists. A REST download job shows ``message`` as its ``notice``.
         *qr* is the text of a QR code for the user to scan; a remote client gets it with the log record of ``message``.
+        A mapping of label to value as ``message`` shows as a panel titled *title* for the time of the wait on the
+        terminal that shows the wait, and as text lines everywhere else.
         """
-        self.log.info(message, extra={"qr": qr})
+        if isinstance(message, str):
+            rows, text = None, message
+        else:
+            rows = {str(label): str(value) for label, value in message.items()}
+            text = pairing_lines(rows)
+        live = pairing_live(rows, title) if rows and self._input_bridge is None else None
+        if live is None:
+            self.log.info(text, extra={"qr": qr, "panel": PairingPanel(title=title, rows=rows) if rows else None})
+        else:
+            self.log.debug(text)
         if qr and self._input_bridge is None:
             show_qr(qr)
-        show_notice(message, qr)
+        show_notice(text, qr)
         deadline = time.monotonic() + timeout
         try:
-            while True:
-                if self._input_bridge is not None:
-                    self._input_bridge.ensure_active()
-                result = check()
-                if result is not None:
-                    return result
-                if time.monotonic() + interval >= deadline:
-                    raise coded(TimeoutError(f"No approval within {timeout:.0f}s"), APIErrorCode.AUTH_FAILED)
-                time.sleep(interval)
+            with live or nullcontext():
+                while True:
+                    if self._input_bridge is not None:
+                        self._input_bridge.ensure_active()
+                    result = check()
+                    if result is not None:
+                        return result
+                    if time.monotonic() + interval >= deadline:
+                        raise coded(TimeoutError(f"No approval within {timeout:.0f}s"), APIErrorCode.AUTH_FAILED)
+                    time.sleep(interval)
         finally:
             show_notice(None)
 

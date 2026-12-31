@@ -158,6 +158,8 @@ def ask_message(ask: Ask) -> ChannelPrompt | ChannelCdmCall:
     message = ChannelPrompt(type=ChannelMessage.PROMPT, id=ask.id, prompt=ask.prompt)
     if ask.qr:
         message["qr"] = ask.qr
+    if ask.panel:
+        message["panel"] = ask.panel
     return message
 
 

@@ -189,7 +189,7 @@ def make_client(url: str, cdm: Any = None) -> RemoteService:
     parent.params = {"no_proxy": True}
     ctx = click.Context(click.Command("EXAMPLE"), parent=parent, obj=obj)
     service = RemoteService(ctx, "EXAMPLE", "example-1", url, KEY, {"_auth_headers": ["X-Api-Key", "X-Secret-Key"]})
-    service._input_bridge = SimpleNamespace(request_input=lambda prompt, qr=None: CODE)
+    service._input_bridge = SimpleNamespace(request_input=lambda prompt, qr=None, panel=None: CODE)
     return service
 
 

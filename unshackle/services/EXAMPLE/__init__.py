@@ -55,7 +55,7 @@ class EXAMPLE(Service):
     Feature map (where to look):
         __init__              TrackRequest read/override, CDM-aware codec gating
         authenticate          cookies AND credentials, JWT decode, token cache+refresh
-        scan_login            QR code login: wait_for_approval(qr=...) hands the code to the client
+        scan_login            pair code and QR code login: wait_for_approval({label: value}, qr=...) draws a panel
         search                SearchResult generator
         get_titles            Movies / Series + data passthrough
         get_tracks            DASH variant fan-out (default) + HLS/ISM alternates
@@ -227,10 +227,10 @@ class EXAMPLE(Service):
         device = self.session.post(url=self.config["endpoints"]["device_code"]).json()
         # Pass the QR code's TEXT as qr= (the URL the app encodes); for a PNG, read_qr_image(png). The local
         # terminal draws it, and over `serve` a --remote client or the REST job's UI draws it.
-        # Keep the URL and code in the message too, for a terminal that cannot draw the code.
-        # `request_input(prompt, qr=...)` takes the same argument when the user must type an answer.
+        # The rows keep the URL and the code beside the QR code, for a phone that cannot read it; a terminal draws
+        # them as a "Device Pairing" panel. request_input(prompt, rows=..., title=...) takes rows too.
         return self.wait_for_approval(
-            f"Scan the QR code with the app, or open {device['verification_uri']} and enter {device['user_code']}",
+            {"Activation URL": device["verification_uri"], "Pairing Code": device["user_code"]},
             check=lambda: self.poll_scan_login(device["device_code"]),
             timeout=device.get("expires_in", 300),
             interval=device.get("interval", 5),

@@ -292,6 +292,20 @@ REST download job shows it as `input_prompt`. Locally it routes through the
 shared Rich console (`prompt_user`) so the prompt renders correctly alongside
 progress and log output.
 
+When the user picks from a list, such as a profile, give the list as `rows`, a mapping of
+label to value, and a `title`. The terminal that asks the user draws the rows as a panel above
+the prompt and removes the panel after the answer. A remote client draws the same panel. A
+REST download job, or a client that cannot draw, gets the rows as text lines at the start of the
+prompt, so the whole list is in the prompt.
+
+```python
+choice = self.request_input(
+    "Select profile: ",
+    rows={f"{n}.": profile["name"] for n, profile in enumerate(profiles, 1)},
+    title="Profile Selection",
+)
+```
+
 For a login that the user approves on another device (a pair code, a QR code),
 use `self.wait_for_approval(message, check, timeout)`, never a hand-written
 loop. It shows the message, then calls `check` at each interval until `check`
@@ -299,11 +313,18 @@ returns a value. `check` returns `None` while the approval is pending.
 
 ```python
 token = self.wait_for_approval(
-    f"Open {self.config['endpoints']['pair']} and enter code {code}",
+    {"Activation URL": self.config["endpoints"]["pair"], "Pairing Code": code},
     check=lambda: self.poll_pair_token(code),
     timeout=expires_in,
 )
 ```
+
+Give the message as a mapping of label to value, as above. The terminal that shows the wait
+draws the rows as a panel with the title `Device Pairing` (change it with `title`), and removes
+the panel when the wait ends. A URL value is a link, and other values are bold. Each row is
+plain text, so a `[` in a value shows as it is. A remote client draws the same panel. Where no
+panel can show, the rows go out as text lines (` + <label> : <value>`): in the log line, and in
+the `notice` of a REST download job. A plain string as the message shows as it is, with no panel.
 
 It raises `TimeoutError` after `timeout` seconds. Under `serve` mode it also stops
 when the client deletes the remote session, so the loop does not continue on the

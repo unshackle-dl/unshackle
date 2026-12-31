@@ -80,12 +80,16 @@ These are abstract. A service will not load unless it defines all three:
 - **`get_titles()`** for `dl --list-titles`: unshackle calls `authenticate()` first, unless
   the service sets `ANONYMOUS_LIST_TITLES`.
 - **Licence callbacks**: see [DRM hooks](#drm-hooks) below.
-- **`request_input(prompt, qr=None)`**: prompts the user. It goes through the remote session input
-  bridge, the REST download job relay, or the rich console.
-- **`wait_for_approval(message, check, timeout, interval=3.0, qr=None)`**: shows a message, then
+- **`request_input(prompt, qr=None, rows=None, title="")`**: prompts the user. It goes through the
+  remote session input bridge, the REST download job relay, or the rich console. `rows`, a mapping
+  of label to value, shows as a panel above the prompt on a terminal, and as text lines at the
+  start of the prompt everywhere else.
+- **`wait_for_approval(message, check, timeout, interval=3.0, qr=None, title="Device Pairing")`**: shows a message, then
   calls `check` until it returns a value. Use it for a login that the user approves on
   another device, such as a pair code. A remote session shows the message as a log
-  line, and a REST download job shows it as the job's `notice`. Both methods take `qr`, the
+  line, and a REST download job shows it as the job's `notice`. A mapping of label to value as
+  `message` shows as a panel for the time of the wait on a terminal, and as text lines
+  everywhere else. Both methods take `qr`, the
   text of a QR code to scan, and the terminal or UI that shows the user the message draws it.
   When the login API gives only a PNG, `read_qr_image(data)` in `unshackle.core.console`
   gives the text.

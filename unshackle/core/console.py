@@ -347,10 +347,12 @@ class ComfyConsole(Console):
         emoji: bool = True,
         password: bool = False,
         stream: TextIO | None = None,
+        above: RenderableType | None = None,
     ) -> str:
         """Displays a prompt and waits for input from the user, temporarily pausing any active Live displays.
 
         A paused live forgets the height it drew, so its restart does not move up over the prompt and erase it.
+        *above* is drawn over the prompt and erased with the prompt and the answer when the user answers.
         """
         # Find active Live displays to prevent overlap / disappearing prompt.
         # We copy the list because stop() will modify console._live_stack.
@@ -362,13 +364,22 @@ class ComfyConsole(Console):
             live._live_render._shape = None
 
         try:
-            return super().input(
-                prompt=prompt,
-                markup=markup,
-                emoji=emoji,
-                password=password,
-                stream=stream,
+            if above is not None:
+                shown = self.render_lines(Group(above, prompt), pad=False)
+                self.print(above)
+            answer = super().input(prompt=prompt, markup=markup, emoji=emoji, password=password, stream=stream)
+            if above is None:
+                return answer
+            columns = max(1, shutil.get_terminal_size().columns)
+            widths = [Segment.get_line_length(line) for line in shown]
+            widths[-1] += cell_len(answer)
+            height = sum(max(1, -(-width // columns)) for width in widths)
+            self.control(
+                Control(
+                    ControlType.CARRIAGE_RETURN, *((ControlType.CURSOR_UP, 1), (ControlType.ERASE_IN_LINE, 2)) * height
+                )
             )
+            return answer
         finally:
             for live in active_lives:
                 live.start()
@@ -848,7 +859,7 @@ class _ListingPanel(Panel):
     __rich_console__ = _paint_with(Panel.__rich_console__, "panel", "border_style")
 
 
-def listing_panel(renderable: RenderableType, title: str) -> Panel:
+def listing_panel(renderable: RenderableType, title: TextType) -> Panel:
     """Box a listing in the shared panel style, so every listing restyles from one place. Only these panels take the
     theme's panel gradient: error and traceback panels keep their colours."""
     return _ListingPanel(renderable, title=title, box=box.SQUARE, border_style="bright_black")
@@ -889,6 +900,40 @@ def print_wide(renderable: RenderableType, pad: PaddingDimensions = (1, 3)) -> N
 def print_listing(renderable: RenderableType) -> None:
     """Print a listing at the shared console width, indented like the log lines."""
     console.print(Padding(renderable, (0, 5)))
+
+
+def pairing_panel(rows: Mapping[str, str], title: str) -> Padding:
+    """Box the label and value *rows* under *title*, all as plain text: a URL value is a link, any other value bold."""
+    grid = Table.grid()
+    for _ in range(3):
+        grid.add_column()
+    for label, value in rows.items():
+        style = Style(link=value) if value.startswith(("https://", "http://")) else Style(bold=True)
+        grid.add_row(Text(label), " : ", Text(value, style=style))
+    return Padding(listing_panel(grid, Text(title)), (1, 3))
+
+
+def pairing_lines(rows: Mapping[str, str]) -> str:
+    """The label and value *rows* as text lines, for an output that cannot draw :func:`pairing_panel`."""
+    width = max(map(cell_len, rows), default=0)
+    return "\n".join(f" + {label}{' ' * (width - cell_len(label))} : {value}" for label, value in rows.items())
+
+
+def pairing_prompt(prompt: str, rows: Mapping[str, str] | None) -> str:
+    """*prompt* with *rows* as text lines in front of it, for an output that cannot draw :func:`pairing_panel`."""
+    return f"{pairing_lines(rows)}\n{prompt}" if rows else prompt
+
+
+def draws_panels() -> bool:
+    """Whether this process shows a panel to the user: a terminal that can redraw, and no prompt handler."""
+    return _prompt_handler is None and console.is_interactive
+
+
+def pairing_live(rows: Mapping[str, str], title: str) -> SyncLive | None:
+    """A transient live area that shows :func:`pairing_panel`, or None when no terminal here shows it to the user."""
+    if not draws_panels():
+        return None
+    return SyncLive(pairing_panel(rows, title), console=console, transient=True, auto_refresh=False)
 
 
 _prompt_handler: Callable[[str, str | None], str] | None = None
@@ -939,19 +984,23 @@ def show_qr(data: str) -> None:
     console.print(text, no_wrap=True, overflow="ignore", crop=False)
 
 
-def prompt_user(prompt: str, qr: str | None = None) -> str:
+def prompt_user(prompt: str, qr: str | None = None, rows: Mapping[str, str] | None = None, title: str = "") -> str:
     """Ask the user for input on the shared console, themed and indented like the rest of the output.
 
-    *qr* is drawn above the prompt as a QR code, for a login the user scans on a phone.
+    *qr* is drawn above the prompt as a QR code, for a login the user scans on a phone. A terminal draws *rows* as
+    :func:`pairing_panel` above the prompt until the answer; any other output gets them as text lines in the prompt.
     """
+    text = pairing_prompt(prompt, rows)
     if _prompt_handler is not None:
-        return _prompt_handler(prompt, qr)
+        return _prompt_handler(text, qr)
     if qr:
         show_qr(qr)
+    above = pairing_panel(rows, title) if rows and draws_panels() else None
     indent = " " * 5
-    body = Text(indent + prompt.rstrip("\n ").replace("\n", "\n" + indent), style="text")
+    shown = prompt if above else text
+    body = Text(indent + shown.rstrip("\n ").replace("\n", "\n" + indent), style="text")
     body.append("\n" + indent + "> ", style="rule.text")
-    return console.input(body)
+    return console.input(body, above=above)
 
 
 _notice_handler: Callable[[str | None, str | None], None] | None = None
@@ -981,6 +1030,9 @@ __all__ = (
     "console",
     "listing_panel",
     "listing_table",
+    "pairing_lines",
+    "pairing_live",
+    "pairing_prompt",
     "print_listing",
     "print_wide",
     "prompt_user",
