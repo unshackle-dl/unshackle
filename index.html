@@ -2218,7 +2218,7 @@ at a title and it will:</p>
 <li>Get the content keys through a <strong>Widevine</strong> or <strong>PlayReady</strong> CDM, with optional
   <strong>key vaults</strong> that let unshackle reuse a content key instead of licensing it again.</li>
 <li>Decrypt, extract closed captions, repack, and <strong>mux</strong> the result into a Matroska
-  (<code>.mkv</code>) file with correct language, forced, and default flags.</li>
+  (<code>.mkv</code>) file, or MP4 for DTS:X Profile 2, MPEG-H or 3D video, with correct language, forced, and default flags.</li>
 <li>Tag and name the output using configurable filename templates.</li>
 </ul>
 <h2 id="feature-highlights">Feature highlights<a class="headerlink" href="#feature-highlights" title="Permanent link">&para;</a></h2>
@@ -2305,9 +2305,9 @@ clone, run every command as <code>uv run unshackle ...</code>. The examples on t
 the bare <code>unshackle</code> command.</p>
 <div class="admonition note">
 <p class="admonition-title">External tools</p>
-<p>unshackle shells out to FFmpeg, MKVToolNix, shaka-packager, Bento4, and
-<code>dovi_tool</code> for decryption, repacking, muxing, and Dolby Vision work.
-<code>unshackle setup</code> downloads them when a portable build exists for your system. See
+<p>unshackle runs boltcutter to download and decrypt, and shells out to FFmpeg, MKVToolNix,
+shaka-packager, Bento4, and <code>dovi_tool</code> for the other decryption, repacking, muxing, and Dolby
+Vision work. boltcutter installs with unshackle on the <a href="getting-started/installation/#boltcutter">supported systems</a>. <code>unshackle setup</code> downloads the others when a portable build exists for your system. See
 <a href="getting-started/installation/">Installation</a> for the full list and recommended versions.</p>
 </div>
 <h2 id="a-first-download">A first download<a class="headerlink" href="#a-first-download" title="Permanent link">&para;</a></h2>

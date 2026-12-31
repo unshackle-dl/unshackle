@@ -3057,7 +3057,7 @@ mapping for its second view and <code>mkvmerge</code> drops it. There is no 3D M
 finds a 3D track from the manifest, or from a second video layer in the downloaded file. The MP4
 title loses the same items as above. For a 3D title, unshackle also:</p>
 <ul>
-<li>decrypts the track with mp4decrypt, whatever <a href="../../reference/configuration/drm/#decryption"><code>decryption</code></a> selects</li>
+<li>decrypts the track with mp4decrypt, never shaka-packager, when boltcutter does not decrypt it (see <a href="../../reference/configuration/drm/#decryption"><code>decryption</code></a>)</li>
 <li>writes QuickTime chapters</li>
 <li>keeps the whole downloaded segments of a <code>--sample</code> run, because the MP4Box cut removes the 3D signalling</li>
 <li>does not repack the track or rewrite its colour metadata with FFmpeg</li>
@@ -3066,7 +3066,7 @@ title loses the same items as above. For a 3D title, unshackle also:</p>
 </ul>
 <p>A Dolby Vision profile 20 track has no HDR10 base layer, so a player without Dolby Vision shows
 wrong colours.</p>
-<p>You configure muxing (the combination of video, audio, subtitle, chapter and attachment tracks into a single Matroska file with <code>mkvmerge</code>) under the <code>muxing</code> config key. unshackle muxes only movies and episodes. Read <a href="#music-output-files">Music output files</a> for what a music download does instead.</p>
+<p>You configure muxing (the combination of video, audio, subtitle, chapter and attachment tracks into a single Matroska file with <code>mkvmerge</code>) under the <code>muxing</code> config key. With <a href="../../reference/configuration/download/#mux-during-the-download"><code>muxing.during_download</code></a>, FFmpeg muxes the title while its tracks download. unshackle muxes only movies and episodes. Read <a href="#music-output-files">Music output files</a> for what a music download does instead.</p>
 <div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="nt">muxing</span><span class="p">:</span>
 </span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">  </span><span class="nt">set_title</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="w">  </span><span class="nt">merge_video</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>

@@ -2517,7 +2517,8 @@
 <li><strong>Type:</strong> <code>dict</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>{}</code></li>
 </ul>
 <p>Persistent defaults for the <code>dl</code> command. unshackle uses the block as Click's <code>default_map</code>,
-so you can give any <code>dl</code> flag a default here. See the
+so you can give any <code>dl</code> flag a default here, except the <code>--&lt;word&gt;</code> flag of a
+<a href="../../../guide/drm-and-cdm/#drm-plugins">DRM plugin</a>. See the
 <a href="../../../guide/cli-reference/#dl">CLI Reference</a> for what each flag does.</p>
 <p><strong>Config key naming.</strong> A config key is the flag's long name with dashes replaced by
 underscores (<code>--best-available</code> → <code>best_available</code>, <code>--sub-format</code> → <code>sub_format</code>). A few
@@ -2692,7 +2693,7 @@ default. In other words, config only fills in options you did not set on the com
 <tr>
 <td><code>workers</code></td>
 <td>int</td>
-<td><em>(downloader default)</em></td>
+<td>CPU threads + 4, at most <code>16</code></td>
 <td>Threads per track, and the limit on the requests at a time of a track, unless <code>max_adaptive_workers</code> is higher. Without it, a track can open more connections, up to <code>max_adaptive_workers</code>, and a track of small segments can run up to 16 requests on each HTTP/2 connection.</td>
 </tr>
 <tr>
@@ -2796,7 +2797,7 @@ default. In other words, config only fills in options you did not set on the com
 <p>A batch fails before its first request when <code>boltcutter</code> cannot send its requests as the HTTP session would:</p>
 <ul>
 <li>An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.</li>
-<li>A session, or a session class, that replaces a method on the way a request is sent: <code>send</code>, <code>request</code>, <code>get</code> or <code>get_adapter</code>, or a redirect method of a requests session such as <code>rebuild_auth</code> or <code>should_strip_auth</code>. To check or refuse a response, add a response hook to <code>session.hooks["response"]</code> instead.</li>
+<li>A session, or a session class, that replaces a method on the way a request is sent: <code>send</code>, <code>request</code>, <code>get</code> or <code>get_adapter</code>, <code>send_attempt</code> of a <code>WreqSession</code>, or a redirect method of a requests session such as <code>rebuild_auth</code> or <code>should_strip_auth</code>. To check or refuse a response, add a response hook to <code>session.hooks["response"]</code> instead.</li>
 <li>An adapter of another type on any prefix of the HTTP session.</li>
 <li>An <code>SSLCiphers</code> adapter with a client certificate that unshackle cannot read again, that <code>boltcutter</code> cannot use, or that differs from the client certificate of the session. <code>boltcutter</code> uses RSA keys, ECDSA keys on P-256, P-384 and P-521, and Ed25519 keys.</li>
 <li>A client certificate file of the HTTP session that unshackle cannot read or that <code>boltcutter</code> cannot use.</li>
@@ -2849,7 +2850,8 @@ applies to that service only.</p>
 <p>The <a href="../services/#serve"><code>serve</code></a> block accepts most of the same <code>dl</code> option keys at its top level
 to set server-wide download defaults for every request it handles. The API ignores the
 config keys it does not know there, <code>speed_limit</code> for example. <code>serve</code> has its own
-<code>global_speed_limit</code>. A <code>serve</code> or <code>services.&lt;TAG&gt;.dl</code> value that the API refuses in a
+<code>global_speed_limit</code>. Only a request body sets <code>plugin_drm</code>: the API ignores it in <code>serve</code> and
+in <code>services.&lt;TAG&gt;.dl</code>. A <code>serve</code> or <code>services.&lt;TAG&gt;.dl</code> value that the API refuses in a
 request body, <code>workers: 0</code> for example, makes each job that uses it fail at submit with
 <code>400 INVALID_PARAMETERS</code>. The API maximum of <code>workers</code>, <code>max_adaptive_workers</code> and <code>downloads</code>
 does not apply to these values.</p>
@@ -3404,8 +3406,8 @@ names, languages and flags, the chapters, the attachments and the track statisti
 the same data as the mkvmerge mux.</p>
 <p>A title uses it only when all of these are true:</p>
 <ul>
-<li><a href="#merge_segments"><code>merge_segments</code></a> and <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> are on,
-  as they are by default. An encrypted track also needs <a href="../drm/#decryption"><code>decryption</code></a> to give
+<li><a href="#merge_segments"><code>merge_segments</code></a> is on, as it is by default. An encrypted track also needs
+  <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> on and <a href="../drm/#decryption"><code>decryption</code></a> to give
   <code>boltcutter</code> for its service. With <code>mp4decrypt</code> or <code>shaka</code>, the mux of an encrypted title uses
   mkvmerge.</li>
 <li><a href="#dl"><code>downloads</code></a> is at least the number of video and audio tracks of the title, so that they

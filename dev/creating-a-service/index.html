@@ -2708,12 +2708,12 @@ device with <code>ctx.obj.cdm_for("&lt;plugin id&gt;")</code>.
 the plugin id in <code>PLUGIN_DRMS</code>, and read <code>self.plugin_drm</code> (the plugin id, or <code>None</code>; set before <code>__init__</code>
 runs) to pick that path. Do not add a service option for it. With the flag, <code>ctx.obj.cdm</code> is the plugin
 device or <code>None</code>, never a Widevine or PlayReady device. A run with the flag of a plugin that
-<code>PLUGIN_DRMS</code> does not name stops before the service starts.</p>
+neither <code>PLUGIN_DRMS</code> nor <code>SOLE_DRM</code> names stops before the service starts.</p>
 <p>A service whose every encrypted track carries the DRM of one plugin has one licence path, so it offers no
 flag. Set <code>SOLE_DRM = "&lt;plugin id&gt;"</code>: each run then licenses as with the flag of that plugin, and
 <code>self.plugin_drm</code> holds the plugin id. The flag of a plugin that <code>PLUGIN_DRMS</code> names takes the place of
-<code>SOLE_DRM</code> for that run.</p>
-<p>A service with two client APIs, such as a TV API and a web API, reads the client kinds of the
+<code>SOLE_DRM</code> for that run.
+A service with two client APIs, such as a TV API and a web API, reads the client kinds of the
 <code>cdm</code> entry in <code>self.cdm_clients</code> (set before <code>__init__</code> runs), selects its API, and sets
 <code>self.cdm_client</code> to the kind of that API (a value that is not in <code>cdm_clients</code> counts as no
 client kind). unshackle then loads the device of that kind, so read

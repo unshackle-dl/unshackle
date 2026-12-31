@@ -3311,8 +3311,11 @@ with <code>--skip-dl</code>.</p>
    and bitrate flags.</li>
 <li><strong>Licence</strong>: get the content keys of each selected track, in the
    <a href="../drm-and-cdm/#keys-vaults-and-caching">key order</a>.</li>
-<li><strong>Download &amp; decrypt</strong>: pull the segments of the selected tracks (video and audio concurrently per
-   <code>--downloads</code>, the subtitles beside them), merge them, and decrypt each track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
+<li><strong>Download &amp; decrypt</strong>: boltcutter pulls the segments of the selected tracks (video and audio concurrently per
+   <code>--downloads</code>, the subtitles beside them). With the default config, it merges and decrypts each track while it
+   downloads (<a href="../../reference/configuration/download/#merge_segments"><code>merge_segments</code></a>,
+   <a href="../../reference/configuration/drm/#decrypt_segments"><code>decrypt_segments</code></a>). Otherwise unshackle merges and
+   decrypts the track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
    segments with no container) loses the ID3 tag at the start of each segment in the merge, so that
    mkvmerge reads the audio track without a warning.
    The <a href="../subtitles/#converting-subtitle-formats">subtitle conversion</a> starts after the last subtitle has

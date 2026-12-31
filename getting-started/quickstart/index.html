@@ -2341,7 +2341,7 @@ module for any streaming platform, so you write that part yourself
 give yours.</p>
 </div>
 <h2 id="1-run-setup">1. Run setup<a class="headerlink" href="#1-run-setup" title="Permanent link">&para;</a></h2>
-<p>unshackle drives several external tools (FFmpeg, MKVToolNix, shaka-packager, and
+<p>unshackle drives several external tools (boltcutter, FFmpeg, MKVToolNix, shaka-packager, and
 others) to decrypt, repack, and mux media, and it needs a config file. The
 <code>unshackle setup</code> command prepares both. If you used the install script, setup
 has already run. You can run it again at any time:</p>
@@ -2355,7 +2355,7 @@ each step does and where the files go.</p>
 <p>Then make sure that unshackle finds the tools:</p>
 <div class="language-shell highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>unshackle<span class="w"> </span>env<span class="w"> </span>check
 </span></code></pre></div>
-<p>The <strong>required</strong> tools (FFmpeg, FFprobe, MKVToolNix, mkvpropedit, and
+<p>The <strong>required</strong> tools (FFmpeg, FFprobe, MKVToolNix, mkvpropedit, boltcutter, and
 shaka-packager) must show a green check. Optional tools such as <code>dovi_tool</code>
 (Dolby Vision) and CCExtractor (closed captions) only matter for the features
 that use them.</p>
@@ -2504,7 +2504,8 @@ command with <code>-o</code>:</p>
 <div class="language-shell highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>-q<span class="w"> </span><span class="m">1080</span><span class="w"> </span>-o<span class="w"> </span>/mnt/media/incoming<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
 </span></code></pre></div>
 <ul>
-<li>unshackle writes <strong>movies</strong> as a single <code>.mkv</code> file named from your <code>movies</code> template.</li>
+<li>unshackle writes <strong>movies</strong> as a single <code>.mkv</code> file named from your <code>movies</code> template
+  (MP4 for DTS:X Profile 2 or MPEG-H audio, or 3D video).</li>
 <li>unshackle groups <strong>TV episodes</strong> into a per-show / per-season folder (from your
   <code>series</code> template). <code>--no-folder</code> writes every title directly in the output directory.</li>
 <li>unshackle builds the filename from your <code>output_template</code> and adds IMDb/TMDB/TVDB IDs to

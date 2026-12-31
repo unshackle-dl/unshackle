@@ -2854,12 +2854,11 @@ your service, in order:</p>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>      │
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>manifest.to_tracks        →  ... parsed into Video / Audio / Subtitle tracks
 </span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>      │
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>Track.download            →  fetch + merge segments (core-driven)
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>      │
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>DRM license + decrypt     →  service license hooks → CDM → decrypt tool
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>      │
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>Tracks.mux                →  mkvmerge → tagged .mkv (movie / episode)
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>      │                      a Song skips the muxer and keeps its own container
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>Track.download            →  DRM license (service license hooks → CDM), then
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>      │                      fetch + merge + decrypt segments (boltcutter or the decrypt tool)
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>      │
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>Tracks.mux                →  mkvmerge → tagged .mkv (movie / episode)
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>      │                      a Song skips the muxer and keeps its own container
 </span></code></pre></div>
 <ol>
 <li><strong><code>get_titles()</code></strong> returns a <code>Titles</code> collection: the movies, episodes, or songs
@@ -3390,7 +3389,7 @@ service to talk to the platform's licence server. unshackle recognises six DRM c
 <p class="admonition-title"><code>ClearKey</code> vs <code>ClearKeyCENC</code></p>
 <p>Despite the shared prefix these are entirely different systems. <code>ClearKey</code> is HLS
 AES-128, decrypted in-process. <code>ClearKeyCENC</code> is the W3C EME JWK flow over MPEG-CENC,
-decrypted with shaka-packager or mp4decrypt like Widevine.</p>
+decrypted with the <a href="../../reference/configuration/drm/#decryption"><code>decryption</code></a> tool like Widevine.</p>
 </div>
 <h3 id="the-service-side-hooks">The service-side hooks<a class="headerlink" href="#the-service-side-hooks" title="Permanent link">&para;</a></h3>
 <p>The framework supplies the CDM and the decryption backend. Your service gives the network
@@ -3416,7 +3415,7 @@ and returns <code>b""</code>. A track can carry the DRM objects of two systems, 
 </span></code></pre></div>
 <p>unshackle then uses the written content keys on a local run, with a server CDM, and with the CDM of a <code>--remote</code>
 client.</p>
-<p>You do not open CDM sessions or operate shaka-packager yourself. The <code>Widevine</code>/<code>PlayReady</code>
+<p>You do not open CDM sessions or operate the decryption backend yourself. The <code>Widevine</code>/<code>PlayReady</code>
 classes drive the CDM handshake and call the decryption backend. Your callback is only the
 "send this challenge, give me back the licence" step.</p>
 <h3 id="an-ext-x-key-tag-that-a-drm-plugin-licenses">An EXT-X-KEY tag that a DRM plugin licenses<a class="headerlink" href="#an-ext-x-key-tag-that-a-drm-plugin-licenses" title="Permanent link">&para;</a></h3>
@@ -3535,7 +3534,7 @@ on the track and needs no <a href="#the-fairplay-bridge-hook">FairPlay bridge ho
 <li>Read the key ID from the init segment of the encrypted segments. <code>HLS.get_track_kid_from_init</code> returns it
    for the track, a reader of init segments (<code>HLS.init_reader(playlist, session)</code>) and that init segment.</li>
 <li>Put a DRM object that names the key ID on the track: <code>drm_stub</code> from <code>unshackle.core.drm.cenc</code>
-   with <code>"playready"</code> or <code>"widevine"</code> and the key ID. When only one of the two systems issues the
+   with <code>"playready"</code> or <code>"widevine"</code> and a list of key ID hex strings. When only one of the two systems issues the
    content key, also set <code>track.drm_preference</code> to it.</li>
 <li>Let your licence callback send the challenge to the server that issues that key.</li>
 </ol>
@@ -3598,12 +3597,13 @@ prepared, all derived from the Click context (<code>ctx</code>) that <code>dl</c
   per-service settings like base URLs, an API key, or a <code>title_map</code>. See
   <a href="../../reference/configuration/services/">Services &amp; authentication</a> for the override keys.</li>
 <li><strong><code>self.session</code></strong>: a <code>requests.Session</code> with <code>config.headers</code> applied, a retry policy
-  (<code>total=5</code>, backoff, retry on 429/5xx), and any resolved proxy already mounted. Pass this
+  (<code>total=5</code>, backoff, retry on 429, 500, 502, 503 and 504), and any resolved proxy already mounted. Pass this
   HTTP session into the manifest parsers and DRM calls so headers, cookies, and proxies flow
   everywhere. To impersonate a browser TLS fingerprint, override <code>get_session()</code> to return a
   <code>WreqSession</code> from <code>session()</code> in <code>unshackle.core.session</code>, which the <code>network</code> config key configures.</li>
 <li><strong><code>self.side_session(browser, **kwargs)</code></strong>: a second <code>WreqSession</code> for another client identity,
-  with the proxy and the response hooks of <code>self.session</code>. It takes no headers or cookies.</li>
+  with the proxy and the response hooks of <code>self.session</code>. It takes no headers or cookies of <code>self.session</code>,
+  but it sends the <code>headers</code> of the config.</li>
 <li><strong><code>self.credential</code></strong>: the active <code>Credential</code> (<code>username:password[:extra]</code>), populated
   by <code>authenticate</code>. unshackle uses its <code>sha1</code> as the account hash for cache keys. A login
   with cookies only uses a hash of the path of its cookie file.</li>

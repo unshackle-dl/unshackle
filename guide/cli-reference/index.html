@@ -3710,7 +3710,7 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 </tr>
 <tr>
 <td><code>--all-drm</code></td>
-<td>License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. Key Vaults are read first; <code>--cdm-only</code> sends a challenge for each system. Not for use with <code>--cdm</code>.</td>
+<td>License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. Key Vaults are read first; <code>--cdm-only</code> sends a challenge for each system. Not for use with <code>--cdm</code>. Ignored, with a warning, for a service that licenses every track with one DRM plugin, and for a remote session that the server CDM licenses.</td>
 </tr>
 <tr>
 <td><code>--export</code></td>
@@ -3773,7 +3773,7 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 <tbody>
 <tr>
 <td><code>--workers</code></td>
-<td>downloader default</td>
+<td>CPU threads + 4, at most 16</td>
 <td>Per-track download threads, and the limit on the requests at a time of a track, unless <code>--max-adaptive-workers</code> is higher. Without it, a track can open more connections, up to <code>--max-adaptive-workers</code>, and a track of small segments can run up to 16 requests on each HTTP/2 connection.</td>
 </tr>
 <tr>
@@ -4025,7 +4025,7 @@ through the tunnel. It stops at the first step that fails.</p>
 </tr>
 </tbody>
 </table>
-<p>Prints a dependency table (Category / Tool / Status / Version / Required / Purpose) that shows which external tools unshackle finds on your <code>PATH</code> and the version that each one reports. The version is <code>-</code> when a tool does not report one. It also gives a summary of how many required tools are present. If a required tool is missing, it tells you to run <a href="#setup"><code>unshackle setup</code></a>.</p>
+<p>Prints a dependency table (Category / Tool / Status / Version / Req / Purpose) that shows which external tools unshackle finds on your <code>PATH</code> and the version that each one reports. The version is <code>-</code> when a tool does not report one. It also gives a summary of how many required tools are present. If a required tool is missing, it tells you to run <a href="#setup"><code>unshackle setup</code></a>.</p>
 <p>When <code>directories.plugins</code> holds a <a href="../drm-and-cdm/#drm-plugins">plugin</a>, a second table (Plugin / Status / Version / dl flag / Failure) shows each loaded plugin with its version and the <code>dl</code> flag that it gives, and each plugin that did not load with the reason.</p>
 <table>
 <thead>
@@ -4037,7 +4037,7 @@ through the tunnel. It stops at the first step that fails.</p>
 <tbody>
 <tr>
 <td>Core</td>
-<td>FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*, boltcutter*</td>
+<td>FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*, boltcutter*, MP4Box</td>
 </tr>
 <tr>
 <td>DRM</td>
@@ -4059,6 +4059,10 @@ through the tunnel. It stops at the first step that fails.</p>
 <td>Network</td>
 <td>HolaProxy, Caddy, Docker, git</td>
 </tr>
+<tr>
+<td>Service</td>
+<td>The tools that a loaded service declares</td>
+</tr>
 </tbody>
 </table>
 <p><small>* required. All others are optional.</small></p>
@@ -4077,7 +4081,7 @@ In a terminal at least as wide as the console output (see
 <a href="../../reference/configuration/misc/#appearance"><code>wide_output</code></a>), the sample moves for 5 seconds. Set your choice with
 the <a href="../../reference/configuration/misc/#appearance"><code>theme</code></a> config key. See <a href="../themes/">Themes</a>.</p>
 <h3 id="env-clear"><code>env clear</code><a class="headerlink" href="#env-clear" title="Permanent link">&para;</a></h3>
-<p>Clear an environment directory. unshackle empties the directory, makes it again, and reports the number of files and bytes it freed.</p>
+<p>Clear an environment directory. unshackle empties the directory, except the task folders of a download that still runs, makes it again, and reports the number of files and bytes it freed.</p>
 <table>
 <thead>
 <tr>

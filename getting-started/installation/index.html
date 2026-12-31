@@ -2610,7 +2610,7 @@ again, or install the <code>ccextractor</code> package instead.</p>
 <td>The user config directory</td>
 </tr>
 <tr>
-<td>Data folders (cookies, WVDs, PRDs, cache, logs, services, temp)</td>
+<td>Data folders (cookies, WVDs, PRDs, cache, logs, exports, dcsl, themes, services, temp)</td>
 <td>The default folders in the clone</td>
 <td>The user data directory</td>
 </tr>
@@ -2666,6 +2666,11 @@ warning and prints the <code>directories</code> lines to add.</p>
 <td><a href="https://mkvtoolnix.download/">MKVToolNix</a></td>
 <td>≥ 80</td>
 <td>MKV muxing and metadata editing</td>
+</tr>
+<tr>
+<td><a href="https://github.com/unshackle-dl/boltcutter">boltcutter</a></td>
+<td>1.6.1, installed with unshackle</td>
+<td>Downloading and DRM decryption</td>
 </tr>
 <tr>
 <td><a href="https://github.com/shaka-project/shaka-packager">shaka-packager</a></td>
@@ -2754,7 +2759,7 @@ these entirely.</p>
 <p>unshackle shells out to a number of external command-line programs for media
 processing and DRM work. It looks for each one first in the <code>binaries/</code> folder
 inside the installed package, then in the <code>binaries</code> folder of your user data
-directory, and then on your system <code>PATH</code>. <code>unshackle setup</code> installs tools into
+directory, then in the <code>binaries</code> folder of each service in the package <code>services</code> folder, and then on your system <code>PATH</code>. <code>unshackle setup</code> installs tools into
 the first folder in a clone and into the second for a <code>uv</code> tool install. Installing a tool system-wide or putting it into one of those folders
 both work.</p>
 <p><code>unshackle setup</code> installs the required tools and some optional ones for you.
@@ -2805,8 +2810,8 @@ Use the tables below when you install a tool by hand.</p>
 <div class="admonition warning">
 <p class="admonition-title">shaka-packager is still required</p>
 <p>boltcutter refuses a track that it cannot decrypt with certainty, and unshackle
-then decrypts that track with shaka-packager. If shaka-packager is missing, such a
-download fails at the decryption step. See the
+then decrypts that track with shaka-packager, or with mp4decrypt for some tracks. If that tool is
+missing, such a download fails at the decryption step. See the
 <a href="../../reference/configuration/drm/#decryption">configuration reference</a> for the
 <code>decryption</code> config key.</p>
 </div>
@@ -2922,7 +2927,7 @@ Alpine, the install of unshackle stops with an error.</p>
 <p>On another system, build <code>boltcutter</code> from its repository, as its
 <a href="https://github.com/unshackle-dl/boltcutter#readme">README</a> tells you. Then put
 the binary in a <code>binaries</code> folder or on your <code>PATH</code>. Without it, a download
-stops before it starts.</p>
+stops before it starts, and <code>unshackle setup</code> cannot download the other tools.</p>
 <p>unshackle looks for <code>boltcutter</code> in the scripts folder of its Python
 environment first, then in the <a href="#external-tools-on-your-path">usual places</a>.
 When it finds two binaries, the one of the job protocol of unshackle comes
@@ -2948,7 +2953,7 @@ reports which tools it found:</p>
 </div>
 </div>
 <p>It prints a table grouped by category (Core, DRM, HDR, Subtitle, Player,
-Network) with a status column: a green check for tools that resolved and a red
+Network, Service) with a status column: a green check for tools that resolved and a red
 cross for those it could not find. A version column shows the version that each
 tool reports, or <code>-</code> when it reports none. It ends with a summary line such as
 <code>All required tools installed ✓</code> or <code>Missing required: &lt;names&gt;</code>.</p>

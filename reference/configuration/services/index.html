@@ -2220,7 +2220,7 @@
   service to a <a href="#remote_services">remote server</a> without <code>--remote</code>. Add <code>server</code> to select one of
   several servers, and <code>local_proxy: true</code> to also
   <a href="../../../guide/proxies-and-vpn/#send-the-servers-requests-through-your-machine">send the server's requests through your machine</a>.
-  On the command line, <code>--local</code> and <code>--server</code> override these keys. A REST API job ignores these keys.
+  On the command line, <code>--local</code> and <code>--server</code> override these keys. A REST API job ignores these keys and <code>plugin_drm</code>.
   A REST API job takes the other keys that it accepts as download parameters as its defaults,
   above the <code>serve</code> defaults and below the values that the request sends.
   See <a href="../../../guide/remote-sessions/#making-a-service-remote-by-default">making a service remote by default</a>.</li>

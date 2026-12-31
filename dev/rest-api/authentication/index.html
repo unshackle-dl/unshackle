@@ -2636,7 +2636,7 @@
 <div class="admonition info">
 <p class="admonition-title">How <code>api_secret</code> and <code>users</code> combine (integrated server)</p>
 <p>On the integrated server, the server automatically adds the configured <code>api_secret</code> as an extra accepted API key alongside everyone in <code>users</code>. It gives that API key access to all loaded Widevine and PlayReady devices, and labels it <code>api_user</code>. So <code>api_secret</code> behaves as an admin-level API key in addition to any named users you define.</p>
-<p>On the API-only server, the server accepts only <code>api_secret</code>: the single-key model. (See the developer notes for the exact difference.)</p>
+<p>On the API-only server, the server also accepts <code>api_secret</code> and every API key under <code>users</code>, but <code>api_secret</code> gets no devices. (See the developer notes for the exact difference.)</p>
 </div>
 <h3 id="cdm-device-access-per-api-key">CDM device access per API key<a class="headerlink" href="#cdm-device-access-per-api-key" title="Permanent link">&para;</a></h3>
 <p>Under the integrated server, an API key can do DRM licensing only through a CDM device that its user entry lists:</p>
@@ -2974,7 +2974,7 @@ that reads <code>error_code</code> to classify a <code>429</code> must cope with
 <p><strong>Integrated server</strong> (default). A <code>serve_authentication</code> middleware wraps pywidevine's authentication (and pyplayready's for <code>/playready*</code> paths), and the REST routes live in the same application, guarded by the same check. Here the accepted-keys map is your full <code>serve</code> config: <code>api_secret</code> (auto-added with access to all loaded devices) plus every entry under <code>users</code>, each with its declared <code>devices</code> / <code>playready_devices</code>.</p>
 </li>
 </ul>
-<p>Because the API-only middleware guards every path outside the dashboard prefix, the Swagger UI at <code>/api/docs/</code> is also behind <code>X-Secret-Key</code> there. In <code>--remote-only</code> mode the Swagger UI is not mounted at all.</p>
+<p>Because the API-only middleware guards every path outside the dashboard prefix, the Swagger UI at <code>/api/docs/</code> is also behind <code>X-Secret-Key</code> there. In <code>--remote-only</code> and <code>--cdm-only</code> mode the Swagger UI is not mounted at all.</p>
 <p>Both middlewares read the caller's API key through the shared <code>request_secret_key()</code> helper in <code>unshackle/core/api/handlers.py</code>. That helper returns the <code>X-Secret-Key</code> header, and falls back to the <code>secret_key</code> query parameter only when the matched route is the job event stream. The integrated server needs one extra branch for this. pywidevine's <code>authentication</code> is header-only. So <code>serve_authentication</code> compares the API key from the query parameter itself when the header is absent, and delegates to pywidevine in every other case. That is why both modes reject a present-but-wrong header.</p>
 <h3 id="cors-and-the-authorization-header">CORS and the <code>Authorization</code> header<a class="headerlink" href="#cors-and-the-authorization-header" title="Permanent link">&para;</a></h3>
 <p>A <code>cors_middleware</code> runs on every response in both modes (and answers <code>OPTIONS</code> preflight requests with an empty response). It emits:</p>
