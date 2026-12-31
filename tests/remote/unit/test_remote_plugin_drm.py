@@ -12,9 +12,10 @@ import click
 import pytest
 
 import unshackle.core.cdm as cdm_mod
-from tests.drm_plugins import EXAMPLE, FLAGGED, ExampleDevice
+from tests.drm_plugins import EXAMPLE, FLAGGED, OTHER, ExampleDevice
 from tests.remote.sessions import launch_session
 from tests.remote.unit.test_server_vault_push import NO_DEVICE, cdm_only_client
+from unshackle.commands.dl import dl
 from unshackle.core import plugins
 from unshackle.core.api import handlers, key_policy, routes, server_keys
 from unshackle.core.api.errors import APIError
@@ -100,6 +101,116 @@ def test_the_service_list_names_the_sole_plugin(monkeypatch: pytest.MonkeyPatch)
 
     assert routes.service_details("EXAMPLE")["sole_drm"] == "example"
     assert "sole_drm" not in routes.service_details("OTHER")
+
+
+@pytest.mark.parametrize("sole", [None, "example"], ids=["declared", "sole_drm"])
+def test_the_service_list_gives_the_dl_flag_of_each_declared_plugin_the_server_loads_with_one(
+    monkeypatch: pytest.MonkeyPatch, sole: str | None
+) -> None:
+    monkeypatch.setattr(routes, "SERVICE_DETAILS", {})
+    monkeypatch.setattr(
+        plugins, "PLUGINS", {"example": dataclasses.replace(EXAMPLE, dl_flag="other-word"), "other": OTHER}
+    )
+    declared = {"EXAMPLE": () if sole else ("example", "other", "absent"), "OTHER": ("other",)}
+    monkeypatch.setattr(
+        routes.Services,
+        "load",
+        lambda tag: type(
+            tag, (Service,), {"PLUGIN_DRMS": declared[tag], "SOLE_DRM": sole if tag == "EXAMPLE" else None}
+        ),
+    )
+
+    assert routes.service_details("EXAMPLE")["plugin_flags"] == {"other-word": "example"}
+    assert routes.without_help(routes.service_details("EXAMPLE"))["plugin_flags"] == {"other-word": "example"}
+    assert "plugin_flags" not in routes.service_details("OTHER")
+
+
+@pytest.fixture
+def server_list(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> list[str | None]:
+    """A client with no plugin, and the remote list of the param (EXAMPLE with the flag ``other-word``); the fetches."""
+    listed = getattr(request, "param", [{"tag": "EXAMPLE", "plugin_flags": {"other-word": "example"}}])
+    fetched: list[str | None] = []
+
+    def fetch(server: str | None) -> list[dict] | None:
+        fetched.append(server)
+        if isinstance(listed, Exception):
+            raise listed
+        return listed
+
+    monkeypatch.setattr(plugins, "PLUGINS", {})
+    monkeypatch.setattr(routes.Services, "fetch_remote_services", staticmethod(fetch))
+    return fetched
+
+
+def remote_parse(args: list[str]) -> click.Context:
+    return dl.cli.make_context("dl", args)
+
+
+@pytest.mark.parametrize("client", [{}, {"example": EXAMPLE}], ids=["no_plugin", "unflagged_plugin"])
+def test_a_remote_client_takes_the_dl_flag_that_its_server_lists_for_the_service(
+    monkeypatch: pytest.MonkeyPatch, server_list: list[str | None], client: dict
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", client)
+
+    ctx = remote_parse(["--remote", "--other-word", "EXAMPLE", "t"])
+
+    assert ctx.params["plugin_drm"] == "example"
+    assert ctx.get_parameter_source("plugin_drm") == click.core.ParameterSource.COMMANDLINE
+    assert session_request(ctx.params, {})["dl_params"]["plugin_drm"] == "example"
+    assert server_list == [None]
+
+
+def test_a_service_routed_remote_by_its_config_takes_the_flag_with_no_remote_typed(
+    monkeypatch: pytest.MonkeyPatch, server_list: list[str | None]
+) -> None:
+    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"remote": True}}})
+
+    assert remote_parse(["--other-word", "EXAMPLE", "t"]).params["plugin_drm"] == "example"
+
+
+@pytest.mark.parametrize(
+    ("args", "option", "fetches"),
+    [
+        (["--remote", "--qualty", "1080", "EXAMPLE", "t"], "--qualty", [None]),
+        (["--remote", "--unlisted", "EXAMPLE", "t"], "--unlisted", [None]),
+        (["--remote", "--other-word", "OTHER", "t"], "--other-word", [None]),
+        (["--remote", "--other-word", "--help", "EXAMPLE", "t"], "--other-word", []),
+        (["--other-word", "EXAMPLE", "t"], "--other-word", []),
+        (["--remote", "--other-word", "--typo", "EXAMPLE", "t"], "--typo", []),
+    ],
+    ids=["value_option_typo", "unlisted_word", "unlisted_service", "help", "local_run", "second_unknown_option"],
+)
+def test_a_word_that_the_remote_server_does_not_list_for_the_run_stays_an_unknown_option(
+    server_list: list[str | None], args: list[str], option: str, fetches: list[None]
+) -> None:
+    with pytest.raises(click.NoSuchOption) as e:
+        remote_parse(args)
+
+    assert e.value.option_name == option
+    assert server_list == fetches
+
+
+@pytest.mark.parametrize(
+    "server_list",
+    [
+        None,
+        [{"tag": "EXAMPLE", "plugin_flags": ["other-word"]}],
+        [{"tag": "EXAMPLE", "plugin_flags": {"other-word": 5}}],
+    ],
+    ids=["unreachable", "flags_not_a_mapping", "id_not_text"],
+    indirect=True,
+)
+def test_an_unreachable_or_malformed_remote_list_leaves_the_unknown_option(server_list: list[str | None]) -> None:
+    with pytest.raises(click.NoSuchOption, match="--other-word"):
+        remote_parse(["--remote", "--other-word", "EXAMPLE", "t"])
+
+
+@pytest.mark.parametrize("server_list", [click.ClickException("rejected")], ids=["refused"], indirect=True)
+def test_a_refused_remote_list_stops_the_parse_with_its_own_error(server_list: list[str | None]) -> None:
+    with pytest.raises(click.ClickException, match="^rejected$") as e:
+        remote_parse(["--remote", "--other-word", "EXAMPLE", "t"])
+
+    assert not isinstance(e.value, click.NoSuchOption)
 
 
 def test_a_plugin_device_of_the_session_leaves_the_server_device_order_to_the_tracks(

@@ -128,7 +128,8 @@ DL_OPTIONS: dict[str, ApiOption | None] = {
 """Every dl option, by its API and config name (``DL_OPTION_ALIASES`` gives the click name where it differs).
 
 An option the REST API takes has an ``ApiOption``; a ``CLI_ONLY`` option never reaches dl from the API.
-``plugin_drm`` has a click option only while a DRM plugin with a dl flag is loaded, and no config name.
+``plugin_drm`` has a click option only while a DRM plugin with a dl flag is loaded, and no config name. Over
+``--remote``, ``DlCommand.parse_args`` also sets it from a flag that the server lists in ``plugin_flags``.
 """
 
 DEFAULT_DOWNLOAD_PARAMS: dict[str, Any] = {name: option.default for name, option in DL_OPTIONS.items() if option}

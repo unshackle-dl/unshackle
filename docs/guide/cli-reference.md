@@ -218,7 +218,7 @@ Keep only certain track types, or skip certain track types.
 | `--cdm <name>` | Use the named CDM device for this run, and ignore the `cdm` config mapping, its quality and Widevine/PlayReady entries included. Over `--remote`, that device licenses the remote session, not the server CDM. |
 | `--skip-dl` | Skip the download but still retrieve keys. |
 | `--license-first` | Get the content keys of every track of a title before any track of that title downloads. A failed licence then stops the run before that title downloads data. Over `--remote` it applies on the client. No effect with `--skip-dl`. A service can turn it on for every run with [`LICENSE_FIRST`](../reference/api/service.md). |
-| `--<word>` | The flag of a loaded [DRM plugin](drm-and-cdm.md#drm-plugins) that declares one: get the licences from that plugin, and load no Widevine or PlayReady device at the start. `dl --help` lists the flags of the loaded plugins. The service must have a licence path for the plugin. |
+| `--<word>` | The flag of a loaded [DRM plugin](drm-and-cdm.md#drm-plugins) that declares one: get the licences from that plugin, and load no Widevine or PlayReady device at the start. `dl --help` lists the flags of the loaded plugins. Over `--remote` the run also takes the flag of a plugin that only the server loads; `dl --help` does not list it. The service must have a licence path for the plugin. |
 | `--all-drm` | License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. Key Vaults are read first; `--cdm-only` sends a challenge for each system. Not for use with `--cdm`. |
 | `--export` | Write an [export](downloading.md#keys-vaults-and-export) of each title's tracks, DRM init data and content keys to the exports directory. |
 

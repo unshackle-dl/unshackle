@@ -595,6 +595,17 @@ class Services(click.Group):
         return remote_service_list(server_name, lean=not help_run())
 
     @staticmethod
+    def remote_entry(server_name: str | None, name: str) -> dict:
+        """The catalogue entry of service ``name`` on the remote server; empty when the list fails or lacks it."""
+        from unshackle.core.remote_service import find_remote_service
+
+        try:
+            services = Services.fetch_remote_services(server_name) or []
+        except click.ClickException:
+            return {}
+        return find_remote_service(services, name) or {}
+
+    @staticmethod
     def make_remote_command(name: str, server_name: str | None) -> click.Command:
         """Make a Click command for a remote service, with the options the remote server gives."""
         # A failed fetch (None) means the remote server was unreachable, not that the name is

@@ -28,6 +28,7 @@ from unshackle.core.config import config
 from unshackle.core.drm import ClearKeyCTR, CustomDRM, held_key, own_cipher
 from unshackle.core.plugins import DrmPlugin, load_folder
 from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.services import Services
 from unshackle.core.tracks import Video
 from unshackle.core.wire import drm_from_dict
 
@@ -389,15 +390,39 @@ def test_the_export_form_of_a_plugin_drm_round_trips_without_its_keys(example_pl
     )
 
 
-def test_dl_has_the_flag_of_each_loaded_plugin_and_none_of_a_failed_one(mixed_plugins: None) -> None:
+@pytest.fixture
+def remote_lists(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """A remote server that lists the dl flag of OTHER for EXAMPLE; the fetches."""
+    fetched: list[str | None] = []
+
+    def fetch(server: str | None) -> list[dict]:
+        fetched.append(server)
+        return [{"tag": "EXAMPLE", "plugin_flags": {"other": "other"}}]
+
+    monkeypatch.setattr(Services, "fetch_remote_services", staticmethod(fetch))
+    return fetched
+
+
+def test_dl_has_the_flag_of_each_loaded_plugin_and_none_of_a_failed_one(
+    mixed_plugins: None, remote_lists: list[str | None]
+) -> None:
     help_text = CliRunner().invoke(dl.cli, ["--help"], terminal_width=200).output
 
     assert "--example" in help_text and "--other" not in help_text
     assert dl.cli.make_context("dl", ["--example", "EXAMPLE", "t"]).params["plugin_drm"] == "example"
     with pytest.raises(click.NoSuchOption, match="--other"):
         dl.cli.make_context("dl", ["--other", "EXAMPLE", "t"])
+    with pytest.raises(click.NoSuchOption, match="--other"):
+        dl.cli.make_context("dl", ["--remote", "--example", "--other", "EXAMPLE", "t"])
+    assert remote_lists == []
 
 
-def test_dl_has_no_plugin_flag_with_no_plugin(plugin_dir: Path) -> None:
+def test_dl_has_no_plugin_flag_with_no_plugin(
+    monkeypatch: pytest.MonkeyPatch, plugin_dir: Path, remote_lists: list[str | None]
+) -> None:
+    tags: list[str] = []
+    monkeypatch.setattr(Services, "get_tag", staticmethod(tags.append))
+
     with pytest.raises(click.NoSuchOption, match="--example"):
         dl.cli.make_context("dl", ["--example", "EXAMPLE", "t"])
+    assert remote_lists == [] and tags == []

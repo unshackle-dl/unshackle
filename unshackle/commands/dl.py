@@ -777,13 +777,62 @@ class DiskCheck:
 
 
 class DlCommand(Services):
-    """The dl command, with the ``--<word>`` flag of each loaded DRM plugin that declares one."""
+    """The dl command, with the ``--<word>`` flag of each loaded DRM plugin that declares one.
+
+    Over ``--remote`` it also takes a flag that the server lists for the service (``parse_args``).
+    """
 
     def get_params(self, ctx: click.Context) -> list[click.Parameter]:
         """The dl options, then each plugin flag, which sets ``plugin_drm`` to its plugin id, then the help option."""
         params = super().get_params(ctx)
         flags = plugin_flags(tuple(plugin for plugin in plugins.plugins().values() if plugin.dl_flag))
         return [*params[:-1], *flags, *params[-1:]]
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        """Parse, and take an unknown ``--<word>`` that the remote server of the run lists as a plugin flag.
+
+        A failed parse sets no ``ctx.params``, so the second parse starts clean, and its own error names another
+        argument, as does a failed fetch of the server list. In every other case the first error stays, with its text
+        and suggestions.
+        """
+        try:
+            return super().parse_args(ctx, args)
+        except click.NoSuchOption as e:
+            word = e.option_name
+            if not word.startswith("--") or word not in args or any(a in ctx.help_option_names for a in args):
+                raise
+            rest = list(args)
+            rest.remove(word)
+            parsed = super().parse_args(ctx, rest)
+            if not (plugin_id := server_plugin_flag(ctx, word[2:])):
+                raise e from None
+            ctx.params["plugin_drm"] = plugin_id
+            ctx.set_parameter_source("plugin_drm", ParameterSource.COMMANDLINE)
+            return parsed
+
+
+def server_plugin_flag(ctx: click.Context, word: str) -> str | None:
+    """The plugin id that the remote server of the run gives the dl flag ``--<word>`` of the service, else None.
+
+    A run that no setting can route remote skips ``get_tag``, which loads every service to match an alias. A refused
+    API key or an unknown server name raises its own ClickException from the list fetch.
+    """
+    name = ctx._protected_args[0] if ctx._protected_args else None
+    configured = (((svc or {}).get("dl") or {}).get("remote") for svc in config.services.values())
+    if not name or ctx.params.get("plugin_drm") or not (ctx.params.get("remote") or any(configured)):
+        return None
+    try:
+        routing = Services.routing(ctx, Services.get_tag(name))
+    except click.ClickException:
+        return None
+    if not routing.get("remote"):
+        return None
+    from unshackle.core.remote_service import find_remote_service
+
+    services = Services.fetch_remote_services(routing.get("server")) or []
+    flags = (find_remote_service(services, name) or {}).get("plugin_flags")
+    plugin_id = flags.get(word) if isinstance(flags, dict) else None
+    return plugin_id if isinstance(plugin_id, str) else None
 
 
 @functools.cache
@@ -3437,13 +3486,7 @@ class dl:
             return flag
         if not self.is_remote:
             return getattr(ensure_loaded(self.service), "SOLE_DRM", None)
-        from unshackle.core.remote_service import find_remote_service
-
-        try:
-            services = Services.fetch_remote_services(ctx.params.get("server")) or []
-        except click.ClickException:
-            return None
-        return (find_remote_service(services, self.service) or {}).get("sole_drm")
+        return Services.remote_entry(ctx.params.get("server"), self.service).get("sole_drm")
 
     def load_run_cdm(self) -> Any:
         """The device of the run with no quality known, of the requested DRM plugin when there is one.
