@@ -3966,7 +3966,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>plugin_drm</code></td>
 <td>string</td>
 <td><code>null</code></td>
-<td>The id of a DRM plugin of this server to license with, as the dl flag of that plugin does. The service must have a licence path for it. The server refuses a plugin that it has not loaded with INVALID_PARAMETERS. Only the request body sets it: the server ignores it in serve and in services.<TAG>.dl.</td>
+<td>The id of a DRM plugin of this server to license with, as the dl flag of that plugin does. The service must have a licence path for it. The server refuses a plugin that it has not loaded with INVALID_PARAMETERS. With remote, the id can also be a plugin that the remote server lists for the service in plugin_flags. Only the request body sets it: the server ignores it in serve and in services.<TAG>.dl.</td>
 </tr>
 <tr>
 <td><code>export</code></td>
@@ -4954,6 +4954,9 @@ an alias, and your allowlist applies to it. A <code>--remote-only</code> server 
 <li>When the server stops, a list call that waits on the login of a new remote session, or starts one,
   gets <code>SERVER_DRAINING</code> (409). A call that opens a lost remote session again can be cut too:
   <code>list-titles</code> then gets <code>SERVER_DRAINING</code>, and <code>list-tracks</code> that or <code>SERVICE_ERROR</code> (422).</li>
+<li><code>plugin_drm</code> (flat on <code>/api/download</code>, in <code>dl_params</code> on a list call) can name a DRM plugin that the
+  remote server lists for the service in <code>plugin_flags</code>, also when this server does not load that plugin. An id
+  that neither this server loads nor the remote server lists is <code>400 INVALID_PARAMETERS</code>.</li>
 <li>An optional <code>client_name</code> names your client on the dashboard of the remote server as
   <code>serve (&lt;client_name&gt;)</code>.</li>
 <li>A relayed search opens no remote session. The server sends its own credentials, cookies and cache

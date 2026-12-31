@@ -3387,7 +3387,8 @@ merged file once. The README of each plugin gives its device files, its tools an
   Over <code>--remote</code>, the client sends the request to the server, which refuses it with
   <code>No loaded DRM plugin with a dl flag has the id '&lt;id&gt;'</code> when it does not load that plugin. A REST download
   job takes the plugin id as <code>plugin_drm</code>, from its request body only: the job ignores a <code>plugin_drm</code> in <code>serve</code>
-  or in <code>services.&lt;TAG&gt;.dl</code>.</p>
+  or in <code>services.&lt;TAG&gt;.dl</code>. A REST request with <code>remote</code> can also name a plugin that the remote server lists for
+  the service in <code>plugin_flags</code>, as <code>--remote</code> does, with no plugin on the server that relays the request.</p>
 <p>A service that licenses every encrypted track with one plugin needs no flag: each run of it licenses with that
   plugin and loads no Widevine or PlayReady device. When unshackle does not load that plugin, no device loads and
   no load line shows. Then a track of a local run stops with <code>No DRM plugin '&lt;id&gt;' is installed</code>, and a
