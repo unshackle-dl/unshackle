@@ -70,7 +70,7 @@ The config key of each entry under `users` (for example `a-secret-key-for-alice`
 !!! info "How `api_secret` and `users` combine (integrated server)"
     On the integrated server, the server automatically adds the configured `api_secret` as an extra accepted API key alongside everyone in `users`. It gives that API key access to all loaded Widevine and PlayReady devices, and labels it `api_user`. So `api_secret` behaves as an admin-level API key in addition to any named users you define.
 
-    On the API-only server, the server accepts only `api_secret`: the single-key model. (See the developer notes for the exact difference.)
+    On the API-only server, the server also accepts `api_secret` and every API key under `users`, but `api_secret` gets no devices. (See the developer notes for the exact difference.)
 
 ### CDM device access per API key
 
@@ -346,7 +346,7 @@ The header and config are identical between modes, but the code that enforces th
 
 - **Integrated server** (default). A `serve_authentication` middleware wraps pywidevine's authentication (and pyplayready's for `/playready*` paths), and the REST routes live in the same application, guarded by the same check. Here the accepted-keys map is your full `serve` config: `api_secret` (auto-added with access to all loaded devices) plus every entry under `users`, each with its declared `devices` / `playready_devices`.
 
-Because the API-only middleware guards every path outside the dashboard prefix, the Swagger UI at `/api/docs/` is also behind `X-Secret-Key` there. In `--remote-only` mode the Swagger UI is not mounted at all.
+Because the API-only middleware guards every path outside the dashboard prefix, the Swagger UI at `/api/docs/` is also behind `X-Secret-Key` there. In `--remote-only` and `--cdm-only` mode the Swagger UI is not mounted at all.
 
 Both middlewares read the caller's API key through the shared `request_secret_key()` helper in `unshackle/core/api/handlers.py`. That helper returns the `X-Secret-Key` header, and falls back to the `secret_key` query parameter only when the matched route is the job event stream. The integrated server needs one extra branch for this. pywidevine's `authentication` is header-only. So `serve_authentication` compares the API key from the query parameter itself when the header is absent, and delegates to pywidevine in every other case. That is why both modes reject a present-but-wrong header.
 

@@ -33,7 +33,7 @@ This page uses the bare `unshackle` command. From a git clone, the recommended i
 
 ## Step 1: Configure an API secret
 
-The server authenticates every request (except the health check) with an API key that you send in the `X-Secret-Key` header. The server reads this API key from the `serve` section of your `unshackle.yaml` config.
+The server authenticates every request, the health check included, with an API key that you send in the `X-Secret-Key` header. The server reads this API key from the `serve` section of your `unshackle.yaml` config.
 
 At minimum you must set `api_secret`:
 
@@ -74,7 +74,7 @@ By default the server binds to `127.0.0.1:8786`. The `--api-only` flag serves on
 
 The [`serve` options](../../guide/cli-reference.md#serve) in the CLI reference give every flag.
 
-Once it is up you will see the API mounted under `/api/` and, unless you started in remote-only mode, an interactive Swagger UI:
+Once it is up you will see the API mounted under `/api/` and, unless you started in remote-only or CDM-only mode, an interactive Swagger UI:
 
 ```text
 REST API endpoints available at http://127.0.0.1:8786/api/
@@ -108,12 +108,12 @@ curl -H "X-Secret-Key: $SECRET" "$BASE/api/health"
   "update_check": {
     "update_available": false,
     "current_version": "5.3.0",
-    "latest_version": "5.3.0"
+    "latest_version": null
   }
 }
 ```
 
-The `update_check` block is best effort. If unshackle cannot reach the update source, `update_available` and `latest_version` come back as `null` rather than failing the request.
+The `update_check` block is best effort. The `update_check` block is best effort: read [`GET /api/health`](endpoints.md#get-apihealth).
 
 ---
 

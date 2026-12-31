@@ -27,7 +27,7 @@ at a title and it will:
 - Get the content keys through a **Widevine** or **PlayReady** CDM, with optional
   **key vaults** that let unshackle reuse a content key instead of licensing it again.
 - Decrypt, extract closed captions, repack, and **mux** the result into a Matroska
-  (`.mkv`) file with correct language, forced, and default flags.
+  (`.mkv`) file, or MP4 for DTS:X Profile 2, MPEG-H or 3D video, with correct language, forced, and default flags.
 - Tag and name the output using configurable filename templates.
 
 ## Feature highlights
@@ -83,9 +83,9 @@ clone, run every command as `uv run unshackle ...`. The examples on this site us
 the bare `unshackle` command.
 
 !!! note "External tools"
-    unshackle shells out to FFmpeg, MKVToolNix, shaka-packager, Bento4, and
-    `dovi_tool` for decryption, repacking, muxing, and Dolby Vision work.
-    `unshackle setup` downloads them when a portable build exists for your system. See
+    unshackle runs boltcutter to download and decrypt, and shells out to FFmpeg, MKVToolNix,
+    shaka-packager, Bento4, and `dovi_tool` for the other decryption, repacking, muxing, and Dolby
+    Vision work. boltcutter installs with unshackle on the [supported systems](getting-started/installation.md#boltcutter). `unshackle setup` downloads the others when a portable build exists for your system. See
     [Installation](getting-started/installation.md) for the full list and recommended versions.
 
 ## A first download

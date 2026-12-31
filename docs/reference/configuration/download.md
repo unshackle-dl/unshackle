@@ -5,7 +5,8 @@
 - **Type:** `dict` &nbsp;·&nbsp; **Default:** `{}`
 
 Persistent defaults for the `dl` command. unshackle uses the block as Click's `default_map`,
-so you can give any `dl` flag a default here. See the
+so you can give any `dl` flag a default here, except the `--<word>` flag of a
+[DRM plugin](../../guide/drm-and-cdm.md#drm-plugins). See the
 [CLI Reference](../../guide/cli-reference.md#dl) for what each flag does.
 
 **Config key naming.** A config key is the flag's long name with dashes replaced by
@@ -51,7 +52,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
 | `audio_description_only` | bool | `false` | Keep only descriptive (audio-description) tracks. |
 | `no_subs` / `no_audio` / `no_chapters` / `no_attachments` | bool | `false` | Skip that track type. `no_attachments` also skips attaching subtitle fonts. |
 | `downloads` | int | `1` | Video and audio tracks downloaded concurrently. Up to four subtitles download beside them; with `--skip-subtitle-errors`, the subtitles download one at a time after them. |
-| `workers` | int | *(downloader default)* | Threads per track, and the limit on the requests at a time of a track, unless `max_adaptive_workers` is higher. Without it, a track can open more connections, up to `max_adaptive_workers`, and a track of small segments can run up to 16 requests on each HTTP/2 connection. |
+| `workers` | int | CPU threads + 4, at most `16` | Threads per track, and the limit on the requests at a time of a track, unless `max_adaptive_workers` is higher. Without it, a track can open more connections, up to `max_adaptive_workers`, and a track of small segments can run up to 16 requests on each HTTP/2 connection. |
 | `adaptive_workers` | bool | `true` | Change the connections of a track while it downloads, in segments or as one file in ranged parts: more while more are faster, fewer when fewer are as fast or the server answers 429, a 5xx or a reset, but never fewer than `workers` except on a 429. A single file never gets fewer than `workers`. It starts at `workers` and goes no higher than `max_adaptive_workers`. A segment that waits 1 second for the response hooks takes its track back to `workers`. It does nothing under a `speed_limit`. The CLI flags are `--adaptive-workers` and `--no-adaptive-workers`. |
 | `max_adaptive_workers` | int | `workers`, else `64` | The most connections of a track. The connections above the workers of each track come from one budget of the run (this value minus the workers), which the tracks that download at the same time share equally. unshackle refuses a value below `workers` (or the default worker count). The CLI flag is `--max-adaptive-workers`. |
 | `speed_limit` | str | *(unlimited)* | Total download speed cap across all downloads combined, e.g. `500k`, `5M`, `1.5G` or plain bytes/sec. Values are bytes, not bits (`5M` = 5.0 MB/s). |
@@ -96,7 +97,7 @@ Common config keys. This is a useful subset, and every `dl` flag works:
     A batch fails before its first request when `boltcutter` cannot send its requests as the HTTP session would:
 
     - An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.
-    - A session, or a session class, that replaces a method on the way a request is sent: `send`, `request`, `get` or `get_adapter`, or a redirect method of a requests session such as `rebuild_auth` or `should_strip_auth`. To check or refuse a response, add a response hook to `session.hooks["response"]` instead.
+    - A session, or a session class, that replaces a method on the way a request is sent: `send`, `request`, `get` or `get_adapter`, `send_attempt` of a `WreqSession`, or a redirect method of a requests session such as `rebuild_auth` or `should_strip_auth`. To check or refuse a response, add a response hook to `session.hooks["response"]` instead.
     - An adapter of another type on any prefix of the HTTP session.
     - An `SSLCiphers` adapter with a client certificate that unshackle cannot read again, that `boltcutter` cannot use, or that differs from the client certificate of the session. `boltcutter` uses RSA keys, ECDSA keys on P-256, P-384 and P-521, and Ed25519 keys.
     - A client certificate file of the HTTP session that unshackle cannot read or that `boltcutter` cannot use.
@@ -556,8 +557,8 @@ the same data as the mkvmerge mux.
 
 A title uses it only when all of these are true:
 
-- [`merge_segments`](#merge_segments) and [`decrypt_segments`](drm.md#decrypt_segments) are on,
-  as they are by default. An encrypted track also needs [`decryption`](drm.md#decryption) to give
+- [`merge_segments`](#merge_segments) is on, as it is by default. An encrypted track also needs
+  [`decrypt_segments`](drm.md#decrypt_segments) on and [`decryption`](drm.md#decryption) to give
   `boltcutter` for its service. With `mp4decrypt` or `shaka`, the mux of an encrypted title uses
   mkvmerge.
 - [`downloads`](#dl) is at least the number of video and audio tracks of the title, so that they

@@ -1335,7 +1335,8 @@ async def download(request: web.Request) -> web.Response:
                 description: >-
                   License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. A DRM system
                   sends a challenge only for a KID that no key vault has, unless `cdm_only` is true. Not valid with
-                  `cdm`, which selects one device.
+                  `cdm`, which selects one device. Ignored, with a warning, for a service that licenses every track
+                  with one DRM plugin.
               plugin_drm:
                 type: string
                 description: >-
@@ -1452,8 +1453,8 @@ async def download(request: web.Request) -> web.Response:
                 type: boolean
                 default: false
                 description: >-
-                  Continue with the best available quality when the requested quality is not available. With
-                  `all_drm`, a DRM system that does not license is a warning. An API key with a
+                  Warn and continue when a requested resolution, range, video language or audio language is
+                  missing. With `all_drm`, a DRM system that does not license is a warning. An API key with a
                   `server_cdm_max_height` for the service cannot set it.
               generate_dv:
                 type: boolean

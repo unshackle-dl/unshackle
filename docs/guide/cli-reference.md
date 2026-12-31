@@ -219,7 +219,7 @@ Keep only certain track types, or skip certain track types.
 | `--skip-dl` | Skip the download but still retrieve keys. |
 | `--license-first` | Get the content keys of every track of a title before any track of that title downloads. A failed licence then stops the run before that title downloads data. Over `--remote` it applies on the client. No effect with `--skip-dl`. A service can turn it on for every run with [`LICENSE_FIRST`](../reference/api/service.md). |
 | `--<word>` | The flag of a loaded [DRM plugin](drm-and-cdm.md#drm-plugins) that declares one: get the licences from that plugin, and load no Widevine or PlayReady device at the start. `dl --help` lists the flags of the loaded plugins. Over `--remote` the run also takes the flag of a plugin that only the server loads; `dl --help` does not list it. The service must have a licence path for the plugin. |
-| `--all-drm` | License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. Key Vaults are read first; `--cdm-only` sends a challenge for each system. Not for use with `--cdm`. |
+| `--all-drm` | License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. Key Vaults are read first; `--cdm-only` sends a challenge for each system. Not for use with `--cdm`. Ignored, with a warning, for a service that licenses every track with one DRM plugin, and for a remote session that the server CDM licenses. |
 | `--export` | Write an [export](downloading.md#keys-vaults-and-export) of each title's tracks, DRM init data and content keys to the exports directory. |
 
 ### Network & proxy
@@ -239,7 +239,7 @@ Keep only certain track types, or skip certain track types.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--workers` | downloader default | Per-track download threads, and the limit on the requests at a time of a track, unless `--max-adaptive-workers` is higher. Without it, a track can open more connections, up to `--max-adaptive-workers`, and a track of small segments can run up to 16 requests on each HTTP/2 connection. |
+| `--workers` | CPU threads + 4, at most 16 | Per-track download threads, and the limit on the requests at a time of a track, unless `--max-adaptive-workers` is higher. Without it, a track can open more connections, up to `--max-adaptive-workers`, and a track of small segments can run up to 16 requests on each HTTP/2 connection. |
 | `--adaptive-workers` / `--no-adaptive-workers` | on | Change the connections of a track while it downloads, in segments or as one file in ranged parts: more while more are faster, fewer when fewer are as fast or on 429, 5xx or resets, but never fewer than `--workers` except on a 429. A single file never gets fewer than `--workers`. It starts at `--workers` and goes no higher than `--max-adaptive-workers`. It does nothing under `--speed-limit`. |
 | `--max-adaptive-workers` | `--workers`, else 64 | The most connections of a track. The connections above the workers of each track come from one budget of the run, which the tracks that download at the same time share. unshackle refuses a value below the workers. |
 | `--continue-downloads` | off | Keep completed segment files across runs and resume a previously failed download. One-off enable of the [`continue_downloads`](../reference/configuration/download.md#continue_downloads) config option. |
@@ -424,18 +424,19 @@ unshackle env check [--verbose]
 |---|---|
 | `--verbose` | Adds a Path column with the file that unshackle loads for each tool. Use it to find a tool that you want to replace. |
 
-Prints a dependency table (Category / Tool / Status / Version / Required / Purpose) that shows which external tools unshackle finds on your `PATH` and the version that each one reports. The version is `-` when a tool does not report one. It also gives a summary of how many required tools are present. If a required tool is missing, it tells you to run [`unshackle setup`](#setup).
+Prints a dependency table (Category / Tool / Status / Version / Req / Purpose) that shows which external tools unshackle finds on your `PATH` and the version that each one reports. The version is `-` when a tool does not report one. It also gives a summary of how many required tools are present. If a required tool is missing, it tells you to run [`unshackle setup`](#setup).
 
 When `directories.plugins` holds a [plugin](drm-and-cdm.md#drm-plugins), a second table (Plugin / Status / Version / dl flag / Failure) shows each loaded plugin with its version and the `dl` flag that it gives, and each plugin that did not load with the reason.
 
 | Category | Tools |
 |---|---|
-| Core | FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*, boltcutter* |
+| Core | FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*, boltcutter*, MP4Box |
 | DRM | shaka-packager*, mp4decrypt |
 | HDR | dovi_tool, HDR10Plus_tool |
 | Subtitle | SubtitleEdit, CCExtractor |
 | Player | FFplay, MPV |
 | Network | HolaProxy, Caddy, Docker, git |
+| Service | The tools that a loaded service declares |
 
 <small>* required. All others are optional.</small>
 
@@ -463,7 +464,7 @@ the [`theme`](../reference/configuration/misc.md#appearance) config key. See [Th
 
 ### `env clear`
 
-Clear an environment directory. unshackle empties the directory, makes it again, and reports the number of files and bytes it freed.
+Clear an environment directory. unshackle empties the directory, except the task folders of a download that still runs, makes it again, and reports the number of files and bytes it freed.
 
 | Command | Description |
 |---|---|

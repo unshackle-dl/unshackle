@@ -248,13 +248,12 @@ accepted URL/ID formats and options there.
     the plugin id in `PLUGIN_DRMS`, and read `self.plugin_drm` (the plugin id, or `None`; set before `__init__`
     runs) to pick that path. Do not add a service option for it. With the flag, `ctx.obj.cdm` is the plugin
     device or `None`, never a Widevine or PlayReady device. A run with the flag of a plugin that
-    `PLUGIN_DRMS` does not name stops before the service starts.
+    neither `PLUGIN_DRMS` nor `SOLE_DRM` names stops before the service starts.
 
     A service whose every encrypted track carries the DRM of one plugin has one licence path, so it offers no
     flag. Set `SOLE_DRM = "<plugin id>"`: each run then licenses as with the flag of that plugin, and
     `self.plugin_drm` holds the plugin id. The flag of a plugin that `PLUGIN_DRMS` names takes the place of
     `SOLE_DRM` for that run.
-
     A service with two client APIs, such as a TV API and a web API, reads the client kinds of the
     `cdm` entry in `self.cdm_clients` (set before `__init__` runs), selects its API, and sets
     `self.cdm_client` to the kind of that API (a value that is not in `cdm_clients` counts as no

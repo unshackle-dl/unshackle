@@ -8,7 +8,7 @@ Start the server with [`unshackle serve`](../../guide/cli-reference.md). By defa
     All examples below assume a base URL of `http://127.0.0.1:8786`. Replace the host and port so that they match your own `unshackle serve -h <host> -p <port>` invocation.
 
 !!! tip "Interactive docs"
-    The server mounts a live Swagger UI at **`/api/docs/`** whenever it does not operate in `--remote-only` mode. Its title is "Unshackle REST API" and its version tracks the installed package version. In API-only mode with an API key configured, the Swagger UI itself sits behind `X-Secret-Key`, like every other route.
+    The server mounts a live Swagger UI at **`/api/docs/`** whenever it does not operate in `--remote-only` or `--cdm-only` mode. Its title is "Unshackle REST API" and its version tracks the installed package version. In API-only mode with an API key configured, the Swagger UI itself sits behind `X-Secret-Key`, like every other route.
 
 ## Conventions
 
@@ -47,7 +47,7 @@ Health check. It reports the running version and commit and a best-effort update
       "update_check": {
         "update_available": false,
         "current_version": "5.3.0",
-        "latest_version": "5.3.0"
+        "latest_version": null
       }
     }
     ```
@@ -58,7 +58,7 @@ Health check. It reports the running version and commit and a best-effort update
 
 The server asks GitHub for the latest release at most once per [`update_check_interval`](../../reference/configuration/misc.md#caching-updates) hours and answers from its cache between checks.
 
-If the update check fails (for example, no network), `update_available` and `latest_version` are `null` while `current_version` still reports the installed version.
+`latest_version` is the newer release, else `null`. If the update check fails (for example, no network), `update_available` is `false` and `latest_version` is `null`, while `current_version` still reports the installed version.
 
 | Status | Meaning |
 | --- | --- |
@@ -129,7 +129,7 @@ Field notes:
 | `needs_auth` | Whether the service overrides `authenticate()`. |
 | `has_search` | Whether the service supports `POST /api/search`. |
 | `anonymous_search` | Whether `POST /api/search` operates with no login for this service. The server then ignores `credentials` and `cookies` on a search. |
-| `has_drm` | Whether the service overrides a Widevine or PlayReady licence hook. |
+| `has_drm` | Whether the service overrides a Widevine or PlayReady licence hook, has a FairPlay bridge hook, or has a licence path for a loaded DRM plugin. |
 | `sole_drm` | The id of the DRM plugin that licenses every encrypted track of the service (`SOLE_DRM`). Absent otherwise. A `--remote` client then loads no Widevine or PlayReady device for the service. |
 | `plugin_flags` | The `dl` flag of each DRM plugin that the service declares (`PLUGIN_DRMS` and `SOLE_DRM`) and that the server loads with a flag, as `{word: plugin id}`. Absent when there is none. A `--remote` client takes `--<word>` from it, with no plugin of its own, and sends the id as `plugin_drm`. |
 | `plugin_drm_types` | The DRM type that each declared DRM plugin of the server shows, as `{plugin id: DRM type}`, for the plugins that have one. Absent when there is none. A `--remote` client that does not load the plugin reads the name for its status line from it, and accepts only a DRM type that it knows. |
@@ -212,6 +212,7 @@ A service that sets `ANONYMOUS_LIST_TITLES` lists its titles with no login, and 
 | `no_proxy` | boolean | no | Force-disable proxy. |
 | `cdm_type` | string | no | Preferred CDM type. A request that sets one of the service's `SERVER_DEVICE_OPTIONS` ignores it: the server loads the first-listed device of its `cdm` entry. |
 | `credentials`, `cookies`, `cache`, `cache_text` | - | no | Your own login material, on a `--remote-only` server only. See [Client cache on a remote-only server](#client-cache-on-a-remote-only-server). |
+| `dl_params` | object | no | The `dl` track selection, as on [`POST /api/session/create`](remote-sessions.md#post-apisessioncreate). |
 
 You can also pass a service's own CLI options, in a nested `service_params` object or as
 additional keys. When the body has `service_params`, the server reads service options only from it.
@@ -331,7 +332,7 @@ Show the video, audio, and subtitle tracks for a title. For series, you can scop
 | `part` | int/string | no | Part index of a split episode (combined with `season` and `episode`). |
 | `profile`, `proxy`, `no_proxy`, `cdm_type` | - | no | As on `list-titles`. |
 | `credentials`, `cookies`, `cache`, `cache_text` | - | no | As on `list-titles`. |
-| `dl_params` | object | no | The `dl` track selection that the service reads from `ctx.parent.params`: `lang`, `v_lang`, `a_lang`, `s_lang`, `acodec`, `forced_subs` and `exact_lang`, as on [`POST /api/session/create`](remote-sessions.md#post-apisessioncreate). Some services select the manifests they fetch from these values. |
+| `dl_params` | object | no | The `dl` track selection that the service reads from `ctx.parent.params`: `lang`, `v_lang`, `a_lang`, `s_lang`, `acodec`, `forced_subs`, `exact_lang` and `plugin_drm`, as on [`POST /api/session/create`](remote-sessions.md#post-apisessioncreate). Some services select the manifests they fetch from these values. |
 
 When you give both `season` and `episode`, the server combines them into a `"{season}x{episode}"` selector. `part` narrows that to `"{season}x{episode}.{part}"`, one part of a [split episode](../creating-a-service.md#split-episodes). Without `part` you get every part of the episode. The server reads `part` only when you give both `season` and `episode`, and `wanted` takes precedence over all three. To scope a part by range, put it in `wanted` instead (`"S01E01.2"`).
 
@@ -497,6 +498,7 @@ profile, never a service's own `--profile` option.
 | `400` | `INVALID_SERVICE` | Unknown or disallowed service. |
 | `403` | `FORBIDDEN` | A gated parameter is not permitted, or the API key has a `server_cdm_drm` entry for the service. |
 | `403` | `SERVER_CDM_CAPPED` | The API key has a `server_cdm_max_height` for the service, and the job has no `quality` at or under it, sets `best_available`, or has `HYBRID` in `range`. |
+| `409` | `SERVER_DRAINING` | The server drains or stops. Retryable. |
 
 ### `GET /api/download/jobs`
 
@@ -688,6 +690,7 @@ Enqueue a **new** job from the request that made a terminal job. The request goe
 | `400` | `INVALID_PARAMETERS` | A parameter no longer passes the checks, for example an `output_dir` outside a moved downloads directory. |
 | `403` | `FORBIDDEN` | A gated parameter is no longer permitted, or the API key now has a `server_cdm_drm` entry for the service. |
 | `403` | `SERVER_CDM_CAPPED` | The job is no longer inside the `server_cdm_max_height` of the API key. |
+| `409` | `SERVER_DRAINING` | The server drains or stops. Retryable. |
 
 ### `POST /api/download/jobs/{job_id}/priority`
 
@@ -867,7 +870,7 @@ The `409` guard is about active file I/O, not an arbitrary lock. An in-flight jo
 
 ### `POST /api/maintenance/refresh-services`
 
-git-pull every service repository configured under `directories.services` and re-import the services that changed, without a restart. `refreshed` becomes `true` when all repos updated successfully, or when you configure no repository. `deferred` lists the services that have a running or queued job: they keep their current code until that job finishes, then swap. `load_errors` lists the services whose new code failed to import; the server drops them until the next successful refresh.
+git-pull every service repository configured under `directories.services` and re-import the services that changed, without a restart. `refreshed` becomes `true` when all repos updated successfully, or when you configure no repository. `deferred` lists the services that have a running or queued job or a live remote session: they keep their current code until that job or remote session ends, then swap. `load_errors` lists the services whose new code failed to import; the server drops them until the next successful refresh.
 
 === "Response `200`"
 
@@ -895,8 +898,8 @@ Report the install status of the external binaries unshackle depends on (the sam
     ```json
     {
       "checks": [
-        { "name": "ffmpeg", "installed": true, "version": "6.1.1", "required": true },
-        { "name": "ccextractor", "installed": false, "version": null, "required": false }
+        { "name": "FFmpeg", "installed": true, "version": "6.1.1", "required": true },
+        { "name": "CCExtractor", "installed": false, "version": null, "required": false }
       ]
     }
     ```

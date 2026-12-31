@@ -35,7 +35,7 @@ network:
 !!! note "The tvOS 26 TLS profile"
     `SafariIos26` sends the TLS ClientHello of a tvOS 26 device (the same JA3 and JA4 hashes). Its default headers and
     `User-Agent` are those of Safari on iOS. The match is for the TLS ClientHello only: the HTTP/2 settings of tvOS are not known.
-    A service that sends its own headers turns the default ones off, see
+    A service turns the default headers off with `browser_headers=False`, see
     [Creating a service](../../dev/creating-a-service.md).
 
 !!! note "Measured effect of `http1_only`"

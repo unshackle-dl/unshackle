@@ -86,7 +86,7 @@ Subsequent lines record the operations: service calls, DRM challenges and licenc
 | `timestamp` | UTC ISO-8601 time of the entry. |
 | `session_id` | Short random ID shared by every entry in one run, handy for correlating lines. |
 | `level` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
-| `operation` | The action being logged, e.g. `service_call`, `download_init`, `drm_get_widevine_license`, `vault_get_key`, `session_end`. |
+| `operation` | The action being logged, e.g. `service_call`, `download_init`, `get_license`, `drm_license_request`, `vault_get_key`, `session_end`. |
 | `message` | Human-readable description (redacted). |
 | `service` | Service tag the entry belongs to, when applicable. |
 | `context` | Arbitrary structured detail for the operation. |
@@ -309,7 +309,7 @@ Each command reports how many files it removed and how much space it freed, then
 !!! example "Decryption produces garbage or fails"
     **Symptom:** the download completes but the file will not play, or the decrypt step errors.
 
-    **Inspect:** enable `debug_keys` and operate unshackle with `-d`. Then examine the JSON debug log's `drm_*` and `vault_*` operations to see which content keys unshackle fetched, and from where. Also make sure that boltcutter, shaka-packager (or `mp4decrypt`) show a sane version in the `download_init` binary-versions entry. See [DRM & CDM](drm-and-cdm.md).
+    **Inspect:** enable `debug_keys` and operate unshackle with `-d`. Then examine the JSON debug log's `drm_*` and `vault_*` operations to see which content keys unshackle fetched, and from where. Also make sure that boltcutter, shaka-packager (or `mp4decrypt`) show a sane version in the `binary_versions` entry. See [DRM & CDM](drm-and-cdm.md).
 
 !!! example "A vault served a wrong content key"
     **Symptom:** a warning shows a `KID:KEY` pair and the vault it came from, either `was bad, trying other vaults` (the decode check failed) or `is flagged bad, skipping` (an earlier run flagged it). The download stops with `The content key from the vault did not decrypt the track; run again`, `was bad and no other source has the key`, or `No vault or CDM produced a content key that decrypts the track` when no source is left to try. If the licence returns the same content key that the check flagged, unshackle keeps the key and the download continues. The warning `Licence returned the same content key for KID <kid>, keeping it` then shows that the decode check failed for a different cause.
@@ -348,7 +348,7 @@ Each command reports how many files it removed and how much space it freed, then
     **Inspect:** the connection to the CDN host dropped on every attempt. This is almost always the network, the VPN, or the proxy, not the service. Run the download again: unshackle keeps the segments it already has. Over HTTP/2, all segments share one connection, so one drop fails every segment in flight. Set `network.http1_only: true` (see [Network & proxy](../reference/configuration/network.md)) to spread them over separate connections. Operate unshackle with `-d` to see each retry as a `segment_retry` entry in the JSON debug log.
 
 !!! example "The temp directory is nearly full"
-    **Symptom:** the failure line ends with the free space of the temp volume, for example `CalledProcessError: Command '[...]' returned non-zero exit status 2, 38.0 MB free on C:\unshackle\temp`. A tool such as shaka-packager often reports a full disk only as a write failure. A full disk during the mux gives a line like `mkvmerge failed (exit 2): An exception occurred when writing the destination file. The drive may be full. ..., 38.0 MB free on C:\unshackle\temp`. A hybrid step that fails on a full disk gives a line like `Hybrid 2160p failed, skipping it: [Errno 28] No space left on device, 38.0 MB free on C:\unshackle\temp`.
+    **Symptom:** the failure line ends with the free space of the temp volume, for example `ToolFailed: shaka-packager failed (exit 2): <reason>; command: ..., 38.0 MB free on C:\unshackle\temp`. A tool such as shaka-packager often reports a full disk only as a write failure. A full disk during the mux gives a line like `mkvmerge failed (exit 2): An exception occurred when writing the destination file. The drive may be full. ..., 38.0 MB free on C:\unshackle\temp`. A hybrid step that fails on a full disk gives a line like `Hybrid 2160p failed, skipping it: [Errno 28] No space left on device, 38.0 MB free on C:\unshackle\temp`.
 
     Before or during the track downloads, a warning can also show the problem, for example `Temp volume C:\unshackle\temp has 3.1 GB free, the selected tracks need about 9.4 GB`. unshackle gives this warning when the free space is less than two times the estimated size of the video and audio tracks of the title. The factor is two because each encrypted track and its decrypted copy are on the temp volume together.
 

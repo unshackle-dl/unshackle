@@ -125,6 +125,9 @@ steps.
     Enter the 6-digit code sent to your email: 483920
     ```
 
+    The client draws a pair code, or a list to pick from, in a panel such as `Device Pairing`, with
+    a QR code when the service gives one.
+
     The server also sends each record of the service's own log to the client, which prints it, so you
     see the reason when a step fails on the server.
 

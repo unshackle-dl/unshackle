@@ -29,9 +29,8 @@ Service.get_tracks        →  fetch a manifest for one title ...
       │
 manifest.to_tracks        →  ... parsed into Video / Audio / Subtitle tracks
       │
-Track.download            →  fetch + merge segments (core-driven)
-      │
-DRM license + decrypt     →  service license hooks → CDM → decrypt tool
+Track.download            →  DRM license (service license hooks → CDM), then
+      │                      fetch + merge + decrypt segments (boltcutter or the decrypt tool)
       │
 Tracks.mux                →  mkvmerge → tagged .mkv (movie / episode)
       │                      a Song skips the muxer and keeps its own container
@@ -514,7 +513,7 @@ service to talk to the platform's licence server. unshackle recognises six DRM c
 !!! warning "`ClearKey` vs `ClearKeyCENC`"
     Despite the shared prefix these are entirely different systems. `ClearKey` is HLS
     AES-128, decrypted in-process. `ClearKeyCENC` is the W3C EME JWK flow over MPEG-CENC,
-    decrypted with shaka-packager or mp4decrypt like Widevine.
+    decrypted with the [`decryption`](../reference/configuration/drm.md#decryption) tool like Widevine.
 
 ### The service-side hooks
 
@@ -548,7 +547,7 @@ return b""
 unshackle then uses the written content keys on a local run, with a server CDM, and with the CDM of a `--remote`
 client.
 
-You do not open CDM sessions or operate shaka-packager yourself. The `Widevine`/`PlayReady`
+You do not open CDM sessions or operate the decryption backend yourself. The `Widevine`/`PlayReady`
 classes drive the CDM handshake and call the decryption backend. Your callback is only the
 "send this challenge, give me back the licence" step.
 
@@ -693,7 +692,7 @@ on the track and needs no [FairPlay bridge hook](#the-fairplay-bridge-hook):
 1. Read the key ID from the init segment of the encrypted segments. `HLS.get_track_kid_from_init` returns it
    for the track, a reader of init segments (`HLS.init_reader(playlist, session)`) and that init segment.
 2. Put a DRM object that names the key ID on the track: `drm_stub` from `unshackle.core.drm.cenc`
-   with `"playready"` or `"widevine"` and the key ID. When only one of the two systems issues the
+   with `"playready"` or `"widevine"` and a list of key ID hex strings. When only one of the two systems issues the
    content key, also set `track.drm_preference` to it.
 3. Let your licence callback send the challenge to the server that issues that key.
 
@@ -765,12 +764,13 @@ prepared, all derived from the Click context (`ctx`) that `dl` passes in.
   per-service settings like base URLs, an API key, or a `title_map`. See
   [Services & authentication](../reference/configuration/services.md) for the override keys.
 - **`self.session`**: a `requests.Session` with `config.headers` applied, a retry policy
-  (`total=5`, backoff, retry on 429/5xx), and any resolved proxy already mounted. Pass this
+  (`total=5`, backoff, retry on 429, 500, 502, 503 and 504), and any resolved proxy already mounted. Pass this
   HTTP session into the manifest parsers and DRM calls so headers, cookies, and proxies flow
   everywhere. To impersonate a browser TLS fingerprint, override `get_session()` to return a
   `WreqSession` from `session()` in `unshackle.core.session`, which the `network` config key configures.
 - **`self.side_session(browser, **kwargs)`**: a second `WreqSession` for another client identity,
-  with the proxy and the response hooks of `self.session`. It takes no headers or cookies.
+  with the proxy and the response hooks of `self.session`. It takes no headers or cookies of `self.session`,
+  but it sends the `headers` of the config.
 - **`self.credential`**: the active `Credential` (`username:password[:extra]`), populated
   by `authenticate`. unshackle uses its `sha1` as the account hash for cache keys. A login
   with cookies only uses a hash of the path of its cookie file.

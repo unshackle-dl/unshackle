@@ -80,7 +80,7 @@ The routes the server mounts depend on how you start the server:
 === "`--api-only`"
 
     The server mounts only the REST API. It does not mount the CDM HTTP endpoints.
-    Authentication uses the single configured API key (or none, with `--no-key`).
+    Authentication uses `api_secret` and the keys under `serve.users` (or none, with `--no-key`).
 
 === "`--remote-only`"
 
@@ -107,7 +107,7 @@ Every path in this documentation is relative to the host and port. For example, 
 health check is `GET http://127.0.0.1:8786/api/health`.
 
 !!! tip "Interactive API docs"
-    Unless you started the server with `--remote-only`, an interactive Swagger UI is
+    Unless you started the server with `--remote-only` or `--cdm-only`, an interactive Swagger UI is
     available at [`/api/docs/`](http://127.0.0.1:8786/api/docs/). The server generates
     it from the same route table it serves, so it always matches the version you
     operate. Note that in `--api-only` mode the docs page is itself behind the
@@ -126,7 +126,7 @@ curl -H "X-Secret-Key: your-api-secret" http://127.0.0.1:8786/api/health
   "update_check": {
     "update_available": false,
     "current_version": "5.3.0",
-    "latest_version": "5.3.0"
+    "latest_version": null
   }
 }
 ```

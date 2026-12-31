@@ -19,7 +19,7 @@ command, and learn where the finished file lands.
 
 ## 1. Run setup
 
-unshackle drives several external tools (FFmpeg, MKVToolNix, shaka-packager, and
+unshackle drives several external tools (boltcutter, FFmpeg, MKVToolNix, shaka-packager, and
 others) to decrypt, repack, and mux media, and it needs a config file. The
 `unshackle setup` command prepares both. If you used the install script, setup
 has already run. You can run it again at any time:
@@ -40,7 +40,7 @@ Then make sure that unshackle finds the tools:
 unshackle env check
 ```
 
-The **required** tools (FFmpeg, FFprobe, MKVToolNix, mkvpropedit, and
+The **required** tools (FFmpeg, FFprobe, MKVToolNix, mkvpropedit, boltcutter, and
 shaka-packager) must show a green check. Optional tools such as `dovi_tool`
 (Dolby Vision) and CCExtractor (closed captions) only matter for the features
 that use them.
@@ -224,7 +224,8 @@ command with `-o`:
 unshackle dl -q 1080 -o /mnt/media/incoming EXAMPLE 81234567
 ```
 
-- unshackle writes **movies** as a single `.mkv` file named from your `movies` template.
+- unshackle writes **movies** as a single `.mkv` file named from your `movies` template
+  (MP4 for DTS:X Profile 2 or MPEG-H audio, or 3D video).
 - unshackle groups **TV episodes** into a per-show / per-season folder (from your
   `series` template). `--no-folder` writes every title directly in the output directory.
 - unshackle builds the filename from your `output_template` and adds IMDb/TMDB/TVDB IDs to

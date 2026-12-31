@@ -47,7 +47,7 @@ All are `GET`, except the two `drain` routes.
 
 | Path | Returns |
 |------|---------|
-| `/api/dashboard/status` | Version, `code_hash`, bind host and port, `mode` (`full`, `api_only`, `remote_only`), uptime, `requests_total`, `requests_rejected` (401s), `bytes_in` and `bytes_out` (request and response body bytes of all routes except `/api/dashboard/`, as sent on the wire, so after compression; `bytes_in` counts the bytes the server read, and none for a request refused with 401), `cpu_seconds` (CPU time of the serve process, all threads), `requests_by_key` (label → count), `errors` (error counts by service tag, then by `error_code`), configured service count (the same services as `/api/dashboard/services`), session count, `max_sessions` (`null` when the operator configured no limit), `session_ttl`, job counts by status. `draining` is `true` while a drain is on. The service count includes services that failed to import - use `/api/dashboard/services` for the number that loaded. |
+| `/api/dashboard/status` | Version, `code_hash`, bind host and port, `mode` (`full`, `api_only`, `remote_only`, `cdm_only`), uptime, `requests_total`, `requests_rejected` (401s), `bytes_in` and `bytes_out` (request and response body bytes of all routes except `/api/dashboard/`, as sent on the wire, so after compression; `bytes_in` counts the bytes the server read, and none for a request refused with 401), `cpu_seconds` (CPU time of the serve process, all threads), `requests_by_key` (label → count), `errors` (error counts by service tag, then by `error_code`), configured service count (the same services as `/api/dashboard/services`), session count, `max_sessions` (`null` when the operator configured no limit), `session_ttl`, job counts by status. `draining` is `true` while a drain is on. The service count includes services that failed to import - use `/api/dashboard/services` for the number that loaded. |
 | `POST /api/dashboard/drain` | Starts a drain before a restart and returns the `/status` body. The server then refuses each new remote session, download job and job retry with `SERVER_DRAINING` (409). Open remote sessions and jobs continue, and each open remote session gets a warning in its service log, which the client shows to the user. Poll `/status` until `sessions` and the queued and downloading jobs are 0, then restart. The drain ends when the process stops. A second call changes nothing. |
 | `DELETE /api/dashboard/drain` | Cancels the drain and returns the `/status` body. The server accepts new work again. |
 | `/api/dashboard/sessions` | Every live remote session: `id`, `owner` (username or masked key), `creator_ip`, `service`, `title_id`, `titles`, `tracks`, `title` (the display name of the title the client is on: the last one it asked tracks for, else the first resolved title), `auth_status`, `auth_error`, `server_account` (the server profile lent to the remote session, else `null`), `server_cdm` (`false` when the client's own device licenses the remote session), `server_cdm_max_height` (the tallest video the server CDM licenses live, else `null`), `client`, `actions`, `created_at` and `last_accessed` (ISO 8601) with `created_ts` and `last_accessed_ts` (Unix epoch, the same clock as log `ts`), `age_seconds`, `idle_seconds`, `log_seq`. `client` is what the remote client sent as `client` in its session create request, or `{}` when that is over 4096 bytes of JSON. The server removes a `discord_id` that the client sent. On an API key with `shared: true`, the server sets `discord_id` to the `X-Client-Id` value of the create request. The CLI sends `version`, `code_hash` (the commit the client runs, `null` when its source cannot be read), `platform` and `argv`. `argv` is the command line the user ran: proxy and URL userinfo, secret query parameters and credential values become `***`, home and install paths shorten as in the logs, and the line is cut at 3000 characters. An older client sends less or nothing and the field is `{}`. `log_seq` is the last sequence number in the remote session's service log - poll `/api/dashboard/sessions/{id}/logs` when it changes. `actions` is the session's request log, newest last, capped at 500. It holds only the requests from the API key, address and, on a shared API key, `X-Client-Id` value that hold the remote session: `ts`, `method`, `action` (`titles`, `tracks`, `segments`, `license`, …), `query`, `status`, `ms`, `bytes_in`, `bytes_out`. |
@@ -127,7 +127,7 @@ never keeps it alive or makes it look active.
 
 ## CDM calls
 
-A server in `full` mode also mounts the Widevine CDM device routes at `/{device}/...` and the
+A server in `full` or `cdm_only` mode also mounts the Widevine CDM device routes at `/{device}/...` and the
 PlayReady ones at `/playready/{device}/...`. The server records each call to these routes in
 a 5000-record buffer of its own, apart from the log records of `/api/dashboard/logs`.
 
@@ -289,17 +289,17 @@ grant, but the dashboard key sees it for every service.
 ```
 GET /api/dashboard/health
 {"generated_at": 1756909350.4, "status": "ok",
- "checks": [{"id": "ffmpeg", "label": "ffmpeg", "status": "ok",
+ "checks": [{"id": "ffmpeg", "label": "FFmpeg", "status": "ok",
              "detail": "7.1 · /usr/bin/ffmpeg", "ms": 4.1}]}
 ```
 
-An instance can answer every request and still fail every download, because `mp4decrypt` is
+An instance can answer every request and still fail every download, because `boltcutter` is
 missing or a vault's credentials expired. This finds that before a job does.
 
 `status` is `ok`, `degraded` (an optional dependency is missing, or a plugin did not load) or
 `failing` (a required one
 is). Player binaries are not checked: a headless server never has one and it plays nothing.
-Each check is `ok`, `warn` or `fail`. Check ids are the binary names, `cdm`,
+Each check is `ok`, `warn` or `fail`. Check ids are the `env check` tool names in lower case, `cdm`,
 `plugin:<id>` (a loaded plugin with its version, and the `dl` flag that it gives as `, dl --<word>`), `plugin_failure:<name>` (a `warn` with the
 reason why the plugin in that folder or zip file did not load),
 `vault:<name>` (the vault's configured `name`, so two vaults of the same type stay apart),

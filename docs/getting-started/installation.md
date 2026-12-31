@@ -112,7 +112,7 @@ overwrites an existing config.
 | --- | --- | --- |
 | External tools | `unshackle/binaries` in the clone | `binaries` in the user data directory |
 | New config (`unshackle.yaml`) | `unshackle/unshackle.yaml` in the clone | The user config directory |
-| Data folders (cookies, WVDs, PRDs, cache, logs, services, temp) | The default folders in the clone | The user data directory |
+| Data folders (cookies, WVDs, PRDs, cache, logs, exports, dcsl, themes, services, temp) | The default folders in the clone | The user data directory |
 | Downloads | The folder that you give at the prompt | The folder that you give at the prompt |
 
 On Windows, CCExtractor and its libraries go into their own `ccextractor`
@@ -143,6 +143,7 @@ warning and prints the `directories` lines to add.
 | [uv](https://docs.astral.sh/uv/) | ≥ 0.5 | Installing and running unshackle |
 | [FFmpeg](https://ffmpeg.org/) | ≥ 6.0, or ≥ 8.0 for H.266 | Media processing and analysis |
 | [MKVToolNix](https://mkvtoolnix.download/) | ≥ 80 | MKV muxing and metadata editing |
+| [boltcutter](https://github.com/unshackle-dl/boltcutter) | 1.6.1, installed with unshackle | Downloading and DRM decryption |
 | [shaka-packager](https://github.com/shaka-project/shaka-packager) | 2.6.1, or ≥ 3.10.0 | DRM decryption |
 | [Bento4](https://github.com/axiomatic-systems/Bento4) | ≥ 1.6.0-639 | Alternate DRM decryption (`mp4decrypt`) |
 | [dovi_tool](https://github.com/quietvoid/dovi_tool) | ≥ 2.1 | Dolby Vision handling |
@@ -230,7 +231,7 @@ Run `unshackle env check` there.
 unshackle shells out to a number of external command-line programs for media
 processing and DRM work. It looks for each one first in the `binaries/` folder
 inside the installed package, then in the `binaries` folder of your user data
-directory, and then on your system `PATH`. `unshackle setup` installs tools into
+directory, then in the `binaries` folder of each service in the package `services` folder, and then on your system `PATH`. `unshackle setup` installs tools into
 the first folder in a clone and into the second for a `uv` tool install. Installing a tool system-wide or putting it into one of those folders
 both work.
 
@@ -252,8 +253,8 @@ These must be present for core downloading, decryption, and muxing to work:
 
 !!! warning "shaka-packager is still required"
     boltcutter refuses a track that it cannot decrypt with certainty, and unshackle
-    then decrypts that track with shaka-packager. If shaka-packager is missing, such a
-    download fails at the decryption step. See the
+    then decrypts that track with shaka-packager, or with mp4decrypt for some tracks. If that tool is
+    missing, such a download fails at the decryption step. See the
     [configuration reference](../reference/configuration/drm.md#decryption) for the
     `decryption` config key.
 
@@ -313,7 +314,7 @@ these systems:
 On another system, build `boltcutter` from its repository, as its
 [README](https://github.com/unshackle-dl/boltcutter#readme) tells you. Then put
 the binary in a `binaries` folder or on your `PATH`. Without it, a download
-stops before it starts.
+stops before it starts, and `unshackle setup` cannot download the other tools.
 
 unshackle looks for `boltcutter` in the scripts folder of its Python
 environment first, then in the [usual places](#external-tools-on-your-path).
@@ -346,7 +347,7 @@ reports which tools it found:
     ```
 
 It prints a table grouped by category (Core, DRM, HDR, Subtitle, Player,
-Network) with a status column: a green check for tools that resolved and a red
+Network, Service) with a status column: a green check for tools that resolved and a red
 cross for those it could not find. A version column shows the version that each
 tool reports, or `-` when it reports none. It ends with a summary line such as
 `All required tools installed ✓` or `Missing required: <names>`.

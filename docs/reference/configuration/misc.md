@@ -194,6 +194,6 @@ calls.
 | Key | Status | Behaviour |
 |-----|--------|-----------|
 | `curl_impersonate` | **Deprecated** → use [`network`](network.md) | Emits a `DeprecationWarning`; still honoured only if `network` is absent. |
-| `downloader` | **Deprecated** | Any value other than `"requests"` emits a `DeprecationWarning`; the value is otherwise ignored (the unified requests downloader is always used). |
+| `downloader` | **Deprecated** | Any value other than `"requests"` emits a `DeprecationWarning`; the value is otherwise ignored (boltcutter downloads every batch). |
 | `scene_naming` | **Removed** | If set to any non-null value, unshackle exits with an error directing you to configure [`output_template`](output.md) instead. |
 | `imdb_api_enabled` | **Removed** | Ignored. Safe to delete from your config. |

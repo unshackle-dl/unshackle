@@ -384,7 +384,7 @@ mapping for its second view and `mkvmerge` drops it. There is no 3D Matroska out
 finds a 3D track from the manifest, or from a second video layer in the downloaded file. The MP4
 title loses the same items as above. For a 3D title, unshackle also:
 
-- decrypts the track with mp4decrypt, whatever [`decryption`](../reference/configuration/drm.md#decryption) selects
+- decrypts the track with mp4decrypt, never shaka-packager, when boltcutter does not decrypt it (see [`decryption`](../reference/configuration/drm.md#decryption))
 - writes QuickTime chapters
 - keeps the whole downloaded segments of a `--sample` run, because the MP4Box cut removes the 3D signalling
 - does not repack the track or rewrite its colour metadata with FFmpeg
@@ -394,7 +394,7 @@ title loses the same items as above. For a 3D title, unshackle also:
 A Dolby Vision profile 20 track has no HDR10 base layer, so a player without Dolby Vision shows
 wrong colours.
 
-You configure muxing (the combination of video, audio, subtitle, chapter and attachment tracks into a single Matroska file with `mkvmerge`) under the `muxing` config key. unshackle muxes only movies and episodes. Read [Music output files](#music-output-files) for what a music download does instead.
+You configure muxing (the combination of video, audio, subtitle, chapter and attachment tracks into a single Matroska file with `mkvmerge`) under the `muxing` config key. With [`muxing.during_download`](../reference/configuration/download.md#mux-during-the-download), FFmpeg muxes the title while its tracks download. unshackle muxes only movies and episodes. Read [Music output files](#music-output-files) for what a music download does instead.
 
 ```yaml title="unshackle.yaml"
 muxing:
