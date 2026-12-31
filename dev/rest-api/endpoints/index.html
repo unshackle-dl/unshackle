@@ -3032,6 +3032,10 @@
 <td>Whether the service overrides a Widevine or PlayReady licence hook.</td>
 </tr>
 <tr>
+<td><code>sole_drm</code></td>
+<td>The id of the DRM plugin that licenses every encrypted track of the service (<code>SOLE_DRM</code>). Absent otherwise. A <code>--remote</code> client then loads no Widevine or PlayReady device for the service.</td>
+</tr>
+<tr>
 <td><code>pending_update</code></td>
 <td>Set to <code>true</code> while a service repository refresh waits for this service's jobs to finish before it swaps in the new code. Absent otherwise.</td>
 </tr>
@@ -3945,6 +3949,12 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td>License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. A DRM system sends a challenge only for a KID that no key vault has, unless <code>cdm_only</code> is true. Not valid with <code>cdm</code>, which selects one device.</td>
 </tr>
 <tr>
+<td><code>plugin_drm</code></td>
+<td>string</td>
+<td><code>null</code></td>
+<td>The id of a DRM plugin of this server to license with, as the dl flag of that plugin does. The service must have a licence path for it. The server refuses a plugin that it has not loaded with INVALID_PARAMETERS.</td>
+</tr>
+<tr>
 <td><code>export</code></td>
 <td>boolean</td>
 <td><code>false</code></td>
@@ -3954,7 +3964,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>cdm_only</code></td>
 <td>boolean</td>
 <td><code>null</code></td>
-<td>Get content keys only from the CDM (<code>true</code>) or only from key vaults (<code>false</code>). With <code>remote</code>, <code>true</code> licenses each track with the CDM of this server and uses no CDM or key vault of the remote server.</td>
+<td>Get content keys only from the CDM (<code>true</code>) or only from key vaults (<code>false</code>). With <code>remote</code>, <code>true</code> licenses each track with the CDM of this server and uses no CDM or key vault of the remote server. The exception is a run with a DRM plugin that licenses through the service and has no device on this server: the CDM of the remote server licenses it, and its key vault can answer first.</td>
 </tr>
 <tr>
 <td><code>proxy</code></td>
@@ -4014,19 +4024,19 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>workers</code></td>
 <td>integer ≥ 1 ≤ 64</td>
 <td><code>null</code></td>
-<td>Maximum threads for each track download.</td>
+<td>Maximum threads for each track download, and the limit on its requests at a time unless <code>max_adaptive_workers</code> is higher. Without it, a track of small segments can run more requests per thread.</td>
 </tr>
 <tr>
 <td><code>adaptive_workers</code></td>
 <td>boolean</td>
-<td><code>false</code></td>
-<td>Scale the segment workers of each track to the measured CDN throughput, up to the <code>workers</code> limit.</td>
+<td><code>true</code></td>
+<td>Scale the connections of each track up or down by the measured speed, 429 answers and server errors, from <code>workers</code> up to <code>max_adaptive_workers</code>. <code>false</code> keeps the worker count fixed.</td>
 </tr>
 <tr>
-<td><code>download_processes</code></td>
-<td>integer ≥ 1 ≤ 8</td>
-<td><code>1</code></td>
-<td>Split the segments of a track across this number of processes. Only a large batch uses them.</td>
+<td><code>max_adaptive_workers</code></td>
+<td>integer ≥ 1 ≤ 64</td>
+<td><code>null</code></td>
+<td>The most connections of a track. The connections above <code>workers</code>, from <code>adaptive_workers</code> and from the extra requests of small segments, come from one budget for the job. Default: <code>workers</code> when given, else 64. A value below the start count is refused.</td>
 </tr>
 <tr>
 <td><code>continue_downloads</code></td>
@@ -4038,7 +4048,7 @@ ignore it safely. See <a href="../../creating-a-service/#split-episodes">Split e
 <td><code>downloads</code></td>
 <td>integer ≥ 1 ≤ 16</td>
 <td><code>1</code></td>
-<td>Number of tracks to download at the same time.</td>
+<td>Number of video and audio tracks to download at the same time. Up to four subtitles download beside them. With <code>skip_subtitle_errors</code>, the subtitles download one at a time after them.</td>
 </tr>
 <tr>
 <td><code>worst</code></td>
@@ -4199,7 +4209,7 @@ an HTTP caller would be remote code execution. You configure post-scripts only i
 <li><code>credential</code> (<code>"user:pass"</code>) and <code>credentials</code> (a map): allowed only if <code>serve.allow_job_credentials</code> is truthy (off by default).</li>
 </ul>
 <p>On the server, unshackle merges the effective parameters in this order: defaults → <code>serve:</code> config overrides → service-specific defaults → your request body.</p>
-<p>The server checks each <code>serve:</code> and <code>services.&lt;TAG&gt;.dl</code> value that a job uses with the rules of a request body. A bad value refuses the job with <code>400 INVALID_PARAMETERS</code>, and the message starts with the config block, for example <code>serve: workers must be a positive integer</code>. A value that your request body replaces is not checked. The maximum of <code>workers</code>, <code>downloads</code> and <code>download_processes</code> applies to a request body only, not to these config values.</p>
+<p>The server checks each <code>serve:</code> and <code>services.&lt;TAG&gt;.dl</code> value that a job uses with the rules of a request body. A bad value refuses the job with <code>400 INVALID_PARAMETERS</code>, and the message starts with the config block, for example <code>serve: workers must be a positive integer</code>. A value that your request body replaces is not checked. The maximum of <code>workers</code>, <code>max_adaptive_workers</code> and <code>downloads</code> applies to a request body only, not to these config values.</p>
 </div>
 <table>
 <thead>

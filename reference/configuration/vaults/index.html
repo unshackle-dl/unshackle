@@ -2327,6 +2327,10 @@ has these fields, plus the fields of its backend:</p>
 </tr>
 </tbody>
 </table>
+<p><code>dl</code> connects each <code>MySQL</code>, <code>HTTP</code> and <code>API</code> vault in the background, so a slow vault does not delay the
+start. The first request for a content key and the <code>--select-titles</code> menu wait until every vault has connected
+or failed. The warning about a vault that failed appears at that time. A run that ends before that,
+such as <code>--list-titles</code>, shows no vault lines, and <code>dl SERVICE --help</code> loads no vault.</p>
 <div class="language-yaml highlight"><span class="filename">unshackle.yaml</span><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">key_vaults</span><span class="p">:</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SQLite</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Local</span>
@@ -2482,8 +2486,11 @@ on the server to skip duplicates.</p>
 <p>A host that answers with a body that is not a JSON object, for example a parked domain or a
 login page, is unreachable: unshackle logs one warning and skips the vault for the rest of the
 run, and the <code>serve</code> health check reports the vault as failed. In <code>json</code> mode, HTTP 404 to a
-lookup means that the vault has no entry. In <code>decrypt_labs</code> mode, an error status other than
-429 is a miss.</p>
+lookup means that the vault has no entry. In <code>query</code> mode, an answer with no keys means that
+the vault has no entry, whatever its status, except HTTP 429. In <code>decrypt_labs</code> mode, HTTP 401,
+403, 408 or 500 and above is a failure of the vault: unshackle logs one warning, and asks the
+vault for that KID again for the next track. Each other error status except 429 means that the
+vault has no entry.</p>
 <p><code>host</code> can be an address that redirects to another host. The password, token or API key then goes to
 the new host too. In <code>json</code> and <code>decrypt_labs</code> mode, the redirect must be an HTTP 307 or 308: a 301 or
 302 changes the <code>POST</code> to a <code>GET</code> with no body. In <code>query</code> mode, the redirect must keep the query

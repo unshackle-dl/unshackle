@@ -684,6 +684,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#boltcutter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        boltcutter
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2392,6 +2403,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#boltcutter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        boltcutter
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2771,16 +2793,22 @@ Use the tables below when you install a tool by hand.</p>
 <tr>
 <td>shaka-packager</td>
 <td><code>shaka-packager</code> / <code>packager</code></td>
-<td>Decrypting DRM-protected content (the default decryptor)</td>
+<td>Decrypting the DRM-protected tracks that boltcutter refuses, and WebM tracks</td>
+</tr>
+<tr>
+<td>boltcutter</td>
+<td><code>boltcutter</code></td>
+<td>Downloading every track and URL attachment, and decrypting DRM-protected content (the default decryptor), installed with unshackle on most systems (<a href="#boltcutter">boltcutter</a>)</td>
 </tr>
 </tbody>
 </table>
 <div class="admonition warning">
-<p class="admonition-title">shaka-packager is the default decryptor</p>
-<p>unshackle decrypts with shaka-packager unless you explicitly configure a
-different decryptor. If it is missing, protected downloads will fail at the
-decryption step. See the <a href="../../reference/configuration/drm/#decryption">configuration reference</a> for the
-<code>decryption</code> config key if you want to switch to <code>mp4decrypt</code>.</p>
+<p class="admonition-title">shaka-packager is still required</p>
+<p>boltcutter refuses a track that it cannot decrypt with certainty, and unshackle
+then decrypts that track with shaka-packager. If shaka-packager is missing, such a
+download fails at the decryption step. See the
+<a href="../../reference/configuration/drm/#decryption">configuration reference</a> for the
+<code>decryption</code> config key.</p>
 </div>
 <div class="admonition danger">
 <p class="admonition-title">Do not use shaka-packager 3.0 through 3.9.x</p>
@@ -2876,6 +2904,32 @@ SubtitleEdit 5.x, before falling back to a <code>SubtitleEdit</code> (4.x) binar
 5.0 GUI has no batch mode, so the <code>SeConv</code> CLI is what you want for
 automated subtitle conversion.</p>
 </div>
+<h3 id="boltcutter">boltcutter<a class="headerlink" href="#boltcutter" title="Permanent link">&para;</a></h3>
+<p><code>boltcutter</code> is the binary that
+<a href="../../reference/configuration/download/#dl">downloads every track</a>. The install
+script and <code>uv sync</code> install it into the Python environment of unshackle on
+these systems:</p>
+<ul>
+<li>Linux x86_64 and aarch64 with glibc 2.17 or newer</li>
+<li>Windows x64</li>
+<li>macOS 11 or newer, on Intel and on Apple silicon</li>
+</ul>
+<div class="admonition warning">
+<p class="admonition-title">Linux with musl libc</p>
+<p>The Linux wheels need glibc. On a Linux system with musl libc, such as
+Alpine, the install of unshackle stops with an error.</p>
+</div>
+<p>On another system, build <code>boltcutter</code> from its repository, as its
+<a href="https://github.com/unshackle-dl/boltcutter#readme">README</a> tells you. Then put
+the binary in a <code>binaries</code> folder or on your <code>PATH</code>. Without it, a download
+stops before it starts.</p>
+<p>unshackle looks for <code>boltcutter</code> in the scripts folder of its Python
+environment first, then in the <a href="#external-tools-on-your-path">usual places</a>.
+When it finds two binaries, the one of the job protocol of unshackle comes
+first. With only a binary of another job protocol, a download stops before it
+starts, and the error names the job protocol of the binary.</p>
+<p>To check it, run <a href="#examine-the-external-dependencies"><code>unshackle env check</code></a>:
+it shows <code>boltcutter</code>.</p>
 <h2 id="verifying-your-installation">Verifying your installation<a class="headerlink" href="#verifying-your-installation" title="Permanent link">&para;</a></h2>
 <p>After installation, make sure that unshackle can see the tools it depends on.</p>
 <h3 id="examine-the-external-dependencies">Examine the external dependencies<a class="headerlink" href="#examine-the-external-dependencies" title="Permanent link">&para;</a></h3>

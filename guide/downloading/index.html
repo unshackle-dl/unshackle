@@ -3300,7 +3300,8 @@ service's own argument and any service-specific options.</p>
 why, for example, <code>--list</code> stops early, and why unshackle fetches the content keys even
 with <code>--skip-dl</code>.</p>
 <ol>
-<li><strong>Setup</strong>: load the DRM CDM, key vaults, proxy providers, cookies, and credentials.</li>
+<li><strong>Setup</strong>: load the DRM CDM, key vaults, proxy providers, cookies, and credentials. The remote
+   vaults <a href="../../reference/configuration/vaults/#key_vaults">connect in the background</a>.</li>
 <li><strong>Authenticate</strong>: sign in to the service with your profile's cookies/credentials.</li>
 <li><strong>Fetch titles</strong>: retrieve the movie, episode list, or album (cached unless
    <code>--no-cache</code>/<code>--reset-cache</code>).</li>
@@ -3310,11 +3311,13 @@ with <code>--skip-dl</code>.</p>
    and bitrate flags.</li>
 <li><strong>Licence</strong>: get the content keys of each selected track, in the
    <a href="../drm-and-cdm/#keys-vaults-and-caching">key order</a>.</li>
-<li><strong>Download &amp; decrypt</strong>: pull the segments of the selected tracks (concurrently per
-   <code>--downloads</code>), merge them, and decrypt each track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
+<li><strong>Download &amp; decrypt</strong>: pull the segments of the selected tracks (video and audio concurrently per
+   <code>--downloads</code>, the subtitles beside them), merge them, and decrypt each track. An HLS packed-audio track (AAC, AC-3 or E-AC-3
    segments with no container) loses the ID3 tag at the start of each segment in the merge, so that
-   mkvmerge reads the audio track without a warning.</li>
-<li><strong>Post-process</strong>: extract closed captions, convert subtitles, repack, mux with
+   mkvmerge reads the audio track without a warning.
+   The <a href="../subtitles/#converting-subtitle-formats">subtitle conversion</a> starts after the last subtitle has
+   downloaded, while the video and audio still download.</li>
+<li><strong>Post-process</strong>: extract closed captions, wait for the converted subtitles, repack, mux with
    <code>mkvmerge</code>, and move the finished file to your downloads directory.</li>
 </ol>
 <p><code>--list</code> prints the tracks a title exposes and stops before selection. <code>--list-titles</code>
@@ -3426,6 +3429,9 @@ hybrid that unshackle makes. With no <code>-q</code>, the tallest HEVC base or f
 resolution, also when the title has a taller Dolby Vision track.</p>
 <p>To keep an HDR10+ deliverable <em>alongside</em> the hybrid, request both ranges:
 <code>-r HYBRID,HDR10P</code>. <code>-r HYBRID</code> on its own muxes only the merged hybrid.</p>
+<p>For its RPU, <code>-r HYBRID</code> downloads the lowest DV track. When the run also delivers a 2D HEVC DV track,
+for example with <code>-r HYBRID,DV</code>, unshackle takes the RPU from that track and does not download the
+lowest one.</p>
 </div>
 <h4 id="dolby-vision-without-a-dv-track">Dolby Vision without a DV track<a class="headerlink" href="#dolby-vision-without-a-dv-track" title="Permanent link">&para;</a></h4>
 <p>When a title has no DV track, <code>-r HYBRID --generate-dv</code> makes a Dolby Vision Profile 8.1 track
@@ -3464,8 +3470,7 @@ warning, ignores the flag and downloads the ranges as usual.</p>
 <p>Each HDR10+ scene becomes one Dolby Vision shot, with its own scene cut and its own Level 1
 brightness values (peak and average). unshackle calculates the average itself, as a PQ mean of
 the HDR10+ brightness distribution without the letterbox bars. A scene with no black pixels keeps
-its whole frame, so a title that changes aspect ratio is also correct. The <code>dovi_tool generate
---hdr10plus-json</code> average makes most scenes too bright.</p>
+its whole frame, so a title that changes aspect ratio is also correct. The <code>dovi_tool generate --hdr10plus-json</code> average makes most scenes too bright.</p>
 <p>The <a href="../../reference/configuration/download/#generate_dv_mode"><code>generate_dv_mode</code></a> setting in
 <code>unshackle.yaml</code> changes how the average is set: <code>v29</code> (default), <code>v40</code> for the 10-nit floor of studio
 Dolby Vision, or <code>legacy</code> for the <code>dovi_tool</code> average.</p>
@@ -4005,7 +4010,7 @@ the geo-check of the service, not to move the bulk of the data.</p>
 <h2 id="performance-and-caching">Performance and caching<a class="headerlink" href="#performance-and-caching" title="Permanent link">&para;</a></h2>
 <p>The <a href="../cli-reference/#concurrency-caching-listing">concurrency and caching flags</a> control the parallel
 downloads, the speed limit, the delay between titles and the title cache.</p>
-<div class="language-shell highlight"><span class="filename">Two tracks at a time, eight threads each</span><pre><span></span><code><span id="__span-46-1"><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--downloads<span class="w"> </span><span class="m">2</span><span class="w"> </span>--workers<span class="w"> </span><span class="m">8</span><span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
+<div class="language-shell highlight"><span class="filename">Two video or audio tracks at a time, eight threads per track</span><pre><span></span><code><span id="__span-46-1"><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--downloads<span class="w"> </span><span class="m">2</span><span class="w"> </span>--workers<span class="w"> </span><span class="m">8</span><span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
 </span></code></pre></div>
 <div class="language-shell highlight"><span class="filename">Space out a season download</span><pre><span></span><code><span id="__span-47-1"><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>-w<span class="w"> </span>S01<span class="w"> </span>--slow<span class="w"> </span><span class="m">30</span>-60<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="m">81234567</span>
 </span></code></pre></div>

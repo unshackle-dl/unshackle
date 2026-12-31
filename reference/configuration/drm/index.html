@@ -2296,7 +2296,7 @@ licence stops with an error that names the service and the client kind.</p>
 <code>authenticate()</code> and after each <code>get_tracks()</code>, and logs the device that it loads for it. A
 service that reads <code>ctx.obj.cdm</code> sets the client kind before it reads the device.</p>
 <p>Before the service starts, unshackle gives it the client kinds of the entry in <code>cdm_clients</code>, in
-lower case. These are the config keys that are not <code>widevine</code>, <code>playready</code>, a DRM plugin id, a
+lower case. These are the config keys that are not <code>widevine</code>, <code>playready</code>, a plugin id, a
 quality key or <code>default</code>, and that name a device. unshackle leaves out a key that is a profile name of
 the <code>credentials</code> entry of the service, and a client kind under a quality key. With <code>--cdm</code>, the list
 is empty. A service can read the list to select its API, and then set the
@@ -2355,7 +2355,9 @@ matches, unshackle loads it as a local device file, in this order: <code>&lt;nam
 <code>directories.prds</code>, <code>&lt;name&gt;.prd</code> in <code>directories.wvds</code>, then <code>&lt;name&gt;.wvd</code> in
 <code>directories.wvds</code>, then a device file of a DRM plugin, <code>&lt;name&gt;&lt;suffix&gt;</code> in <code>directories.wvds</code> or
 <code>directories.prds</code>, then in the device files of the plugin. A service that needs a plugin device gets
-the default device of the plugin when its entry names no device of that system.</p>
+the default device of the plugin when its entry names no device of that system. A plugin can also add
+only a device file format for Widevine or PlayReady. unshackle finds such a device in the same order, and it counts as
+a Widevine or PlayReady device.</p>
 <h2 id="remote_cdm"><code>remote_cdm</code><a class="headerlink" href="#remote_cdm" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Type:</strong> <code>list[dict]</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>[]</code></li>
@@ -2544,34 +2546,51 @@ when <code>device.type</code> is <code>PLAYREADY</code> or the device name is <c
 </span></code></pre></div>
 <h2 id="decryption"><code>decryption</code><a class="headerlink" href="#decryption" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Type:</strong> <code>str</code> or <code>dict</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>"shaka"</code></li>
+<li><strong>Type:</strong> <code>str</code> or <code>dict</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>"boltcutter"</code></li>
 </ul>
 <p>Selects the tool that physically decrypts CENC-encrypted tracks. unshackle compares the value
-case-insensitively. <code>"mp4decrypt"</code> selects Bento4's mp4decrypt, and <strong>anything else</strong>
-(including <code>"shaka"</code>) selects shaka-packager. When the value is a dict, unshackle compares the
-service tag case-insensitively and uses the <code>default</code> entry as the fallback.</p>
-<p>unshackle decrypts HLS AES-128 ClearKey in-process and ignores this setting.</p>
-<p>unshackle decrypts a stereoscopic 3D (MV-HEVC) track with mp4decrypt whatever this setting says.
+case-insensitively. <code>"boltcutter"</code> selects boltcutter, the downloader that unshackle installs,
+which decrypts the fragments of a track on all CPU cores. <code>"mp4decrypt"</code> selects Bento4's
+mp4decrypt, and <strong>anything else</strong> (including <code>"shaka"</code>) selects shaka-packager. When the value is
+a dict, unshackle compares the service tag case-insensitively and uses the <code>default</code> entry as the
+fallback.</p>
+<p>unshackle decrypts HLS AES-128 ClearKey in-process and ignores this setting. The exception is
+an HLS AES-128 track with <a href="../download/#merge_segments"><code>merge_segments</code></a> and
+<a href="#decrypt_segments"><code>decrypt_segments</code></a> on: with <code>boltcutter</code>, boltcutter decrypts its
+segments during the download.</p>
+<p>boltcutter decrypts a fragmented MP4 (DASH, HLS fMP4 and ISM) with the <code>cenc</code>, <code>cens</code>, <code>cbc1</code>
+or <code>cbcs</code> scheme. It refuses a track that it cannot decrypt with certainty: an MP4 with no
+fragments, WebM, another scheme, a KID with no content key, or boxes that do not add up. A refusal
+leaves the encrypted file as it was, with no partial output. unshackle then decrypts that track with
+the tool that <code>shaka</code> selects, and writes the reason to the debug log.</p>
+<p>With <code>shaka</code>, unshackle decrypts a stereoscopic 3D (MV-HEVC) track with mp4decrypt.
 shaka-packager refuses its Dolby Vision configuration (version 3), and before v3.5.0 it also drops
 the boxes of the second view.</p>
-<p>unshackle also uses mp4decrypt, whatever this setting says, for a fragmented track whose first
-<code>moof</code> gives a base data offset in its <code>tfhd</code> or has a <code>trun</code> with no data offset, as
-<code>MP4Box -frag</code> writes. shaka-packager reads every sample offset from the start of the <code>moof</code>, so
-it writes noise for such a track.</p>
+<p>A fragment of a DASH, HLS or ISM track can name a KID of its own, in a <code>seig</code> sample group (as content
+key rotation does) or in its PIFF sample encryption box. boltcutter decrypts such a fragment, whatever
+<code>decryption</code> says, because mp4decrypt and shaka-packager use the content key of the track for it and
+report no error. The track stops with an error that names the KID when boltcutter cannot decrypt the
+fragment, or when no content key for that KID is available.</p>
+<p>With <code>shaka</code>, unshackle also uses mp4decrypt for a fragmented track whose first <code>moof</code> gives a
+base data offset in its <code>tfhd</code> or has a <code>trun</code> with no data offset, as <code>MP4Box -frag</code> writes.
+shaka-packager reads every sample offset from the start of the <code>moof</code>, so it writes noise for
+such a track.</p>
 <p>mp4decrypt finds a content key by the KID in the first <code>sinf</code> box of the track. When that box
 has no CENC <code>tenc</code> (for example, a PIFF <code>sinf</code> before the CENC one), unshackle also gives
 mp4decrypt the content key of that KID by track ID. When mp4decrypt copies a track through
 still encrypted, unshackle decrypts it again with shaka-packager and logs a warning. This
 retry needs shaka-packager installed.</p>
+<p>mp4decrypt reads only MP4. With <code>mp4decrypt</code>, unshackle decrypts a WebM track with shaka-packager, which must
+be installed, and shows one line for the track.</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">Global</label><label for="__tabbed_1_2">Per-service</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">decryption</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">shaka</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">decryption</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">boltcutter</span>
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nt">decryption</span><span class="p">:</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="nt">default</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">shaka</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="nt">default</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">boltcutter</span>
 </span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span><span class="nt">EXAMPLE1</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mp4decrypt</span>
 </span></code></pre></div>
 </div>
@@ -2579,19 +2598,48 @@ retry needs shaka-packager installed.</p>
 </div>
 <h2 id="decrypt_segments"><code>decrypt_segments</code><a class="headerlink" href="#decrypt_segments" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Type:</strong> <code>bool</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>false</code></li>
+<li><strong>Type:</strong> <code>bool</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>true</code></li>
 </ul>
 <p>Decrypts each fragmented MP4 segment as it arrives, instead of decrypting the whole track
 after the download ends. The decryption runs during the download, so the wait after the last
-segment goes away. The output file is the same either way.</p>
-<p>This works with <code>mp4decrypt</code> only. Set <a href="#decryption"><code>decryption</code></a> to <code>mp4decrypt</code> for the
-service (or as the default); with <code>shaka</code> the option has no effect, because shaka-packager
-cannot decrypt a segment without its init segment. It applies to DASH tracks and to HLS
-tracks that use one init segment, one <code>EXT-X-KEY</code> and no <code>EXT-X-DISCONTINUITY</code>.
+segment goes away. The video and audio data is the same either way. Set it to <code>false</code> to decrypt the
+whole track after the download.</p>
+<p>With <code>mp4decrypt</code>, each segment starts one process. A 4K track with large segments gets faster, but a
+track with many small segments can get slower. On Windows, 901 segments of 64 KB took 2 s longer.</p>
+<p>This works with <code>mp4decrypt</code> and <code>boltcutter</code>. Set <a href="#decryption"><code>decryption</code></a> to one of them
+for the service (or as the default); with <code>shaka</code> the option has no effect on a CENC track, because
+shaka-packager cannot decrypt a segment without its init segment. <code>boltcutter</code> decrypts the
+segments only when <a href="../download/#merge_segments"><code>merge_segments</code></a> is on too: the segments then
+go into the output decrypted, with no segment file and no "Decrypting" step. A segment that it
+refuses sends the whole track back to the download and the whole-file decryption. It applies to DASH tracks and to HLS
+tracks that use one init segment, one <code>EXT-X-KEY</code> and no <code>EXT-X-DISCONTINUITY</code>. With <code>boltcutter</code>, it also
+applies to an HLS video with <code>EXT-X-DISCONTINUITY</code> that <a href="../download/#merge_segments"><code>merge_segments</code></a> merges
+during the download.
 A multi-period DASH track whose content key changes at a period keeps the whole-file decryption for each
-run of periods with one content key. Every other
+run of periods with one content key.
+A DASH track that is one MP4 file with a <code>SegmentBase@indexRange</code> also decrypts during the download with
+<code>boltcutter</code>. unshackle reads the <code>sidx</code> box and requests the file in ranges of about 16 MiB. Each range is a
+segment file on disk until boltcutter decrypts it into the output, so the disk writes the track twice, as with the
+whole-file decryption. The connections of the track follow <a href="../download/#dl"><code>adaptive_workers</code></a> and never go below
+<code>workers</code>. When a range fails on the network after its retries, or boltcutter refuses to decrypt it, the track
+downloads again in one pass. These tracks download in one pass and keep the whole-file decryption:</p>
+<ul>
+<li>a file smaller than 64 MiB, or with fewer ranges than workers</li>
+<li>a file whose <code>sidx</code> box does not cover it to its end, points at more <code>sidx</code> boxes, or has a subsegment of
+  more than 64 MiB</li>
+<li>a file whose first fragment gives a base data offset in its <code>tfhd</code> or has a <code>trun</code> with no data offset</li>
+<li>each track of a run with <code>--workers 1</code> or a <a href="../download/#dl">speed limit</a></li>
+</ul>
+<p>The option applies to ISM tracks with <code>boltcutter</code> only. An ISM track keeps the whole-file decryption
+when its first fragment gives a base data offset in its <code>tfhd</code> or has a <code>trun</code> with no data
+offset, because boltcutter cannot place such samples in one segment. Every other
 track keeps the whole-file decryption, and so does a track whose init segment mp4decrypt
-cannot key by KID when no content key has that KID.</p>
+cannot key by KID when no content key has that KID. With <code>mp4decrypt</code>, a
+WebM track also keeps the whole-file decryption.</p>
+<p>HLS AES-128 also decrypts each segment as it arrives. When boltcutter does not decrypt the track (for example, because
+it has an <code>EXT-X-DISCONTINUITY</code>), unshackle decrypts the segments in-process, on up to 16 threads, whatever
+<code>decryption</code> says. That applies to video, and to audio with an init segment, when each <code>EXT-X-KEY</code> in use is AES-128
+or <code>NONE</code>. Every other AES-128 track decrypts after the download, one segment at a time.</p>
 <p>SAMPLE-AES over HLS (<a href="../../../guide/drm-and-cdm/#sample-aes-over-hls">MPEG-TS and packed audio</a>) also decrypts
 each segment as it arrives, with no tool and whatever <code>decryption</code> says, on a track with one <code>EXT-X-KEY</code> and no
 <code>EXT-X-DISCONTINUITY</code>.</p>
@@ -2600,7 +2648,12 @@ and <code>decryption</code> say, on an HLS track with no <code>EXT-X-DISCONTINUI
 fix on the merged file once.</p>
 <p>With <a href="../download/#continue_downloads"><code>continue_downloads</code></a> on, a failed track keeps its
 decrypted segments, and the next download reuses them when it has the same content key.</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nt">decrypt_segments</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<p>When the check after the download finds that a content key from a key vault is wrong, unshackle flags the
+KID:KEY as bad, gets another content key, and downloads the track again in the same run. Whole-file
+decryption keeps the ciphertext, so it needs no second download. With a DRM plugin that decrypts each
+segment, a wrong content key stops the track, and the next run skips the flagged pair. See
+<a href="../../../guide/vaults/#wrong-keys-from-a-poisoned-vault">Key vaults</a>.</p>
+<div class="language-yaml highlight"><span class="filename">Decrypt after the download</span><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nt">decrypt_segments</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
 </span></code></pre></div>
 
 

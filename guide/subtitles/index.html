@@ -2899,7 +2899,12 @@ all conversion:</p>
 <div class="language-shell highlight"><span class="filename">Keep whatever the service delivered</span><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>unshackle<span class="w"> </span>dl<span class="w"> </span>--sub-format<span class="w"> </span>original<span class="w"> </span>EXAMPLE<span class="w"> </span><span class="s1">'https://www.example.com/...'</span>
 </span></code></pre></div>
 <p>Conversion only runs when the source format differs from the target, so
-<code>--sub-format srt</code> on a track that is already SRT is a no-op.</p>
+<code>--sub-format srt</code> on a track that is already SRT is a no-op. The conversion starts when the last
+subtitle of the title has downloaded, while the video and audio still download. A failed conversion
+stops the run after the download.</p>
+<p>SubtitleEdit 5 converts the subtitles of one format in one process during the download, or when a title
+has more than eight of them. In other cases, unshackle starts up to eight SubtitleEdit processes at a
+time, or one for each CPU core on a machine with fewer than eight. The other converters take turns.</p>
 <p>When unshackle converts SSA/ASS to a format that is not SSA/ASS, it writes the cues in
 start-time order. SSA/ASS files often list layered sign events out of time order. The
 SSA/ASS source file keeps its order, because the order of events on one layer sets the
@@ -3353,7 +3358,9 @@ knowing when working with subtitle tracks in code:</p>
   the backend chain in <code>subtitle_convert.run_conversion</code>. <code>forced=True</code> (what
   <code>--sub-format</code> sets) is the only way to permit lossy styled down-converts such as
   ASS→SRT. Raises <code>NotImplementedError</code> if no backend supports the pair and
-  <code>RuntimeError</code> if all attempts fail.</li>
+  <code>RuntimeError</code> if all attempts fail. <code>dl</code> converts the tracks of a title on several
+  threads, so the <code>OnConverted</code> callback of one track can run at the same time as that of
+  another.</li>
 <li><strong><code>strip_hearing_impaired()</code></strong>: removes SDH cues using the engine selected by
   <code>config.subtitle["sdh_method"]</code>.</li>
 <li><strong><code>parse(data, codec)</code></strong>: the central parser, returning a <code>pycaption.CaptionSet</code>. It

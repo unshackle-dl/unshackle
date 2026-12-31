@@ -2631,7 +2631,7 @@
 </span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="gp"># </span>Show<span class="w"> </span>only<span class="w"> </span>DRM<span class="w"> </span>/<span class="w"> </span>licensing<span class="w"> </span>operations
 </span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="go">jq 'select(.operation | startswith("drm_"))' unshackle_debug_EXAMPLE_20260703-142530.jsonl</span>
 </span></code></pre></div>
-<p>unshackle logs the binary-tool versions (shaka-packager, mp4decrypt, mkvmerge, FFmpeg, FFprobe) near the start of a <code>dl</code> run. Often that is the fastest way to make sure that a muxing or decryption failure is really a wrong-version problem.</p>
+<p>unshackle logs the binary-tool versions (boltcutter, shaka-packager, mp4decrypt, mkvmerge, FFmpeg, FFprobe) near the start of a <code>dl</code> run. Often that is the fastest way to make sure that a muxing or decryption failure is really a wrong-version problem.</p>
 <hr />
 <h2 id="debugging-drm-keys-with-debug_keys">Debugging DRM keys with <code>debug_keys</code><a class="headerlink" href="#debugging-drm-keys-with-debug_keys" title="Permanent link">&para;</a></h2>
 <p>By default, unshackle redacts the <strong>content keys</strong> in the JSON debug log. It writes any field that looks like a content key as <code>[REDACTED]</code>. This keeps logs shareable. When you specifically debug a key-retrieval or decryption problem and need to see the actual KID/KEY values unshackle fetched, enable <code>debug_keys</code>:</p>
@@ -2649,7 +2649,7 @@
 <h2 id="debug-requests">Debugging HTTP traffic with <code>debug_requests</code><a class="headerlink" href="#debug-requests" title="Permanent link">&para;</a></h2>
 <p><code>debug_requests</code> does two things. It keeps the HTTP library logs in the console, and it writes a record of each HTTP request to the JSON debug log, with the request and response bodies as files in a separate folder.</p>
 <h3 id="http-library-logs-in-the-console">HTTP library logs in the console<a class="headerlink" href="#http-library-logs-in-the-console" title="Permanent link">&para;</a></h3>
-<p>When you pass <code>-d</code>, unshackle raises its own modules to <code>DEBUG</code> but deliberately <strong>silences</strong> the noisy low-level HTTP libraries (<code>urllib3</code>, <code>requests</code>, <code>rnet</code>, <code>httpx</code>, <code>httpcore</code>, <code>hpack</code>, <code>h2</code>) back down to <code>WARNING</code>. Without this, a single download would bury the useful output under thousands of connection-pool and HTTP/2 frame messages.</p>
+<p>When you pass <code>-d</code>, unshackle raises its own modules to <code>DEBUG</code> but deliberately <strong>silences</strong> the noisy low-level HTTP libraries (<code>urllib3</code>, <code>requests</code>, <code>wreq</code>, <code>httpx</code>, <code>httpcore</code>, <code>hpack</code>, <code>h2</code>) back down to <code>WARNING</code>. Without this, a single download would bury the useful output under thousands of connection-pool and HTTP/2 frame messages.</p>
 <p>Sometimes a request fails at the TLS or connection layer, and you need the underlying library's own logs. If you need that low-level traffic, enable <code>debug_requests</code>:</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nt">debug_requests</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </span></code></pre></div>
@@ -2795,12 +2795,17 @@
 <td>MKV metadata</td>
 </tr>
 <tr>
+<td><strong>boltcutter</strong></td>
+<td>Downloads and DRM decryption</td>
+</tr>
+<tr>
 <td><strong>shaka-packager</strong></td>
-<td>DRM decryption</td>
+<td>DRM decryption of the tracks that boltcutter refuses, and of WebM tracks</td>
 </tr>
 </tbody>
 </table>
 <p>Optional tools unlock extra capabilities. For example, <code>mp4decrypt</code> (alternative decryptor), <code>dovi_tool</code> / <code>HDR10Plus_tool</code> (Dolby Vision / HDR10+), <code>SubtitleEdit</code> / <code>CCExtractor</code> (subtitle conversion and CC extraction), <code>MPV</code> / <code>FFplay</code> (playback preview), and <code>git</code> (service repositories) or <code>docker</code> (Gluetun VPN, see <a href="../proxies-and-vpn/">Proxies &amp; VPN</a>).</p>
+<p>When the <a href="../drm-and-cdm/#drm-plugins">plugin folder</a> holds a plugin, a second table shows each loaded plugin with its version, and the reason of each plugin that did not load. A plugin that did not load does not change the exit code.</p>
 <div class="admonition tip">
 <p class="admonition-title">First thing to run when something breaks</p>
 <p>If a decryption step errors, a mux fails, or a Dolby Vision title will not process, use <code>unshackle env check</code> first. A red <code>✗</code> next to the relevant tool is the answer far more often than a bug in unshackle.</p>
@@ -2835,11 +2840,12 @@
 <div class="admonition example">
 <p class="admonition-title">Decryption produces garbage or fails</p>
 <p><strong>Symptom:</strong> the download completes but the file will not play, or the decrypt step errors.</p>
-<p><strong>Inspect:</strong> enable <code>debug_keys</code> and operate unshackle with <code>-d</code>. Then examine the JSON debug log's <code>drm_*</code> and <code>vault_*</code> operations to see which content keys unshackle fetched, and from where. Also make sure that shaka-packager (or <code>mp4decrypt</code>) shows a sane version in the <code>download_init</code> binary-versions entry. See <a href="../drm-and-cdm/">DRM &amp; CDM</a>.</p>
+<p><strong>Inspect:</strong> enable <code>debug_keys</code> and operate unshackle with <code>-d</code>. Then examine the JSON debug log's <code>drm_*</code> and <code>vault_*</code> operations to see which content keys unshackle fetched, and from where. Also make sure that boltcutter, shaka-packager (or <code>mp4decrypt</code>) show a sane version in the <code>download_init</code> binary-versions entry. See <a href="../drm-and-cdm/">DRM &amp; CDM</a>.</p>
 </div>
 <div class="admonition example">
 <p class="admonition-title">A vault served a wrong content key</p>
 <p><strong>Symptom:</strong> a warning shows a <code>KID:KEY</code> pair and the vault it came from, either <code>was bad, trying other vaults</code> (the decode check failed) or <code>is flagged bad, skipping</code> (an earlier run flagged it). The download stops with <code>The content key from the vault did not decrypt the track; run again</code>, <code>was bad and no other source has the key</code>, or <code>No vault or CDM produced a content key that decrypts the track</code> when no source is left to try. If the licence returns the same content key that the check flagged, unshackle keeps the key and the download continues. The warning <code>Licence returned the same content key for KID &lt;kid&gt;, keeping it</code> then shows that the decode check failed for a different cause.</p>
+<p>With per-segment decryption, unshackle tests a content key from a vault on the first segments of the track. A track whose check fails after the download downloads again, so its progress starts from zero.</p>
 <p><strong>Inspect:</strong> while it decrypts a track whose content key came from a vault, unshackle keeps the ciphertext as a <code>.enc</code> sibling of the track file in the temp directory, and removes it afterwards; a leftover one is from a killed run and is safe to delete. Read the <code>bad_keys</code> table of your local SQLite vault to see which pairs are flagged and which vault each came from. See <a href="../vaults/#wrong-keys-from-a-poisoned-vault">Wrong keys from a poisoned vault</a>.</p>
 </div>
 <div class="admonition example">
@@ -2848,18 +2854,28 @@
 <p><strong>Inspect:</strong> the licence server gave no content key for a key ID of the init segments, or gave a PlayReady or Widevine content key that is not the FairPlay one. unshackle flags a content key that does not decode. The next licence of that key ID clears the flag, so each run licenses and checks the key again. Operate unshackle with <code>-d</code> and read the <code>Key check on</code> debug line for the result of each window. See <a href="../drm-and-cdm/">DRM &amp; CDM</a>.</p>
 </div>
 <div class="admonition example">
+<p class="admonition-title">A DRM plugin does not load</p>
+<p><strong>Symptom:</strong> a track stops with <code>DRM plugin '&lt;id&gt;' failed to load: &lt;reason&gt;</code>.</p>
+<p><strong>Inspect:</strong> the plugin is in the plugin folder, but its import failed or its id is in use. An <code>ImportError</code> or a <code>TypeError</code> often means that the plugin needs a different version of unshackle: update unshackle and the plugin. Use <code>unshackle env check</code> to see each plugin that did not load. The warning <code>DRM plugin &lt;file&gt; failed to load</code> in the log of the machine that loads the plugin gives the full error. Over <code>--remote</code>, that machine can be the server. See <a href="../drm-and-cdm/#drm-plugins">DRM plugins</a>.</p>
+</div>
+<div class="admonition example">
 <p class="admonition-title">A plugin DRM track stops after its decryption</p>
 <p><strong>Symptom:</strong> the download of a track of a DRM plugin stops with <code>The &lt;label&gt; content key of KID &lt;kid&gt; does not decrypt track &lt;id&gt;</code>, and unshackle keeps no output file.</p>
 <p><strong>Inspect:</strong> FFmpeg could not decode the decrypted track. The content key is wrong, or the platform changed its format and the plugin decrypter no longer fits it. unshackle flags the pair in the local vaults and does not copy it to another vault. Over <code>--remote</code>, the server stores the content key at the licence, before this check, so a vault of the server can hold the wrong pair. Read the README of the plugin for its other decrypter. See <a href="../drm-and-cdm/#drm-plugins">DRM plugins</a>.</p>
 </div>
 <div class="admonition example">
+<p class="admonition-title">The licence of a track fails</p>
+<p><strong>Symptom:</strong> the download stops with a line like <code>EXAMPLE Widevine license failed: HTTPError: 404 Client Error: Not Found for url: &lt;url&gt;</code>. The content key tree of the track shows the same line.</p>
+<p><strong>Inspect:</strong> the licence function of the service raised an error, and no vault or earlier licence has the content key of the track. The line gives the service, the DRM system and the error type. A refusal from the licence server often comes from the account: examine the login, the region and the subscription. Operate unshackle with <code>-d</code> to see the full traceback in the console, and in the <code>get_license</code> entries of the JSON debug log. Over the REST API the job error carries the same line, with <code>DRM_ERROR</code> or the code that the error already has.</p>
+</div>
+<div class="admonition example">
 <p class="admonition-title">A network request fails at the connection or TLS layer</p>
 <p><strong>Symptom:</strong> timeouts, connection resets, or handshake errors, and unshackle's own logs do not give the full cause.</p>
-<p><strong>Inspect:</strong> set <code>debug_requests: true</code> and operate unshackle with <code>-d</code> to show the underlying <code>urllib3</code> / <code>rnet</code> / <code>httpx</code> logs. In the JSON debug log, filter for <code>http_request</code> operations to see which request failed, with its status, attempt number and failure. If you use a proxy, also read <a href="../proxies-and-vpn/">Proxies &amp; VPN</a>.</p>
+<p><strong>Inspect:</strong> set <code>debug_requests: true</code> and operate unshackle with <code>-d</code> to show the underlying <code>urllib3</code> / <code>wreq</code> / <code>httpx</code> logs. In the JSON debug log, filter for <code>http_request</code> operations to see which request failed, with its status, attempt number and failure. If you use a proxy, also read <a href="../proxies-and-vpn/">Proxies &amp; VPN</a>.</p>
 </div>
 <div class="admonition example">
 <p class="admonition-title">A segment download fails after every retry</p>
-<p><strong>Symptom:</strong> the download stops with a line like <code>MaxRetriesError: GET &lt;host&gt; failed: RequestError (stream closed because of a broken pipe), gave up after 5 failed attempts over 30s</code>.</p>
+<p><strong>Symptom:</strong> the download stops with a line like <code>OSError: connection closed before message completed for url: &lt;url&gt;, gave up after 5 failed attempts over 30s</code>.</p>
 <p><strong>Inspect:</strong> the connection to the CDN host dropped on every attempt. This is almost always the network, the VPN, or the proxy, not the service. Run the download again: unshackle keeps the segments it already has. Over HTTP/2, all segments share one connection, so one drop fails every segment in flight. Set <code>network.http1_only: true</code> (see <a href="../../reference/configuration/network/">Network &amp; proxy</a>) to spread them over separate connections. Operate unshackle with <code>-d</code> to see each retry as a <code>segment_retry</code> entry in the JSON debug log.</p>
 </div>
 <div class="admonition example">
@@ -2868,6 +2884,16 @@
 <p>Before or during the track downloads, a warning can also show the problem, for example <code>Temp volume C:\unshackle\temp has 3.1 GB free, the selected tracks need about 9.4 GB</code>. unshackle gives this warning when the free space is less than two times the estimated size of the video and audio tracks of the title. The factor is two because each encrypted track and its decrypted copy are on the temp volume together.</p>
 <p>For a DASH or ISM track, the estimate is the manifest bitrate multiplied by the playing time, and unshackle checks before the downloads start. An HLS track has no playing time until unshackle reads its media playlist, so unshackle adds its estimate when the playlist is read, before the segments of that track download. The HLS estimate is the sum of the byte ranges when each segment has one, else the bitrate multiplied by the segment durations. An HLS video bitrate includes the audio, so the warning can come early when the free space is near the estimate. A URL track gives no estimate. You get one warning for each title at most. The warning does not stop the download, and <code>--skip-dl</code> and <code>--sample</code> runs do not check.</p>
 <p><strong>Inspect:</strong> unshackle adds this part when the volume of <code>directories.temp</code> has less than 1 GiB free. Make space on that volume, or set <code>directories.temp</code> to a larger volume (see <a href="../../reference/configuration/directories/">Directories</a>), and run the download again. Over the REST API the job error carries the same line, and a full disk in the downloader gives <code>DOWNLOAD_ERROR</code>.</p>
+</div>
+<div class="admonition example">
+<p class="admonition-title">A track holds data that is not MP4</p>
+<p><strong>Symptom:</strong> a DASH, HLS or ISM track stops with a line like <code>Video_1a2b3c4d.mp4 holds data that is not MP4 at byte 525648: b'&lt;!DOCTYPE html&gt;\n'</code>.</p>
+<p><strong>Inspect:</strong> the server sent something other than a media segment with a success status, for example an HTML error page. The line shows where the data starts in the merged file and its first bytes. With <code>decrypt_segments</code> and mp4decrypt, the line can name a segment file instead. A segment that the server cut short can give the same line. When the first bytes are zero bytes, the server adds padding after each segment, and each run gives the same error. Else, run the download again: unshackle downloads every segment of the track again. If the error comes back, open the segment URL with the same proxy to see the answer of the server.</p>
+</div>
+<div class="admonition example">
+<p class="admonition-title">FFmpeg could not join the merge blocks of a track</p>
+<p><strong>Symptom:</strong> an HLS track stops with a line like <code>FFmpeg could not join the 3 merge blocks of Video_1a2b3c4d.mp4</code>, or a download that passes logs <code>FFmpeg stopped at a damaged merge block of Video_1a2b3c4d.mp4</code> or <code>FFmpeg dropped a damaged frame of Video_1a2b3c4d.mp4</code>.</p>
+<p><strong>Inspect:</strong> the playlist has discontinuities or more than one init segment, and the server sent damaged data for one of those parts. After the error, run the download again: unshackle downloads every segment of the track again. After a warning, the file can have missing or broken frames at the damaged part. Operate unshackle with <code>-d</code> to see what FFmpeg printed. See <a href="../../dev/service-architecture/">Service architecture</a>.</p>
 </div>
 <div class="admonition example">
 <p class="admonition-title">The wrong titles/metadata keep coming back</p>

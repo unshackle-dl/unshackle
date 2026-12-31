@@ -3162,7 +3162,7 @@
 </tr>
 </tbody>
 </table>
-<p>Commands are auto-discovered, so third-party command modules dropped into the commands directory appear automatically.</p>
+<p>Commands are auto-discovered, so third-party command modules dropped into the commands directory appear automatically. A command file that fails to load does not stop the other commands. Its error shows in the command list of <code>unshackle --help</code> and when you call that command.</p>
 <hr />
 <h2 id="dl"><code>dl</code><a class="headerlink" href="#dl" title="Permanent link">&para;</a></h2>
 <p>The download command. It is itself a group whose <strong>subcommands are the installed streaming services</strong>, so an invocation always has three layers:</p>
@@ -3686,7 +3686,7 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 <tbody>
 <tr>
 <td><code>--cdm-only</code></td>
-<td>Read no key vault, and get each content key that the run does not already hold from a licence. Over <code>--remote</code>, your own CDM licenses each track, and the run uses neither the server CDM nor the server vault. A run with no local CDM fails, and so does a remote session on the server's device.</td>
+<td>Read no key vault, and get each content key that the run does not already hold from a licence. Over <code>--remote</code>, your own CDM licenses each track, and the run uses neither the server CDM nor the server vault. A run with no local CDM fails, and so does a remote session on the server's device. The exception is a <a href="../drm-and-cdm/#drm-plugins">DRM plugin</a> run whose plugin licenses through the service: the server CDM licenses it.</td>
 </tr>
 <tr>
 <td><code>--vaults-only</code></td>
@@ -3703,6 +3703,10 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 <tr>
 <td><code>--license-first</code></td>
 <td>Get the content keys of every track of a title before any track of that title downloads. A failed licence then stops the run before that title downloads data. Over <code>--remote</code> it applies on the client. No effect with <code>--skip-dl</code>. A service can turn it on for every run with <a href="../../reference/api/service/"><code>LICENSE_FIRST</code></a>.</td>
+</tr>
+<tr>
+<td><code>--&lt;word&gt;</code></td>
+<td>The flag of a loaded <a href="../drm-and-cdm/#drm-plugins">DRM plugin</a> that declares one: get the licences from that plugin, and load no Widevine or PlayReady device at the start. <code>dl --help</code> lists the flags of the loaded plugins. The service must have a licence path for the plugin.</td>
 </tr>
 <tr>
 <td><code>--all-drm</code></td>
@@ -3770,17 +3774,17 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 <tr>
 <td><code>--workers</code></td>
 <td>downloader default</td>
-<td>Per-track download threads.</td>
+<td>Per-track download threads, and the limit on the requests at a time of a track, unless <code>--max-adaptive-workers</code> is higher. Without it, a track can open more connections, up to <code>--max-adaptive-workers</code>, and a track of small segments can run up to 16 requests on each HTTP/2 connection.</td>
 </tr>
 <tr>
-<td><code>--adaptive-workers</code></td>
-<td>off</td>
-<td>Scale per-track segment workers dynamically (up to the <code>--workers</code> cap) based on measured CDN throughput and errors.</td>
+<td><code>--adaptive-workers</code> / <code>--no-adaptive-workers</code></td>
+<td>on</td>
+<td>Change the connections of a track while it downloads, in segments or as one file in ranged parts: more while more are faster, fewer when fewer are as fast or on 429, 5xx or resets, but never fewer than <code>--workers</code> except on a 429. A single file never gets fewer than <code>--workers</code>. It starts at <code>--workers</code> and goes no higher than <code>--max-adaptive-workers</code>. It does nothing under <code>--speed-limit</code>.</td>
 </tr>
 <tr>
-<td><code>--download-processes</code></td>
-<td><code>1</code></td>
-<td>Split a batch of 24 or more segments across this many download processes, which share the <code>--workers</code> threads. One process tops out at about 1.3 Gb/s; <code>2</code> reaches 2.5GbE line rate on a fast CDN. Ignored while a speed limit is set (<code>--speed-limit</code>, or the share of <code>global_speed_limit</code> that <code>serve</code> gives a job): the limit is one budget for every thread of the process, which child processes cannot share. Also ignored when the service HTTP session carries state a child process cannot rebuild, such as a custom TLS adapter.</td>
+<td><code>--max-adaptive-workers</code></td>
+<td><code>--workers</code>, else 64</td>
+<td>The most connections of a track. The connections above the workers of each track come from one budget of the run, which the tracks that download at the same time share. unshackle refuses a value below the workers.</td>
 </tr>
 <tr>
 <td><code>--continue-downloads</code></td>
@@ -3790,7 +3794,7 @@ or an ID whose providers <code>metadata_providers</code> leaves out, fails befor
 <tr>
 <td><code>--downloads</code></td>
 <td><code>1</code></td>
-<td>Number of tracks downloaded concurrently.</td>
+<td>Number of video and audio tracks downloaded concurrently. Up to four subtitles download beside them; with <code>--skip-subtitle-errors</code>, the subtitles download one at a time after them.</td>
 </tr>
 <tr>
 <td><code>--speed-limit</code></td>
@@ -4022,6 +4026,7 @@ through the tunnel. It stops at the first step that fails.</p>
 </tbody>
 </table>
 <p>Prints a dependency table (Category / Tool / Status / Version / Required / Purpose) that shows which external tools unshackle finds on your <code>PATH</code> and the version that each one reports. The version is <code>-</code> when a tool does not report one. It also gives a summary of how many required tools are present. If a required tool is missing, it tells you to run <a href="#setup"><code>unshackle setup</code></a>.</p>
+<p>When <code>directories.plugins</code> holds a <a href="../drm-and-cdm/#drm-plugins">plugin</a>, a second table (Plugin / Status / Version / dl flag / Failure) shows each loaded plugin with its version and the <code>dl</code> flag that it gives, and each plugin that did not load with the reason.</p>
 <table>
 <thead>
 <tr>
@@ -4032,7 +4037,7 @@ through the tunnel. It stops at the first step that fails.</p>
 <tbody>
 <tr>
 <td>Core</td>
-<td>FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*</td>
+<td>FFmpeg*, FFprobe*, MKVToolNix*, mkvpropedit*, boltcutter*</td>
 </tr>
 <tr>
 <td>DRM</td>

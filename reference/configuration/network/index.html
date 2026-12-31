@@ -2372,7 +2372,7 @@
 <ul>
 <li><strong>Type:</strong> <code>dict</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>{}</code></li>
 </ul>
-<p>TLS-fingerprinting and HTTP client settings for the rnet-based HTTP session.</p>
+<p>TLS-fingerprinting and HTTP client settings for the <code>WreqSession</code> HTTP session, which uses <a href="https://github.com/0x676e67/wreq-python">wreq</a>.</p>
 <table>
 <thead>
 <tr>
@@ -2387,7 +2387,7 @@
 <td><code>browser</code></td>
 <td>str</td>
 <td><code>"Chrome131"</code></td>
-<td>Impersonation preset. Must be an exact preset name (e.g. <code>Chrome131</code>, <code>Firefox135</code>, <code>Edge101</code>, <code>Safari18</code>, <code>OkHttp4_12</code>, <code>OkHttp5</code>, <code>Opera118</code>); unknown names raise an error.</td>
+<td>Impersonation preset. Must be the exact name of a <code>wreq.Profile</code> (e.g. <code>Chrome131</code>, <code>Firefox135</code>, <code>Edge101</code>, <code>Safari18</code>, <code>SafariIos26</code>, <code>OkHttp4_12</code>, <code>OkHttp5</code>, <code>Opera118</code>); unknown names raise an error.</td>
 </tr>
 <tr>
 <td><code>http1_only</code></td>
@@ -2411,7 +2411,7 @@
 <td><code>read_timeout</code></td>
 <td>int</td>
 <td><code>30</code></td>
-<td>Read timeout in seconds (max gap between response chunks). Applies to every request of an rnet session, segment downloads included.</td>
+<td>Read timeout in seconds (max gap between response chunks). Applies to every request of a <code>WreqSession</code>, segment downloads included.</td>
 </tr>
 <tr>
 <td><code>timeout</code></td>
@@ -2423,7 +2423,7 @@
 <td><code>allow_redirects</code></td>
 <td>bool</td>
 <td><em>(unset)</em></td>
-<td>Follow redirects automatically (rnet client default when unset).</td>
+<td>Has no effect: each request follows at most nine redirects, unless the service sends it with <code>allow_redirects=False</code>.</td>
 </tr>
 <tr>
 <td><code>pool_idle_timeout</code></td>
@@ -2474,6 +2474,13 @@
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">http2_only</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </span></code></pre></div>
 <div class="admonition note">
+<p class="admonition-title">The tvOS 26 TLS profile</p>
+<p><code>SafariIos26</code> sends the TLS ClientHello of a tvOS 26 device (the same JA3 and JA4 hashes). Its default headers and
+<code>User-Agent</code> are those of Safari on iOS. The match is for the TLS ClientHello only: the HTTP/2 settings of tvOS are not known.
+A service that sends its own headers turns the default ones off, see
+<a href="../../../dev/creating-a-service/">Creating a service</a>.</p>
+</div>
+<div class="admonition note">
 <p class="admonition-title">Measured effect of <code>http1_only</code></p>
 <p>Both <code>http1_only</code> and <code>http2_only</code> are unset by default. In benchmarks, forcing HTTP/1.1
 gained 30 to 50% on hosts that throttle per-connection or stall behind HTTP/2 flow control,
@@ -2495,7 +2502,7 @@ honours it (only when <code>network</code> is absent) but emits a <code>Deprecat
 </span></code></pre></div>
 <div class="admonition warning">
 <p class="admonition-title">Don't set <code>Accept-Encoding</code> (and similar) here</p>
-<p>Compatibility headers such as <code>Accept-Encoding</code> are set by the rnet HTTP backend as part of
+<p>Compatibility headers such as <code>Accept-Encoding</code> are set by the wreq HTTP backend as part of
 its browser-impersonation profile. If you override them, you break the impersonation
 fingerprint. This block is for cross-service defaults only (for example <code>Accept-Language</code>,
 <code>User-Agent</code>). Per-service headers belong in that service's own config.</p>

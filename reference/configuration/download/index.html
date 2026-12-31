@@ -1419,6 +1419,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="muxing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mux-during-the-download" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mux during the download
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2400,6 +2417,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="muxing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mux-during-the-download" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mux during the download
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2653,13 +2687,25 @@ default. In other words, config only fills in options you did not set on the com
 <td><code>downloads</code></td>
 <td>int</td>
 <td><code>1</code></td>
-<td>Tracks downloaded concurrently.</td>
+<td>Video and audio tracks downloaded concurrently. Up to four subtitles download beside them; with <code>--skip-subtitle-errors</code>, the subtitles download one at a time after them.</td>
 </tr>
 <tr>
 <td><code>workers</code></td>
 <td>int</td>
 <td><em>(downloader default)</em></td>
-<td>Threads per track.</td>
+<td>Threads per track, and the limit on the requests at a time of a track, unless <code>max_adaptive_workers</code> is higher. Without it, a track can open more connections, up to <code>max_adaptive_workers</code>, and a track of small segments can run up to 16 requests on each HTTP/2 connection.</td>
+</tr>
+<tr>
+<td><code>adaptive_workers</code></td>
+<td>bool</td>
+<td><code>true</code></td>
+<td>Change the connections of a track while it downloads, in segments or as one file in ranged parts: more while more are faster, fewer when fewer are as fast or the server answers 429, a 5xx or a reset, but never fewer than <code>workers</code> except on a 429. A single file never gets fewer than <code>workers</code>. It starts at <code>workers</code> and goes no higher than <code>max_adaptive_workers</code>. A segment that waits 1 second for the response hooks takes its track back to <code>workers</code>. It does nothing under a <code>speed_limit</code>. The CLI flags are <code>--adaptive-workers</code> and <code>--no-adaptive-workers</code>.</td>
+</tr>
+<tr>
+<td><code>max_adaptive_workers</code></td>
+<td>int</td>
+<td><code>workers</code>, else <code>64</code></td>
+<td>The most connections of a track. The connections above the workers of each track come from one budget of the run (this value minus the workers), which the tracks that download at the same time share equally. unshackle refuses a value below <code>workers</code> (or the default worker count). The CLI flag is <code>--max-adaptive-workers</code>.</td>
 </tr>
 <tr>
 <td><code>speed_limit</code></td>
@@ -2712,6 +2758,54 @@ default. In other words, config only fills in options you did not set on the com
 </tbody>
 </table>
 <div class="admonition note">
+<p class="admonition-title">How unshackle runs boltcutter</p>
+<p>unshackle downloads every batch with the <code>boltcutter</code> binary (<a href="../../../getting-started/installation/#boltcutter">boltcutter</a>). It looks for the binary in the scripts folder of its Python environment, then in the binaries folders, then on PATH, and takes a binary of its job protocol first. Without the binary, or with only a binary of another job protocol, the run stops with one line before the first download. A REST API job stops in the same way.</p>
+<ul>
+<li>The binary sends each request as the HTTP session would. From a requests session it takes each request as requests prepares it, with query params, auth, cookies, the proxy from the environment, the CA bundle or a folder of CA certificates with OpenSSL hash names, and the client certificate of the session, over HTTP/1.1. For the first request and for each redirect hop it takes the adapter that requests mounts for that URL. From an <code>SSLCiphers</code> adapter it takes the cipher list, the security level and the client certificate, and from another adapter the default TLS settings. From a <code>WreqSession</code> it takes the browser preset and the fields of a <code>wreq.Emulation</code>, the headers, cookies, proxy, CA bundle, timeouts and HTTP version.</li>
+<li>The cookies that a server sets go back into the HTTP session.</li>
+<li>It follows redirects as the HTTP session does: <code>max_redirects</code> of a requests session with the cookies and the netrc login of each new host, and nine for a <code>WreqSession</code>.</li>
+<li>It refuses a certificate below the OpenSSL security level of the HTTP session.</li>
+<li>It runs the response hooks of a requests session on each response, each redirect hop included, before it reads the body. A hook gets the status, the headers, the request that <code>boltcutter</code> sent, and the body of an error response (status 400 or higher) up to 1 MiB. A hook that raises fails the request, and <code>boltcutter</code> tries the request again. When the tries run out, the batch fails with the exception of the hook.</li>
+<li>It runs the response hooks of a <code>WreqSession</code> on the final response of each request, as that HTTP session runs them. The wreq client follows the redirects, so a hook sees no redirect hop. A status that the HTTP session retries reaches no hook. A hook gets the response cookies before it runs, as <code>WreqSession</code> stores them before its hooks.</li>
+<li>It runs a segment batch with hedged tail segments, debug-log records and the adaptive worker count of <code>adaptive_workers</code>. It races a slow segment with a second request. A segment that stops sending bytes is raced sooner, after 1 second or 3 times the median segment time, whichever is longer. When idle workers outnumber the segments that did not start, it splits each big segment that is still running into ranged parts on the idle workers (tail boost). With the default worker count, a track of small segments runs more requests per worker: up to 16 on one HTTP/2 connection, or over HTTP/1.1 up to 4 connections per worker. A low <code>speed_limit</code> allows fewer, and a response that waits 1 second for the response hooks ends the extra requests for the track. A track with response hooks gets none when its <code>WreqSession</code> has a <code>timeout</code>, because a wait for the hooks counts into it. The connections above the workers come from the run budget of <code>max_adaptive_workers</code>, which all tracks that download at the same time share. A <code>workers</code> value is a hard limit on the requests at a time, unless <code>adaptive_workers</code> is on and <code>max_adaptive_workers</code> is higher. It splits a single file of 16 MiB or more into ranged parallel parts, whose connections follow <code>adaptive_workers</code> too, and keeps to <code>speed_limit</code>. URL attachments download in the same way as tracks.</li>
+<li>Each batch that runs at the same time has its own <code>boltcutter</code> process. The next batch of an HTTP session runs on the process that ended its batch last, so it reuses the connections that the process left open. A failed or cancelled batch ends its process, and the processes of an HTTP session end with it or when unshackle exits.</li>
+</ul>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Where boltcutter differs from the HTTP session</p>
+<ul>
+<li>The order of the cookies in a Cookie header can differ from the order that requests uses.</li>
+<li>A requests session reads the proxy again for each redirect hop. <code>boltcutter</code> keeps the proxy of the first request.</li>
+<li>A netrc login with a character outside Latin-1 stops a requests session on the redirect hop to its host. <code>boltcutter</code> sends that hop with no netrc login.</li>
+<li>A requests session picks the adapter of a redirect hop by the URL with the default port when the <code>Location</code> header gives one, such as <code>:443</code>. <code>boltcutter</code> removes a default port before it picks the adapter.</li>
+<li><code>boltcutter</code> has its own copy of the browser presets. The TLS profile is equal, but the values and the order of some default headers differ, and <code>boltcutter</code> sends no <code>Upgrade-Insecure-Requests</code> or <code>Sec-Fetch-User</code> header of a preset. A preset that it does not know (<code>Chrome150</code> to <code>Chrome154</code>, <code>Firefox152</code>) fails the batch with one line that names it.</li>
+<li>The Python cookie jar sends a cookie of the domain <code>localhost</code> only to the subdomains of <code>localhost</code>. <code>boltcutter</code> sends it only to <code>localhost</code>.</li>
+<li>The security-level check of a certificate runs after the response arrives, so the request has already gone out. A weak root that only the local CA bundle holds is not checked.</li>
+<li>The ClientHello of an <code>SSLCiphers</code> adapter has no <code>DHE-RSA-CHACHA20-POLY1305</code> suite, because BoringSSL does not have it.</li>
+<li><code>boltcutter</code> does not check that the file name of a certificate in a CA folder matches the hash of the certificate. A CA folder with no hashed certificate file fails the batch at once with an <code>OSError</code>.</li>
+<li>A response hook that returns a new response fails the batch with one line that names the hook.</li>
+<li>A response hook that reads the body of a response below status 400, or an error body over 1 MiB, fails the batch with one line that names the hook.</li>
+<li>The response hooks run one at a time in the unshackle process, and each response waits for them.</li>
+<li>The <code>reason</code> that a response hook reads is the standard phrase of the status, not the phrase that the server sent.</li>
+<li>A response hook of a <code>WreqSession</code> reads the HTTP version as <code>HTTP/1.1</code>. The cookies of its response keep only the name, the value, the domain, the path and the Secure flag.</li>
+<li>On Windows, <code>boltcutter</code> tries a refused rename again for about 0.6 seconds when another program holds the file open.</li>
+</ul>
+</div>
+<div class="admonition note">
+<p class="admonition-title">When a batch fails before it starts</p>
+<p>A batch fails before its first request when <code>boltcutter</code> cannot send its requests as the HTTP session would:</p>
+<ul>
+<li>An auth that changes the request for a URL of the batch, with the headers of the batch item and the cookies of the HTTP session, such as an auth that signs each request or digest auth, which adds a response hook. An auth that gives back each request as it got it works with the binary.</li>
+<li>A session, or a session class, that replaces a method on the way a request is sent: <code>send</code>, <code>request</code>, <code>get</code> or <code>get_adapter</code>, or a redirect method of a requests session such as <code>rebuild_auth</code> or <code>should_strip_auth</code>. To check or refuse a response, add a response hook to <code>session.hooks["response"]</code> instead.</li>
+<li>An adapter of another type on any prefix of the HTTP session.</li>
+<li>An <code>SSLCiphers</code> adapter with a client certificate that unshackle cannot read again, that <code>boltcutter</code> cannot use, or that differs from the client certificate of the session. <code>boltcutter</code> uses RSA keys, ECDSA keys on P-256, P-384 and P-521, and Ed25519 keys.</li>
+<li>A client certificate file of the HTTP session that unshackle cannot read or that <code>boltcutter</code> cannot use.</li>
+<li>A batch item that gives a request argument other than its headers and proxies.</li>
+<li>An HTTP session that is not a requests session or a <code>WreqSession</code>, a <code>wreq.Emulation</code> with no readable preset, or a <code>verify</code> value of a <code>WreqSession</code> that is not a boolean or a path.</li>
+</ul>
+<p>The download fails with one line that gives the reason: <code>boltcutter cannot run the batch: &lt;reason&gt;</code>. A REST API job reports it as <code>DOWNLOAD_ERROR</code>.</p>
+</div>
+<div class="admonition note">
 <p class="admonition-title"><code>no</code> and <code>yes</code> are language tags</p>
 <p>YAML reads a bare <code>no</code> as <code>false</code> and a bare <code>yes</code> as <code>true</code>. unshackle puts both back to
 the tags <code>no</code> (Norwegian) and <code>yes</code> (Nyankpa) in every config key that takes a language: <code>lang</code>,
@@ -2757,7 +2851,7 @@ to set server-wide download defaults for every request it handles. The API ignor
 config keys it does not know there, <code>speed_limit</code> for example. <code>serve</code> has its own
 <code>global_speed_limit</code>. A <code>serve</code> or <code>services.&lt;TAG&gt;.dl</code> value that the API refuses in a
 request body, <code>workers: 0</code> for example, makes each job that uses it fail at submit with
-<code>400 INVALID_PARAMETERS</code>. The API maximum of <code>workers</code>, <code>downloads</code> and <code>download_processes</code>
+<code>400 INVALID_PARAMETERS</code>. The API maximum of <code>workers</code>, <code>max_adaptive_workers</code> and <code>downloads</code>
 does not apply to these values.</p>
 </div>
 <h3 id="service-option-defaults">Service option defaults<a class="headerlink" href="#service-option-defaults" title="Permanent link">&para;</a></h3>
@@ -2845,20 +2939,28 @@ ranges must all match the previous download, or the download silently restarts c
 <li>Segmented DASH, ISM, and HLS tracks resume.</li>
 <li>Single-file (non-segmented) downloads and DASH tracks collapsed to a single ranged
   download never make segment files, so this option does not apply to them (the
-  downloader has its own in-flight partial-file handling for those).</li>
+  downloader has its own in-flight partial-file handling for those). A one-file DASH track
+  that <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> decrypts during the download has
+  ranges in place of segments, and resumes after a cancel, a full disk or an HTTP error such as 403. A
+  network failure restarts it in one pass.</li>
 <li>HLS resumes Widevine/PlayReady titles, unencrypted titles, titles of a DRM plugin
   that decrypts each segment, and SAMPLE-AES titles that
   <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> decrypts. An AES-128 title always restarts. An HLS failure after the post-download merge step starts to join or decrypt
   segments also restarts, and so does a failure of a multi-period DASH WebVTT subtitle
   during its merge step. A failure before that point, such as a failed init segment
   fetch, keeps the downloaded segments.</li>
+<li>A track of any protocol restarts when a decryption of the whole output file, or a check
+  after it, fails: the output file then no longer holds the downloaded bytes.</li>
 <li>A track downloaded with <a href="#merge_segments"><code>merge_segments</code></a> or
   <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> resumes too. A merge during the download
   keeps its output file up to the last segment it appended, and the next download cuts the
   file back to that point and appends from there. A segment that
   <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> or a DRM plugin decrypted stays decrypted. The next
   download reuses it only with the same content key, and downloads it again when the
-  content key changed.</li>
+  content key changed. For CENC, unshackle also records the KIDs of each decrypted segment beside
+  the segments, because the check for a wrong content key needs them. It downloads a decrypted segment
+  again when it has no such record, as after a run of an older version, or when the record names a
+  KID that only the segment names.</li>
 <li>A multi-period DASH track whose periods restart their timeline does not resume with
   <code>merge_segments</code>: the merge moves the decode times of each period, and the next
   download cannot continue that from the middle.</li>
@@ -2876,31 +2978,67 @@ command line (the flag can only enable resume, never disable it).</p>
 </span></code></pre></div>
 <h2 id="merge_segments"><code>merge_segments</code><a class="headerlink" href="#merge_segments" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Type:</strong> <code>bool</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>false</code></li>
+<li><strong>Type:</strong> <code>bool</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>true</code></li>
 </ul>
 <p>Appends each segment to the output file as soon as it and every segment before it have
 arrived, instead of joining all the segment files after the last one lands. The join runs
-during the download, so the "Merging" step after the last segment goes away. The output file
-is the same either way.</p>
-<p>Segments arrive out of order because the workers run in parallel. unshackle keeps a cursor on
-the next segment it needs and appends every segment that is ready in order, then deletes the
-segment file. With <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> also on, each segment is
+during the download, so the "Merging" step after the last segment goes away. The video and audio
+data is the same either way.</p>
+<p>Segments arrive out of order because the workers run in parallel. On a track that the
+downloader of unshackle downloads, boltcutter writes the output itself: one writer appends the
+segments in order. A finished segment waits in memory until the writer reaches it, up to 64 MiB of
+segments in each boltcutter process. A segment that does not fit waits in its segment file, and
+the writer reads that file back. With <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> also on and
+<a href="../drm/#decryption"><code>decryption</code></a> set to <code>boltcutter</code>, boltcutter decrypts each segment before
+the writer appends it, and the "Decrypting" step goes away too. When a segment holds up the
+writer while later segments wait, boltcutter also requests it on a second connection. On Linux,
+with the output on ext4 or XFS, up to 8 threads copy the segments into the output when the writer
+cannot keep up with the download.</p>
+<p>unshackle merges the track itself, with a cursor on the next segment it needs, when a plugin or
+service reads each segment file as it arrives, when the downloader is not the one of unshackle,
+when boltcutter does not decrypt an encrypted ISM track, or when boltcutter refuses to decrypt a
+segment in the middle of the track. That last track downloads again. boltcutter also merges a DASH
+track with more than one period when its content key does not change at a period, and unshackle then
+moves the decode times of its periods in the finished file. Such a track keeps the merge of
+unshackle when it is encrypted and a period has segments longer than 30 seconds on average. An HLS
+video with <code>EXT-X-DISCONTINUITY</code> gets the same treatment, as the next paragraphs say. With
+<a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> also on, each segment is
 appended after its decryption completes, never before.</p>
-<p>This option is off by default. In a measurement of a 3 GiB track in
-1500 segments with 16 workers, on an SSD and a loopback server, the merge during the download took
-0.9 s more than the merge after it on Linux and 1.1 s less on Windows. With each connection limited
-to 8 MiB/s, it took 2.2 s less on Linux and 8.0 s less on Windows. On a hard disk, the append to one
-file while the workers write many segment files can make the head seek. If a download gets slower
-with the option on, turn it off.</p>
+<p>This option is on by default. On an SSD and a local server, a clear DASH track of 934 MB took 0.48 s
+in place of 0.65 s on Linux, and 0.68 s in place of 0.98 s on Windows. There is no measurement on a
+hard disk. If a download gets slower with the option on, set it to <code>false</code>.</p>
 <p>This applies to video and audio tracks from DASH, ISM, and HLS. An HLS track qualifies
 only when every segment shares one init segment and one <code>EXT-X-KEY</code>, with no
 <code>EXT-X-DISCONTINUITY</code>, and the DRM is Widevine, PlayReady, or none. A track of a DRM plugin that
 decrypts each segment needs no init segment and no <code>EXT-X-KEY</code>, only no <code>EXT-X-DISCONTINUITY</code>.
-AES-128 tracks, tracks with content key rotation or discontinuities, and subtitle tracks keep the
-merge after the download.</p>
+An HLS AES-128 track qualifies when <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> is on,
+<a href="../drm/#decryption"><code>decryption</code></a> is <code>boltcutter</code>, and every segment uses AES-128 with one init
+segment or none. boltcutter then decrypts it during the download. A track with more than one
+content key qualifies only with no init segment. Other AES-128 tracks, other tracks with
+discontinuities, and subtitle tracks keep the merge after the download. The segments of such an AES-128 track can still
+<a href="../drm/#decrypt_segments">decrypt during the download</a>.</p>
+<p>A fragmented MP4 video with <code>EXT-X-DISCONTINUITY</code> qualifies when all of these are true:</p>
+<ul>
+<li>Every segment shares one init segment, which holds one track, and one <code>EXT-X-KEY</code> or none.</li>
+<li>The track is clear, or it has Widevine or PlayReady, <a href="../drm/#decryption"><code>decryption</code></a> is
+  <code>boltcutter</code>, and no segment is longer than 30 seconds.</li>
+<li><a href="#continue_downloads"><code>continue_downloads</code></a> is off.</li>
+</ul>
+<p>unshackle then moves the decode times in the finished file, so that each part starts where the part
+before it ends. When it cannot do that, for example because media is missing inside a part or a part
+has H.264 parameter sets of its own, it cuts the file back into its segments and joins the parts with
+FFmpeg, with no second download. A track downloads again when boltcutter refuses a segment, or when
+the server sends gzip segments with no <code>Content-Encoding</code> header.</p>
+<p>An ISM track merges during the download. With <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a>
+on and <a href="../drm/#decryption"><code>decryption</code></a> set to <code>boltcutter</code>, boltcutter also decrypts it
+there. A resumed ISM track downloads its first segment again, because the init segment that
+decrypts the other segments comes from it.</p>
 <p>With <a href="#continue_downloads"><code>continue_downloads</code></a> on, a failed track keeps its output file and
-the number of segments in it, and the next download continues from there.</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">merge_segments</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+the number of segments in it, and the next download continues from there. boltcutter records that
+point about every 5 seconds, after the bytes are on the disk, so a killed process loses at most a
+few seconds of merged data. Each finished segment that the output does not hold yet stays in its
+segment file. An AES-128 track does not resume.</p>
+<div class="language-yaml highlight"><span class="filename">Merge after the download</span><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">merge_segments</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
 </span></code></pre></div>
 <h2 id="subtitle"><code>subtitle</code><a class="headerlink" href="#subtitle" title="Permanent link">&para;</a></h2>
 <ul>
@@ -3243,6 +3381,12 @@ bitrate alone, with those same Atmos/descriptive rules still applied.</p>
 <td><code>4</code></td>
 <td>How many mkvmerge processes run at the same time when a title muxes more than one output file (one per video variant or audio codec). Each process uses one CPU core, so this shortens the mux step on an SSD. Set it to <code>1</code> on a hard disk, where parallel writes are slower.</td>
 </tr>
+<tr>
+<td><code>during_download</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Mux the title while its video and audio tracks download. Read <a href="#mux-during-the-download">Mux during the download</a>.</td>
+</tr>
 </tbody>
 </table>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nt">muxing</span><span class="p">:</span>
@@ -3253,6 +3397,51 @@ bitrate alone, with those same Atmos/descriptive rules still applied.</p>
 </span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">    </span><span class="nt">subtitle</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">en</span>
 </span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">  </span><span class="nt">default_subtitle_type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">normal</span>
 </span></code></pre></div>
+<h3 id="mux-during-the-download">Mux during the download<a class="headerlink" href="#mux-during-the-download" title="Permanent link">&para;</a></h3>
+<p>With <code>during_download: true</code>, FFmpeg reads each video and audio file while boltcutter writes it,
+and writes the MKV file at the same time. After the download, mkvpropedit sets the title, the track
+names, languages and flags, the chapters, the attachments and the track statistics. These come from
+the same data as the mkvmerge mux.</p>
+<p>A title uses it only when all of these are true:</p>
+<ul>
+<li><a href="#merge_segments"><code>merge_segments</code></a> and <a href="../drm/#decrypt_segments"><code>decrypt_segments</code></a> are on,
+  as they are by default. An encrypted track also needs <a href="../drm/#decryption"><code>decryption</code></a> to give
+  <code>boltcutter</code> for its service. With <code>mp4decrypt</code> or <code>shaka</code>, the mux of an encrypted title uses
+  mkvmerge.</li>
+<li><a href="#dl"><code>downloads</code></a> is at least the number of video and audio tracks of the title, so that they
+  download at the same time. <code>--skip-subtitle-errors</code> downloads the subtitles last, so a title with
+  subtitles then uses mkvmerge.</li>
+<li>Each video and audio track comes from DASH or HLS and is H.264, H.265, AAC, AC-3 or E-AC-3.</li>
+<li>The title makes one output file, and its subtitles are SRT or ASS (<code>sub_format: srt</code> or <code>ass</code>).</li>
+</ul>
+<p>A <code>--sample</code> run, <code>-r HYBRID</code>, a track with Dolby Vision only in its supplemental codecs, 3D video,
+closed captions in the video, a DASH track with more than one period, an HLS track with
+<code>EXT-X-DISCONTINUITY</code> and a missing FFmpeg, FFprobe or mkvpropedit use mkvmerge. Also, the mux uses mkvmerge
+after the download when a track or subtitle file changed after FFmpeg read it, a track file holds a
+second track (for example closed captions), a track failed its checks, FFmpeg or mkvpropedit failed,
+FFmpeg left out the Dolby Vision configuration, the title or the track list did not fit at the start
+of the file, or FFmpeg had read less than three quarters of the tracks when the download ended. The
+debug log gives the reason.</p>
+<p>The MKV file has the same packets, tracks and track properties as the mkvmerge file, with these
+differences:</p>
+<ul>
+<li>The writing application is <code>Lavf</code>, and the statistics tags name <code>no_variable_data</code> as their
+  writing application, with an empty date.</li>
+<li>The file has no <code>ENCODER</code> tag.</li>
+<li>H.265 keyframes do not repeat the parameter sets that mkvmerge adds, and the H.265 codec data is
+  the one of the source, where mkvmerge makes it again from the parameter sets.</li>
+<li>The default duration of a video track can be some microseconds different.</li>
+<li>An ASS track keeps the line ends of its file, where mkvmerge writes CRLF in its header. An SRT
+  cue with more than one line has LF between its lines, where mkvmerge writes CRLF.</li>
+<li>An audio track has no default duration, where mkvmerge sets one for some codecs.</li>
+<li>Some timestamps and the duration can be 1 ms different.</li>
+<li>The start of the file has some kB of empty space, which lets mkvpropedit write the track list
+  there.</li>
+</ul>
+<p>The option uses more CPU time: about 2.3 s more for each GB of tracks. In a measurement of a 944 MB
+title on an SSD at about 270 MB/s, the title was ready 0.31 s sooner (3.91 s against 4.22 s). At
+1.1 GB/s, FFmpeg could not keep up and the mux used mkvmerge: the title was ready at the same time,
+and FFmpeg wrote about 220 MB that unshackle then deleted.</p>
 <h2 id="language_tags"><code>language_tags</code><a class="headerlink" href="#language_tags" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Type:</strong> <code>dict</code> &nbsp;·&nbsp; <strong>Default:</strong> <code>{}</code></li>

@@ -2427,6 +2427,18 @@ is the <a href="../../../dev/rest-api/">Server</a> section of the user guide. Th
 <td>Maximum concurrent remote sessions. At the cap, a new remote session ends one: the server picks first among the remote sessions that no request works on, then among those of the API key that holds the most (on an API key with <code>shared: true</code>, of the person that holds the most), and takes the least recently used. Set it to <code>null</code> or <code>0</code> for no limit, which is also what <code>/api/dashboard/status</code> then reports, so a dashboard can tell "no cap" from a cap that happens to sit at the default.</td>
 </tr>
 <tr>
+<td><code>max_concurrent_downloads</code></td>
+<td>int</td>
+<td><code>2</code></td>
+<td>How many download jobs run at the same time. The rest wait in the queue. Each running job is a process with its own memory and connections.</td>
+</tr>
+<tr>
+<td><code>job_retention_hours</code></td>
+<td>int (h)</td>
+<td><code>24</code></td>
+<td>How long a finished job stays in the job list. The on-disk history is separate: see <code>history_limit</code>.</td>
+</tr>
+<tr>
 <td><code>history_limit</code></td>
 <td>int</td>
 <td><code>100</code></td>
@@ -2454,7 +2466,7 @@ is the <a href="../../../dev/rest-api/">Server</a> section of the user guide. Th
 <td><code>global_speed_limit</code></td>
 <td>str</td>
 <td><em>(unlimited)</em></td>
-<td>Server-wide download speed cap, e.g. <code>10M</code>, <code>1.5G</code> or plain bytes/sec (same format as <code>speed_limit</code>). Each download job gets an equal share: the cap divided by the number of download job slots (2 by default, see <a href="../../../dev/rest-api/job-lifecycle/">job lifecycle</a>). A job that runs alone still gets only its share. The server ignores per-job speed limits while it is set.</td>
+<td>Server-wide download speed cap, e.g. <code>10M</code>, <code>1.5G</code> or plain bytes/sec (same format as <code>speed_limit</code>). Each download job gets an equal share: the cap divided by <code>max_concurrent_downloads</code>. A job that runs alone still gets only its share. The server ignores per-job speed limits while it is set.</td>
 </tr>
 <tr>
 <td><code>cdm_overrides</code></td>
@@ -2502,11 +2514,14 @@ the whole file again, globs the device directories again, and swaps in the new <
 continue; an API key you removed gets <code>401</code> on its next request. A file that does not parse
 or validate keeps the running settings and logs the reason. Each download job starts in a
 new process that reads the file on disk, so a job fails until you correct a rejected file.</p>
-<p>A change to <code>remote_only</code>, <code>services_refresh_interval</code>, the first PlayReady device, a
-<code>dashboard.key</code> on a server that started without one, or any command-line flag needs a
-restart, and the log says so. A reload that removes <code>dashboard.key</code> closes the dashboard: its
-routes answer <code>404</code> and an open <code>/api/dashboard/events</code> connection ends. A new
-<code>global_speed_limit</code> applies to jobs that start after the reload; running jobs keep their share. Windows has no <code>SIGHUP</code>: restart the server there.</p>
+<p>A change to <code>remote_only</code>, <code>services_refresh_interval</code>, <code>max_concurrent_downloads</code>, the first
+PlayReady device, a <code>dashboard.key</code> on a server that started without one, or any command-line
+flag needs a restart. When a reload finds such a change, the server applies nothing from the
+file and the log names the setting. A reload that removes <code>dashboard.key</code> closes the dashboard:
+its routes answer <code>404</code> and an open <code>/api/dashboard/events</code> connection ends.</p>
+<p>A new <code>global_speed_limit</code> applies to jobs that start after the reload; running jobs keep their
+share. A new <code>job_retention_hours</code> applies to all jobs at the next hourly cleanup.
+Windows has no <code>SIGHUP</code>: restart the server there.</p>
 </div>
 <p><code>server_cdm</code> decides whether the server runs the CDM licensing for that API key. Set it to
 <code>true</code> to enable every service, or to a list of service tags to enable only those. It is <code>false</code>

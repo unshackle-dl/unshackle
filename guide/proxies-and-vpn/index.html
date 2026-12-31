@@ -3209,8 +3209,7 @@ resolver and relays the bytes. Everything downstream (the service session, the d
 <code>--proxy-download</code>) sees an ordinary HTTP proxy.</p>
 <p>unshackle picks the region itself, by pointing a profile's <strong>default rule</strong> at it. A profile
 holds one region at a time, so unshackle gives each region in use a profile of its own,
-each with its own endpoint and its own forwarder port. <code>--proxy controld:yyz
---proxy-download controld:yul</code> therefore uses two profiles, when two are free: Toronto for
+each with its own endpoint and its own forwarder port. <code>--proxy controld:yyz --proxy-download controld:yul</code> therefore uses two profiles, when two are free: Toronto for
 the service and Montreal for the downloads. When no second profile is free, the second
 region moves the first profile (see <a href="#how-unshackle-chooses-a-profile">step 5</a>).</p>
 <p>Keep both locations in one country. Some CDNs also check the country of the download IP,

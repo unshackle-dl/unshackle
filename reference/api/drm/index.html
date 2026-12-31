@@ -2060,10 +2060,32 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.drm.ClearKey.warn_unpad" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;warn_unpad
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.drm.ClearKey.decrypt" class="md-nav__link">
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;decrypt
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.drm.ClearKey.decrypt_to" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;decrypt_to
       
     </span>
   </a>
@@ -2906,10 +2928,32 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#unshackle.core.drm.ClearKey.warn_unpad" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;warn_unpad
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unshackle.core.drm.ClearKey.decrypt" class="md-nav__link">
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;decrypt
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unshackle.core.drm.ClearKey.decrypt_to" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;decrypt_to
       
     </span>
   </a>
@@ -3783,6 +3827,26 @@ For configuring DRM as a user, see <a href="../../../guide/drm-and-cdm/">DRM &am
 <div class="doc doc-object doc-function">
 
 
+<h3 id="unshackle.core.drm.ClearKey.warn_unpad" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">warn_unpad</span>
+
+
+<a href="#unshackle.core.drm.ClearKey.warn_unpad" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">warn_unpad</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Warn once per track that a decrypted segment has no valid PKCS7 padding, which a wrong key gives.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="unshackle.core.drm.ClearKey.decrypt" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">decrypt</span>
 
@@ -3793,8 +3857,29 @@ For configuring DRM as a user, see <a href="../../../guide/drm-and-cdm/">DRM &am
 
     <div class="doc doc-contents ">
 
-        <p>Decrypt a Track with AES-128 ClearKey (HLS) DRM.</p>
-<p>A segment that fails the PKCS7 unpad is kept as decrypted: some streams are block aligned with no padding.</p>
+        <p>Decrypt a segment file in place with the IV of the cipher.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="unshackle.core.drm.ClearKey.decrypt_to" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">decrypt_to</span>
+
+
+<a href="#unshackle.core.drm.ClearKey.decrypt_to" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">decrypt_to</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">output</span><span class="p">,</span> <span class="n">iv</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Decrypt a segment file into <code>output</code> with <code>iv</code>, in chunks, because one segment can be a whole file.</p>
+<p>A segment that is no ciphertext is copied. One that fails the PKCS7 unpad is kept as decrypted: some streams
+are block aligned with no padding.</p>
 
 
     </div>
@@ -4208,12 +4293,13 @@ challenge there directly instead.</p>
 
 
 <a href="#unshackle.core.drm.ClearKeyCENC.decrypt" class="headerlink" title="Permanent link">&para;</a></h3>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">decrypt</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">decrypt</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">own</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
 
-        <p>Decrypt the file at <code>path</code> in place with this track's ClearKey (standard CENC) content keys.</p>
+        <p>Decrypt the file at <code>path</code> in place with this track's ClearKey (standard CENC) content keys; <code>own</code> as
+<code>decrypt_cenc</code> takes it.</p>
 
 
     </div>
@@ -4448,10 +4534,11 @@ A cipher built with <code>key</code> holds its content key from the start.
 
         <p>The DRM of a track whose system a plugin adds: plain data that can cross the wire and the export.</p>
 <p>It holds the plugin id, its label, KIDs, a display id, the content keys and the plugin's own JSON
-<code>data</code>; never a callable or a path. A plugin id that no loaded plugin has stops the track. With no <code>kids</code>
-given, the plugin reads them from <code>data</code>. <code>vaulted</code> is false when the KID only stands in for a key URI, so
-no vault looks up or stores its content key. <code>PEER_KEYS</code> is the built-in keys-only DRM that a remote client
-and an import get for a DRM that only the service licenses; <code>drm_type</code> keeps the DRM type it shows.</p>
+<code>data</code>; never a callable or a path. A plugin id that no loaded plugin has stops the track, with the reason when
+that plugin failed to load. With no <code>kids</code> given, the plugin reads them from <code>data</code>. <code>vaulted</code> is false when
+the KID only stands in for a key URI, so no vault looks up or stores its content key. <code>PEER_KEYS</code> is the
+built-in keys-only DRM that a remote client and an import get for a DRM that only the service licenses;
+<code>drm_type</code> keeps the DRM type it shows.</p>
 
 
 

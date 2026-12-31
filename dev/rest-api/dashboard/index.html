@@ -2414,7 +2414,7 @@ dashboard UI that wants history must keep its own copy.</p>
 </tr>
 <tr>
 <td><code>/api/dashboard/events</code></td>
-<td>Server-Sent Events stream. With <code>?since=&lt;seq&gt;</code> it returns <code>{"seq", "stats", "events": [...]}</code> instead: every event after <code>seq</code> (the server keeps the last 20000, log records included, so a poll every few seconds is safe) as one JSON burst, so a UI that polls every few seconds still sees a remote session that opened and closed in between.</td>
+<td>Server-Sent Events stream. With <code>?since=&lt;seq&gt;</code> it returns <code>{"seq", "stats", "events": [...]}</code> instead: every event after <code>seq</code> (the server keeps the last 20000, log records included, and of each job only the newest <code>progress</code> event, so a poll every few seconds is safe) as one JSON burst, so a UI that polls every few seconds still sees a remote session that opened and closed in between.</td>
 </tr>
 </tbody>
 </table>
@@ -2456,8 +2456,8 @@ closes the connection when it stops. Between those it sends:</p>
 </tbody>
 </table>
 <p>Every frame carries an <code>id:</code> (the event seq). After a dropped connection an <code>EventSource</code>
-reconnects with <code>Last-Event-ID</code> and the server replays the events it missed. The connection
-never closes on its own.</p>
+reconnects with <code>Last-Event-ID</code> and the server replays the events it missed, with only the newest
+<code>progress</code> event of each job. The connection never closes on its own.</p>
 <p>A browser <code>EventSource</code> cannot set headers, so this route also accepts the dashboard key as
 <code>?secret_key=</code>. The dashboard key then appears in proxy and access logs and in browser history, so
 use the query parameter only for <code>/events</code> and send the header everywhere else.</p>
@@ -2699,9 +2699,12 @@ grant, but the dashboard key sees it for every service.</p>
 </span></code></pre></div>
 <p>An instance can answer every request and still fail every download, because <code>mp4decrypt</code> is
 missing or a vault's credentials expired. This finds that before a job does.</p>
-<p><code>status</code> is <code>ok</code>, <code>degraded</code> (an optional dependency is missing) or <code>failing</code> (a required one
+<p><code>status</code> is <code>ok</code>, <code>degraded</code> (an optional dependency is missing, or a plugin did not load) or
+<code>failing</code> (a required one
 is). Player binaries are not checked: a headless server never has one and it plays nothing.
 Each check is <code>ok</code>, <code>warn</code> or <code>fail</code>. Check ids are the binary names, <code>cdm</code>,
+<code>plugin:&lt;id&gt;</code> (a loaded plugin with its version, and the <code>dl</code> flag that it gives as <code>, dl --&lt;word&gt;</code>), <code>plugin_failure:&lt;name&gt;</code> (a <code>warn</code> with the
+reason why the plugin in that folder or zip file did not load),
 <code>vault:&lt;name&gt;</code> (the vault's configured <code>name</code>, so two vaults of the same type stay apart),
 <code>bad_keys</code> and <code>proxies</code>. <code>bad_keys</code> warns when the vaults hold no <code>SQLite</code> entry, because only
 that backend stores the flag for a content key a remote client proved wrong; without it the

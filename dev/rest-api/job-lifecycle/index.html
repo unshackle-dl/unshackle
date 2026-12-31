@@ -2982,27 +2982,18 @@ priority deque for the jobs it bumped to the front. On the first job, it starts
 a fixed pool of job worker tasks plus one cleanup task. The start is idempotent, so
 later jobs reuse the same pool.</p>
 <ul>
-<li><strong>Concurrency</strong>: <code>max_concurrent_downloads</code> (default <strong>2</strong>) caps it. That many
+<li><strong>Concurrency</strong>: <a href="../../../reference/configuration/services/#serve"><code>serve.max_concurrent_downloads</code></a> caps it. That many
   jobs can be in <code>downloading</code> at once. The rest wait in <code>queued</code>.</li>
-<li><strong>Retention</strong>: <code>job_retention_hours</code> (default <strong>24</strong>) controls it. An hourly
+<li><strong>Retention</strong>: <a href="../../../reference/configuration/services/#serve"><code>serve.job_retention_hours</code></a> controls it. An hourly
   cleanup task removes terminal jobs whose completion time (or, if never started,
   creation time) is older than the retention window.</li>
 </ul>
 <div class="admonition note">
 <p class="admonition-title">Two concurrency knobs that are easy to conflate</p>
-<p><code>max_concurrent_downloads</code> caps how many separate download <strong>jobs</strong> operate at once.
-The separate <code>serve.downloads</code> setting controls how many <strong>tracks</strong> download in
-parallel <em>within</em> a single job. They are independent, and raising one does not affect
-the other.</p>
-</div>
-<div class="admonition note">
-<p class="admonition-title">Concurrency and retention config keys</p>
-<p>The manager reads these as top-level config attributes
-(<code>config.max_concurrent_downloads</code> and <code>config.download_job_retention_hours</code>).
-Those keys are not part of the standard config schema, so in practice the built-in
-defaults of <strong>2</strong> and <strong>24</strong> apply. <a href="../endpoints/"><code>GET /api/config</code></a> gives the
-live values. The related <code>serve.history_limit</code> (default
-<strong>100</strong>) instead controls how many entries the on-disk history file keeps.</p>
+<p><code>serve.max_concurrent_downloads</code> caps how many separate download <strong>jobs</strong> operate at once.
+The separate <code>serve.downloads</code> setting controls how many <strong>video and audio tracks</strong>
+download in parallel <em>within</em> a single job, with up to four subtitles beside them. They
+are independent, and raising one does not affect the other.</p>
 </div>
 <p>Each job worker loop drains the priority deque first, then the FIFO queue. The loop
 skips the stale FIFO copy of a promoted job, so it does not do the job twice. When

@@ -2727,7 +2727,8 @@ exception that is not an <code>APIError</code> bubbles up, the server gives it a
    check gives <code>GEOFENCE</code>, a proxy that fails gives <code>INVALID_PROXY</code>, a login that needs
    an absent user gives <code>AUTH_FAILED</code>, and a DRM failure gives <code>DRM_ERROR</code>. A request that
    fails on each retry gives <code>NETWORK_ERROR</code> for a connection fault or a body that ended early,
-   <code>RATE_LIMITED</code> for a <code>429</code> and <code>SERVICE_UNAVAILABLE</code> for a <code>503</code>. The server
+   <code>RATE_LIMITED</code> for a <code>429</code> and <code>SERVICE_UNAVAILABLE</code> for a <code>503</code>. A failed external tool, such as
+   FFmpeg, gives <code>INTERNAL_ERROR</code>, or <code>WORKER_ERROR</code> when it fails while the tracks download. The server
    reads this code first, so the wording of the message does not change it.</li>
 <li><strong>The keywords of the message.</strong> A failure that names no code, such as the plain text
    that a service raises, gets a code from the words in its message, checked in order:</li>

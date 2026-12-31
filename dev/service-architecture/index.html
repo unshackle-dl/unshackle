@@ -2899,12 +2899,16 @@ Two kinds of members matter: <strong>class variables</strong> that give the deta
 <li><strong><code>get_titles()</code></strong> for <code>dl --list-titles</code>: unshackle calls <code>authenticate()</code> first, unless
   the service sets <code>ANONYMOUS_LIST_TITLES</code>.</li>
 <li><strong>Licence callbacks</strong>: see <a href="#drm-hooks">DRM hooks</a> below.</li>
-<li><strong><code>request_input(prompt, qr=None)</code></strong>: prompts the user. It goes through the remote session input
-  bridge, the REST download job relay, or the rich console.</li>
-<li><strong><code>wait_for_approval(message, check, timeout, interval=3.0, qr=None)</code></strong>: shows a message, then
+<li><strong><code>request_input(prompt, qr=None, rows=None, title="")</code></strong>: prompts the user. It goes through the
+  remote session input bridge, the REST download job relay, or the rich console. <code>rows</code>, a mapping
+  of label to value, shows as a panel above the prompt on a terminal, and as text lines at the
+  start of the prompt everywhere else.</li>
+<li><strong><code>wait_for_approval(message, check, timeout, interval=3.0, qr=None, title="Device Pairing")</code></strong>: shows a message, then
   calls <code>check</code> until it returns a value. Use it for a login that the user approves on
   another device, such as a pair code. A remote session shows the message as a log
-  line, and a REST download job shows it as the job's <code>notice</code>. Both methods take <code>qr</code>, the
+  line, and a REST download job shows it as the job's <code>notice</code>. A mapping of label to value as
+  <code>message</code> shows as a panel for the time of the wait on a terminal, and as text lines
+  everywhere else. Both methods take <code>qr</code>, the
   text of a QR code to scan, and the terminal or UI that shows the user the message draws it.
   When the login API gives only a PNG, <code>read_qr_image(data)</code> in <code>unshackle.core.console</code>
   gives the text.</li>
@@ -3237,6 +3241,10 @@ because HLS variants carry no language.</p>
 <p>DASH and HLS <code>to_tracks</code> skip a Representation or variant whose codec unshackle does not
 know, and log one warning with its codec string. They raise <code>ValueError</code> only when they skip at
 least one and no track is left.</p>
+<p>An HLS master can list one video playlist once for each audio group. <code>to_tracks</code> makes one track from
+each playlist URI, from the <code>EXT-X-STREAM-INF</code> line with the lowest <code>BANDWIDTH</code>. So
+<code>track.data["hls"]["playlist"]</code> and its <code>stream_info.audio</code> and <code>media</code> name only the audio group of that
+line, and the track bitrate includes the smallest audio.</p>
 <p>An HLS master can list one rendition in several audio groups. <code>to_tracks</code> makes one track from it, and
 <code>track.data["hls"]["media"]</code> holds the entry of the group with the lowest variant <code>BANDWIDTH</code>. If you
 read a bitrate from its <code>group_id</code>, the value can be lower than the real one, because the master does
@@ -3271,15 +3279,55 @@ not say for which group the file was encoded.</p>
   that lists the file, unshackle keeps only the cues of each kept period and moves them to
   the start of that period in the output. The file start of a period is its
   <code>presentationTimeOffset</code>, else its start in the manifest.</li>
+<li><strong>HLS</strong> can change its init segment (<code>EXT-X-MAP</code>) with no <code>EXT-X-DISCONTINUITY</code>. When the new
+  init segment needs a header of its own, unshackle merges the segments after the change as a
+  separate block and joins the blocks with FFmpeg. A different sample description, timescale,
+  track ID or <code>trex</code> defaults needs a header of its own, and so does a change between a clear and an
+  encrypted init segment. The same init segment at another URL stays in the block, and so does one
+  that differs only in its encryption boxes. A subtitle block that starts at such a change keeps its
+  cue times. The FFmpeg join keeps the codec configuration of the first block only. When H.265
+  blocks have other parameter sets, unshackle first remuxes each block with its parameter sets in
+  band. Such a track that the Dolby Vision fixup or a hybrid takes as a raw H.265 stream first loses the
+  parameter sets of its <code>hvcC</code> box, so the raw file keeps every frame of an open GOP. A
+  video whose blocks share one init segment and one <code>EXT-X-KEY</code> needs no FFmpeg join when
+  <a href="../../reference/configuration/download/#merge_segments"><code>merge_segments</code></a> merges it during the download. A
+  video join keeps the Dolby Vision configuration box (<code>dvcC</code> or <code>dvvC</code>) of the first block. A
+  join without re-encoding cannot repair an audio block with another codec configuration,
+  so unshackle logs a warning for that track. When a block does not start at time 0, unshackle
+  gives FFmpeg the length of each block from its fragment headers, so the blocks keep the timeline of the
+  track with no gap between them. For MPEG-TS blocks, unshackle reads the start and the end of the
+  video and the audio of each block with FFprobe. The audio starts before the video at a cut, so
+  without that length each join adds about 0.07 s to both. A gap stays only where the video or the audio of a block
+  is shorter than the other. Without FFprobe, unshackle joins the blocks as FFmpeg places them.
+  FFmpeg exits 0 when it stops at a block and leaves out the rest, so unshackle also reads its error output. A
+  block after the first that FFmpeg cannot open stops the track with <code>DOWNLOAD_ERROR</code>, and so does any failure of
+  a join with the parameter sets in band. When FFmpeg stops inside a damaged block, unshackle joins the blocks as a
+  binary copy and logs a warning. H.264 blocks with other parameter sets stop the track there, because a binary copy
+  decodes them with the parameter sets of the first. Damage that FFmpeg reads past gives no warning.</li>
+<li><strong>Data that is not MP4</strong> in the merged segments of a DASH, HLS or ISM track with an fMP4 init segment stops the
+  track with <code>DOWNLOAD_ERROR</code>, for example an HTML error page with status 200. unshackle reads the top-level box
+  headers of the merged file: before the decrypt for CENC, after it for AES-128 and for a DRM plugin with its own
+  cipher. Zero bytes at the end of the file and a last <code>mdat</code> box that the server cut off give no error. Zero
+  padding between two segments stops the track. Text subtitles get no check,
+  and neither does a DASH or ISM track that a DRM plugin decrypts as one whole file with its own cipher.</li>
+<li><strong>DASH segments that are byte ranges of one file</strong> can download as one file. The track stops with
+  <code>DOWNLOAD_ERROR</code> when a <code>SegmentList</code> file has no byte of the last segment, or when a <code>SegmentBase</code> file is shorter
+  than the size that the server gave with the init segment.</li>
 <li><strong>DASH</strong> periods can each have their own content key. unshackle groups the adjacent periods
   that have the same init encryption and DRM into one key span. Before the first media segment,
   it licenses the KID of each key span once. After the download, it decrypts each key span with
   its own init segment and content keys, and joins the key spans in one file. A track with one
-  key span takes the usual path. A period that unshackle cannot license stops the download
-  before the first media segment, with a message that names the period.</li>
-<li><strong>HLS</strong> re-fetches the media playlist at download time, recovers <code>SUPPLEMENTAL-CODECS</code>
+  key span takes the usual path. When an init segment names the all-zero KID, the ContentProtection of its own
+  period gives the KID: the <code>default_KID</code>, else the PSSH. When the PSSH names several KIDs, the KID is the one KID
+  that the pssh boxes of the init segment name. A period with no ContentProtection keeps the KIDs of the period
+  before it. A period that unshackle cannot license, or that names no one KID for the all-zero KID, stops the
+  download before the first media segment, with a message that names the period.</li>
+<li><strong>HLS</strong> reads the media playlist at download time: the text that the FairPlay check of the selection fetched, when it
+  is at most 60 seconds old and has the same URL and HTTP session, else a new fetch. It recovers <code>SUPPLEMENTAL-CODECS</code>
   from raw text (python-m3u8 drops it) to detect Dolby Vision composite streams, and uses
-  the media-sequence-number IV for AES-128 keys that have no explicit IV.</li>
+  the media-sequence-number IV for AES-128 keys that have no explicit IV. For an AES-128 track whose segments decrypt
+  during the download, it fetches each content key before the first media segment, through the HTTP session of the
+  track. The first content key goes alone, and the others go up to 8 at a time.</li>
 <li><strong>Segments</strong> of each format: unshackle inflates a segment body that is one whole gzip member
   before the merge, up to a size limit. A CDN can send such a body with no <code>Content-Encoding</code>
   header. Any other body stays as it is, such as AES-128 ciphertext that starts with the gzip magic.</li>
@@ -3358,6 +3406,16 @@ signature and the return type of each callback.</p>
 <code>session_id</code> is the open CDM session. A callback gets only the arguments that its signature declares.
 When a <code>--remote</code> client licenses with its own CDM, the callback on the server gets <code>pssh</code> or
 <code>pssh_b64</code> for the header that the client licenses, but no <code>session_id</code>.</p>
+<p>During a licence call for a track whose content key changes part-way, <code>track.drm</code> holds only the DRM
+objects of the content key that the challenge is for, on a local run and on the server.</p>
+<p>A callback that gets the content keys itself writes them on the DRM object of the system that the challenge is for,
+and returns <code>b""</code>. A track can carry the DRM objects of two systems, so select the object by its type:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">drm</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">drm</span> <span class="k">for</span> <span class="n">drm</span> <span class="ow">in</span> <span class="n">track</span><span class="o">.</span><span class="n">drm</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">drm</span><span class="p">,</span> <span class="n">Widevine</span><span class="p">))</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="n">drm</span><span class="o">.</span><span class="n">content_keys</span><span class="p">[</span><span class="n">kid</span><span class="p">]</span> <span class="o">=</span> <span class="n">key_hex</span>  <span class="c1"># kid is a UUID</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="k">return</span> <span class="sa">b</span><span class="s2">""</span>
+</span></code></pre></div>
+<p>unshackle then uses the written content keys on a local run, with a server CDM, and with the CDM of a <code>--remote</code>
+client.</p>
 <p>You do not open CDM sessions or operate shaka-packager yourself. The <code>Widevine</code>/<code>PlayReady</code>
 classes drive the CDM handshake and call the decryption backend. Your callback is only the
 "send this challenge, give me back the licence" step.</p>
@@ -3379,7 +3437,8 @@ tag, and two tags never share one key ID. A clear init segment takes no stand-in
 <code>pssh</code> boxes name the key ID of an init segment under another tag of the plugin stops the track.</p>
 <p>unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
 when <code>track.drm_preference</code> names the plugin id. A preference that names a plugin also turns off the
-<a href="#the-fairplay-bridge-hook">FairPlay bridge</a> for that track.</p>
+<a href="#the-fairplay-bridge-hook">FairPlay bridge</a> for that track. Over <code>--remote</code>, the server follows the same preference:
+it licenses the tag of the plugin also when the master playlist gives the track a Widevine or PlayReady DRM.</p>
 <p>A plugin can name the DRM type that such a track shows, for example <code>FairPlay</code>, in the content-key tree, the logs and
 the REST track list, also over a label that a peer sends. That name changes no licence and no decryption. Before the
 licence step, the REST track list shows the DRM of the manifest for the track, or none.</p>
@@ -3387,20 +3446,20 @@ licence step, the REST track list shows the DRM of the manifest for the track, o
 <code>get_&lt;plugin id&gt;_license</code>. The callback gets <code>challenge</code>, <code>title</code> and <code>track</code> as keyword arguments and
 returns the licence. A callback that declares <code>uri</code> in its signature also gets the URI of the <code>EXT-X-KEY</code> tag
 that the DRM licenses. The README of the plugin names the form of the licence:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_example_license</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="n">r</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">post</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="p">[</span><span class="s2">"endpoints"</span><span class="p">][</span><span class="s2">"licence"</span><span class="p">],</span> <span class="n">data</span><span class="o">=</span><span class="n">challenge</span><span class="p">)</span>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    <span class="n">r</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    <span class="k">return</span> <span class="n">r</span><span class="o">.</span><span class="n">content</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_example_license</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="n">r</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">post</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="p">[</span><span class="s2">"endpoints"</span><span class="p">][</span><span class="s2">"licence"</span><span class="p">],</span> <span class="n">data</span><span class="o">=</span><span class="n">challenge</span><span class="p">)</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="n">r</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>    <span class="k">return</span> <span class="n">r</span><span class="o">.</span><span class="n">content</span>
 </span></code></pre></div>
 <p>Such a plugin can also get a certificate from the service. The optional callback
 <code>get_&lt;plugin id&gt;_service_certificate</code> gets <code>title</code> and <code>track</code> as keyword arguments and returns the
 certificate as DER bytes or as base64 text. Without the callback, or when it returns <code>None</code>, the plugin uses its
 own default. The plugin asks for it only during its licence, so a key from a key vault or the run cache sends no
 request. The README of the plugin names the certificate that it needs:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_example_service_certificate</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="n">r</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="p">[</span><span class="s2">"endpoints"</span><span class="p">][</span><span class="s2">"certificate"</span><span class="p">])</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="n">r</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>    <span class="k">return</span> <span class="n">r</span><span class="o">.</span><span class="n">content</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_example_service_certificate</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="n">r</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="p">[</span><span class="s2">"endpoints"</span><span class="p">][</span><span class="s2">"certificate"</span><span class="p">])</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>    <span class="n">r</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>    <span class="k">return</span> <span class="n">r</span><span class="o">.</span><span class="n">content</span>
 </span></code></pre></div>
 <p>Without the callback, <code>dl</code> leaves out of the selection each track that only such a tag licenses. It logs one
 line for each title, for example
@@ -3415,8 +3474,12 @@ stops with <code>Cannot license the &lt;label&gt; DRM of track &lt;id&gt; over -
 <h4 id="native-fairplay-in-the-example-service">Native FairPlay in the EXAMPLE service<a class="headerlink" href="#native-fairplay-in-the-example-service" title="Permanent link">&para;</a></h4>
 <p>The EXAMPLE service shows native FairPlay through the private <code>fairplay</code> DRM plugin. FairPlay is opt-in:</p>
 <ul>
-<li>The <code>--fairplay</code> flag makes <code>get_tracks()</code> request the HLS FairPlay asset. Without the flag, the service
-  requests the DASH asset for Widevine or PlayReady.</li>
+<li>The service declares <code>PLUGIN_DRMS = ("fairplay",)</code>. The <code>dl --fairplay</code> flag of the plugin sets
+  <code>self.plugin_drm</code> to <code>"fairplay"</code> before <code>__init__</code> runs, and <code>dl</code> loads no Widevine or PlayReady device at the
+  start. With it, <code>get_tracks()</code> requests the HLS FairPlay asset. Without it, the service requests the DASH asset
+  for Widevine or PlayReady. The service has no option of its own for FairPlay.</li>
+<li>A service whose every encrypted track carries the DRM of one plugin sets <code>SOLE_DRM</code> to the plugin id in place of
+  <code>PLUGIN_DRMS</code>. Each run of it then licenses as with the flag of that plugin, so the user gives no flag.</li>
 <li><code>get_tracks()</code> puts the certificate URL and the licence URL of the asset in <code>track.extra</code>, and sets
   <code>track.drm_preference = "fairplay"</code> on the FairPlay tracks.</li>
 <li><code>get_fairplay_service_certificate</code> and <code>get_fairplay_license</code> read these URLs from <code>track.extra</code>.</li>
@@ -3433,12 +3496,12 @@ bridge runs only for a service that defines <code>get_fairplay_bridge_license</c
 define it.</p>
 <p>Use native FairPlay when the licence server of the platform accepts an SPC. Use the bridge only when that server
 issues the content key of the FairPlay track to PlayReady or Widevine.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_fairplay_bridge_license</span><span class="p">(</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">,</span> <span class="n">drm_system</span><span class="p">:</span> <span class="nb">str</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span> <span class="o">|</span> <span class="nb">str</span><span class="p">:</span>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="sd">"""The licence server of this platform issues the content keys of its FairPlay-only tracks to PlayReady."""</span>
-</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>    <span class="n">licence</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_playready_license</span> <span class="k">if</span> <span class="n">drm_system</span> <span class="o">==</span> <span class="s2">"playready"</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_widevine_license</span>
-</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>    <span class="k">return</span> <span class="n">licence</span><span class="p">(</span><span class="n">challenge</span><span class="o">=</span><span class="n">challenge</span><span class="p">,</span> <span class="n">title</span><span class="o">=</span><span class="n">title</span><span class="p">,</span> <span class="n">track</span><span class="o">=</span><span class="n">track</span><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">get_fairplay_bridge_license</span><span class="p">(</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">challenge</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">title</span><span class="p">:</span> <span class="n">Title_T</span><span class="p">,</span> <span class="n">track</span><span class="p">:</span> <span class="n">AnyTrack</span><span class="p">,</span> <span class="n">drm_system</span><span class="p">:</span> <span class="nb">str</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span> <span class="o">|</span> <span class="nb">str</span><span class="p">:</span>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="sd">"""The licence server of this platform issues the content keys of its FairPlay-only tracks to PlayReady."""</span>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>    <span class="n">licence</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_playready_license</span> <span class="k">if</span> <span class="n">drm_system</span> <span class="o">==</span> <span class="s2">"playready"</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_widevine_license</span>
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>    <span class="k">return</span> <span class="n">licence</span><span class="p">(</span><span class="n">challenge</span><span class="o">=</span><span class="n">challenge</span><span class="p">,</span> <span class="n">title</span><span class="o">=</span><span class="n">title</span><span class="p">,</span> <span class="n">track</span><span class="o">=</span><span class="n">track</span><span class="p">)</span>
 </span></code></pre></div>
 <ul>
 <li><code>drm_system</code> is <code>"playready"</code> or <code>"widevine"</code>. The hook must accept it.</li>
@@ -3452,9 +3515,9 @@ issues the content key of the FairPlay track to PlayReady or Widevine.</p>
 <p>The DRM system of the challenge is the <code>drm_preference</code> of the track, else the system of the configured
 CDM. For a licence server that issues the content key to one system only, set <code>drm_preference</code> on the
 FairPlay-only tracks in <code>get_tracks()</code>:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">for</span> <span class="n">track</span> <span class="ow">in</span> <span class="n">tracks</span><span class="o">.</span><span class="n">videos</span> <span class="o">+</span> <span class="n">tracks</span><span class="o">.</span><span class="n">audio</span><span class="p">:</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="k">if</span> <span class="ow">not</span> <span class="n">track</span><span class="o">.</span><span class="n">drm</span><span class="p">:</span>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>        <span class="n">track</span><span class="o">.</span><span class="n">drm_preference</span> <span class="o">=</span> <span class="s2">"playready"</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="k">for</span> <span class="n">track</span> <span class="ow">in</span> <span class="n">tracks</span><span class="o">.</span><span class="n">videos</span> <span class="o">+</span> <span class="n">tracks</span><span class="o">.</span><span class="n">audio</span><span class="p">:</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>    <span class="k">if</span> <span class="ow">not</span> <span class="n">track</span><span class="o">.</span><span class="n">drm</span><span class="p">:</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>        <span class="n">track</span><span class="o">.</span><span class="n">drm_preference</span> <span class="o">=</span> <span class="s2">"playready"</span>
 </span></code></pre></div>
 <p>The init segment (<code>EXT-X-MAP</code>) of the track must name a real key ID in its <code>tenc</code> box. When the <code>tenc</code>
 key ID is all zeros and the playlist has one key URI, the <code>pssh</code> boxes of the init segment can name it.
@@ -3501,10 +3564,30 @@ The HLS and DASH parsers set <code>stereo</code> on a stereoscopic 3D (MV-HEVC) 
 extracts the RPU with <code>dovi_tool</code>, and injects it onto the base layer, to make a single
 track that carries both the base metadata and the DV RPU. Both are automatic once the
 pipeline selects the right tracks. A service only needs to give accurate ranges.</p>
-<p>The fixup replaces the track file with a raw HEVC file. A raw HEVC file has no duration and
-FFmpeg cannot seek in it. When a hybrid base also gets the fixup, the pipeline keeps the
-container file of that track until its hybrid step is complete, and the hybrid step reads
-the container file.</p>
+<p>unshackle puts the RPU straight into the samples of a base that is a fragmented MP4, and that file
+keeps the timestamps of the base. For any other base, FFmpeg writes a raw H.265 file, and
+<code>dovi_tool</code> injects the RPU into it.</p>
+<p>For a track with an HDR10 or HDR10+ base, unshackle adds a Dolby Vision configuration box (<code>dvvC</code>,
+profile 8.1) to an init segment that has no such box before it writes the track file. The box takes
+its level from the picture size and the frame rate. The longer init segment moves the media, so
+unshackle first reads the head of the first segment, with one request for each init segment, to see
+that the sample offsets start at the <code>moof</code> box. Before the mux, unshackle looks for an RPU in the
+first frame of the file. When the file has the box and the RPU, mkvmerge takes the MP4 as it is, with its
+timestamps. When the box is there and the RPU is not, unshackle changes the box to a <code>free</code> box, so
+the box never names Dolby Vision for a file without it.</p>
+<p>In each other case, the fixup replaces the track file with a raw HEVC file, from which mkvmerge
+finds the RPU. This is so for a file with no RPU in its first frame, for an init segment with more
+than one sample entry (for example one for a clear lead), and for these tracks when the server
+sends no box:</p>
+<ul>
+<li>A track with another base, such as HLG, or with no frame rate in its manifest</li>
+<li>A DASH track that downloads in one pass, because that file keeps the bytes of the server</li>
+<li>A track whose sample offsets start at the start of the file (a base data offset in the <code>tfhd</code> box)</li>
+<li>A track whose first <code>moof</code> box unshackle cannot read, such as one with HLS AES-128 encryption</li>
+</ul>
+<p>A raw HEVC file has no duration and FFmpeg cannot seek in it. When a hybrid base also gets the
+fixup, the pipeline keeps the container file of that track until its hybrid step is complete, and
+the hybrid step reads the container file.</p>
 <h2 id="request-and-http-session-objects">Request and HTTP session objects<a class="headerlink" href="#request-and-http-session-objects" title="Permanent link">&para;</a></h2>
 <p>Everything a service does over the network flows through objects the base constructor
 prepared, all derived from the Click context (<code>ctx</code>) that <code>dl</code> passes in.</p>
@@ -3517,8 +3600,10 @@ prepared, all derived from the Click context (<code>ctx</code>) that <code>dl</c
 <li><strong><code>self.session</code></strong>: a <code>requests.Session</code> with <code>config.headers</code> applied, a retry policy
   (<code>total=5</code>, backoff, retry on 429/5xx), and any resolved proxy already mounted. Pass this
   HTTP session into the manifest parsers and DRM calls so headers, cookies, and proxies flow
-  everywhere. To impersonate a browser TLS fingerprint, override <code>get_session()</code> to return an
-  rnet HTTP session from <code>session()</code> in <code>unshackle.core.session</code>, which the <code>network</code> config key configures.</li>
+  everywhere. To impersonate a browser TLS fingerprint, override <code>get_session()</code> to return a
+  <code>WreqSession</code> from <code>session()</code> in <code>unshackle.core.session</code>, which the <code>network</code> config key configures.</li>
+<li><strong><code>self.side_session(browser, **kwargs)</code></strong>: a second <code>WreqSession</code> for another client identity,
+  with the proxy and the response hooks of <code>self.session</code>. It takes no headers or cookies.</li>
 <li><strong><code>self.credential</code></strong>: the active <code>Credential</code> (<code>username:password[:extra]</code>), populated
   by <code>authenticate</code>. unshackle uses its <code>sha1</code> as the account hash for cache keys. A login
   with cookies only uses a hash of the path of its cookie file.</li>
