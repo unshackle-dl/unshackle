@@ -3036,6 +3036,10 @@
 <td>The id of the DRM plugin that licenses every encrypted track of the service (<code>SOLE_DRM</code>). Absent otherwise. A <code>--remote</code> client then loads no Widevine or PlayReady device for the service.</td>
 </tr>
 <tr>
+<td><code>plugin_flags</code></td>
+<td>The <code>dl</code> flag of each DRM plugin that the service declares (<code>PLUGIN_DRMS</code> and <code>SOLE_DRM</code>) and that the server loads with a flag, as <code>{word: plugin id}</code>. Absent when there is none. A <code>--remote</code> client takes <code>--&lt;word&gt;</code> from it, with no plugin of its own, and sends the id as <code>plugin_drm</code>.</td>
+</tr>
+<tr>
 <td><code>pending_update</code></td>
 <td>Set to <code>true</code> while a service repository refresh waits for this service's jobs to finish before it swaps in the new code. Absent otherwise.</td>
 </tr>

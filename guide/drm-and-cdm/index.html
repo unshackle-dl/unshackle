@@ -3370,7 +3370,11 @@ merged file once. The README of each plugin gives its device files, its tools an
 <ul>
 <li><strong>The <code>dl</code> flag:</strong> a plugin can give <code>dl</code> a flag of its own, <code>--&lt;word&gt;</code>, that makes the run license with the
   plugin. Put the flag before the service tag: <code>unshackle dl --&lt;word&gt; EXAMPLE &lt;title&gt;</code>. <code>dl --help</code> shows the flag
-  only while unshackle loads the plugin; without it, the flag is an unknown option. With the flag, <code>dl</code> loads the
+  only while unshackle loads the plugin. Without it, a local run stops with the flag as an unknown option. Over
+  <code>--remote</code>, the run takes the flag when the server loads the plugin and the service on the server declares a
+  licence path for it: the client then needs no plugin. <code>dl --help</code> does not show such a flag. A server that
+  is not reachable leaves the flag an unknown option. A refused API key or an unknown server name stops the run
+  with its own line. With the flag, <code>dl</code> loads the
   plugin device (the device that the <code>cdm</code> mapping names for the plugin, else the default device of the plugin)
   and no Widevine or PlayReady device. The load log names that device, or says
   <code>Licensing with the &lt;label&gt; DRM plugin</code> for a plugin with no device. A Widevine or PlayReady track of
