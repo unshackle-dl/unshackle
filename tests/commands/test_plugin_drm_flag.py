@@ -366,6 +366,125 @@ def test_the_service_reads_the_requested_plugin_and_is_refused_without_a_path() 
         Service.__new__(type("Undeclared", (Declares,), {"PLUGIN_DRMS": ()}), ctx)
 
 
+def cli_run(monkeypatch: pytest.MonkeyPatch, args: list[str], dl_config: dict[str, Any]) -> tuple[list[Any], str]:
+    """The plugin DRM of a ``dl <args> EXAMPLE t`` run through the click command, stopped at its device load.
+
+    ``dl_config`` is the ``services.EXAMPLE.dl`` block. It also gives the output of the run.
+    """
+    monkeypatch.setitem(config.services, "EXAMPLE", {"dl": dl_config})
+    seen: list[Any] = []
+
+    def stop(self: dl) -> None:
+        seen.append(self.plugin_drm)
+        raise click.ClickException("stopped")
+
+    monkeypatch.setattr(dl, "load_run_cdm", stop)
+    result = CliRunner().invoke(dl.cli, ["--cdm-only", "--no-proxy", *args, "EXAMPLE", "t"])
+    return seen, result.output
+
+
+@pytest.fixture
+def two_flags(monkeypatch: pytest.MonkeyPatch, flagged: None) -> None:
+    """``flagged``, and the OTHER plugin with the dl flag ``--other``, which the EXAMPLE service also declares."""
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": FLAGGED, "other": dataclasses.replace(OTHER, dl_flag="other")})
+    monkeypatch.setattr(Services.load("EXAMPLE"), "PLUGIN_DRMS", ("example", "other"))
+
+
+@pytest.mark.usefixtures("two_flags")
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [([], "example"), (["--no-example"], None), (["--other"], "other")],
+    ids=["config", "no", "flag"],
+)
+def test_a_plugin_flag_word_in_the_service_dl_config_acts_as_its_flag_unless_the_command_line_chooses(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, args: list[str], expected: str | None
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        seen, _ = cli_run(monkeypatch, args, {"example": True})
+
+    assert seen == [expected]
+    assert not caplog.records
+
+
+@pytest.mark.usefixtures("two_flags")
+@pytest.mark.parametrize(
+    ("dl_config", "warnings"),
+    [
+        ({"example": False}, []),
+        ({"example": None}, []),
+        ({"example": "yes"}, ["Failed to apply service dl override 'example'='yes': expected true or false"]),
+        ({"example": True, "other": True}, ["Ignoring service dl overrides 'example', 'other': one DRM plugin only"]),
+        ({"typo": True}, ["Ignoring unknown dl option 'typo' in service config"]),
+    ],
+    ids=["false", "null", "not_a_bool", "two_words", "unknown_word"],
+)
+def test_a_plugin_flag_word_that_is_not_true_alone_sets_no_plugin(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, dl_config: dict, warnings: list[str]
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        seen, _ = cli_run(monkeypatch, [], dl_config)
+
+    assert seen == [None]
+    assert [r.message for r in caplog.records] == warnings
+
+
+def test_shell_completion_applies_no_plugin_flag_word(
+    flagged: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setitem(config.services, "EXAMPLE", {"dl": {"example": "yes"}})
+    ctx = dl.cli.make_context("dl", ["EXAMPLE", "t"], resilient_parsing=True)
+
+    with caplog.at_level(logging.WARNING):
+        dl.cli.resolve_command(ctx, ["EXAMPLE", "t"])
+
+    assert ctx.params["plugin_drm"] is None
+    assert not caplog.records
+
+
+def test_a_plugin_flag_word_in_the_config_of_a_service_without_its_licence_path_is_refused(
+    builds: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Services.load("EXAMPLE"), "PLUGIN_DRMS", ())
+
+    seen, output = cli_run(monkeypatch, [], {"example": True})
+
+    assert "EXAMPLE cannot license with the EXAMPLE DRM plugin" in output
+    assert seen == [] and builds == []
+
+
+@pytest.mark.parametrize(("args", "expected"), [([], "example"), (["--no-other-word"], None)], ids=["config", "no"])
+def test_a_remote_client_takes_a_flag_word_of_its_config_that_the_server_lists_for_the_service(
+    flagged: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    args: list[str],
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {})
+    listed = [{"tag": "EXAMPLE", "plugin_flags": {"other-word": "example"}}]
+    monkeypatch.setattr(Services, "fetch_remote_services", lambda server: listed)
+
+    with caplog.at_level(logging.WARNING):
+        seen, output = cli_run(monkeypatch, ["--remote", *args], {"other-word": True})
+
+    assert seen == [expected], output
+    assert not caplog.records
+
+
+def test_a_rest_job_never_takes_the_plugin_from_the_service_dl_config(
+    builds: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setitem(config.services, "EXAMPLE", {"dl": {"example": True}})
+    ctx = api_plan({"cdm_only": True, "no_proxy": True}).context(dl.cli, "EXAMPLE")
+
+    with caplog.at_level(logging.WARNING):
+        run = dl(ctx=ctx, **ctx.params)
+
+    assert run.plugin_drm is None
+    assert builds == ["wv_device"]
+    assert not caplog.records
+
+
 def help_text() -> str:
     result = CliRunner().invoke(dl.cli, ["--help"], terminal_width=200)
     assert result.exit_code == 0, result.output
@@ -375,12 +494,14 @@ def help_text() -> str:
 def test_the_flag_exists_only_while_its_plugin_is_loaded(monkeypatch: pytest.MonkeyPatch, flagged: None) -> None:
     text = help_text()
     assert "--example" in text and "Use EXAMPLE." in text
+    assert "--no-example" in text and "Ignore the plugin flag word" in text
     assert dl.cli.make_context("dl", ["--example", "EXAMPLE", "t"]).params["plugin_drm"] == "example"
 
     monkeypatch.setattr(plugins, "PLUGINS", {"example": EXAMPLE})
-    assert "--example" not in help_text()
-    with pytest.raises(click.NoSuchOption, match="--example"):
-        dl.cli.make_context("dl", ["--example", "EXAMPLE", "t"])
+    assert "-example" not in help_text()
+    for option in ("--example", "--no-example"):
+        with pytest.raises(click.NoSuchOption, match=option):
+            dl.cli.make_context("dl", [option, "EXAMPLE", "t"])
 
 
 def test_the_flag_leaves_a_service_option_of_the_same_word_to_the_service(flagged: None) -> None:
@@ -391,9 +512,19 @@ def test_the_flag_leaves_a_service_option_of_the_same_word_to_the_service(flagge
     assert both.params["plugin_drm"] == "example" and both.args == ["--example", "t"]
 
 
-@pytest.mark.parametrize("word", ["cdm", "list", "help", "early"])
+@pytest.mark.parametrize(
+    ("word", "clash"),
+    [
+        ("cdm", "cdm"),
+        ("list", "list"),
+        ("help", "help"),
+        ("early", "early"),
+        ("subs", "no-subs"),
+        ("no-early", "no-early"),
+    ],
+)
 def test_a_plugin_whose_flag_dl_has_is_refused_at_load(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, word: str
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, word: str, clash: str
 ) -> None:
     for name, flag in (("early", "early"), ("example", word)):
         (tmp_path / name).mkdir()
@@ -407,9 +538,9 @@ def test_a_plugin_whose_flag_dl_has_is_refused_at_load(
         found = load_folder(tmp_path)
 
     assert list(found) == ["early"]
-    assert plugins.FAILURES == {"example": f"ValueError: dl already has the option --{word}"}
+    assert plugins.FAILURES == {"example": f"ValueError: dl already has the option --{clash}"}
     assert [r.message for r in caplog.records] == [
-        f"DRM plugin example failed to load: ValueError('dl already has the option --{word}')"
+        f"DRM plugin example failed to load: ValueError('dl already has the option --{clash}')"
     ]
 
 

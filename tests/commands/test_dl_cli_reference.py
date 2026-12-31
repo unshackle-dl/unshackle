@@ -45,5 +45,5 @@ def test_every_option_is_in_the_cli_reference(name: str, command: click.Command)
 @pytest.mark.parametrize(("name", "command"), COMMANDS)
 def test_every_flag_in_the_cli_reference_is_an_option(name: str, command: click.Command) -> None:
     """Table flags of any length, and long flags anywhere in the section: a short flag in prose can be a value."""
-    long_flags = set(re.findall(r"`(--[a-zA-Z][\w-]*)", section(name)))
+    long_flags = set(re.findall(r"`(--[a-zA-Z][\w-]*)(?![\w<-])", section(name)))
     assert (table_flags(name) | long_flags) - option_flags(command) == set()

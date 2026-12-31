@@ -63,6 +63,19 @@ def test_the_server_gives_the_requested_plugin_to_the_service_and_loads_its_devi
     assert served["loads"] == ["example"]
 
 
+def test_a_served_session_never_takes_the_plugin_from_a_config_block_of_the_server(
+    monkeypatch: pytest.MonkeyPatch, served: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"example": FLAGGED})
+    monkeypatch.setattr(config, "serve", {"example": True})
+    monkeypatch.setattr(config, "services", {"EXAMPLE": {"dl": {"example": True}}})
+
+    launch_session("EXAMPLE", "t", {"cdm_type": "widevine"}, licensor=Licensor.SERVER_CDM)
+
+    assert served["ctx"].params["plugin_drm"] is None
+    assert served["loads"] == [None]
+
+
 def test_a_server_without_the_plugin_answers_one_coded_line(
     monkeypatch: pytest.MonkeyPatch, served: dict[str, Any]
 ) -> None:
@@ -175,6 +188,14 @@ def test_a_remote_client_takes_the_dl_flag_that_its_server_lists_for_the_service
     assert ctx.get_parameter_source("plugin_drm") == click.core.ParameterSource.COMMANDLINE
     assert session_request(ctx.params, {})["dl_params"]["plugin_drm"] == "example"
     assert server_list == [None]
+
+
+def test_the_off_switch_of_a_local_plugin_leaves_a_flag_that_only_the_server_lists(
+    monkeypatch: pytest.MonkeyPatch, server_list: list[str | None]
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {"other": dataclasses.replace(OTHER, dl_flag="other")})
+
+    assert remote_parse(["--remote", "--no-other", "--other-word", "EXAMPLE", "t"]).params["plugin_drm"] == "example"
 
 
 def test_a_service_routed_remote_by_its_config_takes_the_flag_with_no_remote_typed(

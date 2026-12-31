@@ -87,7 +87,8 @@ class DrmPlugin:
     to pick streams; a remote client sends their values, never a path or a device file, so that a server whose session
     the client's device licenses gives the service a stand-in with them.
     ``dl_flag`` is the word of the ``dl --<word>`` flag that makes a run license with this plugin, with
-    ``dl_flag_help`` as its help text; dl has the flag only while the registry holds the plugin.
+    ``dl_flag_help`` as its help text; dl has the flag and its ``--no-<word>`` switch only while the registry holds
+    the plugin.
     """
 
     id: str
@@ -247,8 +248,9 @@ def load_folder(folder: Path) -> dict[str, DrmPlugin | DevicePlugin]:
             if not (path.suffix == ".zip" or (path / "__init__.py").is_file()):
                 continue
             plugin = load_plugin(path)
-            if isinstance(plugin, DrmPlugin) and plugin.dl_flag and plugin.dl_flag in dl_words(found):
-                raise ValueError(f"dl already has the option --{plugin.dl_flag}")
+            if isinstance(plugin, DrmPlugin) and plugin.dl_flag:
+                if clash := sorted(flag_words(plugin.dl_flag) & dl_words(found)):
+                    raise ValueError(f"dl already has the option --{clash[0]}")
         except (Exception, SystemExit) as e:
             log.warning(f"DRM plugin {path.name} failed to load: {e!r}")
             FAILURES[path.stem] = load_reason(e)
@@ -262,15 +264,25 @@ def load_folder(folder: Path) -> dict[str, DrmPlugin | DevicePlugin]:
 
 
 def dl_words(found: dict[str, DrmPlugin | DevicePlugin]) -> set[str]:
-    """The words of the long dl options, with the flags of the plugins in ``found``."""
+    """The words of the long dl options, with the flag words of the plugins in ``found``."""
     from unshackle.commands.dl import dl
 
     options = {opt for param in dl.cli.params for opt in (*param.opts, *param.secondary_opts)}
     return (
         {"help"}
         | {opt[2:] for opt in options if opt.startswith("--")}
-        | {plugin.dl_flag for plugin in found.values() if isinstance(plugin, DrmPlugin) and plugin.dl_flag}
+        | {
+            word
+            for plugin in found.values()
+            if isinstance(plugin, DrmPlugin) and plugin.dl_flag
+            for word in flag_words(plugin.dl_flag)
+        }
     )
+
+
+def flag_words(dl_flag: str) -> set[str]:
+    """The dl option words of a plugin flag: the flag, and the ``no-`` switch that turns its config default off."""
+    return {dl_flag, f"no-{dl_flag}"}
 
 
 def load_reason(error: BaseException) -> str:

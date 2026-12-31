@@ -153,8 +153,8 @@ dl:
     The [`serve`](services.md#serve) block accepts most of the same `dl` option keys at its top level
     to set server-wide download defaults for every request it handles. The API ignores the
     config keys it does not know there, `speed_limit` for example. `serve` has its own
-    `global_speed_limit`. Only a request body sets `plugin_drm`: the API ignores it in `serve` and
-    in `services.<TAG>.dl`. A `serve` or `services.<TAG>.dl` value that the API refuses in a
+    `global_speed_limit`. Only a request body sets `plugin_drm`: the API ignores it and the plugin
+    flag words in `serve` and in `services.<TAG>.dl`. A `serve` or `services.<TAG>.dl` value that the API refuses in a
     request body, `workers: 0` for example, makes each job that uses it fail at submit with
     `400 INVALID_PARAMETERS`. The API maximum of `workers`, `max_adaptive_workers` and `downloads`
     does not apply to these values.

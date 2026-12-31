@@ -1,10 +1,13 @@
 """Download job admission: one checked, merged and allowed job spec for a create and for a retry."""
 
 import asyncio
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
 
+from tests.drm_plugins import EXAMPLE
+from unshackle.core import plugins
 from unshackle.core.api import handlers, job_admission
 from unshackle.core.api.errors import APIError
 from unshackle.core.remote_protocol import APIErrorCode
@@ -130,13 +133,18 @@ def test_a_bad_config_default_that_a_later_layer_replaces_is_not_read(server, mo
 
 @pytest.mark.parametrize(
     ("serve", "services"),
-    [({"plugin_drm": "exampledrm"}, {}), ({}, {"EXAMPLE": {"dl": {"plugin_drm": "exampledrm"}}})],
-    ids=["serve", "services"],
+    [
+        ({"plugin_drm": "exampledrm"}, {}),
+        ({}, {"EXAMPLE": {"dl": {"plugin_drm": "exampledrm"}}}),
+        ({"exampledrm": True}, {}),
+        ({}, {"EXAMPLE": {"dl": {"exampledrm": True}}}),
+    ],
+    ids=["serve", "services", "serve_flag_word", "services_flag_word"],
 )
 def test_a_job_takes_plugin_drm_from_its_body_only(server, monkeypatch, serve, services):
-    from unshackle.core import run_plan
-
-    monkeypatch.setattr(run_plan.plugins, "flagged", lambda plugin_id: plugin_id == "exampledrm")
+    monkeypatch.setattr(
+        plugins, "PLUGINS", {"exampledrm": dataclasses.replace(EXAMPLE, id="exampledrm", dl_flag="exampledrm")}
+    )
     monkeypatch.setattr(handlers.config, "serve", serve)
     monkeypatch.setattr(handlers.config, "services", services)
     assert admit({}).params["plugin_drm"] is None

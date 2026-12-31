@@ -556,12 +556,14 @@ def apply_service_dl_overrides(ctx: click.Context, service_dl_config: dict[str, 
     It skips ``ROUTING_PARAMS``: ``Services.resolve_command`` sets them before the service loads, and an API job
     takes them from its request."""
     params_by_name = {param.name: param for param in ctx.command.params if param.name}
+    flags = flag_ids(ctx)
     for name, value in normalize_dl_config(service_dl_config).items():
         if name in ROUTING_PARAMS:
             continue
         param = params_by_name.get(name)
         if param is None:
-            log.warning(f"Ignoring unknown dl option '{name}' in service config")
+            if name not in flags:
+                log.warning(f"Ignoring unknown dl option '{name}' in service config")
             continue
         if name not in ctx.params:
             log.debug(f"Skipping service dl override '{name}': not present in this context")
@@ -775,7 +777,7 @@ class DiskCheck:
 
 
 class DlCommand(Services):
-    """The dl command, with the ``--<word>`` flag of each loaded DRM plugin that declares one.
+    """The dl command, with the ``--<word>`` flag and the ``--no-<word>`` switch of each loaded DRM plugin with a flag.
 
     Over ``--remote`` it also takes a flag that the server lists for the service (``parse_args``).
     """
@@ -796,53 +798,122 @@ class DlCommand(Services):
         try:
             return super().parse_args(ctx, args)
         except click.NoSuchOption as e:
-            word = e.option_name
-            if not word.startswith("--") or word not in args or any(a in ctx.help_option_names for a in args):
+            option = e.option_name
+            if not option.startswith("--") or option not in args or any(a in ctx.help_option_names for a in args):
                 raise
             rest = list(args)
-            rest.remove(word)
+            rest.remove(option)
             parsed = super().parse_args(ctx, rest)
-            if not (plugin_id := server_plugin_flag(ctx, word[2:])):
+            name = ctx._protected_args[0] if ctx._protected_args else None
+            flags = {} if ctx.params.get("plugin_drm") else server_plugin_flags(ctx, name)
+            word = option[2:]
+            if word in flags:
+                ctx.params["plugin_drm"] = flags[word]
+            elif word.startswith("no-") and word[3:] in flags:
+                ctx.params["plugin_drm"] = None
+            else:
                 raise e from None
-            ctx.params["plugin_drm"] = plugin_id
             ctx.set_parameter_source("plugin_drm", ParameterSource.COMMANDLINE)
             return parsed
 
+    def resolve_command(
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        """Resolve the service, then apply a plugin flag word of its ``services.<TAG>.dl`` (``config_plugin_drm``).
 
-def server_plugin_flag(ctx: click.Context, word: str) -> str | None:
-    """The plugin id that the remote server of the run gives the dl flag ``--<word>`` of the service, else None.
+        Only a command-line run passes here: a REST job and a served session build dl without this group. Shell
+        completion skips it.
+        """
+        cmd_name, cmd, rest = super().resolve_command(ctx, args)
+        if cmd_name and not ctx.resilient_parsing:
+            config_plugin_drm(ctx, cmd_name, logging.getLogger("download"))
+        return cmd_name, cmd, rest
+
+
+SERVER_PLUGIN_FLAGS = "dl.server_plugin_flags"
+"""The ``ctx.meta`` key of the plugin flags that the remote server lists for the service of the run."""
+
+
+def flag_ids(ctx: click.Context) -> dict[str, str]:
+    """The plugin id of each dl flag word of the run: a loaded plugin first, then a flag that the remote server lists."""
+    local = {plugin.dl_flag: plugin.id for plugin in plugins.plugins().values() if plugin.dl_flag}
+    return {**ctx.meta.get(SERVER_PLUGIN_FLAGS, {}), **local}
+
+
+def config_plugin_drm(ctx: click.Context, name: str, log: logging.Logger) -> None:
+    """Set ``plugin_drm`` as ``--<word>`` does when ``services.<TAG>.dl`` sets one plugin flag word to true.
+
+    A plugin flag or ``--no-<word>`` on the command line wins. Two words set to true apply neither.
+    """
+    names = {param.name for param in ctx.command.params}
+    service_dl = (ci_get(config.services, Services.get_tag(name)) or {}).get("dl") or {}
+    unknown = {word: value for word, value in normalize_dl_config(service_dl).items() if word not in names}
+    if ctx.params.get("remote") and not unknown.keys() <= flag_ids(ctx).keys():
+        ctx.meta[SERVER_PLUGIN_FLAGS] = server_plugin_flags(ctx, name)
+    if ctx.get_parameter_source("plugin_drm") not in (None, ParameterSource.DEFAULT, ParameterSource.DEFAULT_MAP):
+        return
+    flags = flag_ids(ctx)
+    on = []
+    for word, value in unknown.items():
+        if word not in flags or value is None or value is False:
+            continue
+        if value is True:
+            on.append(word)
+        else:
+            log.warning(f"Failed to apply service dl override '{word}'={value!r}: expected true or false")
+    if len(on) > 1:
+        log.warning(f"Ignoring service dl overrides {', '.join(map(repr, on))}: one DRM plugin only")
+    elif on:
+        ctx.params["plugin_drm"] = flags[on[0]]
+
+
+def server_plugin_flags(ctx: click.Context, name: str | None) -> dict[str, str]:
+    """The plugin id of each dl flag that the remote server of the run lists for service ``name``; empty when not remote.
 
     A run that no setting can route remote skips ``get_tag``, which loads every service to match an alias. A refused
     API key or an unknown server name raises its own ClickException from the list fetch.
     """
-    name = ctx._protected_args[0] if ctx._protected_args else None
     configured = (((svc or {}).get("dl") or {}).get("remote") for svc in config.services.values())
-    if not name or ctx.params.get("plugin_drm") or not (ctx.params.get("remote") or any(configured)):
-        return None
+    if not name or not (ctx.params.get("remote") or any(configured)):
+        return {}
     try:
         routing = Services.routing(ctx, Services.get_tag(name))
     except click.ClickException:
-        return None
+        return {}
     if not routing.get("remote"):
-        return None
+        return {}
     from unshackle.core.remote_service import find_remote_service
 
     services = Services.fetch_remote_services(routing.get("server")) or []
     flags = (find_remote_service(services, name) or {}).get("plugin_flags")
-    plugin_id = flags.get(word) if isinstance(flags, dict) else None
-    return plugin_id if isinstance(plugin_id, str) else None
+    if not isinstance(flags, dict):
+        return {}
+    return {word: plugin_id for word, plugin_id in flags.items() if isinstance(plugin_id, str)}
 
 
 @functools.cache
 def plugin_flags(flagged: tuple[plugins.DrmPlugin, ...]) -> tuple[click.Option, ...]:
-    """The dl flag of each plugin, the same objects on each call: click orders the parsed options by identity."""
+    """The dl flag and the ``--no-<word>`` switch of each plugin, the same objects on each call.
+
+    Click orders the parsed options by identity. ``--no-<word>`` has the value ``-``, which its callback makes None:
+    rich-click finds a flag with an empty value by its name, which every plugin flag shares. No plugin id has a ``-``.
+    """
     return tuple(
-        click.Option(
-            [f"--{plugin.dl_flag}", "plugin_drm"],
-            flag_value=plugin.id,
-            help=plugin.dl_flag_help or f"License with the {plugin.label} DRM plugin.",
-        )
+        option
         for plugin in flagged
+        for option in (
+            click.Option(
+                [f"--{plugin.dl_flag}", "plugin_drm"],
+                flag_value=plugin.id,
+                help=plugin.dl_flag_help or f"License with the {plugin.label} DRM plugin.",
+            ),
+            click.Option(
+                [f"--no-{plugin.dl_flag}", "plugin_drm"],
+                flag_value="-",
+                callback=lambda ctx, param, value: None if value == "-" else value,
+                help="Ignore the plugin flag word in the dl config of the service for this run.",
+            ),
+        )
     )
 
 

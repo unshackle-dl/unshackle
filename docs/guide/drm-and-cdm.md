@@ -684,8 +684,11 @@ merged file once. The README of each plugin gives its device files, its tools an
   Widevine device licenses only the Widevine tracks of the run.
 
   The service must declare a licence path for the plugin. Without one, the run stops before the service starts with
-  `<service> cannot license with the <label> DRM plugin`. Without the flag, a run behaves as before, and the
-  `dl` config block cannot set the flag. A plugin whose word is already a `dl` option does not load.
+  `<service> cannot license with the <label> DRM plugin`. Without the flag, a run behaves as before. To make the
+  plugin the default of one service on the command line, set its word to `true` in
+  [`services.<TAG>.dl`](../reference/configuration/services.md); `--no-<word>` turns that default off for one run.
+  The global `dl` block does not take the word. A plugin whose word or `no-<word>` is already a `dl` option does not
+  load.
   Over `--remote`, the client sends the request to the server, which refuses it with
   `No loaded DRM plugin with a dl flag has the id '<id>'` when it does not load that plugin. A REST download
   job takes the plugin id as `plugin_drm`, from its request body only: the job ignores a `plugin_drm` in `serve`

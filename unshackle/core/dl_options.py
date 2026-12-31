@@ -11,8 +11,8 @@ from unshackle.core.utils.service_params import cast_service_options
 DL_OPTION_ALIASES = {"range": "range_", "list": "list_"}
 DL_OPTION_API_NAMES = {click_name: api_name for api_name, click_name in DL_OPTION_ALIASES.items()}
 NO_CONFIG_DEFAULT = "plugin_drm"
-"""The dl option that no config block sets: a run licenses with a DRM plugin only when its command line or REST job
-asks for it."""
+"""The dl option that no config block sets by this name. A command-line run also takes a plugin flag word from
+``services.<TAG>.dl`` (``config_plugin_drm`` in dl); a REST job takes it from its request only."""
 
 RemoteKind = Literal["langs", "audio_codecs", "flag", "value"]
 
@@ -131,9 +131,8 @@ DL_OPTIONS: dict[str, ApiOption | None] = {
 """Every dl option, by its API and config name (``DL_OPTION_ALIASES`` gives the click name where it differs).
 
 An option the REST API takes has an ``ApiOption``; a ``CLI_ONLY`` option never reaches dl from the API.
-``plugin_drm`` has a click option only while a DRM plugin with a dl flag is loaded (no config block sets it, see
-``NO_CONFIG_DEFAULT``). Over ``--remote``, ``DlCommand.parse_args`` also sets it from a flag that the server lists in
-``plugin_flags``.
+``plugin_drm`` has a click option only while a DRM plugin with a dl flag is loaded (see ``NO_CONFIG_DEFAULT``).
+Over ``--remote``, ``DlCommand.parse_args`` also sets it from a flag that the server lists in ``plugin_flags``.
 """
 
 DEFAULT_DOWNLOAD_PARAMS: dict[str, Any] = {name: option.default for name, option in DL_OPTIONS.items() if option}
