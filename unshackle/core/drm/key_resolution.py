@@ -63,7 +63,7 @@ from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES
 from unshackle.core.utilities import log_event
 from unshackle.core.utils.redact import redact_secrets
 from unshackle.core.utils.subprocess import ffmpeg_decodes
-from unshackle.core.vaults import KeySource, Vaults, pair_text
+from unshackle.core.vaults import KeySource, Vaults, pair_text, source_label
 
 if TYPE_CHECKING:
     from unshackle.core.remote_service import ServerVault
@@ -429,7 +429,7 @@ class ContentKeyResolver:
                 for kid, key in bad.items():
                     if kid not in kids:
                         continue
-                    bad_pair = f"{pair_text(kid, key)} from {kids[kid].name} was bad"
+                    bad_pair = f"{pair_text(kid, key)} from {source_label(kids[kid])} was bad"
                     if retry:
                         self.log.warning(f"{bad_pair}, trying other vaults")
                     else:

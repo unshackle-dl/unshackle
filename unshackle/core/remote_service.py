@@ -945,6 +945,7 @@ class ServerVault:
     """
 
     name = "server_cdm"
+    label = "server vault"
     local = False
     report_now = True
 

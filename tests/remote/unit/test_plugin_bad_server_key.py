@@ -131,7 +131,7 @@ def wrong_key(track_id: str, bridged: bool = False) -> str:
 )
 @pytest.mark.parametrize("cdm_only", [False, True], ids=["vaults", "cdm-only"])
 def test_a_bad_server_vault_key_is_reported_and_the_server_key_that_replaces_it_decrypts(
-    tmp_path: Path, decodes: list[bytes], cdm_only: bool, bridged: bool, batch: bool
+    tmp_path: Path, decodes: list[bytes], cdm_only: bool, bridged: bool, batch: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     server = PoisonedServer(bridged=bridged, batch=batch)
     local = None if cdm_only else MemoryVault()
@@ -140,6 +140,7 @@ def test_a_bad_server_vault_key_is_reported_and_the_server_key_that_replaces_it_
 
     assert server.reported == [(KID, BAD)]
     assert server.asked == [("vid", KID)] * (1 if batch else 2)
+    assert any("from server vault was bad, trying other vaults" in message for message in caplog.messages)
     assert decodes == [bytes.fromhex(BAD), bytes.fromhex(GOOD)]
     assert path.read_bytes() == PLAIN
     assert local is None or local.told == [(KID, BAD)]

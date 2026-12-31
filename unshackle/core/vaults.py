@@ -46,6 +46,11 @@ class KeySource(Protocol):
     def flag_bad_key(self, service: str, kid: UUID | str, key: str, source: str) -> None: ...
 
 
+def source_label(source: KeySource) -> str:
+    """The name of the source of a content key in a log line or an error: its ``label`` when it has one, else its ``name``."""
+    return getattr(source, "label", source.name)
+
+
 class Vaults:
     """The key vaults of a run, and its key ledger: where each content key in use came from, and what follows.
 
@@ -396,7 +401,9 @@ class Vaults:
                 if new == key or not self.held_locally(kid, new):
                     self.licensed({kid: new})
             elif new == key and source is sources.get(kid):
-                raise ValueError(f"{pair_text(kid, key)} from {source.name} was bad and no other source has the key")
+                raise ValueError(
+                    f"{pair_text(kid, key)} from {source_label(source)} was bad and no other source has the key"
+                )
 
     def _write(self, write: Any) -> None:
         """Queue a vault write on the one writer thread, so a track does not wait on it and writes keep their order."""

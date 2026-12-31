@@ -139,6 +139,17 @@ def test_a_licence_key_that_replaces_a_bad_local_pair_is_stored(tmp_path) -> Non
     assert local.get_key(KID, "SVC") == GOOD
 
 
+def test_the_error_names_the_server_vault_by_its_label() -> None:
+    from unshackle.core.remote_service import ServerVault
+
+    source = ServerVault(SimpleNamespace())  # type: ignore[arg-type]
+    vaults = vaults_of()
+    vaults.supplied(KID, BAD, source)
+
+    with pytest.raises(ValueError, match="from server vault was bad and no other source has the key"):
+        vaults.relicensed({KID: BAD}, {KID: BAD}, {KID: source})
+
+
 def test_the_same_key_again_from_its_vault_raises() -> None:
     remote = MemoryVault({KID: BAD}, local=False)
     vaults = vaults_of(remote)
