@@ -1,5 +1,5 @@
 import re
-from typing import Optional
+from itertools import pairwise
 
 TIMESTAMP = r"(?:\d+:)?\d{2}:\d{2}\.\d{3}"
 TIMING = re.compile(rf"^({TIMESTAMP})[ \t]+-->[ \t]+({TIMESTAMP})(.*)$")
@@ -16,7 +16,7 @@ def timestamp_ms(ts: str) -> int:
     return ((hours * 60 + minutes) * 60 + seconds) * 1000 + int(ms)
 
 
-def merge_segmented_webvtt(vtt_raw: str, segment_durations: Optional[list[int]] = None, timescale: int = 1) -> str:
+def merge_segmented_webvtt(vtt_raw: str, segment_durations: list[int] | None = None, timescale: int = 1) -> str:
     """
     Merge concatenated Segmented WebVTT documents into a single document.
 
@@ -37,7 +37,7 @@ def merge_segmented_webvtt(vtt_raw: str, segment_durations: Optional[list[int]] 
     """
     cues: list[list[str]] = []
     headers: list[str] = []
-    prev: Optional[list[str]] = None
+    prev: list[str] | None = None
     prev_end_ms = 0
 
     for block in re.split(r"\n[ \t]*\n", vtt_raw.replace("\r\n", "\n").replace("\r", "\n")):
@@ -93,14 +93,45 @@ def rebase_webvtt(text: str, offset_ms: int, segment_ms: int = 0) -> str:
     return shift_webvtt(text, -offset_ms)
 
 
+def timestamp(ms: int) -> str:
+    return f"{ms // 3_600_000:02}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+
+
 def shift_webvtt(text: str, delta_ms: int) -> str:
     """Add delta_ms to every cue time, clamped at 0."""
 
     def shift(ts: str) -> str:
-        ms = max(timestamp_ms(ts) + delta_ms, 0)
-        return f"{ms // 3_600_000:02}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+        return timestamp(max(timestamp_ms(ts) + delta_ms, 0))
 
     return CUE_TIMES.sub(lambda m: f"{m[1]}{shift(m[2])}{m[3]}{shift(m[4])}", text)
+
+
+def trim_webvtt(text: str, low_ms: int, high_ms: int) -> str:
+    """Keep the cues that overlap low_ms to high_ms, cut to that window and moved to start at zero.
+
+    Cue settings and the other blocks (header, STYLE, REGION, NOTE) stay as they are.
+    """
+
+    def cut(m: re.Match[str]) -> str:
+        start, end = (timestamp(min(max(timestamp_ms(t), low_ms), high_ms) - low_ms) for t in (m[2], m[4]))
+        return f"{m[1]}{start}{m[3]}{end}"
+
+    blocks = [
+        CUE_TIMES.sub(cut, block)
+        for block in re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n").strip("\n"))
+        if not (cue := CUE_TIMES.search(block)) or (timestamp_ms(cue[4]) > low_ms and timestamp_ms(cue[2]) < high_ms)
+    ]
+    return "\n\n".join(blocks) + "\n"
+
+
+def cut_webvtt(text: str, windows: list[tuple[int, int, int]]) -> str:
+    """Join the cues of each (file start, duration, output start) window in ms, in order, moved to its output start.
+
+    A cue that two adjacent windows cut becomes one cue again; merge_segmented_webvtt drops cue ids and NOTE blocks.
+    """
+    return merge_segmented_webvtt(
+        "\n\n".join(shift_webvtt(trim_webvtt(text, start, start + length), at) for start, length, at in windows)
+    )
 
 
 def webvtt_block_offsets(texts: list[str], bounds_ms: list[int]) -> list[int]:
@@ -112,15 +143,16 @@ def webvtt_block_offsets(texts: list[str], bounds_ms: list[int]) -> list[int]:
     This assumes each block's MPEGTS is the first video PTS of the same block.
     """
     offsets, offset = [], 0
-    for text, start, end in zip(texts, bounds_ms, bounds_ms[1:]):
+    for text, (start, end) in zip(texts, pairwise(bounds_ms), strict=False):
         cues = [(timestamp_ms(m[2]), timestamp_ms(m[4])) for m in CUE_TIMES.finditer(text)]
         local = TIMESTAMP_MAP_LOCAL.search(text)
         restart = start - (timestamp_ms(local[1]) if local else 0)
 
-        def inside(shift: int) -> int:
-            return sum(cue_start + shift < end and cue_end + shift > start for cue_start, cue_end in cues)
-
-        if inside(restart) > inside(offset):
+        at_restart, at_offset = (
+            sum(cue_start + shift < end and cue_end + shift > start for cue_start, cue_end in cues)
+            for shift in (restart, offset)
+        )
+        if at_restart > at_offset:
             offset = restart
         offsets.append(offset)
     return offsets

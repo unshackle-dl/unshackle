@@ -57,18 +57,9 @@ Two kinds of members matter: **class variables** that give the details of the se
 
 ### Class variables
 
-Declared at the top of your service class, these are static descriptors:
-
-| Class variable | Type | Purpose |
-|---|---|---|
-| `ALIASES` | `tuple[str, ...]` | Alternate tags the service answers to, in any case (resolved by `Services.get_tag`). |
-| `GEOFENCE` | `tuple[str, ...]` | ISO region codes the service requires; empty means no geofence. unshackle treats the first entry as the "main region" for automatic proxy selection. |
-| `GEOBLOCK` | `tuple[str, ...]` | ISO region codes where the service refuses to work; every other region is allowed. Use it for a service that works worldwide except in its home market. |
-| `VAULT_TAG` | `Optional[str]` | Overrides the key-vault namespace; defaults to the service's own tag. |
-| `AUTH_METHODS` | `Optional[tuple[str, ...]]` | Accepted auth methods (`"cookies"` / `"credentials"`). When `None`, the REST `/services` endpoint infers them from `authenticate()`. |
-| `ANONYMOUS_SEARCH` | `bool` | `search()` needs no login and no state from `authenticate()`. A search then skips the cookie load, `authenticate()` and the cookie save. Default `False`. |
-| `ANIME` | `bool` | The catalogue is anime, so metadata lookups prefer AniList. A title's own `anime` flag overrides it. |
-| `DAILY` | `bool` | The catalogue is daily/date-based, so unshackle names episodes by air date. A title's own `daily` flag overrides it. |
+Declared at the top of your service class, class variables such as `ALIASES`, `GEOFENCE` and
+`NO_SUBTITLES` describe the service to the framework. The attributes table of
+[`Service`][unshackle.core.service.Service] in the Service API gives each one, with its type and purpose.
 
 ### Required methods
 
@@ -86,15 +77,18 @@ These are abstract. A service will not load unless it defines all three:
 - **`search()`**: raises `NotImplementedError` by default. Write it so that the
   `search` command can operate. unshackle calls `authenticate()` first, unless the
   service sets `ANONYMOUS_SEARCH`.
-- **DRM license hooks**: `get_widevine_service_certificate`, `get_widevine_license`,
-  `get_playready_license` (delegates to Widevine by default), and
-  `get_clearkey_license` (returns `None` by default). See [DRM hooks](#drm-hooks) below.
-- **`request_input(prompt)`**: prompts the user. It goes through the remote-dl input
+- **`get_titles()`** for `dl --list-titles`: unshackle calls `authenticate()` first, unless
+  the service sets `ANONYMOUS_LIST_TITLES`.
+- **Licence callbacks**: see [DRM hooks](#drm-hooks) below.
+- **`request_input(prompt, qr=None)`**: prompts the user. It goes through the remote session input
   bridge, the REST download job relay, or the rich console.
-- **`wait_for_approval(message, check, timeout, interval=3.0)`**: shows a message, then
+- **`wait_for_approval(message, check, timeout, interval=3.0, qr=None)`**: shows a message, then
   calls `check` until it returns a value. Use it for a login that the user approves on
-  another device, such as a pair code. A remote-dl session shows the message as a log
-  line, and a REST download job shows it as the job's `notice`.
+  another device, such as a pair code. A remote session shows the message as a log
+  line, and a REST download job shows it as the job's `notice`. Both methods take `qr`, the
+  text of a QR code to scan, and the terminal or UI that shows the user the message draws it.
+  When the login API gives only a PNG, `read_qr_image(data)` in `unshackle.core.console`
+  gives the text.
 - **Event callbacks**: `on_segment_downloaded`, `on_track_downloaded`,
   `on_track_decrypted`, `on_track_repacked`, `on_track_multiplex` let a service react to
   pipeline events.
@@ -102,35 +96,25 @@ These are abstract. A service will not load unless it defines all three:
 ### What `__init__` wires up for you
 
 You rarely override `__init__`. The base constructor takes the Click context and sets
-up the objects your methods rely on:
+up the objects your methods rely on, such as `self.session`, `self.cache` and `self.track_request`.
+The attributes table of [`Service`][unshackle.core.service.Service] lists each one.
+[Request and HTTP session objects](#request-and-http-session-objects) explains the main ones.
 
-| Attribute | What it is |
-|---|---|
-| `self.config` | The merged service config (see [Request and HTTP session objects](#request-and-http-session-objects)). |
-| `self.log` | A `logging.Logger` named after your class. |
-| `self.session` | A ready-to-use HTTP session (headers, retries, and proxy applied). Send every request through it: with a proxy active, a request from service code that does not go through the proxy logs a warning. A separate HTTP session that goes direct on purpose sets `proxy_exempt = True`. |
-| `self.cache` | A generic key/value `Cacher` namespaced to the service. |
-| `self.title_cache` | A region- and account-aware `TitleCacher`. |
-| `self.cache_dir` | `config.directories.cache / <ServiceName>`. |
-| `self.credential` | The active `Credential`, or `None` until authenticated. |
-| `self.track_request` | A `TrackRequest` describing the requested codecs, ranges, and best-available flag (see below). |
-
-The constructor also resolves proxies: it reads `--proxy` and the `proxy_query` and
-`proxy_provider` context params that `dl` derives from it, consults the per-service
-`proxy_map`, and, if `GEOFENCE` is set and you did not give an explicit proxy, does a live
-IP check and auto-fetches a proxy to `GEOFENCE[0]` when it detects a geoblock. A
-`GEOBLOCK` hit with no `GEOFENCE` stops the run with a "not available in your region"
-error, because there is no main region to fetch a proxy for; pass `--proxy` yourself.
-A proxy whose exit is in a `GEOBLOCK` region stops the run the same way.
+The constructor also resolves proxies: it reads `--proxy`, which `dl` and `search` have already
+resolved through the per-service `proxy_map`. Without an explicit proxy, it does a live IP check
+and, when it detects a geoblock, fetches a proxy to the first `GEOFENCE` region that `GEOBLOCK`
+allows, as the attributes of [`Service`][unshackle.core.service.Service] give. When no such region
+is left, the run stops with a "not available in your region" error; pass `--proxy` yourself.
+A proxy whose exit is in a `GEOBLOCK` region stops the run the same way. A proxy whose exit is
+outside `GEOFENCE` logs a warning and the run continues.
 See [Proxies and VPN](../guide/proxies-and-vpn.md).
 
 !!! note "`TrackRequest`"
-    `self.track_request` is a small dataclass built from the CLI: `codecs`
-    (from `--vcodec`, empty means "accept any"), `ranges` (from `--range`, default
-    `[Video.Range.SDR]`), `best_available`, and `generate_dv` (from `--generate-dv`).
-    Use it in `get_tracks` to decide which variants to fetch. A service that fetches
+    `self.track_request` is a [`TrackRequest`][unshackle.core.service.TrackRequest] built from the
+    CLI. Use it in `get_tracks` to decide which variants to fetch. A service that fetches
     the HYBRID variants itself must also fetch HDR10P when `generate_dv` is set and
     the title has no DV track, because unshackle prefers an HEVC HDR10+ base.
+    `get_tracks_for_variants` does this for you.
 
 ## Titles and the `Title` hierarchy
 
@@ -195,10 +179,25 @@ Each subclass adds its own required fields on top of `id_` and `service`:
     read: `album_artist`, `release_type`, `total_tracks`, `total_discs`, `genre`,
     `explicit`, `isrc`, `upc`, `copyright`, `label`, `lyrics`, `synced_lyrics`,
     `lyrics_suffix`, and `artwork_url`. Read the class for the current list. Give `lyrics` as
-    plain text: the tagger embeds it as is. With `synced_lyrics` (timed LRC or TTML) and
-    `lyrics_suffix` (`".lrc"`, `".ttml"`), unshackle also saves the timed lyrics beside the
-    final audio file under that suffix.
+    plain text: the tagger embeds it as is. With `synced_lyrics` (timed LRC, SRT or TTML) and
+    `lyrics_suffix` (`".lrc"`, `".srt"`, `".ttml"`), unshackle also saves the timed lyrics beside the
+    final audio file under that suffix. A `Song` refuses any other suffix. To make LRC or SRT
+    text from millisecond times, use `lrc_stamp`, `cues_to_lrc`, `lrc_to_cues` and `cues_to_srt` from `unshackle.core.music`.
     You can set these fields in `get_tracks()` too, and a remote client gets them back.
+
+    For a playlist whose songs keep the tags of their own album, give `position` (a positive integer,
+    from 1) to every song. The track list, the download order and `-w` then use that number. The
+    tags, the file name and the folder keep `track`, `disc` and `album`. Set it in `get_titles()`,
+    because a remote client does not read it again after the listing. Such a song also needs an `id` that
+    stays the same in each listing: `position` does not identify it.
+
+    `Album` and `Music` take the facts of the collection itself: `kind`, `title`, `artist`, `year`,
+    `total_tracks`, `total_discs`, `artwork_url`, `total_duration`, `owner` and `description`. A
+    remote client gets all of them. When every song has the same `album` and `album_artist`, the listing
+    takes a `title`, `artist` or `year` that you do not give, and the release date, quality, genre and
+    label, from the first song. The listing of any other collection, such as a playlist of single songs,
+    has no line for them. `build_music_from_songs` uses the same test before it takes the title, artist, year, artwork or
+    totals from the songs.
 
     The tagger also falls back to `Song.data` for fields the constructor did not get, such
     as the composer or a full release date. It reads the top level of that dict and a
@@ -210,13 +209,18 @@ Each subclass adds its own required fields on top of `id_` and `service`:
     bitrate it offers for a `Song`**. The framework then selects one with its usual audio
     options, `-a`/`--acodec` and `--abitrate`, and its usual audio sorting. A movie or an
     episode uses the same options. `-q`/`--quality` sets the video height only and does not
-    apply to music. `Audio` has no `bit_depth` or `sample_rate` field. Therefore `bitrate`
-    separates a hi-res FLAC from a CD FLAC, and the audio sort already ranks it.
+    apply to music. The audio sort ranks a hi-res FLAC above a CD FLAC by `bitrate`. Set
+    `bit_depth` and `sample_rate` (Hz) on each `Audio` track, and `--list` shows them for a
+    `Song` as "24-bit / 96 kHz", so do not write that text into `name`. The same two keys in
+    `Song.data` give the Hi-Res badge in the release listing.
+
+    When the first song's `Song.data` has no bit depth or sample rate, or a lower one, `dl`
+    copies them from the best selected lossless track (FLAC, ALAC or PCM) of the first song.
+    If that changes the Quality row, `dl` shows the release header again. A lossy track
+    changes nothing.
 
     A `Song` is an ordinary `Title` on the one generic download path. unshackle has no
-    music-specific service API and no separate music download loop. The
-    `GROUP_AUDIO_DOWNLOADS` flag, `get_music_track_options` and `get_music_collection_label`
-    no longer exist, and a music service does not need them.
+    music-specific service API and no separate path for music.
 
     Core picks the container of a `Song` from the codec in the downloaded file, so a music
     service does not rename the track path. Read
@@ -271,26 +275,56 @@ The main attributes include `url` (a string or list of strings), `language` (a
 descriptor-specific state stashed in `track.data["hls"]` / `track.data["dash"]`. If you
 do not give a `name`, unshackle derives a human-readable name from the language.
 
+When each URL of a `URL` track costs a request, give the track an empty `url` and set
+`track.resolve_url` to a callable that returns the URL. unshackle calls it only for a
+track that it downloads. Over `--remote`, the client asks the server for the URL of
+each track it downloads, and the server calls the callable then. A track whose callable
+fails gets no URL, and its download fails.
+
+When the service has the media playlist of an HLS track as text and no playlist URL, set
+`track.data["hls"]["playlist_text"]` to the text, and set `url` to a URL that its segment URIs
+resolve against. unshackle downloads from the text and does not fetch a playlist. A `from_file`
+playlist works the same way. Over `--remote` and in an export, the text goes with the track,
+but a `file:` URL does not. The client accepts the text only as a media playlist whose segment
+URIs are absolute `http` or `https` URLs, and drops the track otherwise.
+
 ### `Video`
 
 `Video` adds `codec`, `range`, `bitrate`, `width`, `height`, `fps`, `scan_type`, and
 closed-caption descriptors. The relevant enums:
 
-- **`Video.Codec`**: `AVC` (H.264), `HEVC` (H.265), `VC1`, `VP8`, `VP9`, `AV1`, `LCEVC`.
+- **`Video.Codec`**: `AVC` (H.264), `HEVC` (H.265), `VVC` (H.266), `VC1`, `VP8`, `VP9`, `AV1`, `LCEVC`.
 - **`Video.Range`**: `SDR`, `HLG`, `HDR10`, `HDR10P` (HDR10+), `VIVID` (HDR Vivid), `DV` (Dolby
-  Vision), and `HYBRID`. `HYBRID` is special: it tells the pipeline to select both an HDR10(+) base and
-  a DV track and merge the DV RPU onto the HDR10 track with `dovi_tool` (see
+  Vision), and `HYBRID`. `HYBRID` is special: it tells the pipeline to select both an HDR10(+) or PQ HDR Vivid base and
+  a DV track and merge the DV RPU onto the base track with `dovi_tool` (see
   [Dolby Vision hybrid](#dolby-vision-and-hybrid)).
 
 !!! note "Bitrate units"
     Both `Video` and `Audio` store `bitrate` in **bits per second** (rounded up). The
     string form displays kb/s, and `--vbitrate` and `--abitrate` compare in kb/s.
 
+When the file of a track also holds a track of another kind, set `track.data["own_stream_only"] = True`
+on the track. The mux then takes from that file only the track of the same kind: the video of a video
+track, or the audio of an audio track. Use it for a video file with in-band audio that the
+service also gives as audio tracks, or for an audio version that comes as a whole video file.
+The value also goes to a `--remote` client. A track without it muxes everything in its file.
+
+When an audio track is a different mix of the film (a family-friendly mix, a commentary, an
+isolated score), set `track.data["audio_variant"] = True` on it and give each mix its own `name`.
+For each language (and each codec when `-a` names more than one), selection keeps the best
+unmarked track and also the best marked track of each name, after the `-a`, `--channels`,
+`--abitrate` and language filters. Marked tracks without a name count as one mix. The main
+track comes first and keeps the default flag; a marked track gets it only when its language has
+no unmarked track. The value also goes to a `--remote` client. Without the mark, selection
+keeps one track per language.
+
 ### `Audio`
 
 `Audio` adds `bitrate`, `channels`, `joc` (Joint Object Coding, the Atmos indicator),
-and `descriptive`. `Audio.Codec` covers `AAC`, `AC3` (`DD`), `EC3` (`DD+`), `AC4`,
-`OPUS`, `OGG` (Vorbis), `DTS`, `DTSX`, `DTSHD`, `MPEGH`, `AV3A` (Audio Vivid), `ALAC`, `FLAC`, and `MP3`. The `atmos` property is `True` when
+`descriptive`, `bit_depth` and `sample_rate` (Hz). DASH sets `sample_rate` from
+`audioSamplingRate`, ISM from `SamplingRate`, and HLS sets both from the `BIT-DEPTH` and
+`SAMPLE-RATE` attributes when the playlist has them. A service sets `bit_depth` itself. `Audio.Codec` covers `AAC`, `AC3` (`DD`), `EC3` (`DD+`), `AC4`,
+`OPUS`, `OGG` (Vorbis), `DTS`, `DTSX`, `DTSHD`, `MPEGH`, `AV3A` (Audio Vivid), `ALAC`, `FLAC`, `MP3`, and `PCM`. The `atmos` property is `True` when
 `joc` is set (or when `extra` flags it).
 
 ### `Subtitle`
@@ -300,8 +334,8 @@ and `descriptive`. `Audio.Codec` covers `AAC`, `AC3` (`DD`), `EC3` (`DD+`), `AC4
 and `sdh`, and `forced` cannot combine with either. `Subtitle.Codec` includes `SubRip`
 (SRT), `WebVTT` (VTT), `SubStationAlpha`/`SubStationAlphav4` (SSA/ASS),
 `TimedTextMarkupLang` (TTML), `SAMI`, `SCC`, and the box-encapsulated DASH formats `fTTML`
-(STPP) and `fVTT` (WVTT). Subtitles receive post-download normalization
-(segment merging, WebVTT sanitization, format conversion, and optional SDH stripping),
+(STPP) and `fVTT` (WVTT). Subtitles receive post-download normalisation
+(segment merging, WebVTT sanitisation, format conversion, and optional SDH stripping),
 all documented for users in [Subtitles](../guide/subtitles.md).
 
 ### Chapters and attachments
@@ -356,12 +390,26 @@ A typical `get_tracks` therefore looks like fetching the manifest text with
     language. For HLS, `to_tracks` uses this fallback directly for the primary track,
     because HLS variants carry no language.
 
+DASH and HLS `to_tracks` skip a Representation or variant whose codec unshackle does not
+know, and log one warning with its codec string. They raise `ValueError` only when they skip at
+least one and no track is left.
+
+An HLS master can list one rendition in several audio groups. `to_tracks` makes one track from it, and
+`track.data["hls"]["media"]` holds the entry of the group with the lowest variant `BANDWIDTH`. If you
+read a bitrate from its `group_id`, the value can be lower than the real one, because the master does
+not say for which group the file was encoded.
+
 ### Segment-filtering hooks
 
 - **HLS**: set `track.OnSegmentFilter(segment)` to drop unwanted segments (ads/bumpers).
-  A dropped segment is invisible to the whole download: unshackle ignores its `EXT-X-KEY`
-  and its `EXT-X-DISCONTINUITY`, so a clear ad break inside an encrypted track does
-  not disturb decryption.
+  An `EXT-X-KEY` applies to each later segment until the next `EXT-X-KEY` with the same
+  `KEYFORMAT`, or with another `METHOD`, also when the filter or `--sample` drops the segment
+  that carries it. `METHOD=NONE` ends every `EXT-X-KEY`. unshackle ignores an `EXT-X-KEY` that
+  applies to dropped segments only: no licence, no request and no new decryption. It also
+  ignores the `EXT-X-DISCONTINUITY` of a dropped segment. A dropped ad break thus does not
+  disturb decryption when the playlist repeats the `EXT-X-KEY` of the title after the break.
+  Without the repeat, the segments after the break take the `EXT-X-KEY` of the ads, and
+  `METHOD=NONE` there makes them clear.
 - **DASH**: pass a `period_filter` callable to `to_tracks` to drop whole periods.
   unshackle automatically drops the caching-breadth periods that some services send, and the non-`content` segment types.
 
@@ -373,31 +421,46 @@ A typical `get_tracks` therefore looks like fetching the manifest text with
   When a period's fragment timeline starts again near 0, as in a stitched ad stream that
   packages each part of the title on its own, the merge moves that period to follow the
   periods it keeps before it. A timeline that continues is not changed, so the gaps of filtered ad
-  periods stay in it. Plain WebVTT periods and HLS subtitles across `EXT-X-DISCONTINUITY` blocks
+  periods stay in it. Audio that runs past a period join is cut where the next period
+  starts. Plain WebVTT periods and HLS subtitles across `EXT-X-DISCONTINUITY` blocks
   get the same treatment: fVTT through its tfdt, and WebVTT through its cue times, which move to
   the block's playlist start when that puts more cues inside the block.
+  A whole WebVTT file that the periods share downloads once. When the download drops a period
+  that lists the file, unshackle keeps only the cues of each kept period and moves them to
+  the start of that period in the output. The file start of a period is its
+  `presentationTimeOffset`, else its start in the manifest.
+- **DASH** periods can each have their own content key. unshackle groups the adjacent periods
+  that have the same init encryption and DRM into one key span. Before the first media segment,
+  it licenses the KID of each key span once. After the download, it decrypts each key span with
+  its own init segment and content keys, and joins the key spans in one file. A track with one
+  key span takes the usual path. A period that unshackle cannot license stops the download
+  before the first media segment, with a message that names the period.
 - **HLS** re-fetches the media playlist at download time, recovers `SUPPLEMENTAL-CODECS`
   from raw text (python-m3u8 drops it) to detect Dolby Vision composite streams, and uses
   the media-sequence-number IV for AES-128 keys that have no explicit IV.
-- **ISM** has no list of segments and no init segments: the parser synthesizes segment URLs
+- **Segments** of each format: unshackle inflates a segment body that is one whole gzip member
+  before the merge, up to a size limit. A CDN can send such a body with no `Content-Encoding`
+  header. Any other body stays as it is, such as AES-128 ciphertext that starts with the gzip magic.
+- **ISM** has no list of segments and no init segments: the parser synthesises segment URLs
   from the `<c>` fragment timeline, and rebuilds a `moov`/`ftyp` init box from `CodecPrivateData`
   (supported for AVC, HEVC, DV-over-HEVC, AAC, EC-3, and TTML). A track id covers the manifest
   URL, so a title you build from one ISM manifest per codec or range keeps every variant:
-  `Tracks.add` no longer reads the second manifest's tracks as duplicates of the first.
+  `Tracks.add` does not read the tracks of the second manifest as duplicates of the first.
 
 ## DRM hooks
 
 If a track carries DRM, the framework licenses and decrypts it, but it needs your
-service to talk to the platform's license server. unshackle recognizes six DRM systems:
+service to talk to the platform's licence server. unshackle recognises six DRM classes:
 
-| DRM class | System | License flow |
+| DRM class | System | Licence flow |
 |---|---|---|
-| `Widevine` | Widevine | CDM challenge → license server → content keys (`.wvd` device) |
-| `PlayReady` | PlayReady | CDM challenge (WRM header) → license server → content keys (`.prd` device) |
-| `ClearKeyCENC` | W3C `org.w3.clearkey` over CENC | JSON KID request → JWK set; no CDM |
+| `Widevine` | Widevine | CDM challenge → licence server → content keys (`.wvd` device) |
+| `PlayReady` | PlayReady | CDM challenge (WRM header) → licence server → content keys (`.prd` device) |
+| `ClearKeyCENC` | W3C `org.w3.clearkey` or W3C common PSSH over CENC | JSON KID request → JWK set; no CDM |
 | `ClearKey` | HLS AES-128 | content key fetched directly from a URI; no CDM, no challenge |
-| `MonaLisa` | Proprietary WASM DRM | keys extracted locally; no license server |
-| `BlowfishStripe` | Blowfish CBC stripe cipher | the service gives the per-track key; no CDM, no license server |
+| `SampleAES` | HLS SAMPLE-AES on MPEG-TS or packed audio | a `ClearKey` whose content key comes from the URI of the tag, or from a DRM plugin; unshackle builds it from the key tag |
+| `CustomDRM` | a system that a DRM plugin adds | `CustomDRM("<plugin id>", kids=..., data=...)`. For a plugin that holds its key, put the key in `data`. For a plugin that licenses locally, put only the data the plugin reads: unshackle licenses it at the licence step. For an HLS key tag that a plugin licenses, unshackle builds the `CustomDRM` itself (see [An EXT-X-KEY tag that a DRM plugin licenses](#an-ext-x-key-tag-that-a-drm-plugin-licenses)). For a plugin with a whole-file AES-CTR cipher, put the IV and the data the plugin reads: unshackle licenses it through `get_<plugin id>_license` at the licence step and decrypts it as a `ClearKeyCTR`. Any other plugin decrypts. Its README names the `data` it reads |
+| `ClearKeyCTR` | AES-128-CTR over a whole file | the service gives the IV and licenses the content key at the licence step; no CDM, no licence server |
 
 !!! warning "`ClearKey` vs `ClearKeyCENC`"
     Despite the shared prefix these are entirely different systems. `ClearKey` is HLS
@@ -407,46 +470,177 @@ service to talk to the platform's license server. unshackle recognizes six DRM s
 ### The service-side hooks
 
 The framework supplies the CDM and the decryption backend. Your service gives the network
-calls that must carry the CDM's challenge. Override the hooks that your platform
-needs:
+calls that must carry the CDM's challenge. Override the licence callbacks that your platform
+needs: `get_widevine_service_certificate`, `get_widevine_license`, `get_playready_license` and
+`get_clearkey_license`. Each one gets `challenge`, `title` and `track` as keyword arguments, and
+returns the licence as the server gives it, without decoding it. The base `get_playready_license` calls
+`get_widevine_license`, and the base `get_clearkey_license` returns `None`, so that the framework
+POSTs the challenge to the manifest `Laurl`. The [Service API](../reference/api/service.md) gives the
+signature and the return type of each callback.
 
-| Hook | Return | Purpose |
-|---|---|---|
-| `get_widevine_service_certificate(title, track, challenge)` | cert bytes | Optional privacy-mode service certificate. |
-| `get_widevine_license(title, track, challenge)` | license bytes | POST the Widevine challenge to the license server, return the response. |
-| `get_playready_license(title, track, challenge)` | license | Same for PlayReady; defaults to delegating to Widevine. |
-| `get_clearkey_license(title, track, challenge)` | dict / str / bytes / `None` | For `ClearKeyCENC`; return `None` to let the framework POST to the manifest `Laurl`. |
+A licence callback can also declare optional keyword arguments. `get_widevine_license` can ask for
+`pssh` and `session_id`. `get_playready_license` can ask for `pssh_b64` and `session_id`.
+`session_id` is the open CDM session. A callback gets only the arguments that its signature declares.
+When a `--remote` client licenses with its own CDM, the callback on the server gets `pssh` or
+`pssh_b64` for the header that the client licenses, but no `session_id`.
 
 You do not open CDM sessions or operate shaka-packager yourself. The `Widevine`/`PlayReady`
-classes drive the CDM handshake and call the decryption backend. Your hook is only the
-"send this challenge, give me back the license" step.
+classes drive the CDM handshake and call the decryption backend. Your callback is only the
+"send this challenge, give me back the licence" step.
 
-### Decrypting a cbcs file yourself
+### An EXT-X-KEY tag that a DRM plugin licenses
 
-Some tracks cannot use the framework's decryption: a single cbcs file whose sample entries share
-a zero default KID, or a sample entry whose content key no CDM can license and only a separate
-process can use. For these, set no `drm` on the track and override two methods:
+A DRM plugin can name the `KEYFORMAT` values of the HLS `EXT-X-KEY` tags that it licenses. For a track with
+such a tag, the service sets no DRM on the track. When unshackle downloads an fMP4 track, it builds a
+`CustomDRM` of the plugin for each pair of key tag and init segment key ID, with the URI of the tag in
+`data["uri"]`. It licenses that DRM after the run cache and the key vaults, as it licenses a Widevine or
+PlayReady tag. The init segment (`EXT-X-MAP`) must name a real key ID in its `tenc` box, or the track stops with
+one line. When the `tenc` key ID is all zeros and the playlist has exactly one key tag of the plugin, the `pssh`
+boxes of the init segment name the key ID, as for [the FairPlay bridge](#the-fairplay-bridge-hook).
+A `SAMPLE-AES` tag of an MPEG-TS or packed-audio track has no init segment: its `CustomDRM` gets a stand-in key ID
+made from the URI of the tag, skips the key vaults and the run cache, and core decrypts the segments with the
+content key. An export holds the content key under `x-unshackle` `stand_in_keys`, with the IV of its licence and
+the key URI, and an import gives it to the track with a key tag of that URI.
 
-- `decrypts_samples(track)` returns `True` for such a track.
-- `get_sample_decrypter(track, entry)` returns, for the 1-based `stsd` entry, the 16-byte
-  content key or a `cbcs.SampleDecrypter`. A `SampleDecrypter` gets the protected bytes of each sample of
-  one fragment, cut to whole AES blocks, and returns plaintexts of the same lengths. It handles
-  full-sample cbcs only, not pattern encryption.
+When the playlist has two or more key tags of the plugin, an init segment with a placeholder key ID, such as all
+zeros, gives each tag its own stand-in key ID. The merge then decrypts each span with the content key of its
+tag, and two tags never share one key ID. A clear init segment takes no stand-in key ID. An init segment whose
+`pssh` boxes name the key ID of an init segment under another tag of the plugin stops the track.
 
-When the download of the track ends, unshackle calls `unshackle.core.drm.cbcs.decrypt_file`, and
-the progress row shows "Decrypting". Your `on_track_downloaded` runs before this and gets the
-encrypted file. `decrypt_file` writes the plaintext back in place and removes the
-protection boxes, so the muxer reads a clear file. In a remote session `get_sample_decrypter`
-runs on the server: the client sends the samples through the `samples` route, so a decrypter
-that needs a process on the server also works for a remote client.
+unshackle uses such a tag only when it can use no AES-128, Widevine or PlayReady tag of the same segments, or
+when `track.drm_preference` names the plugin id. A preference that names a plugin also turns off the
+[FairPlay bridge](#the-fairplay-bridge-hook) for that track.
+
+A plugin can name the DRM type that such a track shows, for example `FairPlay`, in the content-key tree, the logs and
+the REST track list, also over a label that a peer sends. That name changes no licence and no decryption. Before the
+licence step, the REST track list shows the DRM of the manifest for the track, or none.
+
+A plugin that licenses through the service sends its challenge to the service callback
+`get_<plugin id>_license`. The callback gets `challenge`, `title` and `track` as keyword arguments and
+returns the licence. A callback that declares `uri` in its signature also gets the URI of the `EXT-X-KEY` tag
+that the DRM licenses. The README of the plugin names the form of the licence:
+
+```python
+def get_example_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:
+    r = self.session.post(self.config["endpoints"]["licence"], data=challenge)
+    r.raise_for_status()
+    return r.content
+```
+
+Such a plugin can also get a certificate from the service. The optional callback
+`get_<plugin id>_service_certificate` gets `title` and `track` as keyword arguments and returns the
+certificate as DER bytes or as base64 text. Without the callback, or when it returns `None`, the plugin uses its
+own default. The plugin asks for it only during its licence, so a key from a key vault or the run cache sends no
+request. The README of the plugin names the certificate that it needs:
+
+```python
+def get_example_service_certificate(self, *, title: Title_T, track: AnyTrack) -> bytes:
+    r = self.session.get(self.config["endpoints"]["certificate"])
+    r.raise_for_status()
+    return r.content
+```
+
+Without the callback, `dl` leaves out of the selection each track that only such a tag licenses. It logs one
+line for each title, for example
+`Left out 1 FairPlay-only track: EXAMPLE has no FairPlay bridge hook or get_example_license`. The callback runs
+only on the machine that runs the service. Over `--remote`, the server runs it in a server-CDM remote session and
+sends the content keys to the client, so the client needs no plugin. When the service on the server has no
+callback, the client leaves these tracks out. For a `SAMPLE-AES` tag of an MPEG-TS or packed-audio track, the server also
+sends the IV that the licence gave (`data["iv"]` of the `CustomDRM`), and the client decrypts the segments with the
+content key and that IV. `unshackle import` uses
+the content keys of the export. A track that has no content key in the export, the run cache or the key vaults
+stops with `Cannot license the <label> DRM of track <id> over --remote or an import`.
+
+#### Native FairPlay in the EXAMPLE service
+
+The EXAMPLE service shows native FairPlay through the private `fairplay` DRM plugin. FairPlay is opt-in:
+
+- The `--fairplay` flag makes `get_tracks()` request the HLS FairPlay asset. Without the flag, the service
+  requests the DASH asset for Widevine or PlayReady.
+- `get_tracks()` puts the certificate URL and the licence URL of the asset in `track.extra`, and sets
+  `track.drm_preference = "fairplay"` on the FairPlay tracks.
+- `get_fairplay_service_certificate` and `get_fairplay_license` read these URLs from `track.extra`.
+
+The plugin is optional. Without it, `dl` leaves out each FairPlay-only track with one line.
+
+### The FairPlay bridge hook
+
+A FairPlay-only HLS track has two paths. In the first, a DRM plugin that licenses its EXT-X-KEY tag makes the
+FairPlay challenge, and the licence callback of the service sends it (see
+[An EXT-X-KEY tag that a DRM plugin licenses](#an-ext-x-key-tag-that-a-drm-plugin-licenses)). The bridge is the
+second path: for a FairPlay-only HLS track, unshackle can
+send a PlayReady or Widevine challenge for the KIDs of the init segments to the licence server of the
+platform. This works only when that server issues the same content key to PlayReady or Widevine. The
+bridge runs only for a service that defines `get_fairplay_bridge_license`. The base class does not
+define it.
+
+Use native FairPlay when the licence server of the platform accepts an SPC. Use the bridge only when that server
+issues the content key of the FairPlay track to PlayReady or Widevine.
+
+```python
+def get_fairplay_bridge_license(
+    self, *, challenge: bytes, title: Title_T, track: AnyTrack, drm_system: str
+) -> bytes | str:
+    """The licence server of this platform issues the content keys of its FairPlay-only tracks to PlayReady."""
+    licence = self.get_playready_license if drm_system == "playready" else self.get_widevine_license
+    return licence(challenge=challenge, title=title, track=track)
+```
+
+- `drm_system` is `"playready"` or `"widevine"`. The hook must accept it.
+- The hook can also declare the optional arguments of the licence callback of that system (see
+  [The service-side hooks](#the-service-side-hooks)). It gets only the arguments that it declares.
+- The key IDs are on the DRM object of the track (`track.drm[0].kids`) when the hook runs. A service that
+  needs its own request shape builds the request in the hook.
+- The hook gets only the challenges of FairPlay-only tracks. The challenge of every other track goes to
+  `get_playready_license` or `get_widevine_license`.
+
+The DRM system of the challenge is the `drm_preference` of the track, else the system of the configured
+CDM. For a licence server that issues the content key to one system only, set `drm_preference` on the
+FairPlay-only tracks in `get_tracks()`:
+
+```python
+for track in tracks.videos + tracks.audio:
+    if not track.drm:
+        track.drm_preference = "playready"
+```
+
+The init segment (`EXT-X-MAP`) of the track must name a real key ID in its `tenc` box. When the `tenc`
+key ID is all zeros and the playlist has one key URI, the `pssh` boxes of the init segment can name it.
+unshackle never reads a key ID from the `skd://` URI.
+
+Without the hook, `dl` leaves each FairPlay-only track out of the selection and takes the next best
+track that licenses. It logs one line for each title:
+`Left out 2 FairPlay-only tracks: EXAMPLE has no FairPlay bridge hook`. With the hook, `dl` still leaves
+out FairPlay-only DASH tracks, because the bridge works for HLS only.
+
+A licence server that does not issue the content key refuses the challenge, and can flag the device. Test
+the route with a licence-only run (`--cdm-only --skip-dl`) before a service relies on it.
+
+### A playlist whose key tag unshackle cannot license
+
+A service that must choose the DRM system itself, or one that knows the key ID, puts the DRM object
+on the track and needs no [FairPlay bridge hook](#the-fairplay-bridge-hook):
+
+1. Read the key ID from the init segment of the encrypted segments. `HLS.get_track_kid_from_init` returns it
+   for the track, a reader of init segments (`HLS.init_reader(playlist, session)`) and that init segment.
+2. Put a DRM object that names the key ID on the track: `drm_stub` from `unshackle.core.drm.cenc`
+   with `"playready"` or `"widevine"` and the key ID. When only one of the two systems issues the
+   content key, also set `track.drm_preference` to it.
+3. Let your licence callback send the challenge to the server that issues that key.
+
+`drm_stub` builds the header from the key ID alone, so this works with a licence server that goes
+by the key ID, not with one that checks a header a packager signed. When every `EXT-X-KEY` of the
+playlist names a key system that unshackle cannot license, unshackle ignores those tags and licenses
+and decrypts the track with its DRM object, for one content key per track. Any other track that has
+only such tags stops with `None of the key systems are supported` before it downloads a segment.
 
 ### How unshackle chooses a CDM and finds keys
 
-CDM selection is config-driven: the `cdm` map resolves a service tag (and optionally the
+The CDM choice comes from config: the `cdm` map resolves a service tag (and optionally the
 track quality or DRM type) to a device name, which `load_cdm` instantiates as a local
-`.wvd`/`.prd` or a remote CDM. Before ever requesting a license, the framework tries an
-in-process cache of content keys and the configured **key vaults**. Only unresolved KIDs
-trigger an actual license request, and the framework writes newly licensed keys back to
+`.wvd`/`.prd` or a remote CDM. Before ever requesting a licence, the framework tries an
+in-process cache of content keys and the configured **key vaults**. The CDM makes a challenge only
+for an unresolved KID, and the framework writes newly licensed keys back to
 every vault. This is why the same content key is rarely re-licensed twice. Users configure
 all of this in [DRM and CDM](../guide/drm-and-cdm.md) and
 [Key vaults](../guide/vaults.md). The [DRM API reference](../reference/api/drm.md) gives
@@ -459,9 +653,9 @@ HLS and DASH streams that carry a valid DV RPU but advertise plain HEVC, with DV
 supplemental codecs (`dv_compatible_bitstream`). `--list` shows such a track as `HDR10+DV` or `HDR10P+DV`.
 A service sets `hdr10_base` on a DV track that has an HDR10 base layer (DV profile 8.1), and `--list` shows it as `DV+HDR10`.
 The HLS and DASH parsers set `stereo` on a stereoscopic 3D (MV-HEVC) track: an HLS `REQ-VIDEO-LAYOUT` that names `CH-STEREO`, or a DV profile 20 codec. `--list` shows it as `3D`.
-**Hybrid** processing (`Video.Range.HYBRID`) selects an HDR10(+) base and a DV donor,
+**Hybrid** processing (`Video.Range.HYBRID`) selects an HDR10(+) or PQ HDR Vivid base and a DV donor,
 extracts the RPU with `dovi_tool`, and injects it onto the base layer, to make a single
-track that carries both HDR10 metadata and the DV RPU. Both are automatic once the
+track that carries both the base metadata and the DV RPU. Both are automatic once the
 pipeline selects the right tracks. A service only needs to give accurate ranges.
 
 The fixup replaces the track file with a raw HEVC file. A raw HEVC file has no duration and
@@ -482,57 +676,22 @@ prepared, all derived from the Click context (`ctx`) that `dl` passes in.
 - **`self.session`**: a `requests.Session` with `config.headers` applied, a retry policy
   (`total=5`, backoff, retry on 429/5xx), and any resolved proxy already mounted. Pass this
   HTTP session into the manifest parsers and DRM calls so headers, cookies, and proxies flow
-  everywhere. (unshackle also ships an rnet-based TLS-fingerprinting HTTP session that the
-  newer `session()` factory uses and that the `network` config key configures.)
+  everywhere. To impersonate a browser TLS fingerprint, override `get_session()` to return an
+  rnet HTTP session from `session()` in `unshackle.core.session`, which the `network` config key configures.
 - **`self.credential`**: the active `Credential` (`username:password[:extra]`), populated
-  by `authenticate`. unshackle uses its `sha1` as the account hash for cache keys.
+  by `authenticate`. unshackle uses its `sha1` as the account hash for cache keys. A login
+  with cookies only uses a hash of the path of its cookie file.
 - **`self.cache`**: a generic `Cacher`: JSON key/value storage under the service's cache
   dir, with CRC32 integrity checks, versioning, and optional expiry (auto-derived from a
   JWT `exp` claim when present). Good for auth tokens and API responses.
 - **`self.title_cache`**: a `TitleCacher` that wraps `get_titles` results, keyed by title
   ID, region, and account hash. It serves fresh data within `title_cache_time`, falls back
   to stale data within `title_cache_max_retention` when an API call fails, and `--no-cache`
-  bypasses it.
-- **`self.track_request`**: the `TrackRequest` describing what the user asked for
-  (codecs, ranges, best-available), for use inside `get_tracks`.
+  bypasses it. A damaged or unwritable cache file gives a one-line warning, and the run
+  continues with the titles that it fetches. If you put the cookies of a different account into the same cookie file, use
+  `--reset-cache` once.
 
-!!! example "A minimal service skeleton"
-    ```python title="services/EXMP/__init__.py"
-    from unshackle.core.service import Service
-    from unshackle.core.manifests import DASH
-    from unshackle.core.titles import Movie, Movies
-
-
-    class EXMP(Service):
-        ALIASES = ("example",)
-        GEOFENCE = ("us",)
-
-        def get_titles(self) -> Movies:
-            data = self.session.get(f"https://api.example.com/title/{self.title}").json()
-            return Movies([
-                Movie(
-                    id_=data["id"],
-                    service=self.__class__,
-                    name=data["name"],
-                    year=data.get("year"),
-                    language=data.get("language"),
-                )
-            ])
-
-        def get_tracks(self, title) -> "Tracks":
-            mpd_url = self.session.get(...).json()["manifest"]
-            mpd = self.session.get(mpd_url).text
-            return DASH.from_text(mpd, mpd_url).to_tracks(language=title.language)
-
-        def get_chapters(self, title):
-            return []
-
-        def get_widevine_license(self, *, challenge, title, track):
-            return self.session.post("https://lic.example.com/wv", data=challenge).content
-    ```
-
-    The directory name (`EXMP`) must match the class name exactly. That stem is the
-    service tag. Put your service in one of the `directories.services` paths.
+[Creating a Service](creating-a-service.md#minimal-service-skeleton) gives a complete minimal service.
 
 ## Where to go next
 

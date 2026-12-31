@@ -1,23 +1,27 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import threading
 from abc import ABC
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable, Optional, Union
+from typing import Any
 from zlib import crc32
 
 from sortedcontainers import SortedKeyList
 
-from unshackle.core.tracks import Chapter
+from unshackle.core.tracks.chapter import Chapter
+from unshackle.core.utils.webvtt import timestamp_ms
 
 OGM_SIMPLE_LINE_1_FORMAT = re.compile(r"^CHAPTER(?P<number>\d+)=(?P<timestamp>\d{2,}:\d{2}:\d{2}\.\d{3})$")
 OGM_SIMPLE_LINE_2_FORMAT = re.compile(r"^CHAPTER(?P<number>\d+)NAME=(?P<name>.*)$")
+FFMETADATA_SPECIAL = re.compile(r"[=;#\\\r\n]")
 
 
 class Chapters(SortedKeyList, ABC):
-    def __init__(self, iterable: Optional[Iterable[Chapter]] = None) -> None:
+    def __init__(self, iterable: Iterable[Chapter] | None = None) -> None:
         super().__init__(key=lambda x: x.timestamp or 0)
         for chapter in iterable or []:
             self.add(chapter)
@@ -45,7 +49,7 @@ class Chapters(SortedKeyList, ABC):
 
         chapters = []
 
-        for line_1, line_2 in zip(lines[::2], lines[1::2]):
+        for line_1, line_2 in zip(lines[::2], lines[1::2], strict=False):
             line_1_match = OGM_SIMPLE_LINE_1_FORMAT.match(line_1)
             if not line_1_match:
                 raise SyntaxError(f"An unexpected syntax error occurred on: {line_1}")
@@ -69,7 +73,7 @@ class Chapters(SortedKeyList, ABC):
         return cls(chapters)
 
     @classmethod
-    def load(cls, path: Union[Path, str]) -> Chapters:
+    def load(cls, path: Path | str) -> Chapters:
         """Load chapter data from a file."""
         if isinstance(path, str):
             path = Path(path)
@@ -93,21 +97,46 @@ class Chapters(SortedKeyList, ABC):
         unshackle formats these with f-strings, so format directives work.
         For example, `"Chapter {i:02}"` will result in `"Chapter 01"`.
         """
-        chapters = []
+        return "\n".join(
+            f"CHAPTER{i:02}={chapter.timestamp}\nCHAPTER{i:02}NAME={name}"
+            for i, (chapter, name) in enumerate(zip(self, self.names(fallback_name), strict=True), start=1)
+        )
+
+    def names(self, fallback_name: str = "") -> list[str]:
+        """The name of each chapter, with `fallback_name` filled in for an unnamed one as `dumps` describes."""
+        names = []
         j = 0
-
         for i, chapter in enumerate(self, start=1):
-            if not chapter.name:
-                j += 1
-            chapters.append(
-                "CHAPTER{num}={time}\nCHAPTER{num}NAME={name}".format(
-                    num=f"{i:02}", time=chapter.timestamp, name=chapter.name or fallback_name.format(i=i, j=j)
-                )
-            )
+            j += not chapter.name
+            names.append(chapter.name or fallback_name.format(i=i, j=j))
+        return names
 
-        return "\n".join(chapters)
+    def window(self, offset: float, length: float, fallback_name: str = "") -> Chapters:
+        """The named chapters of the `length` seconds from `offset`, on a timeline that starts at `offset`.
 
-    def dump(self, path: Union[Path, str], *args: Any, **kwargs: Any) -> int:
+        The chapter that holds `offset` starts at 0. Names come from the whole list, so a fallback
+        number stays the same in a cut.
+        """
+        offset_ms = round(offset * 1000)
+        starts = [timestamp_ms(chapter.timestamp) - offset_ms for chapter in self]
+        ends = [*starts[1:], math.inf]
+        return Chapters(
+            Chapter(max(start, 0), name)
+            for start, end, name in zip(starts, ends, self.names(fallback_name), strict=True)
+            if start < length * 1000 and end > 0
+        )
+
+    def ffmetadata(self, length: float) -> str:
+        """Return the chapters as an FFmpeg metadata file. The last chapter ends at `length` seconds."""
+        starts = [timestamp_ms(chapter.timestamp) for chapter in self]
+        ends = [*starts[1:], max(round(length * 1000), starts[-1])] if starts else []
+        lines = [";FFMETADATA1"]
+        for chapter, start, end in zip(self, starts, ends, strict=True):
+            name = FFMETADATA_SPECIAL.sub(r"\\\g<0>", chapter.name or "")
+            lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={start}", f"END={end}", f"title={name}"]
+        return "\n".join(lines) + "\n"
+
+    def dump(self, path: Path | str, *args: Any, **kwargs: Any) -> int:
         """
         Write chapter data in OGM-based Simple Chapter format to a file.
 

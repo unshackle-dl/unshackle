@@ -10,12 +10,13 @@ from __future__ import annotations
 import os
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
+from uuid import uuid4
 
 from unshackle.core.constants import AnyTrack
 from unshackle.core.titles import Episode, Movie, Song, Title_T
 from unshackle.core.tracks import Audio, Video
-from unshackle.core.utilities import sanitize_filename, standard_resolution
+from unshackle.core.utilities import claim_path, sanitize_filename, standard_resolution
 
 MANIFEST_ORDER = (Video.Descriptor.DASH, Video.Descriptor.HLS, Video.Descriptor.ISM, Video.Descriptor.URL)
 MAX_SCOPE_PARTS = 3
@@ -105,7 +106,7 @@ def scope_part(titles: Sequence[Title_T], seasons: Mapping[int, Collection[int]]
     return ".".join(parts)
 
 
-def resolution(track: Video) -> Optional[int]:
+def resolution(track: Video) -> int | None:
     """The resolution a release name uses, the same as the {resolution} template variable."""
     return standard_resolution(track.width, track.height) if track.height else None
 
@@ -116,7 +117,7 @@ def audio_token(track: Audio) -> str:
     channels = track.channels
     if isinstance(channels, float):
         channels = f"{channels:.1f}"
-    return f"{codec}{channels or ''}{'atmos' if track.joc else ''}"
+    return f"{codec}{channels or ''}{'atmos' if track.atmos else ''}"
 
 
 def quality_parts(tracks: Iterable[AnyTrack]) -> list[str]:
@@ -137,7 +138,7 @@ def quality_parts(tracks: Iterable[AnyTrack]) -> list[str]:
         key=lambda a: (
             audio_order.index(a.codec) if a.codec else len(audio_order),
             -Audio.channel_total(a.channels) if a.channels else 0,
-            not a.joc,
+            not a.atmos,
         ),
     )
 
@@ -155,7 +156,7 @@ def export_name(
     titles: Sequence[Title_T],
     tracks: Iterable[AnyTrack],
     service_tag: str,
-    seasons: Optional[Mapping[int, Collection[int]]] = None,
+    seasons: Mapping[int, Collection[int]] | None = None,
 ) -> str:
     """The export file name without ``.json``, from the exported ``titles`` and ``tracks``.
 
@@ -167,30 +168,38 @@ def export_name(
     return ".".join(p for p in (head, scope, *quality_parts(tracks)) if p) + f"-{service_tag}"
 
 
+def working_path(folder: Path, service_tag: str) -> Path:
+    """A path of its own for the export file of one run, until the first write names the file after what it holds."""
+    return folder / f"export_{service_tag}_{uuid4().hex}.json"
+
+
 def move_export(current: Path, name: str) -> Path:
     """Move the run's export file to ``name`` in its folder, and return the new path.
 
     It never writes over another file at that name: the name gets ``-2``, ``-3``, and so on.
+    After a failed move it deletes the new file only while that is empty: a network share can
+    report a failure for a move that it did.
     """
-    target = current.with_name(f"{name}.json")
-    n = 2
-    while target != current and target.exists():
-        target = current.with_name(f"{name}-{n}.json")
-        n += 1
+    target = claim_path(current.with_name(f"{name}.json"), held=current)
     if target != current:
-        os.replace(current, target)
+        try:
+            os.replace(current, target)
+        except OSError:
+            if target.stat().st_size == 0:
+                target.unlink()
+            raise
     return target
 
 
 class ExportNamer:
     """The state of one run's export: its titles, tracks, and the current file path."""
 
-    def __init__(self, service_tag: str, seasons: Optional[Mapping[int, Collection[int]]] = None) -> None:
+    def __init__(self, service_tag: str, seasons: Mapping[int, Collection[int]] | None = None) -> None:
         self.service_tag = service_tag
         self.seasons: dict[int, set[int]] = {season: set(numbers) for season, numbers in (seasons or {}).items()}
         self.titles: dict[str, Title_T] = {}
         self.tracks: dict[str, AnyTrack] = {}
-        self.path: Optional[Path] = None
+        self.path: Path | None = None
 
     def add(self, title: Title_T, track: AnyTrack) -> None:
         """Record ``track`` and the video and audio tracks selected for ``title``.

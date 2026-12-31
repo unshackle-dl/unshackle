@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import re
 from abc import abstractmethod
-from typing import Any, Optional, Union
+from collections.abc import Collection, Iterable
+from pathlib import Path
+from typing import Any
 
 from langcodes import Language
 from pymediainfo import MediaInfo
@@ -17,15 +20,45 @@ from unshackle.core.tracks import Tracks, Video
 from unshackle.core.utilities import spoken_language, standard_resolution
 
 
-def rename(name: Optional[str]) -> str:
+def rename(name: str | None) -> str:
     """Return the user's `codec_names` override for a filename label, read here so per-service overrides are covered."""
     value = config.codec_names.get(name, name) if name else name
     return "" if value is None else str(value)
 
 
+OPEN_KEY = re.compile(r"(!?)(\d+)x(\d+)\+")
+
+
+class WantedKeys(frozenset[str]):
+    """Parsed ``-w`` keys with the lowest open episode of each mark and season, so a match costs a few lookups."""
+
+    def __init__(self, keys: Iterable[str]) -> None:
+        self.open_from: dict[tuple[str, int], int] = {}
+        for key in self:
+            if key.endswith("+") and (m := OPEN_KEY.fullmatch(key)):
+                at, first = (m[1], int(m[2])), int(m[3])
+                self.open_from[at] = min(first, self.open_from.get(at, first))
+
+
+def wanted_selects(wanted: Collection[str], season: int, number: int, *extra: str) -> bool:
+    """Whether parsed ``-w`` keys select ``{season}x{number}`` or one of the ``extra`` keys.
+
+    An open key ``{s}x{e}+`` takes episode e and every later one of season s. A ``!`` key excludes and wins.
+    A caller with many titles passes one ``WantedKeys``, because a plain collection is read again for each title.
+    """
+    known = wanted if isinstance(wanted, WantedKeys) else WantedKeys(wanted)
+    keys = (f"{season}x{number}", *extra)
+
+    def named(mark: str) -> bool:
+        first = known.open_from.get((mark, season))
+        return (first is not None and first <= number) or any(f"{mark}{k}" in known for k in keys)
+
+    return named("") and not named("!")
+
+
 class Title:
     def __init__(
-        self, id_: Any, service: type, language: Optional[Union[str, Language]] = None, data: Optional[Any] = None
+        self, id_: Any, service: type, language: str | Language | None = None, data: Any | None = None
     ) -> None:
         """
         Media Title from a Service.
@@ -59,8 +92,9 @@ class Title:
         self.service = service
         self.language = language
         self.data: Any = data
-        self.anime: Optional[bool] = None
-        self.daily: Optional[bool] = None
+        self.anime: bool | None = None
+        self.daily: bool | None = None
+        self.metadata_provider: str | None = None
 
         self.tracks = Tracks()
 
@@ -72,6 +106,10 @@ class Title:
     def build_base_template_context(self, media_info: MediaInfo, show_service: bool = True) -> dict:
         """Build base template context dictionary from MediaInfo.
 
+        {atmos} also reads Audio.atmos of the title tracks in the file, since MediaInfo shows no
+        JOC on AC-4: the track the file was parsed from, else each track of a codec the file holds.
+        With filename_audio first, the audio variables and {atmos} describe only the first audio track of the file.
+
         Extracts video, audio, HDR, HFR, and multi-language information shared
         across all title types. Subclasses should call this and extend the
         returned dict with their specific fields (e.g., season/episode).
@@ -79,13 +117,18 @@ class Title:
         primary_video_track = next(iter(media_info.video_tracks), None)
         original_lang_tag = spoken_language(self.language)
         spoken_audio = [spoken_language(t.language) for t in media_info.audio_tracks]
-        primary_audio_track = next(
-            (
-                t
-                for t, lang in zip(media_info.audio_tracks, spoken_audio)
-                if original_lang_tag and lang == original_lang_tag
-            ),
-            next(iter(media_info.audio_tracks), None),
+        first_audio = config.filename_audio == "first"
+        primary_audio_track = (
+            next(iter(media_info.audio_tracks), None)
+            if first_audio
+            else next(
+                (
+                    t
+                    for t, lang in zip(media_info.audio_tracks, spoken_audio, strict=True)
+                    if original_lang_tag and lang == original_lang_tag
+                ),
+                next(iter(media_info.audio_tracks), None),
+            )
         )
         audio_languages = set(spoken_audio) - {""}
         unique_audio_languages = len(audio_languages)
@@ -146,6 +189,8 @@ class Title:
                         and profile.startswith(("dvhe.07", "dvhe.08"))
                     ):
                         base_layer = "HDR"
+                    if "HDR Vivid" in primary_video_track.hdr_format:
+                        base_layer = DYNAMIC_RANGE_MAP["HDR Vivid"]
                     if base_layer and base_layer != "DV":
                         context["hdr"] += f".{base_layer}"
                 elif (primary_video_track.hdr_format or "").startswith("HDR Vivid"):
@@ -180,7 +225,23 @@ class Title:
                 channel_count = primary_audio_track.channel_s or primary_audio_track.channels or 0
                 channels = float(channel_count)
 
-            has_atmos = any("JOC" in (t.format_additionalfeatures or "") or t.joc for t in media_info.audio_tracks)
+            file_path = next(
+                (Path(g.complete_name) for g in getattr(media_info, "general_tracks", ()) if g.complete_name), None
+            )
+            named_audio = [primary_audio_track] if first_audio else media_info.audio_tracks
+            file_codecs = {AUDIO_CODEC_MAP.get(t.format, t.format) for t in named_audio}
+            file_audio = [a for a in self.tracks.audio if file_path and a.path == file_path]
+            if not file_audio:
+                file_audio = [
+                    a
+                    for a in self.tracks.audio
+                    if a.codec and AUDIO_CODEC_MAP.get(a.codec.value, a.codec.value) in file_codecs
+                ]
+                if first_audio:
+                    file_audio = [a for a in file_audio if spoken_language(a.language) == spoken_audio[0]][:1]
+            has_atmos = any("JOC" in (t.format_additionalfeatures or "") or t.joc for t in named_audio) or any(
+                a.atmos for a in file_audio
+            )
 
             if heights:
                 channels_str = f"{len(positions) - heights - lfe}.{lfe}.{heights}"
@@ -218,7 +279,7 @@ class Title:
             audio_langs = [a.language for a in self.tracks.audio]
             sub_langs = [s.language for s in self.tracks.subtitles]
             states = {name: bool(context[name]) for name in ("dual", "multi", "dubbed")}
-            context["lang_tag"] = evaluate_language_tag(lang_tag_rules, audio_langs, sub_langs, states)
+            context["lang_tag"] = evaluate_language_tag(lang_tag_rules, audio_langs, sub_langs, states, self.language)
 
         if config.tag_rules:
             from unshackle.core.utils.tag_rules import evaluate_tag_rules

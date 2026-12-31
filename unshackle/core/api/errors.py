@@ -7,48 +7,18 @@ and optional debug information for the unshackle REST API.
 
 from __future__ import annotations
 
+import json
 import secrets
 import traceback
-from datetime import datetime, timezone
-from enum import Enum
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, TypeVar
 
+import rnet.exceptions
 from aiohttp import web
 
-from unshackle.core.utils.redact import redact_secrets
-
-
-class APIErrorCode(str, Enum):
-    """Standard API error codes for programmatic error handling."""
-
-    INVALID_INPUT = "INVALID_INPUT"
-    INVALID_SERVICE = "INVALID_SERVICE"
-    INVALID_PROXY = "INVALID_PROXY"
-    INVALID_PARAMETERS = "INVALID_PARAMETERS"
-
-    AUTH_FAILED = "AUTH_FAILED"
-    FORBIDDEN = "FORBIDDEN"
-    SERVER_CDM_CAPPED = "SERVER_CDM_CAPPED"
-    GEOFENCE = "GEOFENCE"
-
-    NOT_FOUND = "NOT_FOUND"
-    NO_CONTENT = "NO_CONTENT"
-    JOB_NOT_FOUND = "JOB_NOT_FOUND"
-    SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
-    TRACK_NOT_FOUND = "TRACK_NOT_FOUND"
-
-    CONFLICT = "CONFLICT"
-
-    RATE_LIMITED = "RATE_LIMITED"
-
-    INTERNAL_ERROR = "INTERNAL_ERROR"
-    SERVICE_ERROR = "SERVICE_ERROR"
-    NETWORK_ERROR = "NETWORK_ERROR"
-    DRM_ERROR = "DRM_ERROR"
-    DOWNLOAD_ERROR = "DOWNLOAD_ERROR"
-    SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
-    SERVER_DRAINING = "SERVER_DRAINING"
-    WORKER_ERROR = "WORKER_ERROR"
+from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.session import failure_reason
+from unshackle.core.utils.redact import mask_content_keys, redact_secrets
 
 
 class APIError(Exception):
@@ -92,6 +62,7 @@ class APIError(Exception):
             APIErrorCode.INVALID_PARAMETERS: 400,
             APIErrorCode.AUTH_FAILED: 401,
             APIErrorCode.FORBIDDEN: 403,
+            APIErrorCode.CLIENT_OUTDATED: 426,
             APIErrorCode.SERVER_CDM_CAPPED: 403,
             APIErrorCode.GEOFENCE: 403,
             APIErrorCode.NOT_FOUND: 404,
@@ -134,13 +105,13 @@ def build_error_response(
     """
     if isinstance(error, APIError):
         error_code = error.error_code.value
-        message = error.message
+        message = redact_secrets(error.message) or ""
         details = error.details
         http_status = error.http_status
         retryable = error.retryable
     else:
         error_code = APIErrorCode.INTERNAL_ERROR.value
-        message = str(error) or "An unexpected error occurred"
+        message = redact_secrets(str(error)) or "An unexpected error occurred"
         details = {}
         http_status = APIError.default_http_status(APIErrorCode.INTERNAL_ERROR)
         retryable = False
@@ -151,7 +122,7 @@ def build_error_response(
         "error_code": error_code,
         "message": f"{message} (ref {ref})",
         "ref": ref,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
     }
 
     if details:
@@ -173,27 +144,102 @@ def build_error_response(
 
         response_data["debug_info"] = debug_info
 
-    response = web.json_response(response_data, status=http_status)
+    response = web.json_response(text=mask_content_keys(json.dumps(response_data)), status=http_status)
     response["error"] = {"code": error_code, "ref": ref, "message": message}
     return response
+
+
+CATEGORIES: dict[APIErrorCode, tuple[str, str]] = {
+    APIErrorCode.GEOFENCE: ("Content not available in your region", "geofence_restriction"),
+    APIErrorCode.INVALID_PROXY: ("The proxy for this session failed", "proxy_error"),
+    APIErrorCode.AUTH_FAILED: ("Authentication failed", "authentication_error"),
+    APIErrorCode.NETWORK_ERROR: ("Network error occurred", "network_connectivity"),
+    APIErrorCode.NOT_FOUND: ("Resource not found", "not_found"),
+    APIErrorCode.RATE_LIMITED: ("Rate limit exceeded", "rate_limited"),
+    APIErrorCode.DRM_ERROR: ("DRM error", "drm_failure"),
+    APIErrorCode.SERVICE_UNAVAILABLE: ("Service temporarily unavailable", "service_unavailable"),
+    APIErrorCode.INVALID_INPUT: ("Invalid input", "validation_failed"),
+    APIErrorCode.INTERNAL_ERROR: ("An unexpected error occurred", ""),
+}
+"""The message prefix and ``details.reason`` of each code that ``categorize_exception`` gives."""
+
+RETRYABLE = {APIErrorCode.NETWORK_ERROR, APIErrorCode.RATE_LIMITED, APIErrorCode.SERVICE_UNAVAILABLE}
+
+RNET_ERRORS = tuple(v for v in vars(rnet.exceptions).values() if isinstance(v, type) and issubclass(v, Exception))
+T = TypeVar("T")
+
+
+def categorized(code: APIErrorCode, text: str, context: dict[str, Any]) -> APIError:
+    """The APIError of ``code`` for an exception with message ``text``."""
+    prefix, reason = CATEGORIES.get(code, ("", ""))
+    text = redact_secrets(text) or ""
+    return APIError(
+        error_code=code,
+        message=f"{prefix}: {text}" if prefix else text,
+        details={**context, "reason": reason} if reason else context,
+        retryable=code in RETRYABLE,
+    )
+
+
+def keyword_code(exc_str: str, root: BaseException) -> APIErrorCode:
+    """Guess the code of an exception that names none, from the words of its message and its type.
+
+    The fallback for exceptions from out-of-repo services; a core raiser names its code with ``coded``.
+    """
+    exc_type = type(root).__name__
+    if any(
+        keyword in exc_str
+        for keyword in ["geofence", "geoblock", "geo-block", "geolocation", "region", "not available in", "territory"]
+    ):
+        return APIErrorCode.GEOFENCE
+    if "proxy" in str(root).lower():
+        return APIErrorCode.INVALID_PROXY
+    if any(keyword in exc_str for keyword in ["auth", "login", "credential", "unauthorized", "forbidden", "token"]):
+        return APIErrorCode.AUTH_FAILED
+    if any(
+        keyword in exc_str
+        for keyword in [
+            "connection",
+            "timeout",
+            "network",
+            "unreachable",
+            "socket",
+            "dns",
+            "resolve",
+            "incompletebody",
+            "unexpectedeof",
+        ]
+    ) or exc_type in ["ConnectionError", "TimeoutError", "URLError", "SSLError", "BodyError"]:
+        return APIErrorCode.NETWORK_ERROR
+    if any(keyword in exc_str for keyword in ["not found", "404", "does not exist", "invalid id"]):
+        return APIErrorCode.NOT_FOUND
+    if any(keyword in exc_str for keyword in ["rate limit", "too many requests", "429", "throttle"]):
+        return APIErrorCode.RATE_LIMITED
+    if any(keyword in exc_str for keyword in ["drm", "license", "widevine", "playready", "decrypt"]):
+        return APIErrorCode.DRM_ERROR
+    if any(keyword in exc_str for keyword in ["service unavailable", "503", "maintenance", "temporarily unavailable"]):
+        return APIErrorCode.SERVICE_UNAVAILABLE
+    if any(keyword in exc_str for keyword in ["invalid", "malformed", "validation"]) or exc_type in [
+        "ValueError",
+        "ValidationError",
+    ]:
+        return APIErrorCode.INVALID_INPUT
+    return APIErrorCode.INTERNAL_ERROR
+
+
+def named_code(exc: BaseException, default: T) -> APIErrorCode | T:
+    """The API error code that ``exc`` or its ``__cause__`` names (``coded``), else ``default``; never a keyword guess."""
+    named = (getattr(e, "error_code", None) for e in (exc, exc.__cause__))
+    return next((c for c in named if isinstance(c, APIErrorCode)), default)
 
 
 def categorize_exception(
     exc: BaseException,
     context: dict[str, Any] | None = None,
 ) -> APIError:
-    """
-    Categorize a generic exception into a structured APIError; an APIError is returned as it is.
+    """The APIError of an exception; an APIError comes back as it is.
 
-    This function attempts to identify the type of error based on the exception
-    type, message patterns, and optional context information.
-
-    Args:
-        exc: The exception to categorize
-        context: Optional context such as the service tag and the operation type
-
-    Returns:
-        APIError with appropriate error code and details
+    The code is the one that ``named_code`` reads, else the guess of ``keyword_code``.
     """
     if isinstance(exc, APIError):
         return exc
@@ -207,105 +253,12 @@ def categorize_exception(
             retryable=False,
         )
     root = exc.__cause__ or exc
-    exc_str = f"{exc} {root}".lower()
-    exc_type = type(root).__name__
-
-    if any(
-        keyword in exc_str
-        for keyword in ["geofence", "geoblock", "geo-block", "geolocation", "region", "not available in", "territory"]
-    ):
-        return APIError(
-            error_code=APIErrorCode.GEOFENCE,
-            message=f"Content not available in your region: {redact_secrets(str(exc))}",
-            details={**context, "reason": "geofence_restriction"},
-            retryable=False,
-        )
-
-    if "proxy" in str(root).lower():
-        return APIError(
-            error_code=APIErrorCode.INVALID_PROXY,
-            message=f"The proxy for this session failed: {redact_secrets(str(root))}",
-            details={**context, "reason": "proxy_error"},
-            retryable=False,
-        )
-
-    if any(keyword in exc_str for keyword in ["auth", "login", "credential", "unauthorized", "forbidden", "token"]):
-        return APIError(
-            error_code=APIErrorCode.AUTH_FAILED,
-            message=f"Authentication failed: {redact_secrets(str(exc))}",
-            details={**context, "reason": "authentication_error"},
-            retryable=False,
-        )
-
-    if any(
-        keyword in exc_str
-        for keyword in [
-            "connection",
-            "timeout",
-            "network",
-            "unreachable",
-            "socket",
-            "dns",
-            "resolve",
-        ]
-    ) or exc_type in ["ConnectionError", "TimeoutError", "URLError", "SSLError"]:
-        return APIError(
-            error_code=APIErrorCode.NETWORK_ERROR,
-            message=f"Network error occurred: {redact_secrets(str(exc))}",
-            details={**context, "reason": "network_connectivity"},
-            retryable=True,
-        )
-
-    if any(keyword in exc_str for keyword in ["not found", "404", "does not exist", "invalid id"]):
-        return APIError(
-            error_code=APIErrorCode.NOT_FOUND,
-            message=f"Resource not found: {redact_secrets(str(exc))}",
-            details={**context, "reason": "not_found"},
-            retryable=False,
-        )
-
-    if any(keyword in exc_str for keyword in ["rate limit", "too many requests", "429", "throttle"]):
-        return APIError(
-            error_code=APIErrorCode.RATE_LIMITED,
-            message=f"Rate limit exceeded: {redact_secrets(str(exc))}",
-            details={**context, "reason": "rate_limited"},
-            retryable=True,
-            http_status=429,
-        )
-
-    if any(keyword in exc_str for keyword in ["drm", "license", "widevine", "playready", "decrypt"]):
-        return APIError(
-            error_code=APIErrorCode.DRM_ERROR,
-            message=f"DRM error: {redact_secrets(str(exc))}",
-            details={**context, "reason": "drm_failure"},
-            retryable=False,
-        )
-
-    if any(keyword in exc_str for keyword in ["service unavailable", "503", "maintenance", "temporarily unavailable"]):
-        return APIError(
-            error_code=APIErrorCode.SERVICE_UNAVAILABLE,
-            message=f"Service temporarily unavailable: {redact_secrets(str(exc))}",
-            details={**context, "reason": "service_unavailable"},
-            retryable=True,
-        )
-
-    if any(keyword in exc_str for keyword in ["invalid", "malformed", "validation"]) or exc_type in [
-        "ValueError",
-        "ValidationError",
-    ]:
-        return APIError(
-            error_code=APIErrorCode.INVALID_INPUT,
-            message=f"Invalid input: {redact_secrets(str(exc))}",
-            details={**context, "reason": "validation_failed"},
-            retryable=False,
-        )
-
-    return APIError(
-        error_code=APIErrorCode.INTERNAL_ERROR,
-        message=f"An unexpected error occurred: {redact_secrets(str(exc))}",
-        details=context,
-        retryable=False,
-    )
+    if (named := named_code(exc, None)) is not None:
+        return categorized(named, str(exc if getattr(exc, "error_code", None) is named else root), context)
+    code = keyword_code(f"{exc} {root}".lower(), root)
+    if isinstance(exc, RNET_ERRORS):
+        return categorized(code, failure_reason(exc), context)
+    return categorized(code, str(root if code == APIErrorCode.INVALID_PROXY else exc), context)
 
 
 def handle_api_exception(

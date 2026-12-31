@@ -56,6 +56,6 @@ Optional:
 - [dovi_tool](https://github.com/quietvoid/dovi_tool) - ≥ 2.1
 - [SubtitleEdit](https://github.com/SubtitleEdit/subtitleedit/releases) - ≥ 5.0 (`SeConv` CLI)
 
-## License
+## Licence
 
 [GPL-3.0](LICENSE). Do not use unshackle for content you do not have the rights to. Keep the core free and open. Keep service code private. Be kind.

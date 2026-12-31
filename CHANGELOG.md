@@ -6,6 +6,546 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 This changelog is automatically generated using [git-cliff](https://git-cliff.org).
 
+## [7.2.0] - 2026-12-31
+
+### Features
+
+- *dl*: Add --license-first to license every track of a title before any download
+- *dl*: Let a service force --license-first with the LICENSE_FIRST class variable
+- *music*: Keep a song's chapters in the music container
+- *subtitles*: Add strip_sdh replace, fix -fso, CC, parsing and output
+- *drm*: License native FairPlay via a DRM plugin
+- *api*: Limit a key's server licensing of a service to DRM plugins with server_cdm_drm
+- *services*: Add the opt-in --fairplay native FairPlay pattern to the EXAMPLE template
+- *api*: Pick the server CDM of a remote session by the requested quality
+- *drm*: Pass the key tag URI to a service licence callback and key a placeholder init by its tag
+- *cdm*: Pick the CDM device by the client kind a service reports, and follow it on the server over --remote
+- *tracks*: Keep a service-marked audio variant beside the best audio track of its language
+- *service*: Let ANONYMOUS_LIST_TITLES skip the login for dl --list-titles and POST /api/list-titles
+- *drm*: Decrypt SAMPLE-AES MPEG-TS in process, in parallel and as segments download, and drop the ssadecrypt binary
+- *drm*: Name the origin of each content key in the key tree
+- *drm*: Name the client vault of a server batch key it also holds in the key tree
+- *services*: End dl <TAG> help with the unshackle.yaml dl keys and values of the service options
+- *titles*: Add filename_audio to name the file from the first audio track
+- *api*: Bind remote sessions to the member behind a shared API key
+- *api*: Log the member and the request time of a refused request on a shared key
+- *themes*: Load CLI themes from YAML files, with gradients
+- *serve*: Store the content keys of a DRM plugin licence in the server vaults
+- *drm*: Let a DRM plugin hand a peer and an export a core ClearKeyCTR
+- *plugins*: Add bundled_tool, the shared lookup of a binary that a DRM plugin carries
+- *archive*: Keep the completion archive on a cache clear, add archive list and remove
+- *config*: Support orig in language_tags rules
+
+### Bug Fixes
+
+- *tracks*: Show the audio bit depth and sample rate in the track listing only for a song
+- *console*: Print all console output at the terminal width when wide_output is on
+- *serve*: Compare API keys as bytes, keep job files private, read session cache off the loop and log only the session holder's requests
+- *controld*: Evict an idle unpinned forwarder at the cap and refuse a resolved address that is not public
+- *hls*: Name an existing file in TRACK_DECRYPTED, drop the discarded session-key fetch in m3u8.parse and read each init range on its own
+- *bitrate*: Count each HLS byte-range segment by its absolute range in the real-bitrate probe
+- *session*: Store a path cookie a response sets so a remote client receives it
+- *downloader*: Keep each segment racer's partial at one .!dev name
+- *drm*: Name the export or the server as the content key source and skip clear tracks in the no-CDM line choice
+- *tracks*: Treat a CCExtractor internal-error exit as a crash and continue without closed captions
+- *drm*: Keep a clear init segment off the stand-in Key ID and stop on the Key ID of another tag
+- *tracks*: Let a drm_preference that names a claiming plugin take an HLS track over its Widevine and PlayReady tags
+- *cdm*: Read a bare number key of a cdm entry as its quoted quality key and warn on a client kind the entry cannot have
+- *drm*: Decrypt SAMPLE-AES packed AC-3 and E-AC-3 audio and drop the ID3 tags of packed-audio segments
+- *drm*: Name the DRM plugin, not the server CDM, in the remote status line of a plugin-licensed title
+- *wanted*: Select every episode of an open -w season instead of stopping at 999
+- *drm*: Name the server's DRM plugin, not the server CDM, in the remote status line of a client without that plugin
+- *manifests*: Send a one-track fragment for a dash track with no language so a remote client binds it without a re-parse
+- *export*: Export a stand-in Key ID content key with its IV and key URI and give it back on import
+- *drm*: License a plugin DRM at the licence step of every manifest kind so its keys show in the key tree
+- *export*: Give each dl --export run its own working file name
+- *export*: Claim the export and debug log names so parallel runs never share a file
+- *fonts*: Attach every face of an ASS font family and find fonts by full name
+- *remote*: Never send a call without a remote session id, wait for a reopen in progress
+- *fonts*: Attach only the faces that ASS dialogue lines use and only substitutes a player uses
+- *remote*: Skip the drain check in the tracks call of a reopen so it never waits on its own lock
+- *proxies*: Turn off a config local_proxy on a run that is not remote
+- *search*: Read local_proxy from services.<TAG>.dl as dl does
+- *fonts*: Attach renamed subsets of covering fonts for a missing ASS script font
+- *import*: Turn off a global dl remote and server on an import
+- *serve*: Keep the named error code of a failed whole-file cipher licence
+- *dash*: License and decrypt each content key span of a multi-period track on its own
+- *serve*: Keep the error code a failed licence relay names, read in one place
+- *remote*: Hold calls until a reopen maps its track ids
+- *remote*: Never send an API key or a login to another host on a redirect
+- *tracks*: Keep the ids, titles and lyrics suffixes of a peer from naming files or mux options
+- *serve*: Relay only a real Widevine certificate request in a lent-device session
+- *deps*: Update the locked packages with known advisories and audit the lock in CI
+- *hls*: Read the right size from H.265 and interlaced H.264 segments in the TS probe
+- *tracks*: Compare the bounds of an init segment byte range as numbers
+- *api*: Limit the wanted range, job counts, numbers, slow delay and proxy text of a request
+- *api*: Sort the job list by status and test the job handlers
+- *mux*: Name the subtitle sidecars of each output file after that file
+- *api*: Cut each user value in the server log and drop the log line per title
+- *mux*: Stop with the one-line mux failure when the muxer writes no file
+- *dl*: Run the failure post-script when a step after the download fails
+- *remote*: Keep the right title and tracks after a session recovery or a relist
+- *drm*: Mask the content key of a decrypt error in the post-script and the API
+- *dl*: Use a DV track outside the video bitrate only as the RPU source of -r HYBRID
+- *subtitle*: Keep the WebVTT cues and text that the clean-up dropped
+- *cache*: Keep the run going when a cache file of refetchable data is damaged or unwritable
+- *subtitle*: Keep the WEBVTT header of the next segment out of the cue text
+- *hls*: Fix the text of subtitle segments after their decrypt and keep a clear lead out of it
+- *drm*: Guard the SIGINT mask by platform and correct the types of the bench scripts
+- *wvd*: Log one line for a file wvd add cannot load and drop the answered TODO comments
+- *subtitle*: Strip full-width bracket SDH from CJK subtitles before every sdh_method
+- *dash*: Cut the dropped periods out of a WebVTT file that every period shares
+- *drm*: Decrypt SAMPLE-AES across PES packet boundaries
+- *hls*: Make one track for a rendition that several audio groups share
+
+### Documentation
+
+- Add the missing video and audio codecs to the codec lists
+
+### Performance Improvements
+
+- *binaries*: Skip the PATH scan for dunder lookups in the module __getattr__
+- *remote*: [**breaking**] Compress the login upload and return only changed cache files (update servers first)
+
+### Changes
+
+- *remote*: Remove the service sample-decrypter seam, the samples route and the in-process cbcs decrypter
+- *cli*: Put the startup log on one line per subject and drop the lock and cache file noise
+- *tracks*: Import Chapter from its own module and remove the unused get_os_arch files
+- *proxies*: Share write_private and the language match body
+
+### Builds
+
+- *deps*: Take the newest mediaexport main on each uv sync
+- *deps*: Pin mediaexport by uv.lock instead of re-resolving it on each uv run
+
+## [7.1.0] - 2026-12-05
+
+### Features
+
+- *remote*: Add a session channel for the messages the server starts
+- *remote*: Warn when the client cache has more files than a server takes
+- *remote*: License each track locally with --cdm-only over remote
+- *service*: Pass a qr code with a login prompt or approval wait
+- *drm*: Add the whole-file aes-ctr cipher and paged aac rewrite
+- *tracks*: Resolve a track url on use, locally and over remote
+- *console*: Read a QR code from a PNG with a pure decoder
+- *log*: Record each HTTP attempt in the debug log with debug_requests
+- *session*: Open a websocket on the rnet session
+- *dl*: Name the free space of a nearly full temp volume on the failure line
+- *dl*: Warn before the downloads when the temp volume cannot hold the selected tracks
+- *config*: Add filename_replacements to replace text in output names
+- *dl*: Warn when the temp volume cannot hold the HLS tracks of a title
+- *tracks*: Resume segment decryption and rolling merge through the segment store
+- *providers*: Let a service name the metadata provider its catalogue resolves through
+- *providers*: Fill the western IDs of an AniList match from the anime-lists ID map
+- *providers*: Fill the AniList ID of a TMDB or TVDB match from the anime-lists ID map
+- *hls*: Use the DRM of the track when no key tag can be licensed
+- *service*: Warn when a proxy exit is outside GEOFENCE
+- *remote*: Name the missing KID in the server-device error
+- *music*: List and select playlist songs by their position
+- *remote*: End a remote session when its client is gone
+- *hls*: License a FairPlay-only SAMPLE-AES playlist through a PlayReady or Widevine CDM
+- *core*: Add HDR Vivid hybrids and a MonaLisa command builder
+- *hls*: License every content key of a FairPlay bridge playlist that rotates its key
+- *drm*: Warn when the licence returns the content key that the decode check flagged
+- *dl*: Add opt-in per-caller completion archive
+- *drm*: Bridge a FairPlay-only HLS track only for a service with get_fairplay_bridge_license
+- *dl*: Leave FairPlay-only tracks out of the selection for a service without get_fairplay_bridge_license
+- *hdr*: Find HDR Vivid and HDR10+ SEI in MPEG-TS and VVC tracks, read local HLS playlists and accept a 200 probe body
+- *hls*: Carry a held media playlist over --remote and export, inflate gzip segments, add own_stream_only mux opt-in
+- *drm*: License MonaLisa over --remote on the server and decrypt it in core, with or without bbtsdecrypt
+- *tracks*: Add Audio bit_depth and sample_rate from manifests and carry them over remote
+- *music*: Redraw the album header with the quality of the first song's chosen audio track
+- *music*: Add shared LRC and SRT lyric helpers to core music
+- *drm*: [**breaking**] Load DRM systems beyond the built-ins from plugins in directories.plugins
+- *drm*: Decrypt plugin segments as they land on the fetch_segments decrypter seam
+- *drm*: License a plugin DRM at the licence step and over --remote with the client's plugin device
+- *dl*: Add --max-downloads to stop a run after N downloaded titles
+- *remote*: Send the client's services.<TAG>.preferences to the server in every licensing mode
+- *kv*: [**breaking**] Take KID:KEY pairs and key files as kv add arguments with optional --service and --vault
+- *remote*: [**breaking**] Make remote serve WebSocket-only and refuse older clients with CLIENT_OUTDATED
+
+### Bug Fixes
+
+- *dash*: Trim audio that overlaps the next stitched period before decryption
+- *remote*: Send a service option under its served name
+- *remote*: Answer malformed input with one line and keep secrets out of logs
+- *api*: Evict a session of the key that holds the most at max_sessions
+- *drm*: End a licence with no usable key in one line for every DRM system
+- *api*: Redact every form of a configured credential from job errors
+- *remote*: Close a session channel whose loop already ended
+- *api*: Take 256 cache files and an 8 MiB body on the login routes
+- *cdm*: Read every device's DRM system through one CDM catalogue
+- *remote*: License a server-CDM track through ServerKeySource
+- *cdm*: Keep remote CDM state per session in one shared HttpCdm base
+- *drm*: Give an L1 remote CDM the common privacy certificate when a service has none
+- *dl*: Keep a second file with the same name by moving output placement and the mux step into their own modules
+- *api*: Let a core failure name its own API error code
+- *core*: Load every service config through one launch-context function
+- *api*: Keep the error code a download failure names in the job error
+- *api*: Leave Gluetun out of a server download job's proxy providers
+- *remote*: Load the server's first-listed cdm for a server-device option
+- *serve*: Close the developer dashboard when a config reload removes its key
+- *vaults*: Quote table names, dedupe kids without case, and reuse one mysql connection
+- *cacher*: Store a jwt with no exp claim without an expiration
+- *api*: Cap the total size of a client cache upload and clean up after a refused session create
+- *clearkey*: Warn when pkcs7 unpad fails and require a 16-byte key from the key uri
+- *remote*: Skip a malformed server log record or channel message instead of ending the session channel
+- *dash*: Require a matching 206 for the segmentbase init and fetch it from its sourceurl
+- *vaults*: Log a one-line warning and skip an http vault that answers non-json
+- *vaults*: Log each vault failure once in one line without the request url
+- *dl*: Name no cdm system in the remote status line of a whole-file cipher title
+- *vaults*: Raise when an http or api vault is down or rate limited
+- *vaults*: Raise when an http vault is rate limited or refuses a push
+- *session*: Make RnetResponse a context manager for cover downloads
+- *events*: Emit TRACK_DOWNLOADED once per track after decryption
+- *drm*: Keep the track file when shaka-packager skips a stream with no samples
+- *dash*: License a track whose only key system is the W3C common PSSH as ClearKey
+- *api*: Check serve and service dl defaults at job admission
+- *providers*: Match non-Latin titles by letters of every script
+- *subprocess*: Name the tool, exit and reason in external-tool errors
+- *manifests*: Skip a DASH Representation or HLS variant with an unknown codec
+- *dl*: Stop a failed mux with one line that names the free space
+- *drm*: Keep the input when mp4decrypt fails or writes no output
+- *serve*: Reject a config reload whose validation exits instead of stopping the server
+- *providers*: Accept an IMDb or AniList match on any title the ranker used
+- *drm*: Keep the input when a cbcs, ClearKey, stripe or segment decrypt fails
+- *tracks*: Keep segment resume across an hls merge failure and a locked partial on windows
+- *remote*: Map a cut-off answer to a recoverable error and stop trusting an empty optional answer
+- *api*: Stop serve cleanly with jobs, streams and remote sessions open
+- *api*: Redact error replies, lock segment url lookups, refuse unresolvable proxy hosts and recheck job proxies at start
+- *tracks*: Treat a zero-denominator video frame rate as unknown
+- *remote*: Run the session channel and tunnel loops without asyncio.run so exit starts no thread on Python 3.12.0-3.12.2
+- *providers*: Match a later season's year and TVDB translated names in metadata searches
+- *drm*: Read the init segment tenc KID when FFprobe is not installed
+- *drm*: Raise ValueError when a file ends inside a box largesize in read_top_boxes
+- *hls*: Give a variant or media entry listed twice one track
+- *hls*: Refuse key tags the DRM of the track cannot decrypt
+- *subtitle*: Drop the XML declaration of TTML before pycaption reads it
+- *music*: Show a collection's own facts in the listing and over --remote
+- *remote*: End a remote session from before its create to after its DELETE
+- *remote*: Measure the idle time of a remote session on a monotonic clock
+- *remote*: End the remote session when a signal or a closed console stops the client
+- *remote*: End remote session work when the server stops, and leave no session cache behind
+- *remote*: End every remote wait of a run when the user cancels it
+- *hls*: Apply each key tag to the wanted segments that it governs
+- *remote*: End the remote logins and the pooled remote sessions of a relay when the server stops
+- *hls*: Bridge a stitched one-key FairPlay playlist with an all-zero tenc KID
+- *hls*: Bridge a FairPlay playlist whose clear part has a METHOD=NONE tag and its own init segment
+- *hls*: Keep the EXT-X-KEY of another KEYFORMAT in force when a playlist renews one key tag
+- *drm*: Stop a bridged FairPlay track whose server-CDM answer or licence key does not decrypt it
+- *drm*: Send a bridged licence key to the server vault only after its decode check decodes it
+- *import*: Keep the FairPlay bridged mark and every KID of a DRM through an export
+- *dash*: Refuse an encrypted DASH track with no licensable DRM and gate FairPlay-only DASH tracks for a hook service
+- *dl*: Exit 1 when a title's track download fails
+- *dl*: Time elapsed lines, downloader and proxy waits with time.monotonic
+- *tracks*: Sniff attachment MIME from file bytes and keep ffmpeg autobsf on repack
+- *title-cache*: Key a cookie-only login by its cookie file path
+- *tracks*: Mark AC-4 Atmos from the HLS ATMOS channels identifier and carry atmos without JOC through signature, export and remote
+- *subprocess*: Log handled tool failures at debug and drop an empty ccextractor output
+- *titles*: Name AC-4 Atmos in the {atmos} token from Audio.atmos of the tracks in the file
+- *snapshot*: Keep every manifest tree of a shared URL and restore each track from its own tree
+- *import*: Keep the values a service set on exported tracks and export a song as a song
+- *naming*: Label AC-4 audio as AC4 in file names
+- *remote*: Send the off form of a service --x/--no-x flag over --remote
+- *api*: Time the rate-limit window on the monotonic clock and make three flaky tests deterministic
+- *log*: Redact the debug_requests record and write each body to a file in a per-run folder
+- *drm*: Decrypt a track with mp4decrypt when its sample offsets are not relative to the moof
+- *session*: Pass verify to the rnet client and carry it into download child processes
+- *downloader*: Reject a speed limit too large for a float in parse_speed_limit
+- *remote*: Stop at the licence step when a licence fails, falling back only to the service's cdm entry
+- *remote*: Stop with one line when a remote server rejects the API key instead of building the stub command
+- *api*: Report a response body that ended early as a retryable NETWORK_ERROR
+- *session*: Retry an rnet response whose body ends early
+- *session*: Name the API error code and the short rnet cause of an exhausted request
+
+### Documentation
+
+- *services*: Show METADATA_PROVIDER in the EXAMPLE service template
+- *drm*: Credit CodeName393 bbtsdecrypt (GPL-3.0) in the BBTS decrypter docstring
+- *config*: Explain how to set defaults for a service's own options
+- *rest-api*: Build the download request table from the OpenAPI yaml
+- *service*: Make the Service docstring the one table of class variables and attributes
+- *config*: Make the configuration reference the one owner of every option table
+- *cli*: Make cli-reference the one description of each dl flag and downloading.md the task guide
+- *rest-api*: Give the remote session protocol one page and move dl --remote setup to a user guide
+- *nav*: Add a User Guide Server section and move the Python API under Developer
+- Sweep docs to zero ste_lint findings and one remote session name
+- Give each dl and serve flag and the error envelope one owner page and tighten the cli-reference test
+
+### Changes
+
+- *dl*: Move track selection into core/tracks/selection.py
+- *manifests*: Share one segment pipeline across dash, hls, ism
+- *core*: Move the title, track and DRM wire form into core/wire.py
+- *dl*: Move content-key resolution into core/drm/key_resolution.py
+- *api*: Keep the dl option facts in one table in core/dl_options.py
+- *remote*: Keep the session protocol in core/remote_protocol.py
+- *remote*: Send every client call through RemoteClient
+- *drm*: Make the internal ContentKeyResolver methods private
+- *api*: Answer a route's uncaught exception in one decorator
+- *cdm*: Read a cdm entry for device and DRM system in one module
+- *api*: Build a remote session whole, with one login state
+- *core*: Write a service's launch keys through one module
+- *core*: Move login state to core.login and load key vaults through one factory
+- *dl*: Check dl options once in a run plan shared by the CLI and the REST download job
+- *manifests*: Pick the licensable DRM and KID in one licence step
+- *drm*: Read CENC systems and track KIDs in one cenc module
+- *api*: Answer every API key question from one KeyPolicy
+- *core*: One TitleSource base for Service, remote and import
+- *api*: Admit download job create and retry through one job_admission step
+- *core*: Lift title metadata enrichment out of dl into TitleMetadata
+- *drm*: Move track drm discovery into core and merge the drifted pssh and hls playlist readers
+- Delete unreferenced title cache, log, template, provider and http vault helpers
+- *vaults*: Move content-key provenance and the bad-key verdict into vaults
+- *vaults*: Give the server handlers vault operations
+- *proxies*: Resolve every --proxy value through one shared entry
+- *proxies*: Apply a service proxy_map before the proxy resolves
+- *vaults*: Pick kv vault behaviour from class flags and keep the api batch size
+- *api*: Resolve service options once with requested_service_options
+- *api*: Give every served service its dl options from the run plan
+- *tracks*: Fold segment resume into one segment store module
+- *api*: Move the server CDM licence cap into one module that measures tracks by the -q rule
+- *remote*: Hold who licenses a remote session as one licensing mode
+- *api*: Move server key resolution into server_keys and name the tracks reply's DRM system from the licence order
+- *drm*: Build PlayReady from base64 with PlayReady.from_pssh_b64 in server keys and the wire rebuild
+- *drm*: Read PlayReady result codes from pyplayready DrmResult and drop the hand-copied table
+- *commands*: Run the prd and wvd dump commands through the upstream pyplayready and pywidevine CLIs
+- *drm*: Read PlayReady KIDs from pyplayready WRM headers and drop the hand XML scan
+- *wire*: Put the tracks reply codec in wire and stamp service flags in serialize_title
+- *tracks*: Make complete_track the one finish step for every track kind
+- *api*: Build list, search and session services through one launch_served
+- *api*: Put the job and worker process channels in job_channel
+- *api*: End every remote session through SessionStore._retire and close the store at shutdown
+- *temp*: Read the free space where the failed step deletes its temp files
+- *export*: Move the --export writer out of dl into core ExportWriter
+- *api*: Decide the proxy of an API request in one api_proxy module
+- *drm*: Hand the server key batch to one installer as a KeyBatch value
+- *manifests*: Merge downloaded DASH and ISM segments through segment_pipeline.merge_downloaded
+- *manifests*: Build the HLS key plan once and read it in every HLS licence pass
+- *remote*: Encode the session create body in run_plan.session_request beside served_plan
+- *vaults*: Move the settle rules, vault writer, stored tally and server-vault push into the key ledger
+- *cdm*: Leave key vault reads and writes to content-key resolution in an HTTP CDM run
+- *downloader*: Put one transport adapter per HTTP session kind under download()
+- *downloader*: Judge every 206, 416 and 200 ranged answer in one range_answer verdict
+- *downloader*: Make dl.result the one writer of the speed limit and drop speed_limit_locked
+- *downloader*: Keep download()'s retry counters and their resets in one RetryBudget
+- *downloader*: Build every progress speed string with format_speed
+
+### Maintenance
+
+- *vaults*: Drop the stale sql injection todos
+
+### Builds
+
+- *deps*: Drop unused crccheck, jsonpath-ng, PyExecJS and chardet
+- Cap floating dependencies, add a ci coverage report and fix the contributing checks
+
+## [7.0.0] - 2026-11-23
+
+### Features
+
+- *drm*: Add in-process cbcs decrypter with an external sample decrypter hook
+- *remote*: Decrypt service-owned cbcs samples on the server
+- *music*: Save lyrics beside the audio and keep song fields over remote
+- *music*: Embed plain lyrics and save timed lyrics from Song.synced_lyrics
+- *ip-info*: Return timezone and add a required-field filter
+- *tracks*: [**breaking**] Match a language tag to the variant it means
+- *api*: Relay services from remote servers with pooled sessions and login prompts
+- *hybrid*: Generate dolby vision from hdr10+ with --generate-dv
+- *tracks*: Probe HDR10 tracks for HDR10+ SEI before selection
+- *tracks*: Probe dv tracks for hdr10+ and list them as DV+HDR10P
+- *hybrid*: Use a dv track that carries hdr10+ as the hybrid of its resolution
+- *search*: Add --remote to search through a remote server
+- *dash*: Flag dv profile 8 tracks from supplementalCodecs and use hdr10+dv as the hybrid
+- *dl*: Add --local to override a remote: true service config
+- *dl*: Keep failed track segments across runs in a resume stash
+- *api*: Apply services.<TAG>.dl as defaults for API download jobs
+- *api*: Tag each error with a ref and count errors by service
+- *remote*: Add --local-proxy to send server requests through the client
+- *api*: [**breaking**] Add a server drain and never answer with a 5xx
+- *proxy*: Select a vpn server by network or ip with @
+- *proxy*: Accept an @ selector as a server_map value
+- *config*: Warn with the lines of a duplicate key in any config load
+- *proxy*: Try bare --proxy providers in proxy_providers key order
+- *tracks*: Name unnamed tracks by language and tag subtitle scripts
+- *tracks*: Add native track names with muxing.track_names
+- *tracks*: Add muxing.track_names none to leave unnamed tracks unnamed
+- *tracks*: Add muxing.original_label to mark original-language tracks
+- *manifests*: Add dts-hd, mpeg-h and lcevc codecs and a manifest corpus
+- *drm*: Add blowfish stripe cipher and mp3 audio codec
+- *tracks*: Add Tracks.dedupe and match variant tracks by signature
+- *tracks*: Add Video.hdr10_base and forward s_lang over remote and REST
+- *remote*: Reopen a lost remote session and resume at the current title
+- *kv*: Accept an sqlite vault file path and read plain-tag tables on copy
+- *naming*: Add codec_names to rename codec and HDR labels in filenames
+- *remote*: [**breaking**] Let server_cdm outrank a service's cdm entry and set it per service
+- *naming*: Add audio_contain_all language tag condition
+- *tracks*: Add a display-only note shown in --list and over --remote
+- *tracks*: Add subtitle.dedupe_codecs to keep one codec per subtitle variant
+- *PR*: Add session ID return
+- *env*: Show tool versions in env check, paths with --verbose
+- *titles*: Add a sports output and folder template kind
+- *remote*: Match the server CDM to the client's DRM and read vaults first
+- *api*: Carry the service catalogue on /api/dashboard/services
+- *dl*: [**breaking**] Treat a missing -sl language as a warning
+- *tunnel*: Free finished tunnels at once and wait out 429s on --remote
+- *tunnel*: Route --local-proxy through a typed --proxy
+- *hybrid*: Generate Dolby Vision from the decoded video
+- *mux*: Add muxing.default_subtitle_type for the default subtitle
+- *dl*: Add -ce/--continuous-episodes to number seasons on
+- *subtitles*: Add --sub-font and subtitle.ass_style for converted ASS
+- *tracks*: Download and mux stereoscopic 3D (MV-HEVC) video to MP4
+- *drm*: License a track only when its own KID has no key
+- *subtitle*: Read scc closed captions and convert them before muxing
+- *dl*: Add --skip-missing to skip titles that miss a required language or track
+- *music*: Pick the song container from the codec in the downloaded file
+- *tracks*: Support HDR Vivid and Audio Vivid
+- *mux*: Keep Audio Vivid beside the output and add wide_output listings
+- *dl*: Let --worst run without -q and pick the lowest bitrate
+- *serve*: Per-api-key cdm and service config with server-side identity cache
+- *api*: Expose optional account-scoped title availability
+
+### Bug Fixes
+
+- *vaults*: Lengthen the whole-file key check and steady its HEVC test
+- *providers*: Stop metadata lookups sleeping on Retry-After
+- *cacher*: Resolve cache expiry by unix time
+- *session*: Cap Retry-After on the requests retry policies
+- *session*: Log "Retrying" only when a retry follows
+- *vaults*: Size the HTTP vault connection pool for parallel lookups
+- *subtitles*: Sort cues by start time when converting from SSA/ASS
+- *console*: Count spacing combining marks as one cell
+- *import*: Add decrypts_samples to ImportService
+- *vaults*: Stop querying sibling KIDs and skip unavailable vaults
+- *vaults*: Back off longer on 429 and shorten the skip messages
+- *proxy*: Keep service traffic on --proxy and warn about requests that bypass it
+- *proxy*: Do not warn about requests to a configured remote CDM
+- *remote*: Retry once on a proxy 502/503/504 page and keep server errors from ending a relicense
+- *tracks*: Annotate the hdr10+ probe plans list for strict mypy
+- *tracks*: Match probed hdr10p tracks on remote and hint dv+hdr10p on -r HDR10P
+- *proton*: Update query parsing and server selection logic for improved accuracy
+- *services*: Route a service remote from services.<TAG>.dl.remote
+- *api*: Parse client cookies with the dl cookie parser
+- *api*: Refuse peer cache files that name types other than datetime
+- *api*: Validate quality and bitrate params like dl and pass cdm_only to services
+- *api*: Split global speed limit across job workers
+- *hls*: Keep PlayReady session-data keys by matching the URN string
+- *import*: Take a missing title language from the exported tracks
+- *remote*: Send the typed --proxy to the server when it resolved to loopback
+- *api*: [**breaking**] Send service and DRM errors as 422, not 502
+- *tracks*: Keep a locked segment file from hiding the download error
+- *proxy*: Name the reason when the Control D forwarder answers 502
+- *cfg*: Give the lines of each duplicate config key instead of crashing
+- *cfg*: Show only the duplicate-key warning, once
+- *remote*: Keep each session cookie's domain, path and secure flag
+- *vaults*: Stop false bad-key flags from a failed decode check
+- *drm*: Load a bare PlayReady WRMHEADER from DASH, HLS and ISM manifests
+- *vaults*: Copy no vault key from a clear track
+- *tracks*: Flag every encrypted sample entry type after decrypt
+- *downloader*: Report spent segment retries in one line without the URL
+- *core*: Cut user-facing errors and warnings to one line
+- *mux*: Address embedded audio by the file's real mkvmerge track IDs
+- *sample*: Stop a malformed sidx from hanging the download
+- *console*: Count a virama conjunct as one cell
+- *dash*: Treat a caption subtitle also marked SDH as SDH
+- *services*: Ignore tracked bytecode in the service-repo dirty check
+- *services*: Clear service-repo bytecode with git pathspecs before a pull
+- *proxy*: Match a reloaded service class by name and dedup warnings per run
+- *cacher*: Treat an expiry within 1 µs of now as expired
+- *tunnel*: Accept fake-ip dns answers for --local-proxy host names
+- *subtitle*: Rebase live-clock dash webvtt cues by presentationTimeOffset
+- *tracks*: Read sidx boxes with struct so concurrent tracks parse correctly
+- *mp4*: Serialize pymp4 parses of bit-field boxes across threads
+- *dash*: End segmentbase media range at the last byte of the file
+- *tunnel*: Block local networks instead of allowing public ones for --local-proxy
+- *manifests*: Keep service drm, rebase carried vtt cues, ship single-track mpds
+- *api*: Cache the health update check and fix a remote-session test fixture
+- *tunnel*: Refuse 192.0.0.0/24 and 6to4 literals on python before 3.11.10
+- *api*: Show filename codec and range labels in codec_display and range_display
+- *api*: Stop a service's sys.exit from killing the serve process
+- *titles*: Compare dub languages under their macrolanguage
+- *subtitles*: Accept TTML2 rw/rh and vw/vh sizes in fTTML conversion
+- *tracks*: Keep HDR colour metadata when muxing VP9
+- *naming*: Tag HDR10+ from the track range when MediaInfo misses it
+- *manifests*: Decode audio channels by scheme in dash, hls and ism
+- *subtitle*: Remove the DASH presentationTimeOffset from stpp and wvtt cues
+- *subtitle*: Place fragment-relative ISM TTML cues on the track timeline
+- *tracks*: Retry ccextractor on the repackaged file
+- *dl*: Take turns on licence requests so one licence serves every track
+- *subtitle*: Join cues that a segment boundary splits in stpp and wvtt
+- *titles*: Name a PQ video track without HDR10 metadata HDR
+- *titles*: Name a dv profile 7 or 8 track with an unnamed pq base DV.HDR
+- *session*: Keep cookie paths so same-name cookies stay on their own path
+- *remote*: Send a service's filtered dash periods so the client skips them too
+- *music*: Stop reading a kb/s bitrate as a hi-res sample rate
+- *api*: Keep a pooled remote session to the api key that opened it
+- *api*: Refuse a non-public proxy host for a key without server_proxy
+- *api*: Skip the local geoblock for a relayed tag not installed here
+- *api*: Check and cast download job service options like a session does
+- *dl*: Read the drm's content keys again after a relicence replaces them
+- *subtitle*: Convert wvtt cue times by the media timescale
+- *drm*: Keep the monalisa ciphertext when the decrypt tool fails
+- *drm*: Retry a licence call only for an argument the service rejects
+- *binaries*: Kill the whole process tree when a version probe times out
+- *manifests*: Match dash representations across periods by shape, not id
+- *api*: Cast download job options with the dl click types
+- *manifests*: Skip filtered dash periods after the main content and keep them over export
+- *import*: Keep only exported dash content periods on a re-fetch
+- Drop null vault keys, cap snapshot restore size, isolate test globals
+- *api*: [**breaking**] Key the health route and keep server internals from user keys
+- *attachment*: Download through the track downloader with its retries
+- *binaries*: Report a version for git ffmpeg builds
+- *drm*: Key PIFF-first tracks by track ID and trust shaka's exit code
+- *install*: Check out batch files with CRLF line endings
+- *drm*: Read PlayReady KIDs through the PlayReady class when converting to Widevine
+- *fonts*: Find per-user Windows fonts by their family name
+- *mux*: Strip encoding dates from MP4Box and shaka-packager output
+- *remote*: Keep vault keys when a relayed licence is refused
+- *remote*: Report each handled remote error once, from the code that catches it
+- *mux*: Pass the exact frame rate to mkvmerge default duration
+- *mux*: Repoint sample entries with a missing data reference for MP4Box
+- *tracks*: Rank video picks by quality across regional tags and in hybrid
+- *mux*: Mux H.266 as VVC and leave Audio Vivid decoding to services
+- *api*: Convert quality to heights for remote sessions
+- *manifests*: Rebase restarting timelines across dash periods and hls discontinuities
+- *downloader*: Outlast network outages and harden segment merges
+- *chapters*: Drop duplicate timestamps in the EXAMPLE template and docs
+- *api*: Refuse deeply nested cache payloads by depth, not RecursionError
+
+### Documentation
+
+- *dev*: Align self.config description with the merge in dl
+
+### Performance Improvements
+
+- *proxy*: Test the remote CDM hosts only after the walk finds service code
+- *dash*: Collapse single-file tracks that have a sidx gap
+- *api*: Stop rebuilding proxy catalogues, vaults and cdms per request
+- *api*: [**breaking**] Cut per-request and per-tick event bus traffic
+- *api*: Move blocking file and hash work off the event loop
+- *proxies*: Cache expressvpn and proton catalogues across requests
+- Lazy-load services and proxy catalogues, faster namespace strip
+
+### Changes
+
+- *config*: Log the duplicate-key warning without the python warning prefix
+- *remote*: [**breaking**] Send service options only in service_params
+- *types*: Bring mypy to zero errors across unshackle
+- *dl*: Share the cache, vault and key-label steps in prepare_drm
+- *tracks*: Name and match resolutions by one standard-height rule
+- *api*: Register each route once and merge duplicated handler code
+- *api*: Tidy leftovers from the api perf pass
+- *api*: Simplify leftovers from the perf pass
+- *drm*: Resolve content keys in one licence path behind ServerKeySource
+- *drm*: Share one CENC decrypt path across Widevine, PlayReady and ClearKey
+- *tracks*: Simplify the dynamic HDR probe and read less for TS audio
+
+### Builds
+
+- Keep dot-folders out of the sdist
+
 ## [6.0.0] - 2026-10-13
 
 ### Features

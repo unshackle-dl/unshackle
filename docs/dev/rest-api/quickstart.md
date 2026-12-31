@@ -4,7 +4,7 @@ Unshackle ships with a built-in REST API that exposes the same download engine y
 
 The full loop runs end to end: start the server, authenticate, submit a download job, and poll it to completion. The `curl` commands here come directly from the API routes.
 
-!!! note "Who this page is for"
+!!! info "Who this page is for"
     This is a **developer** guide. It assumes you are comfortable with HTTP, JSON, and a tool like `curl`. If you only want to download something, the [command line](../../index.md) is simpler. The REST API is meant for building tools, UIs, and automation on top of unshackle.
 
 ---
@@ -72,18 +72,7 @@ unshackle serve --api-only
 
 By default the server binds to `127.0.0.1:8786`. The `--api-only` flag serves only the REST API and omits the Widevine/PlayReady CDM HTTP endpoints. Drop it when you also want those endpoints.
 
-Common options:
-
-| Option | Default | Effect |
-| --- | --- | --- |
-| `-h, --host` | `127.0.0.1` | Address to bind to |
-| `-p, --port` | `8786` | Port to bind to |
-| `--api-only` | off | Serve only the REST API, no CDM endpoints |
-| `--no-key` | off | Disable API-key authentication (allow all requests) |
-| `--debug-api` | off | Include tracebacks and stderr in error responses |
-| `--debug` | off | Enable DEBUG-level logging |
-| `--remote-only` | off | Expose only the remote-session subset of routes |
-| `--caddy` | off | Also launch Caddy as a reverse proxy (for HTTPS) |
+The [`serve` options](../../guide/cli-reference.md#serve) in the CLI reference give every flag.
 
 Once it is up you will see the API mounted under `/api/` and, unless you started in remote-only mode, an interactive Swagger UI:
 
@@ -166,7 +155,7 @@ If the API key is missing or wrong, you get a `401` with a plain body:
 ```
 
 !!! warning "Two error shapes exist"
-    The authentication middleware returns the short `{"status": 401, "message": "..."}` shape shown above. Every **other** error the API produces uses the richer structured shape (`error_code`, `timestamp`, `details`, ...) described in [Error handling](#error-handling). Parse both shapes in your client.
+    The authentication middleware answers with the short shape above, and every other JSON error has the [standard error shape](errors.md#the-standard-error-shape). Parse both shapes in your client.
 
 The `tag` value for the service you want is the identifier you pass as `service` in the calls below.
 
@@ -224,26 +213,11 @@ JOB=$(curl -s -X POST "$BASE/api/download" \
   | python -c "import sys, json; print(json.load(sys.stdin)['job_id'])")
 ```
 
-### Frequently used download fields
+### Download fields
 
-The request body accepts the full download parameter set. A few of the most useful:
+The request body takes every `dl` option. The [request body table](endpoints.md#post-apidownload) gives the type, default and meaning of each field.
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `service` | - | Service tag (required) |
-| `title_id` | - | Title identifier (required) |
-| `profile` | `null` | Named credential/cookie profile to use |
-| `quality` | `[]` | Resolution(s), e.g. `[1080]`; empty means best available |
-| `vcodec` | `[]` | Video codec, e.g. `"H265"` |
-| `acodec` | `[]` | Audio codec, e.g. `"EC3"` |
-| `range` | `["SDR"]` | Dynamic range: `SDR`, `HDR10`, `HDR10+`, `VIVID`, `DV`, `HLG`, `HYBRID` |
-| `wanted` | `[]` | Episodes to fetch, e.g. `["S01E01"]`, or music tracks, e.g. `["1-5"]`. Empty means all |
-| `lang` | `["orig"]` | Video/audio language(s) |
-| `s_lang` | `["all"]` | Subtitle language(s) |
-| `downloads` | `1` | Number of tracks to download concurrently |
-| `proxy` | `null` | Proxy URI or country code |
-
-Validation is strict: invalid codecs, subtitle formats, dynamic-range names, non-positive counts, or mutually exclusive flags (for example both `video_only` and `audio_only`) come back as `400` with error code `INVALID_PARAMETERS`. See the full reference on the [download reference page](endpoints.md) for every accepted field.
+Validation is strict: invalid codecs, subtitle formats, dynamic-range names, non-positive counts, or flags that conflict (for example both `no_subs` and `subs_only`) come back as `400` with error code `INVALID_PARAMETERS`.
 
 !!! note "Gated fields"
     The server refuses a per-request CDM (`cdm`) or inline credentials (`credential` / `credentials`) with `403 FORBIDDEN`, unless the server operator has explicitly opted in with `serve.cdm_overrides` and `serve.allow_job_credentials`. Both are off by default.
@@ -401,13 +375,13 @@ A retry reuses the original job's service, title, and parameters to enqueue a br
 
 ## Beyond a single download
 
-The download loop above is the core of the API, but the same server exposes more:
+The download flow above is the core of the API, but the same server exposes more:
 
 - **Discovery**: `POST /api/search` finds titles by query, and `POST /api/list-titles` / `POST /api/list-tracks` inspect what a title offers before you commit to downloading it. See [titles and tracks](endpoints.md).
 - **History**: `GET /api/history` reads a persisted log of jobs that reached a terminal state (newest first), and `DELETE /api/history/{job_id}` removes a single entry. See [history](endpoints.md).
 - **Introspection**: `GET /api/profiles` lists configured credential profiles per service, `GET /api/config` returns a redacted view of the effective server config, and `GET /api/env/check` reports which external binaries the machine has.
 - **Maintenance**: `POST /api/maintenance/clear-cache`, `.../clear-temp`, and `.../refresh-services` do housekeeping (the server blocks the cache and temp clears with `409` while a download is active).
-- **Remote sessions**: the `/api/session/*` endpoints drive the thin-client "remote download" flow, where the server authenticates and licenses on behalf of a local client. See [remote sessions](remote-sessions.md).
+- **Remote sessions**: the routes that carry the remote sessions of `dl --remote`, where the server authenticates and licenses on behalf of a local client. See [remote sessions](remote-sessions.md).
 
 The interactive **Swagger UI at `/api/docs/`** documents every route and lets you try them in the browser (send your `X-Secret-Key` there too).
 
@@ -415,38 +389,7 @@ The interactive **Swagger UI at `/api/docs/`** documents every route and lets yo
 
 ## Error handling
 
-Apart from the auth middleware's short form, every error the API returns uses a single structured envelope:
-
-```json
-{
-  "status": "error",
-  "error_code": "INVALID_PARAMETERS",
-  "message": "Human-readable description",
-  "timestamp": "2026-07-03T12:00:00Z",
-  "details": { }
-}
-```
-
-`details` appears only when the server has more to add. `retryable: true` appears only for transient failures. The server includes a `debug_info` block (exception type and traceback) only when it runs with `--debug-api`.
-
-The `error_code` maps to an HTTP status. The ones you will meet most often:
-
-| Error code | HTTP | Typical cause |
-| --- | --- | --- |
-| `INVALID_INPUT` | 400 | Malformed JSON body or missing required field |
-| `INVALID_SERVICE` | 400 | Unknown or disallowed service tag |
-| `INVALID_PARAMETERS` | 400 | A download field failed validation |
-| `AUTH_FAILED` | 401 | Service login/credential failure |
-| `FORBIDDEN` | 403 | A gated field was used without server opt-in |
-| `NOT_FOUND` | 404 | Title or resource does not exist |
-| `JOB_NOT_FOUND` | 404 | No job with that `job_id` |
-| `CONFLICT` | 409 | Illegal state transition (e.g. retry a running job) |
-| `SERVICE_ERROR` | 422 | The service raised an error |
-| `RATE_LIMITED` | 429 | Upstream throttling (retryable) |
-| `INTERNAL_ERROR` | 422 | Unexpected server-side failure |
-| `NETWORK_ERROR` | 424 | Connection/timeout reaching the service (retryable) |
-
-The [error code catalogue](errors.md#error-code-catalogue) lists every code.
-
-!!! tip "Retry politely"
-    Codes marked retryable (`NETWORK_ERROR`, `RATE_LIMITED`, `SERVICE_UNAVAILABLE`) reflect transient conditions. Back off and retry rather than hammering the server.
+Every JSON error has one of two shapes: the [standard error shape](errors.md#the-standard-error-shape),
+or the [authentication error](errors.md#the-authentication-error-exception) of the API-key
+middleware. The [error code catalogue](errors.md#error-code-catalogue) gives the HTTP status of
+each code, and [the `retryable` hint](errors.md#the-retryable-hint) marks the errors to retry.

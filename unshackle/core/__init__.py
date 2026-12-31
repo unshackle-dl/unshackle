@@ -1,13 +1,16 @@
 import hashlib
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
 
+import click.core
 from rich_click.patch import patch as _patch_click_help
 
+_CLICK_CLASSES = click.core.Command, click.core.Group
 _patch_click_help()
+click.core.Command, click.core.Group = _CLICK_CLASSES  # type: ignore[misc]
 
-__version__ = "6.0.0"
+__version__ = "7.2.0"
 
 PKG = Path(__file__).parent.parent
 CODE_DIRS = ("core", "commands", "utils", "vaults")
@@ -30,8 +33,8 @@ def code_files() -> list[str]:
 
 
 def code_hash(
-    files: Optional[list[str]] = None,
-    read: Optional[Callable[[str], bytes]] = None,
+    files: list[str] | None = None,
+    read: Callable[[str], bytes] | None = None,
 ) -> str:
     """
     sha1 of the framework source. Two installs on the same version differ here if their code does.

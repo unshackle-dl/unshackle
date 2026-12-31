@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Callable, Optional
 
 from unshackle.core.cacher import Cacher
 from unshackle.core.config import config
@@ -23,15 +23,12 @@ class TitleCacher:
     """
 
     def __init__(self, service_name: str) -> None:
-        self.service_name = service_name
         self.log = logging.getLogger(f"{service_name}.TitleCache")
         self.cacher = Cacher(service_name)
         self.stats = {"hits": 0, "misses": 0, "fallbacks": 0}
         self.no_cache = False
 
-    def generate_cache_key(
-        self, title_id: str, region: Optional[str] = None, account_hash: Optional[str] = None
-    ) -> str:
+    def generate_cache_key(self, title_id: str, region: str | None = None, account_hash: str | None = None) -> str:
         """
         Make a unique cache key for title data.
 
@@ -61,8 +58,8 @@ class TitleCacher:
         self,
         title_id: str,
         fetch_function: Callable[[], Titles_T],
-        region: Optional[str] = None,
-        account_hash: Optional[str] = None,
+        region: str | None = None,
+        account_hash: str | None = None,
         no_cache: bool = False,
         reset_cache: bool = False,
     ) -> Titles_T:
@@ -89,11 +86,13 @@ class TitleCacher:
 
         if reset_cache:
             self.log.info(f"Clearing cache for {cache_key}")
-            cache_path = (config.directories.cache / self.service_name / cache_key).with_suffix(".json")
-            if cache_path.exists():
-                cache_path.unlink()
-
-        cache = self.cacher.get(cache_key, version=1)
+            cache = self.cacher.empty_entry(cache_key)
+            try:
+                cache.path.unlink(missing_ok=True)
+            except OSError as e:
+                self.log.warning(f"Cache entry {cache_key} cannot be deleted: {e.strerror}")
+        else:
+            cache = self.cacher.get_refetchable(cache_key, self.log, logging.WARNING)
 
         if cache and not cache.expired:
             self.stats["hits"] += 1
@@ -105,14 +104,6 @@ class TitleCacher:
 
         try:
             titles = fetch_function()
-
-            if titles:
-                self.log.debug(f"Successfully fetched titles for {title_id}, updating cache")
-                cache = self.cacher.get(cache_key, version=1)
-                cache.set(titles, expiration=datetime.now() + timedelta(seconds=config.title_cache_time))
-
-            return titles
-
         except Exception as e:
             if cache and cache.data and cache.expiration:
                 current_time = datetime.now()
@@ -130,8 +121,7 @@ class TitleCacher:
 
                     extended_expiration = current_time + timedelta(minutes=5)
                     if extended_expiration < max_retention_time:
-                        cache.expiration = extended_expiration
-                        cache.set(cache.data, expiration=extended_expiration)
+                        cache.set_refetchable(cache.data, extended_expiration, self.log, logging.WARNING)
 
                     return cache.data
                 else:
@@ -139,43 +129,27 @@ class TitleCacher:
 
             raise
 
-    def clear_all_title_cache(self) -> None:
-        """Clear all title caches for this service."""
-        cache_dir = config.directories.cache / self.service_name
-        if cache_dir.exists():
-            for cache_file in cache_dir.glob("titles_*.json"):
-                cache_file.unlink()
-                self.log.info(f"Cleared cache file: {cache_file.name}")
+        if titles:
+            self.log.debug(f"Successfully fetched titles for {title_id}, updating cache")
+            expiration = datetime.now() + timedelta(seconds=config.title_cache_time)
+            cache.set_refetchable(titles, expiration, self.log, logging.WARNING)
 
-    def get_cache_stats(self) -> dict:
-        """Get cache statistics."""
-        total = sum(self.stats.values())
-        if total > 0:
-            hit_rate = (self.stats["hits"] / total) * 100
-        else:
-            hit_rate = 0
-
-        return {
-            "hits": self.stats["hits"],
-            "misses": self.stats["misses"],
-            "fallbacks": self.stats["fallbacks"],
-            "hit_rate": f"{hit_rate:.1f}%",
-        }
+        return titles
 
     def get_cached_provider(
         self,
         provider_name: str,
         title_id: str,
-        kind: Optional[str] = None,
-        region: Optional[str] = None,
-        account_hash: Optional[str] = None,
-    ) -> Optional[dict]:
+        kind: str | None = None,
+        region: str | None = None,
+        account_hash: str | None = None,
+    ) -> dict | None:
         """Get the cached data of any metadata provider."""
         if not config.title_cache_enabled or self.no_cache:
             return None
 
         cache_key = self.generate_cache_key(title_id, region, account_hash)
-        cache = self.cacher.get(cache_key, version=1)
+        cache = self.cacher.get_refetchable(cache_key, self.log)
 
         if not cache or not cache.data:
             return None
@@ -216,9 +190,9 @@ class TitleCacher:
         provider_name: str,
         title_id: str,
         data: dict,
-        kind: Optional[str] = None,
-        region: Optional[str] = None,
-        account_hash: Optional[str] = None,
+        kind: str | None = None,
+        region: str | None = None,
+        account_hash: str | None = None,
         ttl_days: int = 7,
     ) -> None:
         """Cache the data of any metadata provider."""
@@ -226,7 +200,7 @@ class TitleCacher:
             return
 
         cache_key = self.generate_cache_key(title_id, region, account_hash)
-        cache = self.cacher.get(cache_key, version=1)
+        cache = self.cacher.get_refetchable(cache_key, self.log)
 
         if not cache or not cache.data:
             self.log.debug(f"Cannot cache {provider_name} data: no title cache exists for {title_id}")
@@ -256,22 +230,25 @@ class TitleCacher:
             }
 
         setattr(cache.data, f"{provider_name}_data", cache_entry)
-        cache.set(cache.data, expiration=cache.expiration)
-        self.log.debug(f"Cached {provider_name} data for {title_id}")
+        self.log.debug(f"Caching {provider_name} data for {title_id}")
+        cache.set_refetchable(cache.data, cache.expiration, self.log)
 
 
-def get_account_hash(credential: Optional[Credential]) -> Optional[str]:
+def get_account_hash(credential: Credential | None, cookie_file: str | None = None) -> str | None:
     """
     Make a hash for account identification.
 
+    A cookie-only login hashes the path of its cookie file, not the cookies, as the cookies change on each save.
+
     Args:
         credential: Credential object
+        cookie_file: Path of the cookie file of the login
 
     Returns:
-        SHA1 hash of the credential or None
+        SHA1 hash of the credential, else of the cookie file path, or None
     """
     if not credential:
-        return None
+        return hashlib.sha1(cookie_file.encode()).hexdigest() if cookie_file else None
 
     if hasattr(credential, "sha1"):
         return credential.sha1

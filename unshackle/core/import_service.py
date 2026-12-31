@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from enum import Enum
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any, Callable, Optional, TypeVar, Union
+from typing import Any, TypeVar
 from uuid import UUID
 
 import click
@@ -13,33 +14,59 @@ import mediaexport
 import requests
 from langcodes import tag_is_valid
 
+from unshackle.core import plugins
 from unshackle.core.config import config
 from unshackle.core.constants import AnyTrack
 from unshackle.core.credential import Credential
-from unshackle.core.drm import ClearKey, MonaLisa, drm_from_dict, real_kids
+from unshackle.core.drm import ClearKey, real_kids
+from unshackle.core.drm.cenc import drm_stub
+from unshackle.core.drm.custom import PEER_KEYS, CustomDRM
+from unshackle.core.drm.discovery import drm_from_init_segment
+from unshackle.core.export_writer import stand_in_items
 from unshackle.core.manifests import DASH, HLS, ISM, MissingLanguageError, snapshot
-from unshackle.core.remote_service import (
-    RemoteService,
-    ServerKeySource,
-    build_title,
-    resolve_proxy_arg,
-    segment_uri_filter,
-)
-from unshackle.core.session import utf8_text
-from unshackle.core.titles import Episode, Movies, Series, Title_T, Titles_T, remap_titles
+from unshackle.core.manifests.hls_key_plan import uri_kid
+from unshackle.core.manifests.hls_keys import uri_key
+from unshackle.core.proxies.resolve import REGION_QUERY
+from unshackle.core.remote_protocol import APIErrorCode, coded
+from unshackle.core.remote_service import resolve_proxy_arg, segment_uri_filter
+from unshackle.core.session import failure_response, record_requests
+from unshackle.core.title_source import HeldKeys, KeyArrival, KeyBatch, TitleSource
+from unshackle.core.titles import Album, Episode, Movies, Series, Song, Title_T, Titles_T, remap_titles
 from unshackle.core.tracks import Audio, Chapter, Chapters, Subtitle, Tracks, Video
 from unshackle.core.tracks.attachment import Attachment
 from unshackle.core.tracks.track import Track
 from unshackle.core.utils import run_proxy
+from unshackle.core.utils.collections import ci_get
+from unshackle.core.wire import apply_track_dict, build_title, drm_from_dict, export_system, track_from_dict
 
 log = logging.getLogger("import")
 E = TypeVar("E", bound=Enum)
 
 PARSERS: dict[str, type[DASH] | type[HLS] | type[ISM]] = {"DASH": DASH, "HLS": HLS, "ISM": ISM}
 MANIFEST_DATA_KEYS = {"DASH": "dash", "ISM": "ism"}
+SHARED_SYSTEMS = {
+    "widevine": "Widevine",
+    "playready": "PlayReady",
+    "clearkey": "ClearKeyCENC",
+    "aes-128": None,
+    "clearkeycenc": None,
+}
 
 
-def fallback_language(language: Any) -> Optional[Any]:
+def shared_system(system: str) -> str | None:
+    """The export-form system of a shared-format DRM entry, or None for one that rebuilds no DRM."""
+    if not system:
+        return None
+    return SHARED_SYSTEMS[system] if system in SHARED_SYSTEMS else export_system(system)
+
+
+def representation_key(track: Any) -> tuple[str, str, str] | None:
+    """The type, manifest URL without its query and DASH Representation id of a track, else None."""
+    rep_id = (track.data.get("dash") or {}).get("representation_id")
+    return (type(track).__name__, str(track.url).split("?")[0], str(rep_id)) if rep_id else None
+
+
+def fallback_language(language: Any) -> Any | None:
     """The title language if the parsers would accept it, else None so they raise.
 
     DASH drops an und/invalid fallback but ISM does not, and a truthy 'und' there silently
@@ -51,7 +78,7 @@ def fallback_language(language: Any) -> Optional[Any]:
     return language
 
 
-def hls_audio_language(manifest: HLS) -> Optional[str]:
+def hls_audio_language(manifest: HLS) -> str | None:
     """The language of the default audio rendition, else of the first audio rendition, else None.
 
     An HLS master playlist gives no language for a video variant, so the parser needs a
@@ -62,34 +89,42 @@ def hls_audio_language(manifest: HLS) -> Optional[str]:
     return str(audio[0].language) if audio else None
 
 
-def hls_playlist_kids(track: Any, session: Optional[requests.Session] = None) -> Optional[set[UUID]]:
+def hls_playlist_kids(track: Any, session: requests.Session | None = None) -> set[UUID] | None:
     """Return the KIDs that the Widevine and PlayReady keys of the track's media playlist name.
 
-    Return None when the playlist has no key or only AES-128 keys: the download gets an AES-128
-    key from its URI, so such a track takes no exported content key. An empty set means that
+    Return None when the playlist has no EXT-X-KEY tag, or only AES-128 and identity SAMPLE-AES tags: the download
+    gets the content key of such a tag from its URI, so such a track takes no exported content key. An empty set means that
     the track is encrypted but names no KID that unshackle can read.
     """
     http = session or requests.Session()
     try:
-        playlist = m3u8.loads(utf8_text(http.get(str(track.url))), uri=str(track.url))
-        keys = [k for k in playlist.keys if k is not None and k.method != "NONE"]
+        playlist = m3u8.loads(track.playlist_text(http), uri=str(track.url))
+        keys = [k for k in playlist.keys if k is not None and k.method != "NONE" and not uri_key(k)]
     except Exception as e:
         log.warning(f"Cannot read the media playlist of {track.id} for its KIDs: {e!r}")
         return None
     kids: set[UUID] = set()
     for key in keys:
-        if key.method == "AES-128":
-            continue
         try:
             kids.update(real_kids(HLS.get_drm_or_probe(key, playlist, track, probe_session=http)))
         except Exception as e:
             log.debug(f"Skipping HLS key {key.keyformat or key.method} of {track.id}: {e!r}")
-    if kids or any(k.method != "AES-128" for k in keys):
-        return kids
-    return None
+    return kids if keys else None
 
 
-def content_period_filter(manifest: Any, kept: Any, title: Any) -> Optional[Callable[[Any], bool]]:
+def hls_tag_kids(track: Any, session: requests.Session) -> set[UUID]:
+    """The stand-in Key ID (`uri_kid`) of each EXT-X-KEY tag of the media playlist of an HLS track, else none."""
+    if track.descriptor != Track.Descriptor.HLS or not track.url:
+        return set()
+    try:
+        playlist = m3u8.loads(track.playlist_text(session), uri=str(track.url))
+    except Exception as e:
+        log.debug(f"Cannot read the media playlist of {track.id} for its key tags: {e!r}")
+        return set()
+    return {uri_kid(key) for key in playlist.keys if key is not None and key.method != "NONE"}
+
+
+def content_period_filter(manifest: Any, kept: Any, title: Any) -> Callable[[Any], bool] | None:
     """A DASH period_filter that drops every period not in ``kept``, the export's ``content_periods`` for this manifest.
 
     None when there is nothing to filter, or when no kept id is in the re-fetched manifest: the server can name its
@@ -103,17 +138,38 @@ def content_period_filter(manifest: Any, kept: Any, title: Any) -> Optional[Call
     return lambda period: period.get("id") not in kept
 
 
+def manifest_fetch_error(manifest_type: str, title: Any, error: Exception) -> click.ClickException:
+    """The error for a failed manifest fetch, with the API error code of an HTTP status that has only one cause.
+
+    An expired signed URL can also answer 200 with an error page, so every failure names a possible expiry.
+    A 403 can be an expiry, a region or a proxy, so it and a failure with no answer keep the keyword code.
+    """
+    status = getattr(failure_response(error), "status_code", None)
+    status = status if isinstance(status, int) else None
+    answered = f" (HTTP {status})" if status else ""
+    failure = click.ClickException(
+        f"Failed to fetch the {manifest_type} manifest for '{title}'{answered}, the URL may have expired: {error}"
+    )
+    if status in (404, 410):
+        return coded(failure, APIErrorCode.NOT_FOUND)
+    if status == 429:
+        return coded(failure, APIErrorCode.RATE_LIMITED)
+    if status and status >= 500:
+        return coded(failure, APIErrorCode.SERVICE_UNAVAILABLE)
+    return failure
+
+
 def resolve_import_manifest_data(
     tracks: Tracks,
-    manifest_type: Optional[str],
+    manifest_type: str | None,
     *,
     session: requests.Session,
     language: Any,
     title: Title_T,
-    saved: Optional[dict[str, Any]] = None,
-    content_periods: Optional[dict[str, list[str]]] = None,
+    saved: dict[str, Any] | None = None,
+    content_periods: dict[str, list[str]] | None = None,
 ) -> None:
-    """Fill ``track.data`` for DASH/ISM tracks rebuilt from export dicts.
+    """Fill ``track.data`` for DASH/ISM tracks rebuilt from export dicts, and the saved HLS playlist text of each track.
 
     Exports can be without ``manifest_url`` (for example, when the service never set
     ``title.tracks.manifest_url``) or carry one MPD per adaptation set. A track takes its
@@ -121,6 +177,7 @@ def resolve_import_manifest_data(
     matched to a locally parsed representation before download. A track that matches none is
     dropped with a warning, since without its manifest data it fails only when it downloads.
     """
+    snapshot.restore_playlists(tracks, saved)
     if manifest_type not in MANIFEST_DATA_KEYS:
         return
 
@@ -149,13 +206,11 @@ def resolve_import_manifest_data(
         except MissingLanguageError:
             raise click.ClickException(
                 f"No language for '{title}': the {manifest_type} manifest has none and Title.language is unset"
-            )
+            ) from None
         except ValueError as e:
-            raise click.ClickException(f"Failed to parse the {manifest_type} manifest for '{title}': {e}")
+            raise click.ClickException(f"Failed to parse the {manifest_type} manifest for '{title}': {e}")  # noqa: B904
         except Exception as e:
-            raise click.ClickException(
-                f"Failed to fetch the {manifest_type} manifest for '{title}', the URL may have expired: {e}"
-            )
+            raise manifest_fetch_error(manifest_type, title, e)  # noqa: B904
 
         local_tracks = [*parsed.videos, *parsed.audio, *parsed.subtitles]
         for track in pending:
@@ -168,12 +223,10 @@ def resolve_import_manifest_data(
     unmatched = {str(track.id) for track in pending if not track.data.get(data_key)}
     for track_id in unmatched:
         log.warning(f"Skipping exported track {track_id}: its {manifest_type} manifest no longer lists it")
-    tracks.select_video(lambda t: str(t.id) not in unmatched)
-    tracks.select_audio(lambda t: str(t.id) not in unmatched)
-    tracks.select_subtitles(lambda t: str(t.id) not in unmatched)
+    tracks.drop(unmatched)
 
 
-def parse_codec(codec: type[E], parse: Callable[[str], E], value: Any) -> Optional[E]:
+def parse_codec(codec: type[E], parse: Callable[[str], E], value: Any) -> E | None:
     """The codec a row names by enum name (``hevc``) or as ``parse`` reads it, else None."""
     if not value:
         return None
@@ -185,7 +238,7 @@ def parse_codec(codec: type[E], parse: Callable[[str], E], value: Any) -> Option
         return None
 
 
-def video_range(value: Any) -> Optional[Video.Range]:
+def video_range(value: Any) -> Video.Range | None:
     """The range a row names, by enum name (``hdr10p``) or value (``HDR10+``), else None for SDR."""
     name = str(value or "").upper()
     if name in Video.Range.__members__:
@@ -193,7 +246,7 @@ def video_range(value: Any) -> Optional[Video.Range]:
     return next((r for r in Video.Range if r.value.upper() == name), None)
 
 
-def int_or_none(value: Any) -> Optional[int]:
+def int_or_none(value: Any) -> int | None:
     """The integer a row field holds, else None."""
     try:
         return int(value)
@@ -201,30 +254,22 @@ def int_or_none(value: Any) -> Optional[int]:
         return None
 
 
-class ImportService:
+class ImportService(TitleSource):
     """Reconstructs a download from an export JSON.
 
     ImportService does not authenticate and does not license. It rebuilds the tracks from
-    the export and injects the keys directly. It is a ``ServerKeySource``, so dl takes the keys
+    the export and injects the keys directly. It is its own ``key_source``, so dl takes the keys
     from the tracks and licenses nothing itself.
     """
 
-    ALIASES: tuple[str, ...] = ()
-    GEOFENCE: tuple[str, ...] = ()
-    GEOBLOCK: tuple[str, ...] = ()
-    NO_SUBTITLES: bool = False
-    server_cdm = True
     local_cdm = None
 
-    def __init__(self, ctx: click.Context, service_tag: str, title: str, import_file: Optional[str]) -> None:
+    def __init__(self, ctx: click.Context, service_tag: str, title: str, import_file: str | None) -> None:
         self.__class__.__name__ = service_tag
         self.service_tag = service_tag
         self.title_id = title
         self.ctx = ctx
         self.log = logging.getLogger(service_tag)
-        self.credential: Optional[Credential] = None
-        self.current_region: Optional[str] = None
-        self.title_cache = None
 
         if not import_file:
             raise click.ClickException("No export file was provided to import from.")
@@ -235,15 +280,15 @@ class ImportService:
         try:
             self.doc = mediaexport.read(export_path)
         except mediaexport.ExportError as e:
-            raise click.ClickException(f"Cannot import {export_path.name}: {e}")
+            raise click.ClickException(f"Cannot import {export_path.name}: {e}") from e
         for refused in self.doc.refused:
             self.log.warning(f"Skipping exported title {refused.raw.get('id')!r}: {refused.reason}")
         if not self.doc.titles:
             raise click.ClickException(f"Cannot import {export_path.name}: it has no title unshackle can use")
 
         self.titles_data: dict[str, Any] = {e.id: self.legacy_entry(e) for e in self.doc.titles}
-        self.region: Optional[str] = self.doc.region or None
-        self.titles: Optional[Titles_T] = None
+        self.region: str | None = self.doc.region or None
+        self.titles: Titles_T | None = None
         self.tracks_by_title: dict[str, Tracks] = {}
 
         self.server_cdm_type = "playready" if self.exported_drm_system() == "playready" else "widevine"
@@ -255,6 +300,7 @@ class ImportService:
             else next((r["headers"] for r in first.tracks if r.get("url") and r.get("headers")), {})
         )
         self.session = self.build_session(ctx, self.region, headers)
+        record_requests(self.session)
 
     @staticmethod
     def legacy_entry(entry: mediaexport.Entry) -> dict[str, Any]:
@@ -295,7 +341,7 @@ class ImportService:
 
     @staticmethod
     def build_session(
-        ctx: click.Context, region: Optional[str] = None, headers: Optional[dict[str, str]] = None
+        ctx: click.Context, region: str | None = None, headers: dict[str, str] | None = None
     ) -> requests.Session:
         """HTTP session for re-fetching the manifest.
 
@@ -317,11 +363,14 @@ class ImportService:
         if not proxy_query:
             return session
 
+        if not explicit and not REGION_QUERY.fullmatch(proxy_query):
+            log.warning(f"No proxy for export region '{region}', continuing without one")
+            return session
         try:
             proxy = resolve_proxy_arg(proxy_query)
         except Exception as e:
             if explicit:
-                raise click.ClickException(f"Failed to resolve proxy '{proxy_query}': {e}")
+                raise click.ClickException(f"Failed to resolve proxy '{proxy_query}': {e}") from None
             log.warning(f"No proxy for export region '{region}', continuing without one: {e}")
             proxy = None
 
@@ -336,7 +385,17 @@ class ImportService:
     def title(self) -> str:
         return self.title_id
 
-    def authenticate(self, cookies: Optional[CookieJar] = None, credential: Optional[Credential] = None) -> None:
+    @property
+    def key_arrival(self) -> KeyArrival:
+        """``EXPORT``: the keys come in the export file, and nothing licenses."""
+        return KeyArrival.EXPORT
+
+    @property
+    def key_source(self) -> ImportService:
+        """This import, which puts the exported keys on the tracks."""
+        return self
+
+    def authenticate(self, cookies: CookieJar | None = None, credential: Credential | None = None) -> None:
         self.credential = credential
 
     def get_titles(self) -> Titles_T:
@@ -346,9 +405,13 @@ class ImportService:
             build_title(self.title_meta(entry), self.service_tag, fallback_id=title_id)
             for title_id, entry in self.titles_data.items()
         ]
-        self.titles = (
-            Series(titles_list) if titles_list and isinstance(titles_list[0], Episode) else Movies(titles_list)
-        )
+        first = titles_list[0] if titles_list else None
+        if isinstance(first, Episode):
+            self.titles = Series(titles_list)
+        elif isinstance(first, Song):
+            self.titles = Album(titles_list)
+        else:
+            self.titles = Movies(titles_list)
         return self.titles
 
     @staticmethod
@@ -368,27 +431,34 @@ class ImportService:
         )
         return {**meta, "language": source["language"]} if source else meta
 
-    def get_titles_cached(self, title_id: Optional[str] = None) -> Titles_T:
+    def get_titles_cached(self, title_id: str | None = None) -> Titles_T:
         """Apply the service's title_map to titles reconstructed from the export sidecar."""
-        title_map = (config.services.get(self.service_tag) or {}).get("title_map") or {}
+        title_map = (ci_get(config.services, self.service_tag) or {}).get("title_map") or {}
         return remap_titles(self.get_titles(), title_map)
 
     def get_tracks(self, title: Title_T) -> Tracks:
         """Reconstruct the title's tracks from the export.
 
         DASH/ISM: re-fetch and re-parse ``manifest_url`` for the full ladder on that MPD (the importer
-        picks quality with normal dl flags, and injects the keys by KID later), then merge in exported
-        DASH/ISM tracks from other MPDs (e.g. a separate HEVC manifest) and direct-URL side-loads.
+        picks quality with normal dl flags, and injects the keys by KID later). A re-parsed track takes
+        the values its exported dict records, since the service can set them after the parse. Then
+        merge in exported DASH/ISM tracks from other MPDs (e.g. a separate HEVC manifest) and direct-URL
+        side-loads.
         A service side-loads its own subtitles when the manifest's are the worse copy, so any
         direct-URL subtitle in the export means unshackle drops the whole re-parsed subtitle
         set in favour of the exported one.
         HLS/URL: rebuild from the stored per-track dicts, since the variant is re-fetched from
         track.url at download time and a master playlist can hand out a new token on every fetch.
         An export from another tool with no manifest gets all its tracks from its file rows.
+        A stripped copy that an older export holds is left out, since the run makes its own from strip_sdh.
+        A DRM system of the title that this version does not know stops the title (``title_drm_dicts``).
+        The import drops the re-parsed copy of a track that a one-track fragment restores under its
+        exported id, since the re-parse cannot rebuild an id that hashes the language the service parsed with.
         """
         title_id = str(title.id)
         if title_id in self.tracks_by_title:
             return self.tracks_by_title[title_id]
+        self.title_drm_dicts(title_id)
 
         entry = self.titles_data.get(title_id, {})
         tracks_map: dict[str, Any] = entry.get("tracks") or {}
@@ -398,6 +468,7 @@ class ImportService:
         tracks = Tracks()
         tracks.manifest_url = manifest_url
 
+        parsed_ids: set[str] = set()
         parser = PARSERS.get(manifest_type or "")
         if manifest_url and parser is not None and (manifest_type in ("DASH", "ISM") or not tracks_map):
             no_language = (
@@ -407,14 +478,12 @@ class ImportService:
             try:
                 parsed = snapshot.parse(entry.get("snapshot"), str(manifest_url), language)
             except MissingLanguageError:
-                raise click.ClickException(no_language)
+                raise click.ClickException(no_language) from None
             if parsed is None:
                 try:
                     manifest = parser.from_url(url=manifest_url, session=self.session)
                 except Exception as e:
-                    raise click.ClickException(
-                        f"Failed to fetch the {manifest_type} manifest for '{title}', the URL may have expired: {e}"
-                    )
+                    raise manifest_fetch_error(manifest_type, title, e)  # noqa: B904
                 if language is None and isinstance(manifest, HLS):
                     language = hls_audio_language(manifest)
                     if language is None:
@@ -429,15 +498,23 @@ class ImportService:
                         else manifest.to_tracks(language=language)
                     )
                 except MissingLanguageError:
-                    raise click.ClickException(no_language)
+                    raise click.ClickException(no_language) from None
                 except Exception as e:
-                    raise click.ClickException(f"Failed to parse the {manifest_type} manifest for '{title}': {e}")
+                    raise click.ClickException(  # noqa: B904
+                        f"Failed to parse the {manifest_type} manifest for '{title}': {e}"
+                    )
             for parsed_track in parsed:
+                exported = tracks_map.get(str(parsed_track.id))
+                if exported and exported.get("type") == type(parsed_track).__name__:
+                    try:
+                        apply_track_dict(parsed_track, exported)
+                    except Exception as e:
+                        self.log.warning(f"Keeping the manifest values of exported track {parsed_track.id!r}: {e}")
                 tracks.add(parsed_track)
             parsed_ids = {str(t.id) for t in tracks}
             url_dicts = [t for t in tracks_map.values() if t.get("descriptor", "URL") == "URL"]
             manifest_base = str(manifest_url).split("?")[0]
-            fragments = snapshot.fragment_ids(entry.get("snapshot"))
+            fragments = snapshot.restored_ids(entry.get("snapshot"), str(manifest_url))
             foreign_dicts = [
                 t
                 for t in tracks_map.values()
@@ -456,7 +533,7 @@ class ImportService:
 
         for track_dict in track_dicts:
             try:
-                track = Track.from_dict(track_dict)
+                track = track_from_dict(track_dict)
             except Exception as e:
                 self.log.warning(f"Skipping exported track {track_dict.get('id')!r}: {e}")
                 continue
@@ -482,6 +559,11 @@ class ImportService:
             saved=entry.get("snapshot"),
             content_periods=entry.get("content_periods"),
         )
+        fragmented = snapshot.fragment_ids(entry.get("snapshot"))
+        if fragmented and parsed_ids:
+            restored = {representation_key(t) for t in tracks if str(t.id) in fragmented} - {None}
+            copies = parsed_ids - fragmented
+            tracks.drop({str(t.id) for t in tracks if str(t.id) in copies and representation_key(t) in restored})
 
         for attachment in entry.get("attachments") or []:
             url = attachment.get("url")
@@ -500,6 +582,7 @@ class ImportService:
             except Exception as e:
                 self.log.warning(f"Skipping attachment '{attachment.get('name')}': {e}")
 
+        tracks.drop({f"{s.id}_stripped" for s in tracks.subtitles if s.kind == "sdh"})
         self.tracks_by_title[title_id] = tracks
         return tracks
 
@@ -536,7 +619,7 @@ class ImportService:
                     )
                 )
                 continue
-            track: Union[Video, Audio]
+            track: Video | Audio
             try:
                 if kind == "video":
                     track = Video(
@@ -569,14 +652,14 @@ class ImportService:
             out.append(track)
         return out
 
-    def key_pool(self, title_id: Optional[str] = None) -> dict[UUID, str]:
+    def key_pool(self, title_id: str | None = None) -> dict[UUID, str]:
         """Exported KID:KEY pairs as {UUID: key_hex}, for one title or across every title."""
         entry = self.doc.get(title_id) if title_id else None
         keys = entry.keys if entry else self.doc.key_pool()
         return {UUID(hex=kid): key for kid, key in keys.items()}
 
     def title_drm_dicts(self, title_id: str) -> list[dict[str, Any]]:
-        """The title's DRM entries in ``drm_from_dict`` form.
+        """The title's DRM entries in ``drm_from_dict`` form; a system this version does not know raises.
 
         unshackle's own export keeps the exact ``to_dict`` output under ``x-unshackle``, so a
         ClearKeyCENC licence URL or a PlayReady PSSH comes back byte for byte.
@@ -586,15 +669,16 @@ class ImportService:
             return []
         own = (entry.extensions.get("x-unshackle") or {}).get("drm")
         if own:
+            for d in own:
+                export_system(d.get("system"))
             return list(own)
         out = []
         for d in entry.drm:
-            system = {"widevine": "Widevine", "playready": "PlayReady", "clearkey": "ClearKeyCENC"}.get(d.system)
-            if system:
+            if system := shared_system(d.system):
                 out.append({"system": system, "pssh_b64": d.pssh, "kids": list(entry.keys)})
         return out
 
-    def exported_kids(self, title_id: str, track_id: str) -> Optional[set[str]]:
+    def exported_kids(self, title_id: str, track_id: str) -> set[str] | None:
         """Return the KIDs (hex) the export's row for the track lists, or None when it lists none."""
         entry = self.doc.get(title_id)
         row = next((r for r in (entry.tracks if entry else []) if str(r.get("id", "")) == track_id), None)
@@ -610,15 +694,34 @@ class ImportService:
         entry = self.doc.get(title_id)
         return {UUID(hex=kid): key for kid, key in (entry.keys_for(track_id) if entry else {}).items()}
 
-    def rebuild_drm(self, track_dict: dict[str, Any], title_id: str) -> Optional[list[Any]]:
+    def stand_in_keys(self, title_id: str) -> dict[UUID, dict[str, Any]]:
+        """The exported keys of the stand-in Key IDs of the title, with the IV, key URI and DRM system of each.
+
+        An entry whose Key ID, content key or IV is not hex of 16 bytes is left out with a warning.
+        """
+        out: dict[UUID, dict[str, Any]] = {}
+        for kid, item in stand_in_items(self.doc.get(title_id)).items():
+            try:
+                if len(bytes.fromhex(item["key"])) != 16 or (item.get("iv") and len(bytes.fromhex(item["iv"])) != 16):
+                    raise ValueError("not 16 bytes")
+                out[UUID(hex=kid)] = item
+            except (KeyError, TypeError, ValueError) as e:
+                self.log.warning(f"Skipping the exported stand-in key {kid!r} of {title_id}: {e!r}")
+        return out
+
+    def rebuild_drm(self, track_dict: dict[str, Any], title_id: str) -> list[Any] | None:
         """Rebuild a DRM object (from stored PSSH, falling back to a stub) with the exported keys.
+
+        A DRM system that this version does not know stops the track instead of becoming a stub.
 
         Keys and DRM are title-level in the shared format; a legacy v2 track dict that still
         carries its own is honoured first. The track's row in the export can list its KIDs;
         then the track gets only their keys, and the DRM entry that names them. Without that
         list, a title with more than one DRM entry does not say which entry is this track's,
-        so the track gets a stub that names every exported KID instead of a guess. A rebuilt
-        PSSH holds only the keys for the KIDs it names.
+        so the track gets a stub that names every exported KID instead of a guess, bridged when
+        any entry is. A rebuilt PSSH holds only the keys for the KIDs it names.
+
+        A whole-file cipher is the track's own entry, with its key: it has no KID to match.
 
         A track that declares no content key, DRM or KID of its own is clear if it is a subtitle,
         or if the export lists the KIDs of its other tracks. Only a video or audio track in an
@@ -626,6 +729,8 @@ class ImportService:
         """
         own_keys = track_dict.get("keys")
         own_drm = track_dict.get("drm")
+        if own_drm and export_system(own_drm[0].get("system")) == "ClearKeyCTR":
+            return [drm_from_dict(own_drm[0])]
         row_kids = None if own_keys else self.exported_kids(title_id, str(track_dict.get("id", "")))
         if not (own_keys or own_drm or row_kids) and (
             track_dict.get("type") not in ("Video", "Audio") or self.lists_track_kids(title_id)
@@ -640,8 +745,9 @@ class ImportService:
             drm_dicts = [d for d in drm_dicts if row_kids & {str(kid).lower() for kid in d.get("kids") or []}]
         if not drm_dicts and not keys and not row_kids:
             return None
+        systems = [export_system(d.get("system")) for d in drm_dicts]
 
-        drm_obj = None
+        drm_obj: Any = None
         if drm_dicts and (own_drm or len(drm_dicts) == 1):
             try:
                 drm_obj = drm_from_dict(drm_dicts[0])
@@ -654,8 +760,11 @@ class ImportService:
 
         stub_kids = list(keys) or sorted(row_kids or [])
         if drm_obj is None and stub_kids:
-            drm_type = (drm_dicts[0].get("system", "Widevine").lower()) if drm_dicts else "widevine"
-            drm_obj = RemoteService.create_drm_stub(drm_type, stub_kids)
+            if systems and systems[0] in (PEER_KEYS.id, *plugins.DRM_TYPES):
+                drm_obj = CustomDRM(PEER_KEYS.id, kids=stub_kids, drm_type=systems[0])
+            else:
+                drm_obj = drm_stub(systems[0].lower() if systems else "widevine", stub_kids)
+                drm_obj.bridged = any(d.get("bridged") for d in drm_dicts)
 
         if drm_obj is None:
             return None
@@ -668,59 +777,86 @@ class ImportService:
         """Always False: an import licenses nothing."""
         return False
 
-    def vault_source(self, kid: UUID, key: str) -> None:
-        """Always None: no server vault serves an import."""
+    def license_track(self, track: AnyTrack, drm: Any, kid: UUID | None = None) -> HeldKeys | None:
+        """Raise the error that names the KIDs of ``track`` neither the export nor a vault holds."""
+        raise self.missing_key(track)
+
+    def license_file(self, track: AnyTrack) -> str:
+        """Raise the error that names the track: the export holds no content key of its whole-file cipher."""
+        raise self.missing_key(track)
+
+    @property
+    def server_vault(self) -> None:
+        """Always None: an import has no server to push content keys to."""
         return None
 
-    def resolve_server_keys(self, title: Title_T) -> None:
-        """Inject exported keys into the selected encrypted tracks by KID (no network).
+    def batch_keys(self, title: Title_T) -> KeyBatch:
+        """The exported keys of the selected encrypted tracks by KID.
 
-        dl.py calls this method after selection. It touches only encrypted video and audio
-        tracks. A track gets only the content keys for the KIDs it declares: first the KIDs
-        its row in the export lists, which needs no probe, then the KIDs of its DRM, manifest
+        dl.py calls this method after selection. It keys only encrypted video and audio
+        tracks, and never an HLS AES-128 track, which fetches its own key. A track gets only
+        the content keys for the KIDs it declares: first the KIDs its row in the export lists,
+        which needs no probe, then the KIDs of its DRM, manifest
         or init segment. It gets the whole title pool only when it declares no KID. Encrypted
         DASH tracks (no DRM at parse time)
         get a stub holding the content keys, which DASH.download_track preserves. The
         decrypters then match each content key to the media by KID, and give the all-zero KID
-        only the content key of the track.
+        only the content key of the track. A stand-in key goes with its IV to each track whose media playlist has a key
+        tag of its Key ID (`uri_kid`); a stand-in key that no tag names is not used. Only a title with stand-in keys reads
+        the media playlists for their tags.
         """
-        pool = self.key_pool(str(title.id)) or self.key_pool()
-        if not pool:
-            return
+        title_id = str(title.id)
+        pool = self.key_pool(title_id) or self.key_pool()
+        stand_ins = self.stand_in_keys(title_id)
+        if not pool and not stand_ins:
+            return KeyBatch()
 
         system = self.exported_drm_system()
-        title_id = str(title.id)
+        entries: dict[str, HeldKeys] = {}
+        used: set[UUID] = set()
 
         for track in title.tracks:
             if not isinstance(track, (Video, Audio)):
                 continue
             row_kids = self.exported_kids(title_id, str(track.id))
             if row_kids:
-                declared: Optional[set[UUID]] = {UUID(hex=kid) for kid in row_kids}
+                declared: set[UUID] | None = {UUID(hex=kid) for kid in row_kids}
                 keys = self.exported_keys(title_id, str(track.id))
             else:
                 declared = self.track_kids(track, self.session)
                 if declared is None:
                     continue
                 keys = {kid: key for kid, key in pool.items() if kid in declared} if declared else pool
-            if track.drm:
-                drm_obj: Any = next(iter(track.drm))
-                if isinstance(drm_obj, (ClearKey, MonaLisa)):
-                    continue
-            else:
-                drm_obj = RemoteService.create_drm_stub(system, [kid.hex for kid in (declared or pool)])
-            for kid, key in keys.items():
-                drm_obj.content_keys[kid] = key
-            track.drm = [drm_obj]
-            self.server_cdm_type = drm_obj.__class__.__name__.lower()
+            own = next(iter(track.drm), None) if track.drm else None
+            if isinstance(own, ClearKey):
+                continue
+            tagged = hls_tag_kids(track, self.session) & stand_ins.keys() if stand_ins else set()
+            ivs = {kid: stand_ins[kid].get("iv") for kid in tagged}
+            if not pool and not ivs:
+                continue
+            used |= ivs.keys()
+            entries[str(track.id)] = HeldKeys(
+                keys={**keys, **{kid: stand_ins[kid]["key"] for kid in ivs}},
+                system=next((str(stand_ins[kid].get("system") or system) for kid in ivs), system),
+                kids=tuple(declared or pool),
+                own_drm=True,
+                ivs=ivs,
+            )
+            self.server_cdm_type = (
+                own.__class__.__name__.lower() if own else ("playready" if system == "playready" else "widevine")
+            )
+        if unused := stand_ins.keys() - used:
+            named = ", ".join(sorted(f"{kid.hex} ({stand_ins[kid].get('uri')})" for kid in unused))
+            self.log.debug(f"No key tag of {title_id} names the stand-in Key ID {named}")
+        return KeyBatch(entries)
 
     @classmethod
-    def track_is_encrypted(cls, track: Any, session: Optional[requests.Session] = None) -> bool:
+    def track_is_encrypted(cls, track: Any, session: requests.Session | None = None) -> bool:
         """True if the track carries DRM, its manifest declares protection, or its init segment does."""
         return cls.track_kids(track, session) is not None
 
     @staticmethod
-    def track_kids(track: Any, session: Optional[requests.Session] = None) -> Optional[set[UUID]]:
+    def track_kids(track: Any, session: requests.Session | None = None) -> set[UUID] | None:
         """Return the KIDs an encrypted track declares, or None when the track is not encrypted.
 
         An empty set means that the track is encrypted but declares no KID. The KIDs come from
@@ -732,10 +868,11 @@ class ImportService:
         probes the init segment with `session`. An HLS track with no DRM gets its KIDs from the
         EXT-X-KEY tags of its media playlist, because a master playlist can name no KID.
         """
-        if track.drm:
-            return {kid for drm in track.drm for kid in real_kids(drm)}
         data = getattr(track, "data", None) or {}
         dash = data.get("dash")
+        if track.drm:
+            drm_kids = {kid for drm in track.drm for kid in real_kids(drm)}
+            return drm_kids | DASH.period_kids(track)
         if dash:
             protections = [
                 cp
@@ -753,9 +890,7 @@ class ImportService:
                         kid = None
                     if kid and kid.int:
                         kids.add(kid)
-                return kids
-            from unshackle.core.api.handlers import drm_from_init_segment
-
+                return kids | DASH.period_kids(track)
             init_drm = drm_from_init_segment(track, session)
             if init_drm:
                 return {kid for drm in init_drm for kid in real_kids(drm)}
@@ -769,10 +904,10 @@ class ImportService:
         return None
 
     def exported_drm_system(self) -> str:
-        """The DRM system the exporter licensed (e.g. 'playready'), defaulting to widevine."""
+        """The first DRM system this version knows that the exporter licensed (e.g. 'playready'), defaulting to widevine."""
         for entry in self.doc.titles:
             for d in entry.drm:
-                if d.system:
+                if d.system in SHARED_SYSTEMS:
                     return d.system
         return "widevine"
 
@@ -786,20 +921,7 @@ class ImportService:
             ]
         )
 
-    def get_widevine_service_certificate(self, **_: Any) -> Optional[str]:
-        return None
-
-    def get_widevine_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> Optional[Union[bytes, str]]:
-        raise self.missing_key(track)
-
-    def get_playready_license(
-        self, *, challenge: bytes, title: Title_T, track: AnyTrack
-    ) -> Optional[Union[bytes, str]]:
-        raise self.missing_key(track)
-
-    def get_clearkey_license(
-        self, *, challenge: bytes, title: Title_T, track: AnyTrack
-    ) -> Optional[Union[bytes, str, dict]]:
+    def get_clearkey_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes | str | dict | None:
         raise self.missing_key(track)
 
     @staticmethod
@@ -818,35 +940,13 @@ class ImportService:
             }
         )
         subject = f"KID {', '.join(kids)}" if kids else f"track {track}"
-        return click.ClickException(f"The export has no content key to decrypt {subject}, and no vault has it")
-
-    def decrypts_samples(self, track: AnyTrack) -> bool:
-        return False
-
-    def get_sample_decrypter(self, track: AnyTrack, entry: int) -> bytes:
-        raise NotImplementedError("An import does not decrypt samples")
-
-    def on_segment_downloaded(self, track: AnyTrack, segment: Any) -> None:
-        pass
-
-    def on_track_downloaded(self, track: AnyTrack) -> None:
-        pass
-
-    def on_track_decrypted(self, track: AnyTrack, drm: Any, segment: Any = None) -> None:
-        pass
-
-    def on_track_repacked(self, track: AnyTrack) -> None:
-        pass
-
-    def on_track_multiplex(self, track: AnyTrack) -> None:
-        pass
+        return coded(
+            click.ClickException(f"The export has no content key to decrypt {subject}, and no vault has it"),
+            APIErrorCode.DRM_ERROR,
+        )
 
     def close(self) -> None:
         try:
             self.session.close()
         except Exception:
             pass
-
-
-SERVER_KEY_SOURCES: tuple[type[ServerKeySource], ...] = (RemoteService, ImportService)
-"""The services dl takes content keys from before ``prepare_drm``; mypy checks each against ServerKeySource."""

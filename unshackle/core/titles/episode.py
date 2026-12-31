@@ -1,8 +1,9 @@
 import re
 from abc import ABC
 from collections import Counter
+from collections.abc import Collection, Iterable
 from datetime import date, datetime
-from typing import Any, Collection, Iterable, Optional, Union
+from typing import Any
 
 from langcodes import Language
 from pymediainfo import MediaInfo
@@ -11,14 +12,14 @@ from rich.tree import Tree
 from sortedcontainers import SortedKeyList
 
 from unshackle.core.config import config
-from unshackle.core.titles.title import Title
+from unshackle.core.titles.title import Title, wanted_selects
 from unshackle.core.utilities import sanitize_filename
 from unshackle.core.utils.template_formatter import TemplateFormatter, detect_spacer
 
 
 class Episode(Title):
-    part: Optional[int] = None
-    absolute: Optional[int] = None
+    part: int | None = None
+    absolute: int | None = None
     sport: bool = False
 
     def __init__(
@@ -26,16 +27,16 @@ class Episode(Title):
         id_: Any,
         service: type,
         title: str,
-        season: Union[int, str],
-        number: Union[int, str],
-        name: Optional[str] = None,
-        year: Optional[Union[int, str]] = None,
-        language: Optional[Union[str, Language]] = None,
-        data: Optional[Any] = None,
-        description: Optional[str] = None,
-        air_date: Optional[Union[date, str]] = None,
-        part: Optional[Union[int, str]] = None,
-        absolute: Optional[Union[int, str]] = None,
+        season: int | str,
+        number: int | str,
+        name: str | None = None,
+        year: int | str | None = None,
+        language: str | Language | None = None,
+        data: Any | None = None,
+        description: str | None = None,
+        air_date: date | str | None = None,
+        part: int | str | None = None,
+        absolute: int | str | None = None,
         sport: bool = False,
     ) -> None:
         super().__init__(id_, service, language, data)
@@ -123,15 +124,11 @@ class Episode(Title):
 
         A part-ful episode answers to both its base key and its part key, so ``-w s1e1``
         takes every part. A dated episode also answers to its ISO air date.
-        ``!`` keys are part-qualified exclusions resolved here.
         """
-        base = f"{self.season}x{self.number}"
-        keys = (base,) if self.part is None else (base, f"{base}.{self.part}")
+        extra = () if self.part is None else (f"{self.season}x{self.number}.{self.part}",)
         if isinstance(self.air_date, date):
-            keys = (*keys, self.air_date.isoformat())
-        if any(f"!{k}" in wanted for k in keys):
-            return False
-        return any(k in wanted for k in keys)
+            extra = (*extra, self.air_date.isoformat())
+        return wanted_selects(wanted, self.season, self.number, *extra)
 
     def template_kind(self) -> str:
         """``sports`` for a sport episode when a sports template is set, else ``series``."""
@@ -212,7 +209,7 @@ class Episode(Title):
     def get_filename(self, media_info: MediaInfo, folder: bool = False, show_service: bool = True) -> str:
         if folder:
             sports = self.sport and bool(config.folder_templates.get("sports"))
-            template: Optional[str] = config.get_folder_template("sports" if sports else "series")
+            template: str | None = config.get_folder_template("sports" if sports else "series")
             if template:
                 context = self.build_template_context(media_info, show_service, include_part=False)
                 context["season"] = self.folder_season()
@@ -240,16 +237,11 @@ class Episode(Title):
                 derived_template = re.sub(r"\s{2,}", " ", derived_template)
                 derived_template = re.sub(r"^[\.\s]+|[\.\s]+$", "", derived_template)
 
-                formatter = TemplateFormatter(derived_template)
                 context = self.build_template_context(media_info, show_service, include_part=False)
                 context["season"] = self.folder_season()
                 context["year"] = "" if str(self.year) == context["season"] else self.year or ""
 
-                folder_name = formatter.format(context)
-
-                separators = re.sub(r"\{[^}]*\}", "", derived_template)
-                spacer = "." if "." in separators and " " not in separators else " "
-                return sanitize_filename(folder_name, spacer)
+                return TemplateFormatter(derived_template).format(context)
             else:
                 name = f"{self.title}"
                 if self.year:
@@ -267,7 +259,7 @@ class Episode(Title):
 
 
 class Series(SortedKeyList, ABC):
-    def __init__(self, iterable: Optional[Iterable] = None) -> None:
+    def __init__(self, iterable: Iterable | None = None) -> None:
         super().__init__(iterable, key=lambda x: (x.season, x.number, x.part or 0, x.year or 0))
 
     def __str__(self) -> str:

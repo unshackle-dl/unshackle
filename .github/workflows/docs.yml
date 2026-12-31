@@ -7,12 +7,14 @@ on:
       - "docs/**"
       - "overrides/**"
       - "mkdocs.yml"
+      - "unshackle/core/api/routes.py"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "docs/**"
       - "overrides/**"
       - "mkdocs.yml"
+      - "unshackle/core/api/routes.py"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -21,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   check:
@@ -39,6 +41,8 @@ jobs:
   deploy:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:

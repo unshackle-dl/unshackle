@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "unshackle"
-version = "6.0.0"
+version = "7.2.0"
 description = "Modular Movie, TV, and Music Archival Software."
 authors = [{ name = "unshackle team" }]
 requires-python = ">=3.11,<3.15"
@@ -27,49 +27,44 @@ classifiers = [
 ]
 dependencies = [
     "appdirs>=1.4.4,<2",
-    "Brotli>=1.1.0,<2",
+    "Brotli>=1.2.1,<2",
     "click>=8.2,<9",
     "construct>=2.8.8,<3",
-    "crccheck>=1.3.0,<2",
     "filelock>=3.20.3,<4",
     "fonttools>=4.60.2,<5",
     "jsonpickle>=3.0.4,<5",
     "langcodes>=3.4.0,<4",
-    "lxml>=5.2.1,<7",
+    "lxml>=6.2.0,<7",
     "protobuf>=4.25.3,<7",
     "pycaption>=2.2.24,<2.2.27",
     "pycryptodomex>=3.20.0,<4",
-    "pyjwt>=2.12.0,<3",
+    "pyjwt>=2.15.0,<3",
     "pymediainfo>=6.1.0,<8",
     "pymp4>=1.4.0,<2",
     "pymysql>=1.1.0,<2",
     "pywidevine[serve]>=1.8.0,<2",
     "PyYAML>=6.0.1,<7",
-    "requests[socks]>=2.32.5,<3",
-    "rich>=13.7.1,<15",
+    "requests[socks]>=2.33.0,<3",
+    "rich>=14,<15",
     "rlaphoenix.m3u8>=3.4.0,<4",
     "ruamel.yaml>=0.18.6,<0.19",
     "sortedcontainers>=2.4.0,<3",
     "subtitle-filter>=1.4.9,<2",
     "Unidecode>=1.3.8,<2",
-    "urllib3>=2.6.3,<3",
-    "chardet>=5.2.0,<6",
+    "urllib3>=2.8.1,<3",
     "pyplayready>=0.8.3,<0.9",
     "cryptography>=45.0.0,<47",
     "subby @ git+https://github.com/vevv/subby.git@a057280f31acd3a0ba5c6dc69eaefbb88aea974e",
-    "aiohttp>=3.14.0,<4",
+    "aiohttp>=3.14.4,<4",
     "aiohttp-swagger3>=0.9.0,<1",
     "pysubs2>=1.7.0,<2",
-    "PyExecJS>=1.5.1,<2",
     "pycountry>=24.6.1",
-    "language-data>=1.4.0",
-    "wasmtime>=41.0.0",
-    "rnet>=2.4.2",
-    "jsonpath-ng>=1.8.0",
+    "language-data>=1.4.0,<2",
+    "rnet>=2.4.2,<3",
     "mutagen>=1.47.0,<2",
-    "defusedxml>=0.7.1",
-    "rich-click>=1.9.8",
+    "rich-click>=1.9.8,<2",
     "mediaexport @ git+https://github.com/unshackle-dl/mediaexport@main",
+    "segno>=1.6.6,<2",
 ]
 
 [project.urls]
@@ -77,7 +72,7 @@ Homepage = "https://github.com/unshackle-dl/unshackle"
 Repository = "https://github.com/unshackle-dl/unshackle"
 Issues = "https://github.com/unshackle-dl/unshackle/issues"
 Discussions = "https://github.com/unshackle-dl/unshackle/discussions"
-Changelog = "https://github.com/unshackle-dl/unshackle/blob/master/CHANGELOG.md"
+Changelog = "https://github.com/unshackle-dl/unshackle/blob/dev/CHANGELOG.md"
 
 [project.scripts]
 unshackle = "unshackle.core.__main__:main"
@@ -117,12 +112,17 @@ force-exclude = true
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "W"]
+select = ["E4", "E7", "E9", "F", "W", "UP", "B"]
+# StrEnum makes str() and format() of a member give its value, not "Codec.AVC"; callers and services read that text.
+ignore = ["UP042"]
 
 [tool.ruff.lint.per-file-ignores]
 # binaries are resolved lazily via module-level __getattr__ (PEP 562), so the
 # names in __all__ are intentionally not defined statically.
 "unshackle/core/binaries.py" = ["F822"]
+# Optional hooks with a no-op default: a service or vault overrides only the ones it needs.
+"unshackle/core/title_source.py" = ["B027"]
+"unshackle/core/vault.py" = ["B027"]
 
 [tool.isort]
 profile = "black"

@@ -1,11 +1,13 @@
 import logging
 import re
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Iterable, Optional, Union, cast
+from typing import cast
 from uuid import UUID
 
 import click
+from requests import RequestException
 from rich.console import RenderableType
 from rich.padding import Padding
 from rich.progress import (
@@ -23,13 +25,13 @@ from unshackle.core.config import config
 from unshackle.core.console import GradientPulseBarColumn, console
 from unshackle.core.constants import context_settings
 from unshackle.core.services import Services
-from unshackle.core.vault import Vault, is_null_key
-from unshackle.core.vaults import Vaults
+from unshackle.core.vault import Refused, Vault, brief, is_null_key
+from unshackle.core.vaults import Vaults, load_config_vaults
 
 
 def load_vaults(vault_names: list[str]) -> Vaults:
     """Load and validate vaults by config name, or by the path of an SQLite vault file."""
-    vaults = Vaults()
+    configs = []
     for vault_name in vault_names:
         vault_config = next((x for x in config.key_vaults if x["name"] == vault_name), None)
         if not vault_config:
@@ -37,14 +39,11 @@ def load_vaults(vault_names: list[str]) -> Vaults:
             if not path.is_file():
                 raise click.ClickException(f"Vault ({vault_name}) is not defined in the config or an existing file.")
             vault_config = {"type": "SQLite", "name": path.stem, "path": path}
+        configs.append(vault_config)
 
-        vault_type = vault_config["type"]
-        vault_args = vault_config.copy()
-        del vault_args["type"]
-
-        if not vaults.load(vault_type, **vault_args):
-            raise click.ClickException(f"Failed to load vault ({vault_name}).")
-
+    vaults, failed = load_config_vaults(configs=configs)
+    if failed:
+        raise click.ClickException(f"Failed to load vault ({next(iter(failed))}).")
     return vaults
 
 
@@ -57,6 +56,11 @@ def without_null_keys(pairs: Iterable[tuple[str, str]], log: logging.Logger) -> 
         else:
             kid_keys[kid] = key
     return kid_keys
+
+
+def is_refusal(error: Exception) -> bool:
+    """True when the vault answered and refused the write, not when it is unreachable or misconfigured."""
+    return isinstance(error, Refused) or (isinstance(error, ValueError) and not isinstance(error, RequestException))
 
 
 def process_service_keys(from_vault: Vault, service: str, log: logging.Logger) -> dict[str, str]:
@@ -73,11 +77,11 @@ class _PaddedProgress(Progress):
 
 def add_keys_with_progress(vault: Vault, service: str, kid_keys: dict[str, str], log: logging.Logger) -> int:
     """Add content keys to a vault. Network vaults write in batches behind a progress bar."""
-    if type(vault).__name__ in ("MySQL", "SQLite"):
-        return vault.add_keys(service, cast(dict[Union[UUID, str], str], kid_keys))
+    if vault.bulk_writes:
+        return vault.add_keys(service, cast(dict[UUID | str, str], kid_keys))
 
     def chunk(i: int) -> int:
-        return 500 if i and getattr(vault, "batch_insert", True) else 1
+        return 500 if i and vault.batch_insert else 1
 
     kids = list(kid_keys)
     added = 0
@@ -99,7 +103,7 @@ def add_keys_with_progress(vault: Vault, service: str, kid_keys: dict[str, str],
         task = progress.add_task(f"{service} → {vault}", total=len(kids), added=0)
         i = 0
         while i < len(kids):
-            batch: dict[Union[UUID, str], str] = {kid: kid_keys[kid] for kid in kids[i : i + chunk(i)]}
+            batch: dict[UUID | str, str] = {kid: kid_keys[kid] for kid in kids[i : i + chunk(i)]}
             added += vault.add_keys(service, batch)
             i += len(batch)
             progress.update(task, advance=len(batch), added=added)
@@ -107,7 +111,7 @@ def add_keys_with_progress(vault: Vault, service: str, kid_keys: dict[str, str],
 
 
 def copy_service_data(
-    to_vault: Vault, from_vault: Vault, service: str, log: logging.Logger, to_service: Optional[str] = None
+    to_vault: Vault, from_vault: Vault, service: str, log: logging.Logger, to_service: str | None = None
 ) -> int:
     """Copy data for a single service between vaults, into the `to_service` table when given."""
     if service.lower() == "bad_keys":
@@ -115,7 +119,7 @@ def copy_service_data(
     try:
         content_keys = process_service_keys(from_vault, service, log)
     except Exception as e:
-        log.warning(f"{service}: Could not read from {from_vault} ({e}), skipped")
+        log.warning(f"{service}: Could not read from {from_vault} ({brief(e)}), skipped")
         return 0
 
     content_keys = {kid: key for kid, key in content_keys.items() if not to_vault.is_bad_key(kid, key)}
@@ -129,6 +133,11 @@ def copy_service_data(
         added = add_keys_with_progress(to_vault, to_service or service, content_keys, log)
     except PermissionError:
         log.warning(f"{service}: No permission to create table in {to_vault}, skipped")
+        return 0
+    except Exception as e:
+        if not is_refusal(e):
+            raise click.ClickException(f"Could not write to {to_vault} ({brief(e)})") from None
+        log.warning(f"{service}: Could not write to {to_vault} ({brief(e)}), skipped")
         return 0
 
     existed = total_count - added
@@ -162,7 +171,7 @@ def kv() -> None:
 def copy(
     to_vault_name: str,
     from_vault_names: list[str],
-    service: Optional[str] = None,
+    service: str | None = None,
     local_only: bool = False,
 ) -> None:
     """
@@ -194,13 +203,13 @@ def copy(
     if service and local_only:
         raise click.UsageError("--service and --local-only are mutually exclusive.")
 
-    source_tables: Optional[list[str]] = None
+    source_tables: list[str] | None = None
     if service:
         tag, service = Services.get_tag(service), Services.get_vault_tag(service)
         source_tables = [service] if tag.lower() == service.lower() else [service, tag]
         log.info(f"Filtering by service: {service}")
 
-    installed: Optional[set[str]] = None
+    installed: set[str] | None = None
     if local_only:
         installed = {t.upper() for t in Services.get_tags()}
         log.info(f"Filtering by locally installed services ({len(installed)} found)")
@@ -213,7 +222,7 @@ def copy(
             try:
                 services_to_copy = list(from_vault.get_services())
             except Exception as e:
-                log.debug(f"{from_vault.name}: cannot list services ({e}), skipped")
+                log.debug(f"{from_vault.name}: cannot list services ({brief(e)}), skipped")
                 continue
 
         if installed is not None:
@@ -247,7 +256,7 @@ def copy(
 def sync(
     ctx: click.Context,
     vaults: list[str],
-    service: Optional[str] = None,
+    service: str | None = None,
     local_only: bool = False,
 ) -> None:
     """
@@ -277,57 +286,85 @@ def sync(
         )
 
 
+def parse_kid_key(text: str) -> tuple[str, str] | None:
+    """Return the lowercase (kid, key) of a KID:KEY, with dashes removed from the KID, or None."""
+    kid, _, key = text.strip().partition(":")
+    kid, key = kid.replace("-", "").lower(), key.lower()
+    if re.fullmatch(r"[0-9a-f]{32}", kid) and re.fullmatch(r"[0-9a-f]{32}", key):
+        return kid, key
+    return None
+
+
 @kv.command()
-@click.argument("file", type=Path)
-@click.argument("service", type=str)
-@click.argument("vaults", nargs=-1, type=click.UNPROCESSED)
-def add(file: Path, service: str, vaults: list[str]) -> None:
+@click.argument("keys", metavar="KEY...", nargs=-1, required=True)
+@click.option(
+    "-s", "--service", type=str, default=None, help="Service to add the content keys to. Default: the generic table."
+)
+@click.option(
+    "-v",
+    "--vault",
+    "vault_names",
+    type=str,
+    multiple=True,
+    help="Vault name from the config or path to an SQLite vault file. Repeat for more vaults. Default: every configured vault without no_push.",
+)
+def add(keys: tuple[str, ...], service: str | None, vault_names: tuple[str, ...]) -> None:
     """
-    Add new Content Keys to Key Vault(s) by service.
+    Add content keys to Key Vaults, for a service or in the generic table.
 
-    File should contain one content key per line in the format KID:KEY (HEX:HEX).
-    Each line should have nothing else within it except for the KID:KEY.
-    unshackle reads the file as UTF8.
+    Each KEY is a KID:KEY (32 hex : 32 hex; unshackle removes dashes from the KID),
+    or the path of a UTF-8 file with one KID:KEY per line.
+    unshackle skips every file line that is not a KID:KEY.
     """
-    if not file.exists():
-        raise click.ClickException(f"File provided ({file}) does not exist.")
-    if not file.is_file():
-        raise click.ClickException(f"File provided ({file}) is not a file.")
-    if not service or not isinstance(service, str):
-        raise click.ClickException(f"Service provided ({service}) is invalid.")
-    if len(vaults) < 1:
-        raise click.ClickException("You must provide at least one Vault.")
-
     log = logging.getLogger("kv")
-    service = Services.get_vault_tag(service)
 
-    vaults_ = load_vaults(list(vaults))
+    pairs: list[tuple[str, str]] = []
+    for arg in keys:
+        if pair := parse_kid_key(arg):
+            pairs.append(pair)
+            continue
+        path = Path(arg).expanduser()
+        if not path.is_file():
+            raise click.ClickException(f"Argument ({arg}) is not a KID:KEY or an existing file.")
+        try:
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            raise click.ClickException(f"Could not read {arg} ({brief(e)})") from None
+        pairs.extend(p for line in lines if (p := parse_kid_key(line)))
+    kid_keys = without_null_keys(pairs, log)
 
-    data = file.read_text(encoding="utf8")
-    matches = (
-        re.search(r"^(?P<kid>[0-9a-fA-F]{32}):(?P<key>[0-9a-fA-F]{32})$", line.strip()) for line in data.splitlines()
-    )
-    kid_keys = without_null_keys(((m["kid"].lower(), m["key"].lower()) for m in matches if m), log)
+    names = list(vault_names) or [v["name"] for v in config.key_vaults if not v.get("no_push")]
+    if not names:
+        raise click.ClickException("No Key Vaults without no_push are configured.")
+
+    service = Services.get_vault_tag(service) if service else "generic"
+    vaults_ = [v for v in load_vaults(names) if vault_names or not v.no_push]
 
     total_count = len(kid_keys)
 
     for vault in vaults_:
         log.info(f"Adding {total_count} Content Keys to {vault}")
-        added_count = add_keys_with_progress(vault, service, kid_keys, log)
+        try:
+            added_count = add_keys_with_progress(vault, service, kid_keys, log)
+        except Exception as e:
+            if not is_refusal(e):
+                raise click.ClickException(f"Could not write to {vault} ({brief(e)})") from None
+            log.warning(f"Could not write to {vault} ({brief(e)}), skipped")
+            continue
         existed_count = total_count - added_count
         log.info(f"{vault}: {added_count} newly added, {existed_count} already existed (skipped)")
 
     log.info("Done!")
 
 
-def search_vault(vault: Vault, kid: str, services: list[str], log: logging.Logger) -> Optional[tuple[str, str]]:
+def search_vault(vault: Vault, kid: str, services: list[str], log: logging.Logger) -> tuple[str, str] | None:
     """Return the service and content key from the first service table in a vault holding the KID."""
 
-    def probe(svc: str) -> Optional[tuple[str, str]]:
+    def probe(svc: str) -> tuple[str, str] | None:
         try:
             key = vault.get_key(kid, svc)
         except Exception as e:
-            log.debug(f"{vault} [{svc}]: lookup error ({e})")
+            log.debug(f"{vault} [{svc}]: lookup error ({brief(e)})")
             return None
         if key and not is_null_key(key):
             return svc, key
@@ -356,11 +393,11 @@ def search_vault(vault: Vault, kid: str, services: list[str], log: logging.Logge
 @click.option(
     "-v", "--vault", "vault_name", type=str, default=None, help="Limit search to a specific configured vault by name."
 )
-def search(kid: str, service: Optional[str], vault_name: Optional[str]) -> None:
+def search(kid: str, service: str | None, vault_name: str | None) -> None:
     """
     Examine configured Key Vault(s) for a KID and report the content key it finds.
 
-    KID must be 32 hex characters (no dashes). If you do not give --service,
+    KID must be 32 hex characters; unshackle removes dashes. If you do not give --service,
     unshackle scans every service table in each vault. For a vault that cannot
     show its tables, unshackle probes every locally installed service tag
     instead, so --service is much faster. If you do not give --vault, unshackle
@@ -392,7 +429,7 @@ def search(kid: str, service: Optional[str], vault_name: Optional[str]) -> None:
             try:
                 services_to_check = list(vault.get_services())
             except Exception as e:
-                log.debug(f"{vault}: get_services() failed ({e})")
+                log.debug(f"{vault}: get_services() failed ({brief(e)})")
                 services_to_check = []
             if not services_to_check:
                 services_to_check = list(Services.get_tags())
@@ -425,7 +462,7 @@ def prepare(vaults: list[str]) -> None:
     vaults_ = load_vaults(vaults)
 
     for vault in vaults_:
-        if hasattr(vault, "resolve_table") and hasattr(vault, "create_table"):
+        if vault.has_tables:
             for service_tag in dict.fromkeys(Services.get_vault_tag(tag) for tag in Services.get_tags()):
                 existing = vault.resolve_table(service_tag)
                 if existing:

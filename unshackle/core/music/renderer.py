@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from collections.abc import Sequence
+from typing import Any
 
 from rich.console import Group, RenderableType
 from rich.panel import Panel
@@ -10,8 +11,11 @@ from rich.text import Text
 from rich.tree import Tree
 
 from unshackle.core.console import listing_panel
-from unshackle.core.music.extract import first_text, format_duration
-from unshackle.core.titles.music import Music, Song
+from unshackle.core.music.extract import first_number, first_text, format_duration
+from unshackle.core.titles.music import Music, Song, release_song
+from unshackle.core.tracks.audio import Audio
+
+LOSSLESS_CODECS = (Audio.Codec.FLAC, Audio.Codec.ALAC, Audio.Codec.PCM)
 
 
 class MusicRenderer:
@@ -29,20 +33,20 @@ class MusicRenderer:
             return Group(header, Text(""), tracks)
         return tracks
 
-    def render_header(self, music: Music) -> Optional[Table]:
+    def render_header(self, music: Music) -> Table | None:
         if not music:
             return None
 
-        first_song = music[0]
-        data = first_song.data if isinstance(first_song.data, dict) else {}
+        release = release_song(music)
+        data = release.data if release and isinstance(release.data, dict) else {}
         metadata = m if isinstance(m := data.get("metadata"), dict) else {}
-        title = music.title or first_song.album
-        artist = music.artist or first_song.album_artist or first_song.artist
-        year = getattr(music, "year", None) or first_song.year
+        title = music.title or (release.album if release else None)
+        artist = music.artist or (release.album_artist or release.artist if release else None)
+        year = getattr(music, "year", None) or (release.year if release else None)
         kind = self.display_kind(music.kind)
         explicit = any(bool(getattr(song, "explicit", None)) for song in music)
         total_tracks = getattr(music, "total_tracks", None) or len(music)
-        total_discs = getattr(music, "total_discs", None) or self.max_value(music, "disc")
+        total_discs = getattr(music, "total_discs", None) or max(song.listing_number[0] for song in music)
         released = self.format_release_date(
             self.first_value(
                 getattr(music, "released", None),
@@ -54,23 +58,16 @@ class MusicRenderer:
             )
         )
         length = self.format_total_duration(getattr(music, "total_duration", None) or self.sum_duration(music))
-        quality = self.quality_summary(
-            first_text(
-                getattr(music, "quality", None),
-                data.get("quality"),
-                metadata.get("quality"),
-                metadata.get("quality_label"),
-            ),
-            lossless=self.as_bool(self.first_value(data.get("lossless"), metadata.get("lossless"))),
-            hires=self.as_bool(self.first_value(data.get("hires"), metadata.get("hires"))),
-        )
+        quality = self.header_quality(music, data, metadata)
 
         grid = Table.grid(padding=(0, 2))
         grid.add_column(style="bright_black", no_wrap=True)
         grid.add_column()
 
-        grid.add_row("Title", Text(str(title)))
-        grid.add_row("Artist", Text(str(artist)))
+        if release or title:
+            grid.add_row("Title", Text(str(title)))
+        if release or artist:
+            grid.add_row("Artist", Text(str(artist)))
         grid.add_row("Type", self.kind_text(kind, explicit=explicit))
         if released:
             grid.add_row("Released", Text(released))
@@ -83,12 +80,56 @@ class MusicRenderer:
             grid.add_row("Length", Text(length))
         if quality:
             grid.add_row("Quality", Text(quality))
-        if first_song.genre:
-            grid.add_row("Genre", Text(first_song.genre))
-        if first_song.label:
-            grid.add_row("Label", Text(first_song.label))
+        if release and release.genre:
+            grid.add_row("Genre", Text(release.genre))
+        if release and release.label:
+            grid.add_row("Label", Text(release.label))
 
         return grid
+
+    def header_quality(self, music: Music, data: dict[str, Any], metadata: dict[str, Any]) -> str:
+        bit_depth, sample_rate = self.resolution(data, metadata)
+        return self.quality_summary(
+            first_text(
+                getattr(music, "quality", None),
+                data.get("quality"),
+                metadata.get("quality"),
+                metadata.get("quality_label"),
+            ),
+            lossless=self.as_bool(self.first_value(data.get("lossless"), metadata.get("lossless"))),
+            hires=self.as_bool(self.first_value(data.get("hires"), metadata.get("hires"))),
+            bit_depth=bit_depth,
+            sample_rate=sample_rate,
+        )
+
+    def redraw_header(self, music: Music, audio: Sequence[Audio]) -> Table | None:
+        """
+        Fill the release song's missing or lower bit depth and sample rate, and a missing lossless flag, from the best
+        lossless track of `audio`.
+
+        Return the header when that changes its Quality row, else None. A lossy track fills nothing, and a collection
+        of several releases has no release song, so both are left as they are.
+        """
+        release = release_song(music)
+        lossless = [track for track in audio if track.codec in LOSSLESS_CODECS]
+        if not release or not lossless:
+            return None
+        if release.data is None:
+            release.data = {}
+        if not isinstance(release.data, dict):
+            return None
+        data = release.data
+        metadata = m if isinstance(m := data.get("metadata"), dict) else {}
+        before = self.header_quality(music, data, metadata)
+        bit_depth, sample_rate = self.resolution(data, metadata)
+        best = max(lossless, key=lambda track: (track.bit_depth or 0, track.sample_rate or 0))
+        if best.bit_depth and best.bit_depth > (bit_depth or 0):
+            data["bit_depth"] = best.bit_depth
+        if best.sample_rate and best.sample_rate > (sample_rate or 0):
+            data["sample_rate"] = best.sample_rate
+        if self.first_value(data.get("lossless"), metadata.get("lossless")) is None:
+            data["lossless"] = True
+        return self.render_header(music) if self.header_quality(music, data, metadata) != before else None
 
     def render_tracks(self, music: Music) -> Panel:
         total = len(music)
@@ -125,7 +166,8 @@ class MusicRenderer:
         return text.replace("_", " ").replace("-", " ").title()
 
     def song_line(self, song: Song, music: Music) -> Text:
-        number = f"{song.disc}.{song.track:02}" if song.disc > 1 else f"{song.track:02}"
+        disc, track = song.listing_number
+        number = f"{disc}.{track:02}" if disc > 1 else f"{track:02}"
         line = Text()
         line.append(number, style="repr.number")
         line.append("   ")
@@ -140,7 +182,10 @@ class MusicRenderer:
         data = song.data if isinstance(song.data, dict) else {}
         metadata = m if isinstance(m := data.get("metadata"), dict) else {}
 
-        quality = first_text(data.get("quality"), metadata.get("quality"), metadata.get("quality_label"))
+        bit_depth, sample_rate = self.resolution(data, metadata)
+        quality = first_text(
+            data.get("quality"), metadata.get("quality"), metadata.get("quality_label")
+        ) or Audio.resolution_label(bit_depth, sample_rate)
         raw_duration = self.first_value(data.get("duration"), metadata.get("duration"))
         duration = format_duration(raw_duration) or first_text(raw_duration)
         reason = first_text(
@@ -157,7 +202,7 @@ class MusicRenderer:
             badges.append(("E", "bold bright_red"))
         if self.as_bool(self.first_value(data.get("atmos"), metadata.get("atmos"))):
             badges.append(("Atmos", "magenta"))
-        if self.is_hires_quality(quality):
+        if self.is_hires_quality(quality, bit_depth, sample_rate):
             badges.append(("Hi-Res", "gold1"))
 
         details = []
@@ -213,10 +258,10 @@ class MusicRenderer:
     def format_total_duration(value: Any) -> str:
         if value in (None, ""):
             return ""
-        try:
-            total_seconds = int(float(value))
-        except (TypeError, ValueError):
+        number = first_number(value)
+        if number is None:
             return str(value).strip()
+        total_seconds = int(number)
         if total_seconds <= 0:
             return ""
         minutes, seconds = divmod(total_seconds, 60)
@@ -260,19 +305,28 @@ class MusicRenderer:
         return f"{month_names[month - 1]} {day}, {year}"
 
     @classmethod
-    def quality_summary(cls, value: Any, *, lossless: bool = False, hires: bool = False) -> str:
+    def quality_summary(
+        cls,
+        value: Any,
+        *,
+        lossless: bool = False,
+        hires: bool = False,
+        bit_depth: int | None = None,
+        sample_rate: int | None = None,
+    ) -> str:
         text = str(value or "").strip()
         lowered = text.lower()
+        hires = hires or cls.is_hires_quality("", bit_depth, sample_rate)
         if not text:
             if hires and lossless:
                 return "Hi-Res Lossless"
             if lossless:
                 return "Lossless"
-            return ""
+            return Audio.resolution_label(bit_depth, sample_rate)
         if "atmos" in lowered:
             return "Dolby Atmos"
         if any(codec in lowered for codec in ("flac", "alac", "wav", "aiff")):
-            return "Hi-Res Lossless" if cls.is_hires_quality(text) else "Lossless"
+            return "Hi-Res Lossless" if cls.is_hires_quality(text, bit_depth, sample_rate) else "Lossless"
         if "lossless" in lowered:
             return "Hi-Res Lossless" if "hi-res" in lowered or hires else "Lossless"
         if "aac" in lowered:
@@ -282,21 +336,27 @@ class MusicRenderer:
         return text
 
     @staticmethod
-    def is_hires_quality(value: str) -> bool:
-        """Return True for a label above 16-bit or 48 kHz; a "k" before "b" is a bitrate ("256 kb/s"), not a rate."""
+    def resolution(data: dict[str, Any], metadata: dict[str, Any]) -> tuple[int | None, int | None]:
+        """The `bit_depth` and `sample_rate` (Hz) a song's data gives, each None when absent."""
+        bit_depth = int(first_number(data.get("bit_depth"), metadata.get("bit_depth")) or 0) or None
+        sample_rate = int(first_number(data.get("sample_rate"), metadata.get("sample_rate")) or 0) or None
+        return bit_depth, sample_rate
+
+    @staticmethod
+    def is_hires_quality(value: str, bit_depth: int | None = None, sample_rate: int | None = None) -> bool:
+        """
+        Return True above 16-bit or 48 kHz; a bit depth or sample rate that is given wins over the label.
+
+        In a label a "k" before "b" is a bitrate ("256 kb/s"), not a rate.
+        """
         lowered = value.lower()
-        bit_depth = None
-        sample_rate = None
-
         bit_match = re.search(r"(?P<bits>\d+)\s*[- ]?bit", lowered)
-        if bit_match:
+        if bit_match and not bit_depth:
             bit_depth = int(bit_match.group("bits"))
-
         sample_match = re.search(r"(?P<rate>\d+(?:\.\d+)?)\s*k(?!b)(?:hz)?", lowered)
-        if sample_match:
-            sample_rate = float(sample_match.group("rate"))
-
-        return bool((bit_depth and bit_depth > 16) or (sample_rate and sample_rate > 48))
+        if sample_match and not sample_rate:
+            sample_rate = int(float(sample_match.group("rate")) * 1000)
+        return (bit_depth or 0) > 16 or (sample_rate or 0) > 48000
 
     @staticmethod
     def sum_duration(music: Music) -> int:
@@ -305,16 +365,8 @@ class MusicRenderer:
             data = song.data if isinstance(song.data, dict) else {}
             metadata = m if isinstance(m := data.get("metadata"), dict) else {}
             value = MusicRenderer.first_value(data.get("duration"), metadata.get("duration"))
-            try:
-                total += int(float(value or 0))
-            except (TypeError, ValueError):
-                continue
+            total += int(first_number(value) or 0)
         return total
-
-    @staticmethod
-    def max_value(music: Music, attr: str) -> int:
-        values = [getattr(song, attr, 0) or 0 for song in music]
-        return max(values, default=0)
 
 
 __all__ = ("MusicRenderer",)

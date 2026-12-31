@@ -1,6 +1,6 @@
 # REST API Authentication
 
-The unshackle REST API protects every endpoint (with one exception) behind a single API key. Clients present that API key in a request header, and the server examines it against the API keys in your configuration. This page explains how that check works, how to configure API keys, and how clients send them. It also explains the extra controls on top of the API key: per-key service allowlists, per-key CDM device access, and remote session IP binding.
+The unshackle REST API protects every endpoint, `GET /api/health` included, behind an API key. The [dashboard](dashboard.md) routes take the dashboard key instead. Clients present that API key in a request header, and the server examines it against the API keys in your configuration. This page explains how that check works, how to configure API keys, and how clients send them. It also explains the extra controls on top of the API key: per-key service allowlists, per-key CDM device access, and remote session IP binding.
 
 You start the API with the [`unshackle serve`](../../guide/cli-reference.md) command. Authentication is on by default: if you start the server without an API key configured, it refuses to launch.
 
@@ -82,10 +82,10 @@ Under the integrated server, an API key can do DRM licensing only through a CDM 
 | `playready_devices` | PlayReady `.prd` devices, by name |
 
 !!! warning "PlayReady access is opt-in per user"
-    If a user entry omits `playready_devices`, the server gives that API key **no** PlayReady access, and logs a warning at startup. You must name the PlayReady devices explicitly for any API key that needs them. Widevine and PlayReady device files themselves are auto-loaded from your WVDs and PRDs directories.
+    If a user entry omits `playready_devices`, the server gives that API key **no** PlayReady access, and logs a warning at startup. You must name the PlayReady devices explicitly for any API key that needs them. unshackle loads the WVD and PRD files themselves from your WVDs and PRDs directories.
 
-!!! note "Grants decide whether the server returns content keys"
-    The devices on an API key decide which CDM the server can use. Two grants in the same user entry decide whether the server returns content keys (`KID:KEY`) for a remote session. `server_cdm` lets the server license with those devices. `server_vault` lets a remote session that the client's own device licenses read the server vault, and the server then makes no live licence. Without either grant, the server can only proxy CDM challenges, so the client must operate its own CDM. See [`serve`](../../reference/configuration/services.md) for both grants.
+!!! note "The licensing mode decides whether the server returns content keys"
+    The devices on an API key decide which CDM the server can use. Two config keys in the same user entry decide the [licensing modes](remote-sessions.md#licensing-modes) of its remote sessions. `server_cdm` lets the server license with those devices. `server_vault` lets a remote session that the client's own device licenses read the server vault, and the server then makes no live licence. Without either one, the server can only proxy CDM challenges, so the client must operate its own CDM. See [`serve`](../../reference/configuration/services.md) for both config keys.
 
 ### Disabling authentication
 
@@ -150,7 +150,7 @@ The value must match one of the configured API keys exactly (`api_secret`, or on
     ```
 
 !!! tip "The reference client sets it for you"
-    unshackle's own [remote download](../../guide/downloading.md) client (`RemoteService`) sends `X-Secret-Key` automatically, reading the API key from your `remote_services` config. It also sends a `User-Agent` of `unshackle/<version>`. You only deal with the header directly when writing your own client.
+    unshackle's own [remote session](../../guide/remote-sessions.md) client (`RemoteService`) sends `X-Secret-Key` automatically, reading the API key from your `remote_services` config. It also sends a `User-Agent` of `unshackle/<version>`. You only deal with the header directly when writing your own client.
 
 ### The health check needs an API key too
 
@@ -236,6 +236,7 @@ The CORS headers expose these headers and `Retry-After` to a browser client.
 
 A `--remote` client that gets a `429` with `Retry-After` shows a countdown, waits that time
 (one hour at most), and then sends the request again. It stops after 3 waits for one request.
+The health check does not wait: it tries again at its next interval.
 
 !!! warning "`429` is not the `RATE_LIMITED` error body"
     `RATE_LIMITED` in [Errors](errors.md) is a *service* rate limit that a handler raises, and it
@@ -301,7 +302,9 @@ See [Downloads](endpoints.md) for how the download endpoint uses these fields.
 
 ### Session IP binding (remote sessions)
 
-The remote-download session endpoints (`/api/session/*`) add an extra check on top of the API key. When the server creates a remote session, it records the client's IP address. Any later request for that remote session must come from the **same** IP, or the server rejects it with `403 Forbidden`. Thus the server binds a remote session both to the API key that created it and to the address it came from.
+The remote session endpoints (`/api/session/*`) add an extra check on top of the API key. When the server creates a remote session, it records the client's IP address. Any later request for that remote session must come from the **same** IP, or the server rejects it with `403 Forbidden`. Thus the server binds a remote session both to the API key that created it and to the address it came from.
+
+On an API key with `shared: true`, the server also binds the remote session to the `X-Client-Id` value of its create request: a request with another value gets `403 Forbidden`. A remote session that the server created before the key had `shared: true` has no such binding. When a reload removes `shared: true`, the key is a direct key again and its remote sessions stay open to it.
 
 ## Transport security (HTTPS)
 
@@ -320,7 +323,7 @@ With `--caddy`, unshackle also starts `caddy run` using the `Caddyfile` located 
 | Auth header | `X-Secret-Key` |
 | Query-parameter alternative | `?secret_key=` on `GET /api/download/jobs/{job_id}/events` only |
 | Default bind address | `127.0.0.1:8786` |
-| Failure status | `401 Unauthorized`, or `429 Too Many Requests` for a key over its rate limit |
+| Failure status | `401 Unauthorized`, or `429 Too Many Requests` for an API key over its rate limit |
 | Missing-header body | `{"status": 401, "message": "Secret Key is Empty."}` |
 | Invalid-key body | `{"status": 401, "message": "Secret Key is Invalid."}` |
 | Over-limit body | `{"status": 429, "message": "Rate limit exceeded."}`, plus a `Retry-After` header |
@@ -343,7 +346,7 @@ The header and config are identical between modes, but the code that enforces th
 
 - **Integrated server** (default). A `serve_authentication` middleware wraps pywidevine's authentication (and pyplayready's for `/playready*` paths), and the REST routes live in the same application, guarded by the same check. Here the accepted-keys map is your full `serve` config: `api_secret` (auto-added with access to all loaded devices) plus every entry under `users`, each with its declared `devices` / `playready_devices`.
 
-Because the API-only middleware guards *all* non-health paths, the Swagger UI at `/api/docs/` is also behind `X-Secret-Key` there. In `--remote-only` mode the Swagger UI is not mounted at all.
+Because the API-only middleware guards every path outside the dashboard prefix, the Swagger UI at `/api/docs/` is also behind `X-Secret-Key` there. In `--remote-only` mode the Swagger UI is not mounted at all.
 
 Both middlewares read the caller's API key through the shared `request_secret_key()` helper in `unshackle/core/api/handlers.py`. That helper returns the `X-Secret-Key` header, and falls back to the `secret_key` query parameter only when the matched route is the job event stream. The integrated server needs one extra branch for this. pywidevine's `authentication` is header-only. So `serve_authentication` compares the API key from the query parameter itself when the header is absent, and delegates to pywidevine in every other case. That is why both modes reject a present-but-wrong header.
 

@@ -3,10 +3,12 @@
 
 endpoints:
   login: https://api.domain.com/v1/login
+  device_code: https://api.domain.com/v1/device/code     # QR code login: start
+  device_token: https://api.domain.com/v1/device/token   # QR code login: poll until approved
   refresh: https://api.domain.com/v1/token/refresh
   search: https://api.domain.com/v1/search
   metadata: https://api.domain.com/v1/metadata/{title_id}.json
-  streams: https://api.domain.com/v1/streams
+  streams: https://api.domain.com/v1/streams   # --fairplay: answers with the HLS asset and its FairPlay URLs
   playback: https://api.domain.com/v1/playback/{title_id}   # HLS alternate
   widevine_license: https://api.domain.com/v1/license/widevine
   playready_license: https://api.domain.com/v1/license/playready

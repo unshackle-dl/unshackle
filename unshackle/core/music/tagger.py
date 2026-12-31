@@ -8,11 +8,13 @@ from base64 import b64encode
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 from unshackle.core import binaries
 from unshackle.core.config import config
+from unshackle.core.session import AnySession
 from unshackle.core.titles.music import song_metadata
+from unshackle.core.tracks.attachment import mime_from_bytes
 from unshackle.core.utils.collections import as_list
 from unshackle.core.utils.subprocess import log_tool_run
 
@@ -56,7 +58,7 @@ except ImportError:  # pragma: no cover - optional tagging dependency
 
 log = logging.getLogger("MUSIC_TAGGER")
 
-TagValues = dict[str, Union[str, list[str]]]
+TagValues = dict[str, str | list[str]]
 MAX_COVER_BYTES = 2**24 - 1
 
 
@@ -76,7 +78,9 @@ class MusicMetadataResult:
         }
 
 
-def write_music_metadata(path: Path, song: Any, *, session: Any = None, source_md5: str = "") -> MusicMetadataResult:
+def write_music_metadata(
+    path: Path, song: Any, *, session: AnySession | None = None, source_md5: str = ""
+) -> MusicMetadataResult:
     """Write normalized music metadata for FLAC, Ogg, Opus, MP3, WAV, and M4A/MP4 audio files.
 
     Opus files get no ``REPLAYGAIN_*`` tags, because RFC 7845 section 5.2.1 says an Opus file should not carry them.
@@ -185,7 +189,7 @@ def build_tag_values(song: Any, *, source_md5: str = "") -> TagValues:
     return {key: value for key, value in tags.items() if value}
 
 
-def write_flac_tags(path: Path, tags: TagValues, cover_data: Optional[bytes], mime_type: str) -> None:
+def write_flac_tags(path: Path, tags: TagValues, cover_data: bytes | None, mime_type: str) -> None:
     audio = FLAC(path)
     for key, value in tags.items():
         audio[key] = as_list(value)
@@ -196,7 +200,7 @@ def write_flac_tags(path: Path, tags: TagValues, cover_data: Optional[bytes], mi
     audio.save()
 
 
-def build_picture(cover_data: Optional[bytes], mime_type: str) -> Optional[Any]:
+def build_picture(cover_data: bytes | None, mime_type: str) -> Any | None:
     """Build a FLAC Picture block, which Ogg reuses base64-encoded."""
     if not cover_data or Picture is None:
         return None
@@ -215,9 +219,7 @@ def build_picture(cover_data: Optional[bytes], mime_type: str) -> Optional[Any]:
     return picture
 
 
-def write_ogg_tags(
-    path: Path, tags: TagValues, cover_data: Optional[bytes], mime_type: str, reader: Any = None
-) -> None:
+def write_ogg_tags(path: Path, tags: TagValues, cover_data: bytes | None, mime_type: str, reader: Any = None) -> None:
     audio = (reader or OggVorbis)(path)
     for key, value in tags.items():
         audio[key] = as_list(value)
@@ -227,7 +229,7 @@ def write_ogg_tags(
     audio.save()
 
 
-def write_mp3_tags(path: Path, tags: TagValues, cover_data: Optional[bytes], mime_type: str, reader: Any) -> None:
+def write_mp3_tags(path: Path, tags: TagValues, cover_data: bytes | None, mime_type: str, reader: Any) -> None:
     """Write ID3 frames; ``reader`` is mutagen's MP3 or WAVE, both of which carry ID3."""
     try:
         audio = reader(path)
@@ -271,7 +273,7 @@ def write_mp3_tags(path: Path, tags: TagValues, cover_data: Optional[bytes], mim
     audio.save()
 
 
-def write_mp4_tags(path: Path, tags: TagValues, cover_data: Optional[bytes], mime_type: str) -> None:
+def write_mp4_tags(path: Path, tags: TagValues, cover_data: bytes | None, mime_type: str) -> None:
     audio = MP4(path)
     if tags.get("TITLE"):
         audio["\xa9nam"] = [tags["TITLE"]]
@@ -325,7 +327,7 @@ def write_mp4_tags(path: Path, tags: TagValues, cover_data: Optional[bytes], mim
     audio.save()
 
 
-def download_cover(session: Any, artwork_url: str) -> tuple[Optional[bytes], str]:
+def download_cover(session: AnySession | None, artwork_url: str) -> tuple[bytes | None, str]:
     if not session or not artwork_url:
         return None, ""
     try:
@@ -335,24 +337,24 @@ def download_cover(session: Any, artwork_url: str) -> tuple[Optional[bytes], str
             if not data:
                 return None, ""
             content_type = str(response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            return data, mime_from_image(data, content_type or "image/jpeg")
+            return data, mime_from_bytes(data) or content_type or "image/jpeg"
     except Exception as error:
         log.debug("Music cover download failed for %s: %s", artwork_url, error)
         return None, ""
 
 
-def attachment_cover(song: Any) -> tuple[Optional[bytes], str]:
+def attachment_cover(song: Any) -> tuple[bytes | None, str]:
     """Return the first downloaded image attachment of the Song, for a service that gives no artwork_url."""
     tracks = getattr(song, "tracks", None)
     for attachment in getattr(tracks, "attachments", None) or []:
         path = getattr(attachment, "path", None)
         if path and Path(path).exists() and str(getattr(attachment, "mime_type", "")).startswith("image/"):
             data = Path(path).read_bytes()
-            return data, mime_from_image(data, attachment.mime_type)
+            return data, mime_from_bytes(data) or attachment.mime_type
     return None, ""
 
 
-def usable_cover(cover_data: Optional[bytes], mime_type: str, name: str) -> tuple[Optional[bytes], str]:
+def usable_cover(cover_data: bytes | None, mime_type: str, name: str) -> tuple[bytes | None, str]:
     """Convert a WebP cover to JPEG, which every container takes, and drop one too large to embed."""
     if cover_data and mime_type == "image/webp":
         try:
@@ -434,16 +436,6 @@ def as_bool(*values: Any) -> bool:
         if text in {"0", "false", "no", "n", "clean"}:
             return False
     return False
-
-
-def mime_from_image(data: bytes, fallback: str = "image/jpeg") -> str:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith(b"RIFF") and b"WEBP" in data[:16]:
-        return "image/webp"
-    return fallback
 
 
 def split_number_pair(value: str) -> tuple[int, int]:

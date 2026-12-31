@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 import base64
-import html
+import dataclasses
 import logging
 import math
 import mmap
 import os
 import re
 import shutil
+import struct
 from bisect import bisect_right
-from concurrent.futures import Future
-from contextlib import ExitStack, closing, suppress
+from collections.abc import Callable, Collection
+from contextlib import suppress
 from copy import deepcopy
-from functools import lru_cache, partial
+from dataclasses import dataclass
+from functools import cache, partial
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Collection, Optional, Union, cast
+from typing import Any, BinaryIO, cast
 from urllib.parse import urljoin, urlparse
 from uuid import UUID
 from zlib import crc32
@@ -29,27 +31,47 @@ from requests import Session
 
 from unshackle.core import binaries
 from unshackle.core.config import config
-from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, AnyTrack
-from unshackle.core.downloaders.requests import parse_content_range
-from unshackle.core.drm import DRM_T, ClearKeyCENC, PlayReady, Widevine
-from unshackle.core.drm.segment_decrypt import SEGMENT_DRM_T, SegmentDecrypter, can_use
-from unshackle.core.drm.verify import decrypt_track, walk
-from unshackle.core.events import events
-from unshackle.core.session import RnetSession
-from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video, resume
-from unshackle.core.tracks.track import (
-    DRM_PREFERENCE_TYPES,
-    Track,
-    assert_fragments_decrypted,
-    parse_sidx,
+from unshackle.core.constants import DOWNLOAD_ALL_DRM, DOWNLOAD_LICENCE_ONLY, AnyTrack
+from unshackle.core.downloaders.ranges import Mode, range_answer
+from unshackle.core.drm import DRM_T, ClearKeyCENC, CustomDRM, PlayReady, Widevine, own_kids, real_kids
+from unshackle.core.drm.cenc import COMMON_ID, PLACEHOLDER_KIDS, PLAYREADY_ID, common_pssh_kids
+from unshackle.core.drm.key_args import zero_kid_key
+from unshackle.core.drm.segment_decrypt import SegmentPool, can_use, make_decrypter
+from unshackle.core.drm.verify import (
+    decrypt_track,
+    has_encrypted_entry,
+    has_encrypted_sample_entry,
+    protection_boxes,
+    read_top_level_box,
+    walk,
 )
+from unshackle.core.events import events
+from unshackle.core.manifests.ism_init import read_track_id
+from unshackle.core.manifests.segment_pipeline import (
+    append_segment,
+    check_decrypted,
+    check_merged,
+    complete_track,
+    fetch_segments,
+    license_drm,
+    merge_downloaded,
+)
+from unshackle.core.manifests.trim import trim_overlaps
+from unshackle.core.remote_protocol import APIErrorCode, coded
+from unshackle.core.session import RnetSession, unrecorded
+from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Tracks, Video
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
+from unshackle.core.tracks.segment_store import _index as segment_index
+from unshackle.core.tracks.track import DRM_PREFERENCE_TYPES, Track, iter_top_level_boxes, parse_sidx
 from unshackle.core.utilities import is_close_match, log_event, try_ensure_utf8
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.bitrate import ranged_get
 from unshackle.core.utils.redact import safe_display_url
-from unshackle.core.utils.webvtt import shift_webvtt, webvtt_block_offsets
+from unshackle.core.utils.webvtt import cut_webvtt, shift_webvtt, webvtt_block_offsets
 from unshackle.core.utils.xml import load_xml
 
+PLAYREADY_URNS = (f"urn:uuid:{PLAYREADY_ID}", "urn:microsoft:playready")
+LICENSABLE_URNS = {WidevineCdm.urn, *PLAYREADY_URNS, ClearKeyCENC.urn, f"urn:uuid:{COMMON_ID}"}
 DOLBY_CHANNEL_SCHEMES = (
     "tag:dolby.com,2014:dash:audio_channel_configuration:2011",
     "urn:dolby:dash:audio_channel_configuration:2011",
@@ -59,7 +81,7 @@ COUNT_CHANNEL_SCHEMES = (
     "urn:dts:dash:audio_channel_configuration:2012",
 )
 CICP_CHANNEL_SCHEME = "urn:mpeg:mpegB:cicp:ChannelConfiguration"
-CICP_CHANNEL_LAYOUTS: dict[int, Union[float, str]] = {
+CICP_CHANNEL_LAYOUTS: dict[int, float | str] = {
     1: 1.0,
     2: 2.0,
     3: 3.0,
@@ -97,66 +119,40 @@ def missing_language(where: str, fallback: Any) -> MissingLanguageError:
 def rebase_webvtt_files(groups: list[list[Path]], bounds_ms: list[int]) -> None:
     """Rewrite the WebVTT segment files of each period or discontinuity block, shifted by webvtt_block_offsets."""
     texts = [[try_ensure_utf8(path.read_bytes()).decode("utf8") for path in group] for group in groups]
-    for group, parts, offset in zip(groups, texts, webvtt_block_offsets(["\n\n".join(t) for t in texts], bounds_ms)):
+    for group, parts, offset in zip(
+        groups, texts, webvtt_block_offsets(["\n\n".join(t) for t in texts], bounds_ms), strict=False
+    ):
         if not offset:
             continue
-        for path, text in zip(group, parts):
+        for path, text in zip(group, parts, strict=True):
             path.write_bytes(shift_webvtt(text, offset).encode("utf8"))
 
 
-def append_segment(dst: BinaryIO, segment_file: Path, is_text_subtitle: bool) -> None:
-    """Append one segment file to the output, with the text subtitle fixups when they apply."""
-    if is_text_subtitle:
-        segment_data = try_ensure_utf8(segment_file.read_bytes())
-        segment_data = (
-            segment_data.decode("utf8")
-            .replace("&lrm;", html.unescape("&lrm;"))
-            .replace("&rlm;", html.unescape("&rlm;"))
-            .encode("utf8")
-        )
-        dst.write(segment_data)
-    else:
-        with open(segment_file, "rb") as src:
-            shutil.copyfileobj(src, dst, 1024 * 1024)
+def cut_webvtt_files(paths: list[Path], windows: list[tuple[int, int, int]]) -> None:
+    """Rewrite each WebVTT file with only the cues of the windows of cut_webvtt."""
+    for path in paths:
+        path.write_bytes(cut_webvtt(try_ensure_utf8(path.read_bytes()).decode("utf8"), windows).encode("utf8"))
 
 
-class RollingMerge:
-    """Appends segments to the output in index order as they arrive, out of order, and unlinks them.
+def shared_file_windows(
+    windows: list[tuple[float | None, float | None, float | None, float]],
+) -> list[tuple[int, int, int]] | None:
+    """The (file start, duration, output start) in ms of each kept period over one file that every period shares.
 
-    A cursor holds the next expected index; every `add` records one ready segment and then drains
-    every contiguous ready segment from the cursor onward. A segment that carries a future (per-segment
-    decryption) waits for that future before the append, so the output never holds raw bytes.
-
-    `append(dst, segment_file)` writes one segment; the default is a plain byte copy. A parser
-    whose merge needs a per-segment transform, or a head that only exists once segment 0 has
-    landed (ISM), passes its own.
+    Each window is (output start, duration, Period start, presentationTimeOffset) in seconds. The file start is the
+    presentationTimeOffset when a period sets one, else the Period start. None when a time is unknown.
     """
-
-    def __init__(self, dst: BinaryIO, append: Optional[Callable[[BinaryIO, Path], None]] = None) -> None:
-        self.dst = dst
-        self.append = append or (lambda dst, path: append_segment(dst, path, is_text_subtitle=False))
-        self.cursor = 0
-        self.ready: dict[int, tuple[Path, Optional[Future]]] = {}
-
-    def add(self, index: int, segment_file: Path, future: Optional[Future] = None) -> None:
-        self.ready[index] = (segment_file, future)
-        while self.cursor in self.ready:
-            path, pending = self.ready.pop(self.cursor)
-            if pending is not None:
-                pending.result()
-            self.append(self.dst, path)
-            self.cursor += 1
-            try:
-                path.unlink()
-            except OSError:
-                pass
-
-    @property
-    def merged(self) -> int:
-        return self.cursor
+    use_pto = any(pto for *_, pto in windows)
+    times = [(pto if use_pto else start, duration, out) for out, duration, start, pto in windows]
+    if any(t is None for window in times for t in window):
+        logging.getLogger("DASH").debug("Shared WebVTT file not cut: a period has no known start or duration")
+        return None
+    return [
+        (round(cast(float, s) * 1000), round(cast(float, d) * 1000), round(cast(float, o) * 1000)) for s, d, o in times
+    ]
 
 
-def mdhd_timescale(init_data: bytes) -> Optional[int]:
+def mdhd_timescale(init_data: bytes) -> int | None:
     """The media timescale of the first track in an init segment, or None when it has no mdhd."""
     for kind, body, box_end in walk(init_data):
         if kind == b"mdhd":
@@ -186,15 +182,17 @@ class PeriodRebase:
     that is later. Any other period keeps the shift before it, or drops it when its own timeline is
     nearer its output start, so a continuous timeline keeps its decode times and gaps. A track whose
     first period starts later in the output but whose timeline starts near 0 is placed at that start.
-    Only tfdt moves; sidx, emsg and prft stay as they are.
+    Only tfdt moves; sidx, emsg and prft stay as they are. ``joins`` collects the output decode time of
+    each period after the first.
     """
 
     def __init__(self, periods: dict[int, tuple[float, float, float]], timescale: int) -> None:
         self.periods = periods
         self.timescale = timescale
         self.offset = 0
-        self.base: Optional[int] = None
-        self.previous: Optional[tuple[int, int, int]] = None
+        self.base: int | None = None
+        self.previous: tuple[int, int, int] | None = None
+        self.joins: set[int] = set()
 
     def append(self, dst: BinaryIO, segment_file: Path) -> None:
         period = self.periods.get(int(segment_file.stem))
@@ -213,11 +211,8 @@ class PeriodRebase:
         if self.offset and fields:
             end = dst.tell()
             for at, width, value in fields:
-                shifted = value + self.offset
-                if not 0 <= shifted < 1 << (width * 8):
-                    raise ValueError(f"Shifted tfdt {shifted} does not fit its {width * 8}-bit field: {segment_file}")
                 dst.seek(start + at)
-                dst.write(shifted.to_bytes(width, "big"))
+                dst.write(shifted_tfdt(value, self.offset, width, segment_file))
             dst.seek(end)
 
     def start_period(self, first: int, out_start: float, duration: float, pto: float) -> None:
@@ -240,10 +235,12 @@ class PeriodRebase:
                 self.offset = max(target, previous_end) - media_start
             elif self.offset and abs(media_start - target) < abs(media_start + self.offset - target):
                 self.offset = max(0, previous_end - media_start)
+        if self.previous:
+            self.joins.add(first + self.offset)
         self.previous = (first + self.offset, length, media_start + self.offset + length)
 
 
-def rep_shape(adaptation_set: Element, rep: Element) -> tuple[Optional[str], ...]:
+def rep_shape(adaptation_set: Element, rep: Element) -> tuple[str | None, ...]:
     """The attributes a Representation must keep to continue a track into another Period."""
     return tuple(DASH.get_attr(a, adaptation_set, rep) for a in ("codecs", "width", "height", "audioSamplingRate"))
 
@@ -255,11 +252,178 @@ def rep_bandwidth(rep: Element) -> float:
         return 0.0
 
 
-def kind_and_lang(adaptation_set: Element) -> tuple[Optional[str], str]:
+def kind_and_lang(adaptation_set: Element) -> tuple[str | None, str]:
     """Content type and language subtag, without the region, of an AdaptationSet."""
     mime = DASH.get_attr("mimeType", adaptation_set, adaptation_set.find("Representation")) or ""
     kind = adaptation_set.get("contentType") or mime.split("/")[0] or None
     return kind, (adaptation_set.get("lang") or "").split("-")[0].lower()
+
+
+SPAN_MEDIA = (b"styp", b"moof", b"emsg", b"prft")
+"""The top-level boxes that start the media of a decrypted span; the boxes before the first of them are its head."""
+
+
+@dataclass
+class PeriodSpan:
+    """A run of next periods of a track whose init segments encrypt alike: the segments from `start` on, up to the next span.
+
+    `shape` is the encryption of the init (`protection_boxes`), or the ContentProtection of a period without an init.
+    `init`, `kid` and `drm` decrypt the span; `drms` is the DRM of the track while the span licenses and decrypts.
+    """
+
+    period: str
+    start: int
+    shape: Any
+    protections: list[Element]
+    init: bytes | None
+    kid: UUID | None
+    drm: DRM_T | None = None
+    drms: list[DRM_T] = dataclasses.field(default_factory=list)
+
+
+def shifted_tfdt(value: int, shift: int, width: int, where: object) -> bytes:
+    """A tfdt baseMediaDecodeTime moved by `shift`, in its field width."""
+    value += shift
+    if not 0 <= value < 1 << (width * 8):
+        raise ValueError(f"Shifted tfdt {value} does not fit its {width * 8}-bit field: {where}")
+    return value.to_bytes(width, "big")
+
+
+def first_moof(path: Path) -> tuple[int | None, int | None]:
+    """The track_ID and the decode time of the first moof of a file; None for each it lacks."""
+    moof = read_top_level_box(path, b"moof")
+    if moof is None:
+        return None, None
+    fields = tfdt_fields(moof)
+    return read_track_id(moof), fields[0][2] if fields else None
+
+
+def retime(moof: bytes, track_id: int | None, shift: int, where: object) -> bytes:
+    """A moof with the track_ID of each tfhd set to `track_id` and each tfdt moved by `shift`."""
+    out = bytearray(moof)
+    if track_id is not None:
+        for kind, body, _ in walk(moof):
+            if kind == b"tfhd":
+                struct.pack_into(">I", out, body + 4, track_id)
+    for at, width, value in tfdt_fields(moof) if shift else ():
+        out[at : at + width] = shifted_tfdt(value, shift, width, where)
+    return bytes(out)
+
+
+def checked_boxes(path: Path) -> list[tuple[bytes, int, int]]:
+    """The top-level boxes of a decrypted span file; ValueError when they do not reach its end."""
+    boxes = list(iter_top_level_boxes(path))
+    end = boxes[-1][1] + boxes[-1][2] if boxes else 0
+    if end != path.stat().st_size:
+        raise ValueError(f"Cannot read the boxes of {path.name} past byte {end}")
+    return boxes
+
+
+def adopt_head(path: Path) -> None:
+    """Make a decrypted first span the start of the output: its sidx becomes a free box and a last mfra goes."""
+    boxes = checked_boxes(path)
+    with open(path, "r+b") as f:
+        for kind, offset, _ in boxes:
+            if kind == b"sidx":
+                f.seek(offset + 4)
+                f.write(b"free")
+        if boxes and boxes[-1][0] == b"mfra":
+            f.truncate(boxes[-1][1])
+
+
+def append_span(dst: BinaryIO, path: Path, track_id: int | None, shift: int) -> None:
+    """Append the media of a later decrypted span file, without its head, sidx and mfra.
+
+    Each moof takes `track_id` and moves by `shift`, as a decrypter can renumber the track and move the timeline of its
+    output.
+    """
+    media = False
+    with open(path, "rb") as src:
+        for kind, offset, size in checked_boxes(path):
+            media = media or kind in SPAN_MEDIA
+            if not media or kind in (b"sidx", b"mfra"):
+                continue
+            src.seek(offset)
+            if kind == b"moof" and (track_id is not None or shift):
+                dst.write(retime(src.read(size), track_id, shift, path.name))
+                continue
+            while size:
+                chunk = src.read(min(size, 1024 * 1024))
+                if not chunk:
+                    break
+                dst.write(chunk)
+                size -= len(chunk)
+
+
+def merge_spans(
+    track: AnyTrack,
+    ctx: DownloadContext,
+    spans: list[PeriodSpan],
+    store: SegmentStore,
+    append: Callable[[BinaryIO, Path], None],
+    trim: Callable[[Path, int | None], None],
+) -> None:
+    """Merge the segments of each content key span with its init, decrypt and check it on its own, and join the spans.
+
+    The first span becomes the output. A span is trimmed and decrypted once the first segment of the next span is
+    merged, as `append` places that segment in time. Each segment file goes once its span is in the output.
+    """
+    store.merging()
+    files = sorted((index, path) for path in ctx.save_dir.iterdir() if (index := segment_index(path)) is not None)
+    if not files:
+        raise FileNotFoundError(f"No segment files found in output directory: {ctx.save_dir}")
+    starts = [span.start for span in spans]
+    groups: list[list[Path]] = [[] for _ in spans]
+    for index, path in files:
+        groups[bisect_right(starts, index) - 1].append(path)
+    parts = [ctx.save_path.with_name(f"{ctx.save_path.name}.span{n}") for n in range(len(spans))]
+    ctx.progress(downloaded="Merging", completed=0, total=len(files))
+    head: tuple[int | None, int] = (None, 0)
+
+    def finish(n: int, after: int | None) -> None:
+        """Trim, decrypt and check span `n`, then join it to the output with the track_ID and timeline of the first."""
+        nonlocal head
+        span = spans[n]
+        trim(parts[n], after)
+        start = first_moof(parts[n])[1]
+        if span.drm:
+            decrypt_track(span.drm, parts[n], ctx.span_licence(track, span.drms), span.kid, track=track)
+            check_decrypted(track, parts[n], span.drm)
+            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=span.drm, segment=parts[n])
+        track_id, decrypted = first_moof(parts[n])
+        moved = (decrypted or 0) - (start or 0)
+        if n == 0:
+            head = track_id, moved
+            adopt_head(parts[0])
+            parts[0].replace(ctx.save_path)
+        else:
+            with open(ctx.save_path, "ab") as out:
+                append_span(out, parts[n], None if track_id == head[0] else head[0], head[1] - moved)
+            parts[n].unlink()
+        for path in groups[n]:
+            with suppress(OSError):
+                path.unlink()
+
+    try:
+        pending = False
+        for n, span in enumerate(spans):
+            with open(parts[n], "wb") as f:
+                f.write(span.init or b"")
+                for path in groups[n]:
+                    append(f, path)
+                    ctx.progress(advance=1)
+                    if pending:
+                        f.flush()
+                        finish(n - 1, first_moof(parts[n])[1])
+                        pending = False
+            if pending:
+                finish(n - 1, None)
+            pending = True
+        finish(len(spans) - 1, None)
+    finally:
+        for part in parts:
+            part.unlink(missing_ok=True)
+    track.drm = None
 
 
 class DASH:
@@ -278,7 +442,7 @@ class DASH:
         self.url = url
 
     @classmethod
-    def from_url(cls, url: str, session: Optional[Union[Session, RnetSession]] = None, **args: Any) -> DASH:
+    def from_url(cls, url: str, session: Session | RnetSession | None = None, **args: Any) -> DASH:
         """Fetch and parse an MPD. The XML declaration gives the encoding, then the HTTP charset."""
         if not url:
             raise requests.URLRequired("DASH manifest URL must be provided for relative path computations.")
@@ -325,9 +489,7 @@ class DASH:
 
         return cls(manifest, url)
 
-    def to_tracks(
-        self, language: Optional[Union[str, Language]] = None, period_filter: Optional[Callable] = None
-    ) -> Tracks:
+    def to_tracks(self, language: str | Language | None = None, period_filter: Callable | None = None) -> Tracks:
         """
         Convert an MPEG-DASH document to Video, Audio and Subtitle Track objects.
 
@@ -345,6 +507,12 @@ class DASH:
         All Track URLs will be a list of segment URLs.
         """
         tracks = Tracks()
+        skipped = 0
+        codec_types: dict[str, type[Video] | type[Audio] | type[Subtitle]] = {
+            "video": Video,
+            "audio": Audio,
+            "text": Subtitle,
+        }
 
         filtered_period_ids: list[str] = []
 
@@ -384,24 +552,33 @@ class DASH:
                     if content_type == "application" and mime_type and "/mp4" not in mime_type:
                         content_type = "text"
 
-                    if mime_type == "application/mp4" or content_type == "application":
-                        try:
+                    try:
+                        if mime_type == "application/mp4" or content_type == "application":
                             real_codec = Subtitle.Codec.from_mime(codecs or "")
                             content_type = "text"
                             mime_type = f"application/mp4; codecs='{real_codec.value.lower()}'"
-                        except ValueError:
-                            raise ValueError(f"Unsupported content type '{content_type}' with codecs of '{codecs}'")
 
-                    if content_type == "text" and mime_type and "/mp4" not in mime_type:
-                        codecs = mime_type.split("/")[1]
+                        if content_type == "text" and mime_type and "/mp4" not in mime_type:
+                            codecs = mime_type.split("/")[1]
+
+                        codec_type = codec_types.get(content_type or "")
+                        track_codec: Any = (
+                            codec_type.Codec.from_codecs(codecs or ("vtt" if codec_type is Subtitle else ""))
+                            if codec_type
+                            else None
+                        )
+                    except ValueError:
+                        logging.getLogger("DASH").warning(
+                            f"Skipped DASH Representation '{rep.get('id')}': unsupported codec '{codecs or ''}'"
+                        )
+                        skipped += 1
+                        continue
 
                     video_args: dict[str, Any] = {}
                     track_type: type[Video] | type[Audio] | type[Subtitle]
-                    track_codec: Any
                     track_args: dict[str, Any]
                     if content_type == "video":
                         track_type = Video
-                        track_codec = Video.Codec.from_codecs(codecs or "")
                         track_fps = get("frameRate")
                         if not track_fps and segment_base is not None:
                             track_fps = segment_base.get("timescale")
@@ -427,16 +604,15 @@ class DASH:
                         video_args["stereo"] = Video.is_stereo(codecs, get("supplementalCodecs"))
                     elif content_type == "audio":
                         track_type = Audio
-                        track_codec = Audio.Codec.from_codecs(codecs or "")
                         track_args = dict(
                             bitrate=get("bandwidth") or None,
                             channels=self.get_audio_channels(adaptation_set, rep),
                             joc=self.get_ddp_complexity_index(adaptation_set, rep),
                             descriptive=self.is_descriptive(adaptation_set),
+                            sample_rate=self.get_sample_rate(get("audioSamplingRate")),
                         )
                     elif content_type == "text":
                         track_type = Subtitle
-                        track_codec = Subtitle.Codec.from_codecs(codecs or "vtt")
                         track_args = dict(
                             cc=self.is_closed_caption(adaptation_set),
                             sdh=self.is_sdh(adaptation_set),
@@ -489,6 +665,9 @@ class DASH:
 
             break
 
+        if skipped and not tracks:
+            raise ValueError(f"No DASH Representation has a supported codec: {skipped} skipped")
+
         tracks.manifest_url = self.url
 
         log_event(
@@ -514,15 +693,10 @@ class DASH:
         save_path = ctx.save_path
         save_dir = ctx.save_dir
         progress = ctx.progress
-        proxy = ctx.proxy
-        max_workers = ctx.max_workers
-        adaptive = ctx.adaptive_workers
-        processes = ctx.download_processes
-        license_widevine = ctx.license_widevine
         cdm = ctx.cdm
 
-        if proxy:
-            session.proxies.update({"all": proxy})
+        if ctx.proxy:
+            session.proxies.update({"all": ctx.proxy})
 
         log = logging.getLogger("DASH")
         assert isinstance(track.url, str)
@@ -530,74 +704,93 @@ class DASH:
         manifest: ElementTree = track.data["dash"]["manifest"]
         adaptation_set: Element = track.data["dash"]["adaptation_set"]
         representation: Element = track.data["dash"]["representation"]
-        rep_id: Optional[str] = track.data["dash"].get("representation_id") or representation.get("id")
+        rep_id: str | None = track.data["dash"].get("representation_id") or representation.get("id")
         filtered_period_ids = set(track.data["dash"].get("filtered_period_ids", []))
 
         existing_drm = track.drm
-        manifest_drm = DASH.get_drm(
-            representation.findall("ContentProtection") + adaptation_set.findall("ContentProtection")
-        )
-
-        should_override_drm = (
-            not existing_drm
-            or (
-                existing_drm
-                and manifest_drm
-                and any(isinstance(existing, type(manifest)) for existing in existing_drm for manifest in manifest_drm)
-            )
-            or (existing_drm and manifest_drm and not any(isinstance(drm, Widevine) for drm in existing_drm))
-        )
-
         pre_existing_keys: dict[UUID, str] = {}
-        if existing_drm:
-            for drm_obj in existing_drm:
-                if hasattr(drm_obj, "content_keys") and drm_obj.content_keys:
-                    pre_existing_keys.update(drm_obj.content_keys)
+        for drm_obj in existing_drm or []:
+            if hasattr(drm_obj, "content_keys") and drm_obj.content_keys:
+                pre_existing_keys.update(drm_obj.content_keys)
 
-        if should_override_drm:
-            track.drm = manifest_drm
-        else:
-            assert existing_drm is not None
-            track.drm = existing_drm
-            if DOWNLOAD_ALL_DRM.is_set():
-                track.drm = [
-                    *existing_drm,
-                    *(d for d in manifest_drm if not any(type(d) is type(e) for e in existing_drm)),
-                ]
+        def resolve_drm(protections: list[Element], init_data: bytes | None) -> DRM_T | None:
+            """Set track.drm from the DRM the service set, `protections` and the init; the DRM that licenses with the CDM."""
+            manifest_drm = DASH.get_drm(protections)
 
-        if track.drm and track.drm_preference and not DOWNLOAD_ALL_DRM.is_set():
-            wanted = DRM_PREFERENCE_TYPES[track.drm_preference]
-            preferred = [drm_obj for drm_obj in track.drm if isinstance(drm_obj, wanted)]
-            if preferred:
-                track.drm = preferred
-            else:
-                log.warning(
-                    f"Track wants {track.drm_preference} DRM but this manifest does not offer it, "
-                    "using the manifest's DRM instead"
+            should_override_drm = (
+                not existing_drm
+                or (
+                    existing_drm
+                    and manifest_drm
+                    and any(
+                        isinstance(existing, type(manifest)) for existing in existing_drm for manifest in manifest_drm
+                    )
                 )
+                or (existing_drm and manifest_drm and not any(isinstance(drm, Widevine) for drm in existing_drm))
+            )
 
-        if pre_existing_keys and track.drm:
-            for drm_obj in track.drm:
-                if hasattr(drm_obj, "content_keys"):
-                    for kid, key in pre_existing_keys.items():
-                        if kid not in drm_obj.content_keys:
-                            drm_obj.content_keys[kid] = key
+            if should_override_drm:
+                track.drm = manifest_drm
+            else:
+                assert existing_drm is not None
+                track.drm = existing_drm
+                if DOWNLOAD_ALL_DRM.is_set():
+                    track.drm = [
+                        *existing_drm,
+                        *(d for d in manifest_drm if not any(type(d) is type(e) for e in existing_drm)),
+                    ]
 
+            wanted = DRM_PREFERENCE_TYPES.get(track.drm_preference or "")
+            if track.drm and wanted and not DOWNLOAD_ALL_DRM.is_set():
+                preferred = [drm_obj for drm_obj in track.drm if isinstance(drm_obj, wanted)]
+                if preferred:
+                    track.drm = preferred
+                else:
+                    log.warning(
+                        f"Track wants {track.drm_preference} DRM but this manifest does not offer it, "
+                        "using the manifest's DRM instead"
+                    )
+
+            if pre_existing_keys and track.drm:
+                for drm_obj in track.drm:
+                    if hasattr(drm_obj, "content_keys"):
+                        for kid, key in pre_existing_keys.items():
+                            if kid not in drm_obj.content_keys:
+                                drm_obj.content_keys[kid] = key
+
+            if not track.drm and init_data and isinstance(track, (Video, Audio)) and not binaries.FFProbe:
+                log.warning("FFprobe was not found, so the init segment was not probed for a PSSH.")
+            elif DOWNLOAD_ALL_DRM.is_set() and init_data and binaries.FFProbe and isinstance(track, (Video, Audio)):
+                track.add_init_drm(init_data, cdm)
+            elif not track.drm and init_data and isinstance(track, (Video, Audio)):
+                pssh_init = init_data
+                track.drm_from_pssh(cdm, lambda system: system.from_init_data(pssh_init), log)
+            if not track.drm and (clearkey := DASH.get_common_clearkey(protections)):
+                track.drm = [clearkey]
+            return track.get_drm_for_cdm(cdm)
+
+        protections = representation.findall("ContentProtection") + adaptation_set.findall("ContentProtection")
         all_periods = manifest.findall("Period")
-        segments: list[tuple[str, Optional[str]]] = []
-        seen_segments: set[tuple[str, Optional[str]]] = set()
+        segments: list[tuple[str, str | None]] = []
+        seen_segments: set[tuple[str, str | None]] = set()
         segment_durations: list[int] = []
         segment_timescale: float = 0
-        init_data: Optional[bytes] = None
-        track_kid: Optional[UUID] = None
+        init_data: bytes | None = None
+        track_kid: UUID | None = None
         period_starts: dict[int, tuple[float, float, float]] = {}
         timed = True
+        splits = isinstance(track, (Video, Audio))
+        spans: list[PeriodSpan] = []
+        period_inits: dict[Any, tuple[bytes | None, UUID | None, Any]] = {}
+        manifest_kids: tuple[UUID, ...] = ()
 
         content_periods = [p for p in all_periods if DASH.is_content_period(p, filtered_period_ids)]
         period_count = len(content_periods)
-        durations = dict(zip(map(id, all_periods), DASH.period_durations(manifest)))
-        content_timing: list[tuple[Optional[float], Optional[float]]] = []
-        elapsed: Optional[float] = 0.0
+        durations = dict(zip(map(id, all_periods), DASH.period_durations(manifest), strict=True))
+        starts = dict(zip(map(id, all_periods), DASH.period_starts(manifest), strict=True))
+        windows: list[tuple[float | None, float | None, float | None, float]] = []
+        content_timing: list[tuple[float | None, float | None]] = []
+        elapsed: float | None = 0.0
         for content_period in content_periods:
             duration = durations[id(content_period)]
             content_timing.append((elapsed, duration))
@@ -606,7 +799,7 @@ class DASH:
         if period_count > 1:
             log.debug(f"Multi-period manifest detected with {period_count} content periods")
 
-        stored_period: Optional[Element] = track.data["dash"].get("period")
+        stored_period: Element | None = track.data["dash"].get("period")
 
         for period_idx, content_period in enumerate(content_periods):
             if content_period is stored_period:
@@ -622,6 +815,16 @@ class DASH:
                 log.debug(f"Representation '{rep_id}' not found in period '{period_id}', skipping")
                 continue
 
+            period_protections = matched_rep.findall("ContentProtection") + matched_as.findall("ContentProtection")
+            named = DASH.protection_key(period_protections)
+            own = tuple(kid for kid in named if isinstance(kid, UUID) and kid not in PLACEHOLDER_KIDS)
+            if not own:
+                with suppress(Exception):
+                    own = tuple(sorted({kid for drm in DASH.get_drm(period_protections) for kid in real_kids(drm)}))
+            manifest_kids = own or manifest_kids
+            known = period_inits.get(named) if period_idx else None
+            if known and not named and (known[2] or existing_drm):
+                known = None
             p_init, p_segments, p_timescale, p_durations, p_kid = DASH.get_period_segments(
                 period=content_period,
                 adaptation_set=matched_as,
@@ -630,7 +833,7 @@ class DASH:
                 track=track,
                 track_url=track.url,
                 session=session,
-                probe_kid=period_idx == 0,
+                probe_kid=period_idx == 0 or (splits and bool(spans) and known is None),
                 window=config.sample,
                 duration=content_timing[period_idx][1],
             )
@@ -639,7 +842,15 @@ class DASH:
                 init_data = p_init
                 track_kid = p_kid
                 segment_timescale = p_timescale
+            if known is None:
+                kid = p_kid if p_kid not in PLACEHOLDER_KIDS else None
+                single = manifest_kids[0] if len(manifest_kids) == 1 else None
+                known = (p_init, kid or single, DASH.span_shape(p_init, named, manifest_kids))
+                period_inits.setdefault(named, known)
 
+            pto = DASH.presentation_time_offset(matched_as, matched_rep)
+            if p_segments:
+                windows.append((*content_timing[period_idx], starts[id(content_period)], pto))
             first_segment = len(segments)
             for seg in p_segments:
                 if seg not in seen_segments:
@@ -650,8 +861,16 @@ class DASH:
                 if out_start is None or duration is None:
                     timed = False
                 else:
-                    pto = DASH.presentation_time_offset(matched_as, matched_rep)
                     period_starts[first_segment] = (out_start, duration, pto)
+                last = spans[-1] if spans else None
+                if splits and last and last.shape and known[2][:-1] == last.shape and isinstance(known[2][-1], tuple):
+                    last.shape, last.kid = (
+                        known[2],
+                        last.kid or known[1],
+                    )
+                elif splits and (not last or last.shape != known[2]):
+                    period_id = str(content_period.get("id", period_idx))
+                    spans.append(PeriodSpan(period_id, first_segment, known[2], period_protections, *known[:2]))
             segment_durations.extend(p_durations)
             if config.sample and segments:
                 break
@@ -666,45 +885,17 @@ class DASH:
         track.data["dash"]["timescale"] = int(segment_timescale)
         track.data["dash"]["segment_durations"] = segment_durations
 
-        if not track.drm and init_data and isinstance(track, (Video, Audio)) and not binaries.FFProbe:
-            log.warning("FFprobe was not found, so the init segment was not probed for a PSSH.")
-        elif DOWNLOAD_ALL_DRM.is_set() and init_data and binaries.FFProbe and isinstance(track, (Video, Audio)):
-            track.add_init_drm(init_data, cdm)
-        elif not track.drm and init_data and isinstance(track, (Video, Audio)):
-            prefers_playready = track.prefers_playready(cdm)
-            if prefers_playready:
-                try:
-                    track.drm = [PlayReady.from_init_data(init_data)]
-                except PlayReady.Exceptions.PSSHNotFound:
-                    try:
-                        track.drm = [Widevine.from_init_data(init_data)]
-                    except Widevine.Exceptions.PSSHNotFound:
-                        log.debug("No PlayReady or Widevine PSSH was found for this track, is it DRM free?")
-            else:
-                try:
-                    track.drm = [Widevine.from_init_data(init_data)]
-                except Widevine.Exceptions.PSSHNotFound:
-                    try:
-                        track.drm = [PlayReady.from_init_data(init_data)]
-                    except PlayReady.Exceptions.PSSHNotFound:
-                        log.debug("No Widevine or PlayReady PSSH was found for this track, is it DRM free?")
-
-        if track.drm:
-            track_kid = track_kid or track.get_key_id(url=segments[0][0], session=session)
-            drm = track.get_drm_for_cdm(cdm)
-            if isinstance(drm, (Widevine, PlayReady, ClearKeyCENC)):
-                try:
-                    if not license_widevine:
-                        raise ValueError("license_widevine func must be supplied to use DRM")
-                    progress(downloaded="LICENSING")
-                    license_widevine(drm, track_kid=track_kid)
-                    progress(downloaded="[yellow]LICENSED")
-                except Exception:  # noqa
-                    DOWNLOAD_CANCELLED.set()
-                    progress(downloaded="[red]FAILED")
-                    raise
+        multi = len(spans) > 1
+        if multi:
+            DASH.license_spans(track, ctx, spans, resolve_drm, segments, session)
+            drm: DRM_T | None = None
+            unlicensable = False
         else:
-            drm = None
+            drm = resolve_drm(protections, init_data)
+            unlicensable = not drm
+            if unlicensable and init_data and has_encrypted_entry(init_data):
+                raise DASH.unsupported_systems(protections)
+            license_drm(track, drm, ctx, track_kid, probe=lambda: track.get_key_id(url=segments[0][0], session=session))
 
         if DOWNLOAD_LICENCE_ONLY.is_set():
             progress(downloaded="[yellow]SKIPPED")
@@ -712,11 +903,9 @@ class DASH:
 
         progress(total=len(segments))
 
-        downloader = track.downloader
-
         collapse_span = (
             DASH.collapsible_single_url(isinstance(track, Subtitle), segments, len(init_data))
-            if init_data is not None and not config.sample
+            if init_data is not None and not config.sample and not multi
             else None
         )
         if collapse_span and init_data:
@@ -725,47 +914,87 @@ class DASH:
         collapse_single_url = collapse_span is not None
 
         use_segment_decrypt = not collapse_single_url and bool(init_data) and can_use(drm, config.decryption, init_data)
-        use_rolling_merge = not collapse_single_url and config.merge_segments and not isinstance(track, Subtitle)
+        use_rolling_merge = (
+            not collapse_single_url and config.merge_segments and not isinstance(track, Subtitle) and not multi
+        )
 
+        is_text_subtitle = (
+            not drm and isinstance(track, Subtitle) and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
+        )
+        known_timing = timed and len(period_starts) > 1
+        rebase_vtt = known_timing and is_text_subtitle and track.codec == Subtitle.Codec.WebVTT
+        shared_vtt = (
+            is_text_subtitle
+            and track.codec == Subtitle.Codec.WebVTT
+            and not config.sample
+            and len(segments) == 1
+            and DASH.merge_segment_templates(adaptation_set, representation) is None
+            and any(
+                (found := DASH.resolve_representation(period, rep_id, adaptation_set))
+                and DASH.get_period_segments(period, *found, manifest, track, track.url, session, probe_kid=False)[1]
+                == segments
+                for period in all_periods
+                if not DASH.is_content_period(period, filtered_period_ids)
+            )
+        )
+        vtt_windows = shared_file_windows(windows) if shared_vtt else None
+
+        def rebase_periods(segment_files: list[Path]) -> None:
+            firsts = sorted(period_starts)
+            groups: list[list[Path]] = [[] for _ in firsts]
+            for segment_file in segment_files:
+                groups[bisect_right(firsts, int(segment_file.stem)) - 1].append(segment_file)
+            last_start, last_duration, _ = period_starts[firsts[-1]]
+            bounds = [*(period_starts[i][0] for i in firsts), last_start + last_duration]
+            rebase_webvtt_files(groups, [round(t * 1000) for t in bounds])
+
+        prepare = (
+            rebase_periods if rebase_vtt else partial(cut_webvtt_files, windows=vtt_windows) if vtt_windows else None
+        )
+
+        decrypter: SegmentPool | None = None
+        if use_segment_decrypt and init_data:
+            decrypter = make_decrypter(drm, init_data, save_dir.parent, ctx.max_workers)
+
+        rebase: PeriodRebase | None = None
+        timescale = mdhd_timescale(init_data) if known_timing and init_data and not is_text_subtitle else None
+        if timescale:
+            rebase = PeriodRebase(period_starts, timescale)
+        append = rebase.append if rebase else partial(append_segment, is_text_subtitle=is_text_subtitle)
+
+        def trim(path: Path, after: int | None = None) -> None:
+            """Drop the audio samples that overlap the next period in `path`, which the fragment at `after` follows."""
+            if not (rebase and rebase.joins and isinstance(track, Audio)):
+                return
+            try:
+                if dropped := trim_overlaps(path, rebase.joins, after):
+                    log.debug(f"Dropped {dropped} audio samples that overlap the next period: {path.name}")
+            except Exception as e:
+                log.warning(f"Could not trim the audio overlaps of {path.name}: {e}")
+
+        store = SegmentStore(track, save_dir)
         if not collapse_single_url:
-            can_resume = config.continue_downloads and not use_segment_decrypt and not use_rolling_merge
-            digest = resume.fingerprint(track.url, segments)
-            if not (can_resume and resume.reusable(save_dir, digest)):
-                shutil.rmtree(save_dir, ignore_errors=True)
-            save_dir.mkdir(parents=True, exist_ok=True)
-            if can_resume:
-                resume.write_sidecar(save_dir, digest)
+            store.open(
+                track.url,
+                segments,
+                [f"{span.start}:{crc32(repr(span.shape).encode()):08x}" for span in spans] if multi else (),
+                mode=DownloadMode(
+                    segment_keys=decrypter.track_keys if decrypter else (),
+                    rolling_merge=use_rolling_merge,
+                    stateful_merge=rebase is not None,
+                    merge_rewrites=prepare is not None,
+                ),
+            )
 
-        downloader_args: dict[str, Any]
+        urls: list[dict[str, Any]]
         if collapse_single_url:
-            downloader_args = dict(
-                urls=[{"url": segments[0][0]}],
-                output_dir=save_path.parent,
-                filename=save_path.name,
-                headers=session.headers,
-                cookies=session.cookies,
-                proxy=proxy,
-                max_workers=max_workers,
-                session=session,
-                adaptive=adaptive,
-                processes=processes,
-            )
+            urls, output_dir, filename = [{"url": segments[0][0]}], save_path.parent, save_path.name
         else:
-            downloader_args = dict(
-                urls=[
-                    {"url": url, "headers": {"Range": f"bytes={bytes_range}"} if bytes_range else {}}
-                    for url, bytes_range in segments
-                ],
-                output_dir=save_dir,
-                filename="{i:0%d}.mp4" % (len(str(len(segments)))),
-                headers=session.headers,
-                cookies=session.cookies,
-                proxy=proxy,
-                max_workers=max_workers,
-                session=session,
-                adaptive=adaptive,
-                processes=processes,
-            )
+            urls = [
+                {"url": url, "headers": {"Range": f"bytes={bytes_range}"} if bytes_range else {}}
+                for url, bytes_range in segments
+            ]
+            output_dir, filename = save_dir, f"{{i:0{len(str(len(segments)))}}}.mp4"
 
         log_event(
             "manifest_dash_download_start",
@@ -779,175 +1008,120 @@ class DASH:
                 "drm_types": [drm.__class__.__name__ for drm in (track.drm or [])],
                 "save_path": str(save_path),
                 "has_init_data": bool(init_data),
+                "key_spans": len(spans),
             },
         )
 
-        is_text_subtitle = (
-            not drm and isinstance(track, Subtitle) and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
+        merger, init_data = fetch_segments(
+            track,
+            ctx,
+            session,
+            "DASH",
+            urls,
+            output_dir,
+            filename,
+            store,
+            rolling=use_rolling_merge,
+            init=init_data,
+            append=append,
+            decrypter=decrypter,
         )
 
-        decrypter: Optional[SegmentDecrypter] = None
-        if use_segment_decrypt and init_data:
-            decrypter = SegmentDecrypter(cast(SEGMENT_DRM_T, drm), init_data, save_dir.parent, max_workers)
-
-        rebase: Optional[PeriodRebase] = None
-        known = timed and len(period_starts) > 1
-        timescale = mdhd_timescale(init_data) if known and init_data and not is_text_subtitle else None
-        if timescale:
-            rebase = PeriodRebase(period_starts, timescale)
-        append = rebase.append if rebase else partial(append_segment, is_text_subtitle=is_text_subtitle)
-
-        merger: Optional[RollingMerge] = None
-        try:
-            with ExitStack() as stack:
-                if use_rolling_merge:
-                    output = stack.enter_context(open(save_path, "wb"))
-                    head = decrypter.init_bytes() if decrypter else init_data
-                    if head:
-                        output.write(head)
-                    merger = RollingMerge(output, append)
-
-                stream = stack.enter_context(closing(downloader(**downloader_args)))
-                for status_update in stream:
-                    file_downloaded = status_update.get("file_downloaded")
-                    if file_downloaded:
-                        future = decrypter.submit(file_downloaded) if decrypter else None
-                        events.emit(events.Types.SEGMENT_DOWNLOADED, track=track, segment=file_downloaded)
-                        if merger:
-                            merger.add(int(file_downloaded.stem), file_downloaded, future)
-                    else:
-                        downloaded = status_update.get("downloaded")
-                        if downloaded and downloaded.endswith("/s"):
-                            status_update["downloaded"] = f"DASH {downloaded}"
-                        progress(**status_update)
-
-            if decrypter:
-                init_data = decrypter.finish()
-        except BaseException:
-            if decrypter:
-                decrypter.close()
-            if merger:
-                save_path.unlink(missing_ok=True)
-            raise
+        if multi:
+            merge_spans(track, ctx, spans, store, append, trim)
+            complete_track(track, ctx, None)
+            return
 
         if collapse_span:
             with open(save_path, "r+b") as collapsed:
                 collapsed.truncate(collapse_span[1] + 1)
         elif merger:
-            for control_file in save_dir.glob("*.!dev"):
-                control_file.unlink(missing_ok=True)
-            if merger.merged != len(segments):
-                error_msg = f"Rolling merge appended {merger.merged} of {len(segments)} segments: {save_dir}"
-                log_event(
-                    "manifest_dash_rolling_merge_incomplete",
-                    level="ERROR",
-                    message=error_msg,
-                    context={
-                        "track_id": getattr(track, "id", None),
-                        "track_type": track.__class__.__name__,
-                        "save_dir": str(save_dir),
-                        "merged": merger.merged,
-                        "total_segments": len(segments),
-                        "downloader": "requests",
-                    },
-                )
-                raise FileNotFoundError(error_msg)
+            store.merging()
+            check_merged(merger, len(segments), track, ctx, "DASH")
         else:
-            if not save_dir.exists():
-                error_msg = f"Output directory does not exist: {save_dir}"
-                log_event(
-                    "manifest_dash_download_output_missing",
-                    level="ERROR",
-                    message=error_msg,
-                    context={
-                        "track_id": getattr(track, "id", None),
-                        "track_type": track.__class__.__name__,
-                        "save_dir": str(save_dir),
-                        "save_path": str(save_path),
-                        "downloader": "requests",
-                    },
-                )
-                raise FileNotFoundError(error_msg)
+            merge_downloaded(track, ctx, "DASH", store, init_data, append, prepare)
 
-            for control_file in save_dir.glob("*.!dev"):
-                control_file.unlink(missing_ok=True)
+        trim(save_path)
 
-            segments_to_merge = [x for x in sorted(save_dir.iterdir()) if x.is_file()]
+        if unlicensable and not init_data and has_encrypted_sample_entry(save_path):
+            save_path.unlink()
+            raise DASH.unsupported_systems(protections)
 
-            log_event(
-                "manifest_dash_download_complete",
-                level="DEBUG",
-                message="DASH download complete, preparing to merge",
-                context={
-                    "track_id": getattr(track, "id", None),
-                    "track_type": track.__class__.__name__,
-                    "save_dir": str(save_dir),
-                    "save_dir_exists": save_dir.exists(),
-                    "segments_found": len(segments_to_merge),
-                    "segment_files": [f.name for f in segments_to_merge[:10]],
-                    "downloader": "requests",
-                },
-            )
-
-            if not segments_to_merge:
-                error_msg = f"No segment files found in output directory: {save_dir}"
-                all_contents = list(save_dir.iterdir()) if save_dir.exists() else []
-                log_event(
-                    "manifest_dash_download_no_segments",
-                    level="ERROR",
-                    message=error_msg,
-                    context={
-                        "track_id": getattr(track, "id", None),
-                        "track_type": track.__class__.__name__,
-                        "save_dir": str(save_dir),
-                        "directory_contents": [str(p) for p in all_contents],
-                        "downloader": "requests",
-                    },
-                )
-                raise FileNotFoundError(error_msg)
-
-            if known and is_text_subtitle and track.codec == Subtitle.Codec.WebVTT:
-                firsts = sorted(period_starts)
-                groups: list[list[Path]] = [[] for _ in firsts]
-                for segment_file in segments_to_merge:
-                    groups[bisect_right(firsts, int(segment_file.stem)) - 1].append(segment_file)
-                last_start, last_duration, _ = period_starts[firsts[-1]]
-                bounds = [*(period_starts[i][0] for i in firsts), last_start + last_duration]
-                rebase_webvtt_files(groups, [round(t * 1000) for t in bounds])
-
-            with open(save_path, "wb") as f:
-                if init_data:
-                    f.write(init_data)
-                if len(segments_to_merge) > 1:
-                    progress(downloaded="Merging", completed=0, total=len(segments_to_merge))
-                for segment_file in segments_to_merge:
-                    append(f, segment_file)
-                    with suppress(OSError):
-                        segment_file.unlink()
-                    progress(advance=1)
-
-        track.path = save_path
-        events.emit(events.Types.TRACK_DOWNLOADED, track=track)
-
-        if drm:
-            progress(downloaded="Decrypting", completed=0, total=None)
-            decrypt_track(drm, save_path, license_widevine, decrypt=not decrypter)
-            assert_fragments_decrypted(save_path)
-            track.drm = None
-            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=None)
-            progress(downloaded="Decrypted", completed=100, total=100)
-
-        if save_dir.exists() and save_dir.name.endswith("_segments"):
-            try:
-                save_dir.rmdir()
-            except OSError:
-                shutil.rmtree(save_dir, ignore_errors=True)
-        resume.clear_sidecar(save_dir)
-
-        progress(downloaded="Downloaded")
+        complete_track(track, ctx, drm, decrypt=not decrypter)
 
     @staticmethod
-    def find_segment_element(name: str, adaptation_set: Element, representation: Element) -> Optional[Element]:
+    def license_spans(
+        track: AnyTrack,
+        ctx: DownloadContext,
+        spans: list[PeriodSpan],
+        resolve_drm: Callable[[list[Element], bytes | None], DRM_T | None],
+        segments: list[tuple[str, str | None]],
+        session: Any,
+    ) -> None:
+        """Give each content key span its DRM and license each init encryption once, before the first media segment.
+
+        Spans with the same init encryption share one DRM. A span stops the track with one line that names its period
+        when it is encrypted and no DRM can license it, when it has no init segment to decrypt with, when its DRM is a
+        plugin, or when its licence has no content key for its KID. A clear span gets no DRM.
+        """
+        resolved: dict[Any, tuple[DRM_T | None, list[DRM_T]]] = {}
+        for span in spans:
+            if span.shape not in resolved:
+                drm = resolve_drm(span.protections, span.init) if span.shape else None
+                resolved[span.shape] = drm, list(track.drm or []) if drm else []
+            span.drm, span.drms = resolved[span.shape]
+            where = f"period {span.period} of track {track.id}"
+            if span.drm is None and span.init and has_encrypted_entry(span.init):
+                raise coded(
+                    click.ClickException(f"No DRM system that unshackle can license encrypts {where}"),
+                    APIErrorCode.DRM_ERROR,
+                )
+            if span.drm is not None and not span.init:
+                raise coded(click.ClickException(f"No init segment to decrypt {where}"), APIErrorCode.DRM_ERROR)
+            if isinstance(span.drm, CustomDRM):
+                raise coded(
+                    click.ClickException(f"The {span.drm.label} DRM cannot decrypt a key change at {where}"),
+                    APIErrorCode.DRM_ERROR,
+                )
+        licensed: set[int] = set()
+        for span in spans:
+            if span.drm is None:
+                continue
+            keys = getattr(span.drm, "content_keys", None)
+            if id(span.drm) not in licensed or (span.kid and keys is not None and span.kid not in keys):
+                licensed.add(id(span.drm))
+                probe = partial(track.get_key_id, url=segments[span.start][0], session=session)
+                license_drm(track, span.drm, ctx, span.kid, probe=probe, span_drms=span.drms)
+                keys = getattr(span.drm, "content_keys", None)
+            if not span.kid or keys is None or DOWNLOAD_LICENCE_ONLY.is_set():
+                continue
+            where = f"period {span.period} of track {track.id}"
+            if span.kid not in keys:
+                raise coded(
+                    click.ClickException(f"No content key for KID {span.kid.hex} of {where}"), APIErrorCode.DRM_ERROR
+                )
+            own = zero_kid_key({span.kid: keys[span.kid]}, ())
+            if (
+                DASH.placeholder_tenc(protection_boxes(span.init or b""))
+                and zero_kid_key(keys, own_kids(span.drm)) != own
+            ):
+                raise coded(
+                    click.ClickException(f"No content key of its own for the zero KID of {where}"),
+                    APIErrorCode.DRM_ERROR,
+                )
+        track.drm = list({id(drm): drm for span in spans for drm in span.drms}.values()) or None
+
+    @staticmethod
+    def unsupported_systems(protections: list[Element]) -> NotImplementedError:
+        """The error for an encrypted track with no DRM system that unshackle can license."""
+        systems = ", ".join(dict.fromkeys(filter(None, (p.get("schemeIdUri") for p in protections))))
+        return coded(
+            NotImplementedError(f"None of the key systems are supported: {systems or 'no ContentProtection'}"),
+            APIErrorCode.DRM_ERROR,
+        )
+
+    @staticmethod
+    def find_segment_element(name: str, adaptation_set: Element, representation: Element) -> Element | None:
         """Find a segment description element on the representation, or else on its adaptation set."""
         element = representation.find(name)
         return element if element is not None else adaptation_set.find(name)
@@ -969,9 +1143,9 @@ class DASH:
     @staticmethod
     def collapsible_single_url(
         is_subtitle: bool,
-        segments: list[tuple[str, Optional[str]]],
+        segments: list[tuple[str, str | None]],
         init_len: int,
-    ) -> Optional[tuple[int, int]]:
+    ) -> tuple[int, int] | None:
         """
         Get the first and last byte of the segments when every segment is a byte range of one
         parent resource that follows an init of init_len bytes, so unshackle can download the
@@ -1013,7 +1187,7 @@ class DASH:
 
     @staticmethod
     def single_url_prefix_matches(
-        session: Union[Session, RnetSession],
+        session: Session | RnetSession,
         url: str,
         span: tuple[int, int],
         init_data: bytes,
@@ -1047,15 +1221,14 @@ class DASH:
         return True
 
     @staticmethod
-    def period_durations(manifest: ElementTree) -> list[Optional[float]]:
-        """The duration in seconds of every Period, None where the manifest does not give it.
+    def period_starts(manifest: ElementTree) -> list[float | None]:
+        """The start in seconds of every Period, None where the manifest does not give it.
 
         A Period without @start starts at 0 when it is the first, else where the previous Period
-        ends (ISO/IEC 23009-1 5.3.2.1). A Period without @duration lasts to the next Period's start,
-        or to the end of the presentation. A duration that is not positive counts as unknown.
+        ends (ISO/IEC 23009-1 5.3.2.1).
         """
         periods = manifest.findall("Period")
-        starts: list[Optional[float]] = []
+        starts: list[float | None] = []
         for i, period in enumerate(periods):
             previous = periods[i - 1] if i else None
             if period.get("start"):
@@ -1066,10 +1239,21 @@ class DASH:
                 starts.append(cast(float, starts[-1]) + DASH.pt_to_sec(previous.get("duration")))
             else:
                 starts.append(None)
+        return starts
+
+    @staticmethod
+    def period_durations(manifest: ElementTree) -> list[float | None]:
+        """The duration in seconds of every Period, None where the manifest does not give it.
+
+        A Period without @duration lasts to the next Period's start (DASH.period_starts), or to the end of the
+        presentation. A duration that is not positive counts as unknown.
+        """
+        periods = manifest.findall("Period")
+        starts = DASH.period_starts(manifest)
         total = manifest.get("mediaPresentationDuration")
-        durations: list[Optional[float]] = []
-        for i, (period, start) in enumerate(zip(periods, starts)):
-            duration: Optional[float] = None
+        durations: list[float | None] = []
+        for i, (period, start) in enumerate(zip(periods, starts, strict=True)):
+            duration: float | None = None
             if period.get("duration"):
                 duration = DASH.pt_to_sec(period.get("duration"))
             elif start is not None and i + 1 < len(periods):
@@ -1081,7 +1265,7 @@ class DASH:
         return durations
 
     @staticmethod
-    def period_duration(manifest: ElementTree, period: Element) -> Optional[float]:
+    def period_duration(manifest: ElementTree, period: Element) -> float | None:
         """The duration in seconds of one Period, by DASH.period_durations."""
         index = next((i for i, p in enumerate(manifest.findall("Period")) if p is period), None)
         if index is None:
@@ -1100,7 +1284,7 @@ class DASH:
         return int(element.get("presentationTimeOffset") or 0) / (float(element.get("timescale") or 1) or 1.0)
 
     @staticmethod
-    def merge_segment_templates(adaptation_set: Element, representation: Element) -> Optional[Element]:
+    def merge_segment_templates(adaptation_set: Element, representation: Element) -> Element | None:
         """
         Assemble the effective SegmentTemplate for a Representation by cascading the
         AdaptationSet > Representation levels (ISO/IEC 23009-1 5.3.9.1).
@@ -1133,16 +1317,16 @@ class DASH:
         manifest: ElementTree,
         track: Track,
         track_url: str,
-        session: Union[Session, RnetSession],
+        session: Session | RnetSession,
         probe_kid: bool = True,
-        window: Optional[tuple[int, int]] = None,
-        duration: Optional[float] = None,
+        window: tuple[int, int] | None = None,
+        duration: float | None = None,
     ) -> tuple[
-        Optional[bytes],
-        list[tuple[str, Optional[str]]],
+        bytes | None,
+        list[tuple[str, str | None]],
         float,
         list[int],
-        Optional[UUID],
+        UUID | None,
     ]:
         """
         Extract segments from a single period's representation.
@@ -1170,7 +1354,7 @@ class DASH:
         period_duration = (
             duration or DASH.period_duration(manifest, period) or (DASH.pt_to_sec(total) if total else None)
         )
-        init_data: Optional[bytes] = None
+        init_data: bytes | None = None
 
         segment_template = DASH.merge_segment_templates(adaptation_set, representation)
 
@@ -1178,10 +1362,10 @@ class DASH:
 
         segment_base = DASH.find_segment_element("SegmentBase", adaptation_set, representation)
 
-        segments: list[tuple[str, Optional[str]]] = []
+        segments: list[tuple[str, str | None]] = []
         segment_timescale: float = 0
         segment_durations: list[int] = []
-        track_kid: Optional[UUID] = None
+        track_kid: UUID | None = None
 
         if segment_template is not None:
             start_number = int(segment_template.get("startNumber") or 1)
@@ -1205,10 +1389,12 @@ class DASH:
 
             init_url = segment_template.get("initialization")
             if init_url and probe_kid:
-                res = session.get(
+                res = unrecorded(
+                    session,
+                    "get",
                     DASH.replace_fields(
                         init_url, Bandwidth=representation.get("bandwidth"), RepresentationID=representation.get("id")
-                    )
+                    ),
                 )
                 res.raise_for_status()
                 init_data = res.content
@@ -1251,7 +1437,7 @@ class DASH:
                 if not end_number:
                     end_number = start_number + len(segment_durations) - 1
 
-                for t, n in zip(segment_durations, range(start_number, end_number + 1)):
+                for t, n in zip(segment_durations, range(start_number, end_number + 1), strict=False):
                     segments.append(
                         (
                             DASH.replace_fields(
@@ -1308,7 +1494,7 @@ class DASH:
                 else:
                     init_range_header = None
 
-                res = session.get(url=source_url, headers=init_range_header)
+                res = unrecorded(session, "get", source_url, headers=init_range_header)
                 res.raise_for_status()
                 init_data = res.content
                 track_kid = track.get_key_id(init_data)
@@ -1331,26 +1517,36 @@ class DASH:
             media_range = None
             init_data = None
             initialization = segment_base.find("Initialization")
-            if initialization is not None:
-                if initialization.get("range"):
-                    init_range_header = {"Range": f"bytes={initialization.get('range')}"}
-                else:
-                    init_range_header = None
-
-                res = session.get(url=rep_base_url, headers=init_range_header)
+            init_attrs = initialization.attrib if initialization is not None else {}
+            init_range = (init_attrs.get("range") or "").strip()
+            init_url = urljoin(rep_base_url, init_attrs.get("sourceURL") or "")
+            same_file = init_url == rep_base_url
+            init_range_header = {"Range": f"bytes={init_range}"} if init_range else None
+            if (same_file and init_range) or (not same_file and probe_kid):
+                res = unrecorded(session, "get", init_url, headers=init_range_header, stream=True)
                 res.raise_for_status()
+                content_range = None
+                if init_range_header:
+                    content_range = range_answer(
+                        Mode.ITEM, init_range_header, res.status_code, res.headers.get("Content-Range")
+                    ).content_range
+                    if content_range is None:
+                        res.close()
+                        raise click.ClickException(
+                            f"Init range {init_range} of {safe_display_url(init_url)} got {res.status_code} "
+                            f"with Content-Range {res.headers.get('Content-Range')!r}"
+                        )
                 init_data = res.content
                 if probe_kid:
                     track_kid = track.get_key_id(init_data)
-                content_range = parse_content_range(res.headers.get("Content-Range"))
-                if content_range:
+                if content_range and same_file:
                     _, init_end, total = content_range
                     media_range = f"{init_end + 1}-{'' if total is None else total - 1}"
 
             subsegments: list[tuple[int, int, int]] = []
             index_range = segment_base.get("indexRange")
             if window and index_range and not isinstance(track, Subtitle):
-                res = session.get(url=rep_base_url, headers={"Range": f"bytes={index_range}"})
+                res = unrecorded(session, "get", rep_base_url, headers={"Range": f"bytes={index_range}"})
                 res.raise_for_status()
                 segment_timescale, subsegments = parse_sidx(res.content, int(index_range.split("-")[0]))
 
@@ -1367,7 +1563,7 @@ class DASH:
         return init_data, segments, segment_timescale, segment_durations, track_kid
 
     @staticmethod
-    def get_attr(item: str, adaptation_set: Element, representation: Optional[Element] = None) -> Optional[Any]:
+    def get_attr(item: str, adaptation_set: Element, representation: Element | None = None) -> Any | None:
         """Helper to get a requested item from the Representation, otherwise from the AdaptationSet."""
         adaptation_set_item = adaptation_set.get(item)
         if representation is None:
@@ -1381,7 +1577,7 @@ class DASH:
 
     @staticmethod
     def find_elements(
-        item: str, adaptation_set: Element, representation: Optional[Element] = None, both: bool = False
+        item: str, adaptation_set: Element, representation: Element | None = None, both: bool = False
     ) -> list[Any]:
         """
         Helper to get all requested items from the Representation, otherwise from the AdaptationSet.
@@ -1404,9 +1600,9 @@ class DASH:
     @staticmethod
     def get_language(
         adaptation_set: Element,
-        representation: Optional[Element] = None,
-        fallback: Optional[Union[str, Language]] = None,
-    ) -> Optional[Language]:
+        representation: Element | None = None,
+        fallback: str | Language | None = None,
+    ) -> Language | None:
         """
         Get Language (if any) from the AdaptationSet or Representation.
 
@@ -1481,7 +1677,7 @@ class DASH:
         )
 
     @staticmethod
-    def adaptation_set_key(adaptation_set: Element) -> tuple[Optional[str], ...]:
+    def adaptation_set_key(adaptation_set: Element) -> tuple[str | None, ...]:
         """Identity of an AdaptationSet, used to re-find its counterpart in another Period."""
         return tuple(
             adaptation_set.get(attr)
@@ -1490,8 +1686,8 @@ class DASH:
 
     @staticmethod
     def resolve_representation(
-        period: Element, rep_id: Optional[str], adaptation_set: Element
-    ) -> Optional[tuple[Element, Element]]:
+        period: Element, rep_id: str | None, adaptation_set: Element
+    ) -> tuple[Element, Element] | None:
         """
         Find the (AdaptationSet, Representation) in another Period that continues rep_id.
 
@@ -1506,7 +1702,7 @@ class DASH:
         def same_shape(as_: Element) -> list[Element]:
             return sorted((r for r in as_.findall("Representation") if rep_shape(as_, r) == want), key=rep_bandwidth)
 
-        def sets(within: Optional[Element], key: Callable[[Element], Any]) -> list[Element]:
+        def sets(within: Element | None, key: Callable[[Element], Any]) -> list[Element]:
             found = within.findall("AdaptationSet") if within is not None else []
             target = key(adaptation_set)
             return [a for a in found if key(a) == target and not DASH.is_trick_mode(a) and same_shape(a)]
@@ -1575,7 +1771,13 @@ class DASH:
         )
 
     @staticmethod
-    def get_audio_channels(adaptation_set: Element, representation: Optional[Element]) -> Union[float, str, None]:
+    def get_sample_rate(value: str | None) -> int | None:
+        """The audioSamplingRate in Hz; of a "min max" pair (ISO/IEC 23009-1) the max."""
+        rate = (value or "").split()
+        return int(rate[-1]) if rate and rate[-1].isdecimal() else None
+
+    @staticmethod
+    def get_audio_channels(adaptation_set: Element, representation: Element | None) -> float | str | None:
         """
         Channel layout from the first AudioChannelConfiguration whose scheme is known, decoded by that scheme.
 
@@ -1596,8 +1798,14 @@ class DASH:
         return None
 
     @staticmethod
-    def get_ddp_complexity_index(adaptation_set: Element, representation: Optional[Element]) -> Optional[int]:
-        """Get the DD+ Complexity Index (if any) from the AdaptationSet or Representation."""
+    def get_ddp_complexity_index(adaptation_set: Element, representation: Element | None) -> int | None:
+        """
+        Get the DD+ Complexity Index (if any) from the AdaptationSet or Representation.
+
+        An MPD has no Atmos signal for AC-4: ETSI TS 103 190-2 E.13 and G.3.1 give no Atmos meaning to the codecs
+        string or virtualized_content, and the Dolby AC-4 DASH spec (Online Delivery Kit 1.5) allows immersive
+        stereo for any audio.
+        """
         return next(
             (
                 int(x.get("value"))
@@ -1610,11 +1818,6 @@ class DASH:
     @staticmethod
     def get_drm(protections: list[Element]) -> list[DRM_T]:
         drm: list[DRM_T] = []
-        PLACEHOLDER_KIDS = {
-            UUID("00000000-0000-0000-0000-000000000000"),
-            UUID("00010203-0405-0607-0809-0a0b0c0d0e0f"),
-            UUID("00010203-0405-0607-0809-101112131415"),
-        }
 
         for protection in protections:
             urn = (protection.get("schemeIdUri") or "").lower()
@@ -1648,7 +1851,7 @@ class DASH:
 
                 drm.append(Widevine(pssh=pssh, kid=kid))
 
-            elif urn in ("urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95", "urn:microsoft:playready"):
+            elif urn in PLAYREADY_URNS:
                 pr_pssh_b64 = (
                     protection.findtext("pssh")
                     or protection.findtext("{urn:mpeg:cenc:2013}pssh")
@@ -1671,53 +1874,138 @@ class DASH:
                     logging.getLogger("DASH").warning(f"Skipping unparseable PlayReady ContentProtection: {e!r}")
 
             elif urn == ClearKeyCENC.urn:
-                kid_attr = protection.get("default_KID") or protection.get("{urn:mpeg:cenc:2013}default_KID")
-                kid = None
-                if kid_attr:
-                    try:
-                        kid = UUID(kid_attr)
-                    except ValueError:
-                        try:
-                            kid = UUID(bytes=base64.b64decode(kid_attr))
-                        except ValueError:
-                            kid = None
-
-                if not kid:
-                    kid = next(
-                        (
-                            UUID(p.get("default_KID") or p.get("{urn:mpeg:cenc:2013}default_KID"))
-                            for p in protections
-                            if p.get("default_KID") or p.get("{urn:mpeg:cenc:2013}default_KID")
-                        ),
-                        None,
-                    )
-
-                if not kid or kid in PLACEHOLDER_KIDS:
-                    continue
-
-                laurl = next(
-                    (
-                        text.strip()
-                        for name in (
-                            "{https://dashif.org/CPS}Laurl",
-                            "{https://dashif.org/CPS}laurl",
-                            "{http://dashif.org/guidelines/clearKey}Laurl",
-                            "{http://dashif.org/guidelines/clearKey}laurl",
-                            "Laurl",
-                            "laurl",
-                        )
-                        for text in [protection.findtext(name)]
-                        if text and text.strip()
-                    ),
-                    None,
-                )
-
-                drm.append(ClearKeyCENC(kids=[kid], laurl=laurl))
+                clearkey = DASH.get_clearkey(protection, protections)
+                if clearkey:
+                    drm.append(clearkey)
 
         return drm
 
     @staticmethod
-    def pt_to_sec(d: Union[str, float]) -> float:
+    def only_unsupported_systems(protections: list[Element]) -> bool:
+        """Whether `protections` name a DRM system, and none that unshackle can license.
+
+        A PSSH in the init segment can still give a Widevine or PlayReady DRM.
+        """
+        systems = {(p.get("schemeIdUri") or "").lower() for p in protections}
+        systems = {urn for urn in systems if urn.startswith("urn:uuid:") or urn in LICENSABLE_URNS}
+        return bool(systems) and not systems & LICENSABLE_URNS
+
+    @staticmethod
+    def default_kid(protection: Element) -> UUID | None:
+        """The default_KID of a ContentProtection, given as a UUID or base64, or None when it has none or it is no KID."""
+        kid_attr = protection.get("default_KID") or protection.get("{urn:mpeg:cenc:2013}default_KID")
+        if not kid_attr:
+            return None
+        try:
+            return UUID(kid_attr)
+        except ValueError:
+            try:
+                return UUID(bytes=base64.b64decode(kid_attr))
+            except ValueError:
+                return None
+
+    @staticmethod
+    def period_kids(track: Any) -> set[UUID]:
+        """The KIDs that the ContentProtection of the track names in each content period, as each can have its own licence.
+
+        A PSSH it cannot parse adds no KID, so one bad period does not refuse the KIDs of the others.
+        """
+        dash = (getattr(track, "data", None) or {}).get("dash") or {}
+        manifest, adaptation_set, representation = (
+            dash.get(k) for k in ("manifest", "adaptation_set", "representation")
+        )
+        if manifest is None or adaptation_set is None or representation is None:
+            return set()
+        rep_id = dash.get("representation_id") or representation.get("id")
+        filtered = set(dash.get("filtered_period_ids", []))
+        kids: set[UUID] = set()
+        for period in manifest.findall("Period"):
+            matched = DASH.is_content_period(period, filtered) and DASH.resolve_representation(
+                period, rep_id, adaptation_set
+            )
+            if matched:
+                protections = matched[1].findall("ContentProtection") + matched[0].findall("ContentProtection")
+                kids |= set(filter(None, map(DASH.default_kid, protections)))
+                with suppress(Exception):
+                    kids |= {kid for drm in DASH.get_drm(protections) for kid in real_kids(drm)}
+        return kids - PLACEHOLDER_KIDS
+
+    @staticmethod
+    def span_shape(init: bytes | None, named: tuple, kids: tuple[UUID, ...]) -> tuple:
+        """The init encryption of a period; an init whose tenc names a placeholder KID adds the manifest `kids`."""
+        if not init:
+            return ("manifest", named)
+        boxes = protection_boxes(init)
+        return boxes + (kids,) if DASH.placeholder_tenc(boxes) and kids else boxes
+
+    @staticmethod
+    def placeholder_tenc(boxes: tuple[bytes, ...]) -> bool:
+        """True when a tenc of `protection_boxes` names a placeholder KID, so the decrypter needs the content key under it."""
+        return any(box[:4] == b"tenc" and UUID(bytes=box[12:28]) in PLACEHOLDER_KIDS for box in boxes)
+
+    @staticmethod
+    def protection_key(protections: list[Element]) -> tuple:
+        """What the ContentProtection of a period says of its content key: its default KIDs, else its key system data.
+
+        Sorted, so its text is the same in every process and can go in the resume fingerprint.
+        """
+        kids = sorted(set(filter(None, map(DASH.default_kid, protections))))
+        return tuple(kids) or tuple(
+            sorted(
+                {
+                    (p.get("schemeIdUri") or "", p.get("value") or "", "".join("".join(p.itertext()).split()))
+                    for p in protections
+                }
+            )
+        )
+
+    @staticmethod
+    def get_common_clearkey(protections: list[Element]) -> ClearKeyCENC | None:
+        """The ClearKeyCENC of the first W3C common PSSH ContentProtection that names a real KID, or None.
+
+        A common PSSH names KIDs for any DRM system, so the caller asks for it only after the manifest and the init
+        segment gave no other DRM system.
+        """
+        common = (p for p in protections if (p.get("schemeIdUri") or "").lower() == f"urn:uuid:{COMMON_ID}")
+        return next(filter(None, (DASH.get_clearkey(p, protections) for p in common)), None)
+
+    @staticmethod
+    def get_clearkey(protection: Element, protections: list[Element]) -> ClearKeyCENC | None:
+        """The ClearKeyCENC of a ClearKey or W3C common PSSH ContentProtection, or None when it names no real KID.
+
+        The KID is the default_KID of the element, else of a sibling (DASH-IF puts it on mp4protection), else each KID
+        of its common PSSH box.
+        """
+        kid = next(filter(None, map(DASH.default_kid, [protection, *protections])), None)
+        kids = (
+            [kid]
+            if kid and kid not in PLACEHOLDER_KIDS
+            else common_pssh_kids(protection.findtext("{urn:mpeg:cenc:2013}pssh") or protection.findtext("pssh"))
+        )
+        if not kids:
+            return None
+
+        laurl = next(
+            (
+                text.strip()
+                for name in (
+                    "{https://dashif.org/CPS}Laurl",
+                    "{https://dashif.org/CPS}laurl",
+                    "{http://dashif.org/guidelines/clearKey}Laurl",
+                    "{http://dashif.org/guidelines/clearKey}laurl",
+                    "Laurl",
+                    "laurl",
+                )
+                for text in [protection.findtext(name)]
+                if text and text.strip()
+            ),
+            None,
+        )
+
+        return ClearKeyCENC(kids=kids, laurl=laurl)
+
+    @staticmethod
+    def pt_to_sec(d: str | float) -> float:
         if isinstance(d, float):
             return d
         has_ymd = d[0:8] == "P0Y0M0DT"
@@ -1731,7 +2019,7 @@ class DASH:
         return sum(float(x[0:-1]) * {"H": 60 * 60, "M": 60, "S": 1}[x[-1].upper()] for x in m)
 
     @staticmethod
-    @lru_cache(maxsize=None)
+    @cache
     def field_format_pattern(field: str) -> re.Pattern:
         return re.compile(rf"\${re.escape(field)}%([a-z0-9]+)\$", flags=re.I)
 

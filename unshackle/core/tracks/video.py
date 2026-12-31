@@ -9,7 +9,7 @@ import time
 from enum import Enum
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 from langcodes import Language
 
@@ -19,7 +19,7 @@ from unshackle.core.drm.verify import has_second_view
 from unshackle.core.tracks.subtitle import Subtitle
 from unshackle.core.tracks.track import Track
 from unshackle.core.utilities import FPS, get_boxes, log_event
-from unshackle.core.utils.subprocess import log_tool_run
+from unshackle.core.utils.subprocess import ToolFailed, log_tool_run, run_tool
 
 
 class Video(Track):
@@ -194,7 +194,7 @@ class Video(Track):
                 return Video.Range.SDR
 
         @staticmethod
-        def from_m3u_range_tag(tag: str) -> Optional[Video.Range]:
+        def from_m3u_range_tag(tag: str) -> Video.Range | None:
             tag = (tag or "").upper().replace('"', "").strip()
             if not tag:
                 return None
@@ -213,17 +213,18 @@ class Video(Track):
     def __init__(
         self,
         *args: Any,
-        codec: Optional[Video.Codec] = None,
-        range_: Optional[Video.Range] = None,
-        bitrate: Optional[Union[str, int, float]] = None,
-        width: Optional[int] = None,
-        height: Optional[int] = None,
-        fps: Optional[Union[str, int, float]] = None,
-        scan_type: Optional[Video.ScanType] = None,
-        closed_captions: Optional[list[dict[str, Any]]] = None,
+        codec: Video.Codec | None = None,
+        range_: Video.Range | None = None,
+        bitrate: str | int | float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        fps: str | int | float | None = None,
+        scan_type: Video.ScanType | None = None,
+        closed_captions: list[dict[str, Any]] | None = None,
         dv_compatible_bitstream: bool = False,
         hdr10plus: bool = False,
         hdr10_base: bool = False,
+        hlg_base: bool = False,
         stereo: bool = False,
         **kwargs: Any,
     ) -> None:
@@ -243,8 +244,10 @@ class Video(Track):
             fps: A number, float, or string representing the frames/s of the video.
                 Strings may represent numbers, floats, or a fraction (num/den).
                 All strings will be cast to either a number or float.
+                A zero denominator gives no fps.
             hdr10plus: The DV track also carries HDR10+ metadata. The HDR10+ probe sets it.
             hdr10_base: The DV track has an HDR10 base layer, as DV profile 8.1 does.
+            hlg_base: The HDR Vivid track has an HLG base. The HDR10+ probe sets it.
             stereo: The track is stereoscopic 3D (MV-HEVC), with a second view for the other eye.
 
         Note: If codec, bitrate, width, height, or fps is not specified, unshackle can
@@ -273,22 +276,27 @@ class Video(Track):
         try:
             self.bitrate = int(math.ceil(float(bitrate))) if bitrate else None
         except (ValueError, TypeError) as e:
-            raise ValueError(f"Expected bitrate to be a number or float, {e}")
+            raise ValueError(f"Expected bitrate to be a number or float, {e}") from None
 
         try:
             self.width = int(width or 0) or None
         except ValueError as e:
-            raise ValueError(f"Expected width to be a number, not {width!r}, {e}")
+            raise ValueError(f"Expected width to be a number, not {width!r}, {e}") from None
 
         try:
             self.height = int(height or 0) or None
         except ValueError as e:
-            raise ValueError(f"Expected height to be a number, not {height!r}, {e}")
+            raise ValueError(f"Expected height to be a number, not {height!r}, {e}") from None
 
         try:
             self.fps = (FPS.parse(str(fps)) or None) if fps else None
+        except ZeroDivisionError:
+            logging.getLogger("Video").debug(f"Ignored fps {fps!r}: zero denominator")
+            self.fps = None
         except Exception as e:
-            raise ValueError("Expected fps to be a number, float, or a string as numerator/denominator form, " + str(e))
+            raise ValueError(  # noqa: B904
+                "Expected fps to be a number, float, or a string as numerator/denominator form, " + str(e)
+            )
 
         self.scan_type = scan_type
         self.closed_captions: list[dict[str, Any]] = closed_captions or []
@@ -296,63 +304,25 @@ class Video(Track):
         self.dv_compatible_bitstream = dv_compatible_bitstream
         self.hdr10plus = hdr10plus
         self.hdr10_base = hdr10_base
+        self.hlg_base = hlg_base
         self.stereo = stereo
         self.hybrid_base_only = False
         self.hybrid_ingredient = False
         self.native_hybrid = False
 
-    def to_dict(self) -> dict[str, Any]:
-        data = super().to_dict()
-        data.update(
-            {
-                "codec": self.codec.name if self.codec else None,
-                "range": self.range.name if self.range else None,
-                "bitrate": self.bitrate,
-                "width": self.width,
-                "height": self.height,
-                "fps": str(self.fps) if self.fps else None,
-                "scan_type": self.scan_type.name if self.scan_type else None,
-                "dv_compatible_bitstream": self.dv_compatible_bitstream,
-                "hdr10plus": self.hdr10plus,
-                "hdr10_base": self.hdr10_base,
-                "stereo": self.stereo,
-            }
-        )
-        return data
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Video:
-        kwargs = Track.base_kwargs_from_dict(data)
-        return cls(
-            **kwargs,
-            codec=Video.Codec[data["codec"]] if data.get("codec") else None,
-            range_=Video.Range[data["range"]] if data.get("range") else None,
-            bitrate=data.get("bitrate"),
-            width=data.get("width"),
-            height=data.get("height"),
-            fps=data.get("fps"),
-            scan_type=Video.ScanType[data["scan_type"]] if data.get("scan_type") else None,
-            dv_compatible_bitstream=data.get("dv_compatible_bitstream", False),
-            hdr10plus=data.get("hdr10plus", False),
-            hdr10_base=data.get("hdr10_base", False),
-            stereo=data.get("stereo", False),
-        )
-
     @staticmethod
-    def dv_fourccs(codecs: Optional[str]) -> set[str]:
+    def dv_fourccs(codecs: str | None) -> set[str]:
         """The Dolby Vision fourccs in a codecs list (comma or space separated, ``/brand`` suffixes allowed)."""
         fourccs = {token.split("/")[0].split(".")[0] for token in re.split(r"[\s,]+", (codecs or "").lower())}
         return fourccs & {"dva1", "dvav", "dvhe", "dvh1"}
 
     @staticmethod
-    def has_dv_codec(codecs: Optional[str]) -> bool:
+    def has_dv_codec(codecs: str | None) -> bool:
         """Whether a codecs list names a Dolby Vision codec."""
         return bool(Video.dv_fourccs(codecs))
 
     @staticmethod
-    def is_stereo(
-        codecs: Optional[str], supplemental_codecs: Optional[str] = None, video_layout: Optional[str] = None
-    ) -> bool:
+    def is_stereo(codecs: str | None, supplemental_codecs: str | None = None, video_layout: str | None = None) -> bool:
         """Whether a track is stereoscopic 3D: the HLS REQ-VIDEO-LAYOUT names CH-STEREO, or a codec is DV profile 20."""
         tokens = re.split(r"[\s,]+", f"{codecs or ''},{supplemental_codecs or ''}".lower())
         return "CH-STEREO" in (video_layout or "").upper() or any(
@@ -360,9 +330,7 @@ class Video(Track):
         )
 
     @staticmethod
-    def is_dv_composite(
-        codec: Optional[Video.Codec], codecs: Optional[str], supplemental_codecs: Optional[str]
-    ) -> bool:
+    def is_dv_composite(codec: Video.Codec | None, codecs: str | None, supplemental_codecs: str | None) -> bool:
         """Whether an HEVC track names DV only in its supplemental codecs: DV profile 8 on an HDR10, SDR or HLG base."""
         return (
             codec == Video.Codec.HEVC
@@ -377,10 +345,10 @@ class Video(Track):
 
     @property
     def finished_hybrid(self) -> bool:
-        """Whether the track already carries DV and an HDR10 or HDR10+ base, so ``-r HYBRID`` needs no build."""
+        """Whether the track carries DV and an HDR10, HDR10+ or PQ HDR Vivid base, so ``-r HYBRID`` needs no build."""
         if self.range == Video.Range.DV:
             return self.hdr10plus
-        return self.dv_compatible_bitstream and self.range in (Video.Range.HDR10, Video.Range.HDR10P)
+        return self.dv_compatible_bitstream and self.range in HYBRID_BASE_RANGES and not self.hlg_base
 
     @property
     def range_label(self) -> str:
@@ -435,21 +403,21 @@ class Video(Track):
             )
 
         if not binaries.FFMPEG:
-            raise EnvironmentError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
+            raise OSError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
 
         filter_key = {Video.Codec.AVC: "h264_metadata", Video.Codec.HEVC: "hevc_metadata"}[self.codec]
 
         original_path = self.path
         output_path = original_path.with_stem(f"{original_path.stem}_{['limited', 'full'][range_]}_range")
 
-        range_start = time.monotonic()
-        subprocess.run(
+        run_tool(
+            "FFmpeg",
             [
                 binaries.FFMPEG,
                 "-nostdin",
                 "-hide_banner",
                 "-loglevel",
-                "panic",
+                "error",
                 "-i",
                 original_path,
                 "-codec",
@@ -460,13 +428,7 @@ class Video(Track):
                 f"{filter_key}=video_full_range_flag={range_}",
                 str(output_path),
             ],
-            check=True,
-        )
-        log_tool_run(
             "ffmpeg change range",
-            "ffmpeg",
-            0,
-            duration_ms=round((time.monotonic() - range_start) * 1000, 1),
             codec=str(self.codec),
             full_range=bool(range_),
         )
@@ -482,7 +444,7 @@ class Video(Track):
         if self.stereo:
             self.needs_repack = False
 
-    def repackage(self, bsf_v: Optional[str] = None) -> bool:
+    def repackage(self, bsf_v: str | None = None) -> bool:
         """Remux with FFmpeg, except a 3D track: an FFmpeg remux rewrites its stereo and DV boxes."""
         if self.stereo:
             logging.getLogger("Video").warning(
@@ -491,7 +453,7 @@ class Video(Track):
             return False
         return super().repackage(bsf_v)
 
-    def vui_bsf(self) -> Optional[str]:
+    def vui_bsf(self) -> str | None:
         """Return the ``-bsf:v`` value that rewrites SPS VUI colour metadata to match ``self.range``.
 
         Returns None when a rewrite is not necessary or not safe: SDR/DV/HYBRID ranges, non-AVC/HEVC
@@ -557,7 +519,7 @@ class Video(Track):
         assert self.path is not None
 
         if not binaries.FFMPEG:
-            raise EnvironmentError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
+            raise OSError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
 
         original_path = self.path
         output_path = original_path.with_stem(f"{original_path.stem}_vui")
@@ -615,7 +577,11 @@ class Video(Track):
             return []
 
         opts: dict[str, object] = dict(
-            zip(("--colour-primaries", "--colour-transfer-characteristics", "--colour-matrix-coefficients"), codes)
+            zip(
+                ("--colour-primaries", "--colour-transfer-characteristics", "--colour-matrix-coefficients"),
+                codes,
+                strict=False,
+            )
         )
         for data in stream.get("side_data_list", []):
             try:
@@ -639,7 +605,7 @@ class Video(Track):
         return [arg for flag, value in opts.items() for arg in (flag, f"{track_id}:{value}")]
 
     def _probe_colour(self) -> dict[str, Any]:
-        """Return the FFprobe colour transfer and side data of the first video track, or {} when it cannot probe."""
+        """The FFprobe colour transfer, frame rates and side data of the first video track, or {} when it cannot probe."""
         if not binaries.FFProbe or not self.path or not self.path.exists():
             return {}
         probe_start = time.monotonic()
@@ -653,7 +619,7 @@ class Video(Track):
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=color_transfer:stream_side_data",
+                "stream=color_transfer,avg_frame_rate,r_frame_rate:stream_side_data",
                 "-of",
                 "json",
                 str(self.path),
@@ -673,49 +639,49 @@ class Video(Track):
         return stream
 
     def ccextractor(
-        self, track_id: Any, out_path: Union[Path, str], language: Language, original: bool = False
-    ) -> Optional[Subtitle]:
-        """Return a TextTrack object representing CC track extracted by CCExtractor."""
+        self, track_id: Any, out_path: Path | str, language: Language, original: bool = False
+    ) -> Subtitle | None:
+        """Return the CC track that CCExtractor extracts, or None when the video has no captions.
+
+        CCExtractor reports no captions with exit 10. Version 0.93 exits 0 with an empty file when it cannot read
+        an MP4, so an empty file also counts as no captions. A crash (a signal, or the internal-error exit 1000,
+        which POSIX reports as 232) counts as no captions on that file.
+        """
         if not self.path:
             raise ValueError("You must download the track first.")
 
         if not binaries.CCExtractor:
-            raise EnvironmentError("ccextractor executable was not found.")
+            raise OSError("ccextractor executable was not found.")
 
         out_path = Path(out_path)
         ccextractor = binaries.CCExtractor
 
+        no_captions = 10
+        internal_error = (1000, 1000 & 0xFF)
+
         def run_ccextractor(video_path: Path, fallback: str) -> bool:
-            cc_start = time.monotonic()
             try:
-                subprocess.run(
+                run_tool(
+                    "ccextractor",
                     [ccextractor, "-trim", "-nobom", "-noru", "-ru1", "-o", out_path, video_path],
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    "ccextractor",
+                    handled=(no_captions, *internal_error),
                 )
-            except subprocess.CalledProcessError as e:
+            except ToolFailed as e:
                 out_path.unlink(missing_ok=True)
-                log_tool_run(
-                    "ccextractor",
-                    "ccextractor",
-                    e.returncode,
-                    duration_ms=round((time.monotonic() - cc_start) * 1000, 1),
-                )
                 if e.returncode < 0:
                     logging.getLogger("Video").warning(
                         f"ccextractor crashed (signal {-e.returncode}) on {video_path.name}; {fallback}"
                     )
-                    return out_path.exists()
-                if e.returncode != 10:
+                elif e.returncode in internal_error:
+                    logging.getLogger("Video").warning(
+                        f"ccextractor internal error (exit {e.returncode}) on {video_path.name}: {e.reason}; {fallback}"
+                    )
+                elif e.returncode != no_captions:
                     raise
-                return out_path.exists()
-            log_tool_run(
-                "ccextractor",
-                "ccextractor",
-                0,
-                duration_ms=round((time.monotonic() - cc_start) * 1000, 1),
-            )
+                return False
+            if out_path.exists() and not out_path.stat().st_size:
+                out_path.unlink()
             return out_path.exists()
 
         if not run_ccextractor(self.path, "retrying on a repackaged copy"):
@@ -757,11 +723,11 @@ class Video(Track):
         with self.path.open("rb") as f:
             c608_count = len(list(get_boxes(f.read(20000), b"c608")))
         if c608_count > 0:
-            track_id = f"ccextractor-{self.id}"
             cc_lang = self.language
             cc_track = self.ccextractor(
-                track_id=track_id,
-                out_path=config.directories.temp / config.filenames.subtitle.format(id=track_id, language=cc_lang),
+                track_id=f"ccextractor-{self.id}",
+                out_path=config.directories.temp
+                / config.filenames.subtitle.format(id=f"ccextractor-{self.file_id}", language=cc_lang),
                 language=cc_lang,
                 original=False,
             )
@@ -783,7 +749,7 @@ class Video(Track):
             raise ValueError("Cannot clean a Track that has not been downloaded.")
 
         if not binaries.FFMPEG:
-            raise EnvironmentError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
+            raise OSError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
 
         log = logging.getLogger("x264-clean")
         log.info("Removing EIA-CC from Video Track with FFMPEG")
@@ -802,33 +768,27 @@ class Video(Track):
 
         original_path = self.path
         cleaned_path = original_path.with_suffix(f".cleaned{original_path.suffix}")
-        eia_start = time.monotonic()
-        subprocess.run(
+        run_tool(
+            "FFmpeg",
             [
                 binaries.FFMPEG,
                 "-nostdin",
                 "-hide_banner",
                 "-loglevel",
-                "panic",
+                "error",
                 "-i",
                 original_path,
                 "-map_metadata",
                 "-1",
                 "-fflags",
-                "bitexact",
+                "+bitexact",
                 "-bsf:v",
                 f"filter_units=remove_types=6,h264_metadata=sei_user_data={uuid}+{encoding_settings}",
                 "-codec",
                 "copy",
                 str(cleaned_path),
             ],
-            check=True,
-        )
-        log_tool_run(
             "ffmpeg remove EIA-CC",
-            "ffmpeg",
-            0,
-            duration_ms=round((time.monotonic() - eia_start) * 1000, 1),
         )
 
         log.info(" + Removed")
@@ -839,10 +799,17 @@ class Video(Track):
         return True
 
 
+def same_frame_rate(a: float | None, b: float | None) -> bool:
+    """Whether two frame rates can be one encode (23.976 and 24 can); an unknown rate matches any."""
+    return not a or not b or abs(float(a) - float(b)) <= 0.5
+
+
 PROBED_RANGES = {
     Video.Range.HDR10: (Video.Range.HDR10P, Video.Range.VIVID),
     Video.Range.HLG: (Video.Range.VIVID,),
 }
+HDR10_RANGES = (Video.Range.HDR10P, Video.Range.HDR10)
+HYBRID_BASE_RANGES = (*HDR10_RANGES, Video.Range.VIVID)
 HDR_TRANSFER = {
     Video.Range.HDR10: "smpte2084",
     Video.Range.HDR10P: "smpte2084",

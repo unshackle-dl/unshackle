@@ -4,7 +4,6 @@ import mimetypes
 import os
 import re
 from pathlib import Path
-from typing import Optional, Union
 from urllib.parse import urlparse
 from zlib import crc32
 
@@ -13,16 +12,47 @@ from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY
 from unshackle.core.session import AnySession
 from unshackle.core.utils import run_proxy
 
+SUFFIX_MIME = {
+    ".ttf": "application/x-truetype-font",
+    ".otf": "application/vnd.ms-opentype",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}
+SIGNATURE_MIME = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"OTTO", "application/vnd.ms-opentype"),
+    (b"\x00\x01\x00\x00", "application/x-truetype-font"),
+    (b"ttcf", "application/x-truetype-font"),
+)
+
+
+def mime_from_bytes(data: bytes) -> str | None:
+    """The image or font MIME type that the first bytes of a file show, or None."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return next((mime for signature, mime in SIGNATURE_MIME if data.startswith(signature)), None)
+
+
+def file_mime(path: Path) -> str | None:
+    with path.open("rb") as f:
+        return mime_from_bytes(f.read(12))
+
+
+def suffix_mime(name: Path) -> str | None:
+    return SUFFIX_MIME.get(name.suffix.lower()) or mimetypes.guess_type(name)[0]
+
 
 class Attachment:
     def __init__(
         self,
-        path: Union[Path, str, None] = None,
-        url: Optional[str] = None,
-        name: Optional[str] = None,
-        mime_type: Optional[str] = None,
-        description: Optional[str] = None,
-        session: Optional[AnySession] = None,
+        path: Path | str | None = None,
+        url: str | None = None,
+        name: str | None = None,
+        mime_type: str | None = None,
+        description: str | None = None,
+        session: AnySession | None = None,
     ) -> None:
         """
         Make a new Attachment.
@@ -32,7 +62,7 @@ class Attachment:
         You must give either path or url.
 
         If name is not provided it will use the file name (without extension).
-        If mime_type is not provided, it will try to guess it.
+        If mime_type is not provided, it comes from the file signature, else from the suffix.
 
         Args:
             path: Path to an existing file.
@@ -47,7 +77,7 @@ class Attachment:
 
         self.url = url
         self.session = session
-        self.file_name: Optional[str] = None
+        self.file_name: str | None = None
 
         if url:
             if not isinstance(url, str):
@@ -77,15 +107,10 @@ class Attachment:
         mime_type = (mime_type or "").strip() or None
         description = (description or "").strip() or None
 
+        if not mime_type and path is not None:
+            mime_type = file_mime(path)
         if not mime_type:
-            suffix = path.suffix.lower() if path is not None else Path(file_name).suffix.lower()
-            mime_type = {
-                ".ttf": "application/x-truetype-font",
-                ".otf": "application/vnd.ms-opentype",
-                ".jpg": "image/jpeg",
-                ".jpeg": "image/jpeg",
-                ".png": "image/png",
-            }.get(suffix, mimetypes.guess_type(file_name if path is None else path)[0])
+            mime_type = suffix_mime(path or Path(file_name))
             if not mime_type:
                 raise ValueError("The attachment mime-type could not be automatically detected.")
 
@@ -96,12 +121,15 @@ class Attachment:
 
     def download(
         self,
-        session: Optional[AnySession] = None,
+        session: AnySession | None = None,
         *,
         no_proxy_download: bool = False,
-        proxy_download: Optional[str] = None,
+        proxy_download: str | None = None,
     ) -> None:
-        """Download a URL-backed attachment to the temp directory with the same retries as a track."""
+        """Download a URL-backed attachment to the temp directory with the same retries as a track.
+
+        A type equal to the suffix type can be a guess, also one a remote server sent, so the file signature replaces it.
+        """
         if self.path is not None or not self.url or DOWNLOAD_LICENCE_ONLY.is_set():
             return
 
@@ -126,6 +154,8 @@ class Attachment:
             raise
         if download_path.exists():
             self.path = download_path
+            if self.mime_type == suffix_mime(download_path):
+                self.mime_type = file_mime(download_path) or self.mime_type
 
     def __repr__(self) -> str:
         return "{name}({items})".format(
@@ -135,9 +165,11 @@ class Attachment:
     def __str__(self) -> str:
         return " | ".join(filter(None, ["ATT", self.name, self.mime_type, self.description]))
 
-    def to_dict(self) -> dict[str, Optional[str]]:
-        """Serialise a URL-backed attachment for export/import."""
-        return {"url": self.url, "name": self.name, "mime_type": self.mime_type, "description": self.description}
+    def to_dict(self) -> dict[str, str | None]:
+        """The attachment in the export form; see ``wire.attachment_to_dict``."""
+        from unshackle.core.wire import attachment_to_dict
+
+        return attachment_to_dict(self)
 
     @property
     def id(self) -> str:
@@ -160,11 +192,11 @@ class Attachment:
     def from_url(
         cls,
         url: str,
-        name: Optional[str] = None,
-        mime_type: Optional[str] = None,
-        description: Optional[str] = None,
-        session: Optional[AnySession] = None,
-    ) -> "Attachment":
+        name: str | None = None,
+        mime_type: str | None = None,
+        description: str | None = None,
+        session: AnySession | None = None,
+    ) -> Attachment:
         """
         Make an attachment from a URL.
 

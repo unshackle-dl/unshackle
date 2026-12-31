@@ -1,4 +1,4 @@
-# A complete annotated example
+# A Complete Annotated Example
 
 The following config sets a handful of common config keys. Every config key not shown keeps its default.
 

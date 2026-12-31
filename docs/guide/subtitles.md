@@ -4,7 +4,7 @@ Subtitles are first-class tracks in unshackle. When you download a title, unshac
 parses the subtitle tracks from the manifest alongside video and audio. It downloads
 them, cleans them up, and optionally converts them to the format you want. It then muxes
 them into the final Matroska file, or writes them out as sidecar files next to it. The
-sections below cover the supported formats, how unshackle normalizes tracks after
+sections below cover the supported formats, how unshackle normalises tracks after
 download, how to select and filter subtitles, and every subtitle-related configuration
 option.
 
@@ -50,15 +50,16 @@ A subtitle download does more than save a file. Once the bytes are on disk, unsh
 format-appropriate clean-up to make a single, valid file:
 
 - **Encoding**: unshackle forces non-boxed subtitles to UTF-8, and unescapes stray
-  `&lrm;` / `&rlm;` bidirectional entities.
+  `&lrm;` / `&rlm;` bidirectional entities. In an HLS track, it does this for each segment, after
+  the decryption.
 - **Segment merging**: when a WebVTT or boxed subtitle arrives as many DASH/HLS
   segments, unshackle merges the segments back into one continuous document with
   correct timing. A cue that a segment boundary cuts in two comes out as one cue.
-- **WebVTT sanitization**: merged WebVTT runs through a repair pipeline that clamps
+- **WebVTT sanitisation**: merged WebVTT runs through a repair pipeline that clamps
   negative timestamps to `00:00:00.000`, removes stray cue identifiers (like `Q0`, `Q1`)
   that confuse downstream parsers, and merges multi-line cues that a service split into
   separate overlapping cues. By default unshackle keeps the original styling and layout
-  (see [`preserve_formatting`](#subtitle-configuration)).
+  (see [`preserve_formatting`](../reference/configuration/download.md#subtitle)).
 - **Cue markup normalisation**: unshackle removes the WebVTT-only parts of a cue
   payload, so no player draws them as dialogue. See
   [Cue markup](#cue-markup-and-html-entities).
@@ -66,6 +67,10 @@ format-appropriate clean-up to make a single, valid file:
   output format, unshackle automatically converts any plain TTML track to WebVTT before
   muxing (the closest lossless equivalent). Boxed `fTTML` is likewise unwrapped to TTML
   first.
+- **TTML timing**: when unshackle reads a TTML file itself, it reads tick and frame times
+  with the `ttp:tickRate`, `ttp:frameRate`, `ttp:frameRateMultiplier` and
+  `ttp:subFrameRate` of the document, and adds the `begin` of the `body` and `div` that
+  hold a cue. Each cue of a boxed WebVTT sample gets the time of that sample.
 - **SCC for muxing**: Matroska cannot carry SCC, and no later step can read it. Before
   muxing, unshackle converts an SCC track straight to the `--sub-format` you request
   when that is SRT, WebVTT or TTML, and to SRT in all other cases (no `--sub-format`,
@@ -79,20 +84,9 @@ You normally do not need to think about any of this. It gives a clean file.
 ## Selecting and filtering subtitles
 
 Subtitle selection happens through `dl` flags. The most important is language selection.
-
-| Flag | Purpose |
-| --- | --- |
-| `-sl`, `--s-lang` | Language(s) wanted for subtitles. Defaults to `all`. A `-` prefix excludes, e.g. `all,-es`. |
-| `--require-subs` | Require these languages to exist. The title fails if one is missing. `--s-lang` still decides what to keep. |
-| `-fs`, `--forced-subs` | Include forced subtitle tracks (excluded by default). |
-| `-fso`, `--forced-subs-only` | Keep only forced subtitle tracks and drop the other subtitles; implies `-fs`. |
-| `-fsl`, `--forced-s-lang` | Language(s) wanted for forced subtitles; implies `-fs`. A `-` prefix excludes. |
-| `--exact-lang` | A tag without a region never falls back to another variant: `es` does not match `es-419`. |
-| `-S`, `--subs-only` | Download only subtitle tracks. |
-| `-ns`, `--no-subs` | Do not download subtitle tracks at all. |
-| `--sub-format` | Output subtitle format / conversion target (see [conversion](#converting-subtitle-formats)). |
-| `--sub-font` | Font for subtitles converted to ASS; implies `--sub-format ass` (see [custom font and style](#custom-font-and-style)). |
-| `--skip-subtitle-errors` | Skip a subtitle that fails to download instead of aborting the whole title. |
+The [language and subtitle flags](cli-reference.md#language-subtitles) give the meaning and
+default of each one. `--subs-only`, `--no-subs` and `--skip-subtitle-errors` are with the
+[track-type flags](cli-reference.md#track-type-inclusion-exclusion).
 
 ### Choosing languages
 
@@ -156,8 +150,18 @@ unshackle dl --s-lang en --forced-subs-only EXAMPLE 81234567
 ```
 
 `-fso` does not drop video or audio. Add `-S` for a subtitle-only download. A title with
-no forced track stops a run of one title. A run of more than one title skips that title
-with a warning, and fails when it skips every title.
+no forced track in the selected languages downloads without subtitles, with a warning. With `-S`,
+that title has no track left, so unshackle skips it. To fail a title that has no forced track in a
+language, add `--require-subs` with that language: under `-fso` it counts only forced tracks.
+
+```shell title="Forced subtitles where an episode has them, no other subtitles"
+# a season where only some episodes have a forced track
+unshackle dl -fso -sl en -w S01 EXAMPLE 81234567
+```
+
+```shell title="Fail each episode that has no English forced track"
+unshackle dl -fso -sl en --require-subs en -w S01 EXAMPLE 81234567
+```
 
 ## Track types: forced, SDH, and CC
 
@@ -176,7 +180,8 @@ flags drive selection, sort order, output filenames, and the Matroska track flag
 !!! note "SDH and CC are treated together for sorting and stripping"
     unshackle orders subtitles from fewest to most captions: **Forced → Normal → SDH/CC**.
     For hearing-impaired handling, unshackle groups SDH and CC tracks as the "most
-    captions" variant.
+    captions" variant. Both get the Matroska hearing-impaired flag, and a sidecar or
+    `--no-mux` file of either has `.sdh` in its name.
 
     By default this type order is the primary sort, so all forced tracks come first, then
     all normal tracks, then all SDH/CC tracks, each block sorted by language. To keep each
@@ -199,42 +204,61 @@ CCExtractor tool on your `PATH`.
 
 ## Automatic SDH stripping
 
-When a language has an SDH track but **no** plain (non-SDH, non-forced) track, unshackle
+When a language has an SDH or CC track but **no** plain (non-SDH, non-forced) track, unshackle
 can make a clean non-SDH version for you by stripping the hearing-impaired cues:
 sound effects, speaker labels, music notes, and similar. This is on by default and
-controlled by the [`strip_sdh`](#subtitle-configuration) config key.
+controlled by the [`strip_sdh`](../reference/configuration/download.md#subtitle) config key.
 
 The check uses the same [matching rules](downloading.md#exact-vs-fuzzy-matching) as
 `--s-lang`. A plain track covers an SDH track only when it is the same variant: `en` and
 `en-US` cover each other, but a plain `en-GB` track does not stop a stripped `en` or `en-US`
 copy. When unshackle creates a stripped
-copy, it keeps the original SDH track as well, so you end up with both.
+copy, it keeps the original SDH or CC track as well, so you end up with both. unshackle strips
+the copy after the download, so the muxed track, a sidecar file and a `--no-mux` file all get
+the stripped text. A sidecar with `sidecar_format: original` keeps the source text.
 
-The [`sdh_method`](#subtitle-configuration) config key selects the stripping engine
-itself. The default (`auto`) prefers the `subby` cleaner for SRT, falls back to
-SubtitleEdit when you install it, and otherwise uses the built-in `filter-subs`
-approach.
+To get only plain subtitles, set `strip_sdh: replace`. Then the file has no SDH or CC track:
 
-Every engine removes the same three things: bracketed sound effects (`[MUSIC PLAYING]`,
-`(door creaks)`), speaker labels (`MAN:`), and font tags. Every engine keeps plain
-dialogue and inline `<i>` styling. They differ on music and lyric lines:
+- When a language has a plain track, unshackle removes the SDH and CC tracks of that language.
+- When a language has no plain track, unshackle keeps one SDH or CC track as a plain track. It
+  strips the hearing-impaired cues after the download, so the muxed track, a sidecar file and a
+  `--no-mux` file all get the stripped text. A sidecar with `sidecar_format: original` is the
+  exception: it keeps the source text.
+- Forced tracks stay as they are.
+- Closed captions that unshackle extracts from the video are left out when the language already
+  has a subtitle track that is not forced. Otherwise unshackle adds them as a plain track and
+  strips them.
 
-| `sdh_method` | Engine that runs | Lyric lines (`♪ ... ♪`) |
-| --- | --- | --- |
-| `auto` | `subby` for an SRT track. SubtitleEdit for any other format when you install it, otherwise `filter-subs`. | Kept, unless the fallback reaches `filter-subs`. |
-| `subby` | `subby`, but only for a track that is already SRT. Any other format falls through to `filter-subs`. | Kept for SRT, removed otherwise. |
-| `subtitleedit` | SubtitleEdit when you install it, otherwise `filter-subs`. | Kept with SubtitleEdit, removed without it. |
-| `filter-subs` | `filter-subs` always. | Removed. |
+With `true`, closed captions that unshackle extracts from the video also get a stripped copy
+when the language has no plain track.
+The `--list` output shows the tracks after this step.
 
-Pick `filter-subs` when you want lyrics gone as well. Pick `subby` or install
-SubtitleEdit when you want to read along with the songs.
+When the strip of a track fails, unshackle leaves that track out of the output and logs a warning
+with the track ID.
+
+An `--export` file holds each SDH or CC track as the service gives it, and no stripped copy.
+`unshackle import` makes the stripped tracks again from its own `strip_sdh` value.
+
+The [`sdh_method`](../reference/configuration/download.md#sdh-engines) config key selects the stripping engine
+itself. Every engine removes sound effects, speaker labels and font tags. The engines differ
+on lyric lines and on the formats that they read.
+
+Pick `filter-subs` when you want lyrics gone as well. Keep `auto` or install SubtitleEdit when
+you want to read along with the songs. For CC tracks, which are often all caps, keep `auto` or
+install SubtitleEdit: `filter-subs` reads all-caps text before a colon as a speaker label and
+removes it, so `MEET ME AT 10:00` becomes `00`.
+
+Japanese and Chinese SDH tracks mark sound effects and speaker labels with full-width brackets,
+such as `（雷鳴）`. No engine reads them, so unshackle removes them first, for each engine, and keeps
+the ruby readings of a Japanese track. Read
+[Full-width brackets](../reference/configuration/download.md#full-width-brackets).
 
 !!! note "Why `convert_before_strip` exists"
-    `subby`'s SDH stripper only operates on SRT. Handed any other codec it returns
-    silently without stripping anything, not an error but a no-op that leaves the SDH
-    cues in place. This is the whole reason for [`convert_before_strip`](#subtitle-configuration):
-    non-SubtitleEdit engines need the subtitle converted to SRT first, or the
-    hearing-impaired cues stay in the file.
+    `subby` and `filter-subs` read only SRT. Under `subby`, and under `auto` without SubtitleEdit,
+    unshackle converts a track that is not SRT to SRT and strips it with `subby`. `filter-subs`
+    runs only when `subby` fails. This is the reason for
+    [`convert_before_strip`](../reference/configuration/download.md#subtitle): both engines
+    need the subtitle converted to SRT first, or the hearing-impaired cues stay in the file.
 
 ## Converting subtitle formats
 
@@ -273,25 +297,13 @@ order in which they are drawn.
     A `sidecar_format: srt` will still lossily flatten styled subtitles, dropping
     positioning, colours, and styling, and a per-download `--sub-format srt` forces the
     muxed track to convert as well. To keep raw styled sidecars, set
-    [`sidecar_format: original`](#subtitle-configuration).
+    [`sidecar_format: original`](../reference/configuration/download.md#subtitle).
 
 ### How the conversion backend is chosen
 
 Under the hood unshackle picks the highest-fidelity converter that supports the
-source→target pair. Which converter runs depends on the
-[`conversion_method`](#subtitle-configuration) config key (default `auto`) and the
-formats involved:
-
-| Backend | Best at | Requires |
-| --- | --- | --- |
-| `subtitleedit` | Highest fidelity; preserves positioning and italics | SubtitleEdit installed |
-| `subby` | Native SRT output with clean-up | - |
-| `pysubs2` | Best fidelity for styled SSA/ASS | - (pure Python, always available) |
-| `pycaption` | Last-resort fallback; flattens styling | - |
-
-With `conversion_method: auto`, unshackle ranks these automatically per conversion.
-Setting it to a specific value pins that backend as the first choice, falling back to
-others only if the pin cannot convert the pair.
+source→target pair. Which converter runs depends on the formats and on the
+[`conversion_method`](../reference/configuration/download.md#conversion-backends) config key.
 
 #### What each backend preserves
 
@@ -302,11 +314,16 @@ styling that survives. `—` means that the backend cannot convert that pair.
 | Conversion | `subtitleedit` | `pysubs2` | `subby` | `pycaption` |
 | --- | --- | --- | --- | --- |
 | WebVTT → SRT | italic, bold, underline, position | italic, underline | italic, position | *(strips all)* |
-| WebVTT → ASS | italic, bold, underline, position | italic, bold, underline | — | — |
+| WebVTT → ASS | italic, bold, underline, position | italic, bold, underline | italic, bold, underline, position (1) | — |
 | WebVTT → TTML | italic, bold, underline, position | italic, bold, underline | position | *(strips all)* |
 | ASS/SSA → SRT | all (+ colour) | italic, underline | — | — |
 | ASS/SSA → TTML | position only | italic, bold, underline | — | — |
 | ASS/SSA → VTT | position only | italic, underline | — | — |
+| TTML → SRT | italic, bold, underline | *(strips all)* | italic, position (2) | *(strips all)* |
+| TTML → WebVTT | italic, bold, underline | *(strips all)* | — | italic, bold, underline, position |
+| TTML → ASS | italic, bold, underline | *(strips all)* | italic, bold, underline, position (2) | — |
+
+(1) `subby` writes SRT, then `pysubs2` writes ASS. (2) `pycaption` writes WebVTT first.
 
 Reading the table:
 
@@ -317,21 +334,29 @@ Reading the table:
 - **`subtitleedit`** (SubtitleEdit / `seconv`): the best choice for anything → SRT. It
   is the only backend that carries colour, and it embeds `{\an8}` tags to preserve
   positioning. When writing TTML or WebVTT from ASS it flattens inline styling to plain
-  text and keeps only positioning, so avoid it there.
+  text and keeps only positioning, so avoid it there. After WebVTT → SSA/ASS, unshackle
+  puts every cue on layer 0, so that overlapping cues do not draw over each other.
 - **`pysubs2`**: keeps inline italic/underline on every pair, and bold except when
   writing SRT or WebVTT. It never carries positioning or colour. SSA/ASS is its native
   model, which makes it the best pick for SSA↔ASS.
-- **`subby`**: reads only WebVTT/fVTT/SAMI (never ASS), and it is best for → SRT, where
+- **`subby`**: reads only WebVTT/SAMI (never ASS), and it is best for → SRT, where
   it uniquely converts WebVTT cue settings into `{\an8}` positioning. Its
   `CommonIssuesFixer` may also drop near-duplicate cues.
-- **`pycaption`**: removes all styling. Last-resort fallback only.
+- **`pycaption`**: removes all styling from WebVTT and SRT input. From TTML it keeps
+  italic, bold, underline and the region position in WebVTT output. It also reads TTML tick and frame
+  times and the cues of every `div`, which `pysubs2` does not.
+
+WebVTT and TTML → SSA/ASS go through SRT: `subby` writes the SRT with `{\an8}` on each top
+cue, then `pysubs2` writes SSA/ASS from it. TTML → SRT takes the same route and stops at the
+SRT. TTML goes to WebVTT with `pycaption` first. `pysubs2` alone moves a WebVTT top cue to the
+bottom and drops TTML italics. A WebVTT download writes ruby text as `base(reading)`, as `subby` does.
 
 !!! tip "What `auto` picks"
-    `auto` prefers `subtitleedit` first when you install it, then falls back to `subby`
-    for → SRT and `pysubs2` otherwise. The one exception comes from the table above:
+    `auto` prefers `subtitleedit` first when you install it. Without it, `auto` picks
+    the route through SRT for WebVTT or TTML → SSA/ASS and for TTML → SRT, `pycaption` for
+    TTML → WebVTT, `subby` for other → SRT and `pysubs2` otherwise. The one exception comes from the table above:
     for ASS/SSA → TTML or WebVTT it picks `pysubs2` even when SubtitleEdit is
-    installed, since SubtitleEdit flattens inline styling on those pairs. Most installs
-    do not ship SubtitleEdit, so in practice `auto` means `subby` (→ SRT) or `pysubs2`.
+    installed, since SubtitleEdit flattens inline styling on those pairs.
     Install [SubtitleEdit / `seconv`](#subtitle-configuration) if you need colour or the
     highest → SRT fidelity.
 
@@ -368,7 +393,7 @@ every `conversion_method`:
 
 By default unshackle muxes subtitles **into** the final `.mkv`. You can instead (or
 additionally) write them as separate sidecar files next to the video, controlled by the
-[`output_mode`](#subtitle-configuration) config key:
+[`output_mode`](../reference/configuration/download.md#subtitle) config key:
 
 === "mux (default)"
 
@@ -409,10 +434,43 @@ Show.S01E01.1080p.WEB.en.forced.srt
 Show.S01E01.1080p.WEB.en.sdh.srt
 ```
 
-The pattern is `{base}.{language}[.forced][.sdh].{extension}`. The
-[`sidecar_format`](#subtitle-configuration) config key sets the sidecar file format. Use
+The pattern is `{base}[.N].{language}[.forced][.sdh].{extension}`. The
+[`sidecar_format`](../reference/configuration/download.md#subtitle) config key sets the sidecar file format. Use
 a format name like `srt` or `vtt`, or `original` to keep each subtitle in its downloaded
 format.
+
+The language is the language subtag alone: `en-US` and `en-GB` both give `en`, and `es-ES`
+gives `es`. Jellyfin reads a region tag such as `en-US` as no language. A region or script tag
+stays only where it changes the language and Jellyfin reads it: `pt-BR`, `es-419`, `es-MX`, `fr-CA`,
+`zh-Hans`, `zh-Hant`, `zh-CN`, `zh-TW` and `zh-HK`. The Matroska language tag of a muxed
+track does not change.
+
+When two subtitles get the same name, the second file gets the number 2 before the language,
+the third gets 3, and so on. The first subtitle in the track order keeps the plain name:
+
+```text
+Show.S01E01.1080p.WEB.en.srt
+Show.S01E01.1080p.WEB.2.en.srt
+```
+
+When one title gives more than one output file, each file gets its own copy of the sidecar files,
+named after it. This also applies when two output files differ only in the audio codec or the
+[number](output-and-naming.md) that unshackle adds to the name:
+
+```text
+Show.S01E01.WEB.mkv
+Show.S01E01.WEB.en.srt
+Show.S01E01.WEB.FLAC.mkv
+Show.S01E01.WEB.FLAC.en.srt
+```
+
+Jellyfin and Kodi compare only the start of the name, so they also list the second sidecar file for
+`Show.S01E01.WEB.mkv`. To prevent this, put the audio codec or the quality in the
+[output template](output-and-naming.md).
+
+!!! note "Kodi and region tags"
+    Kodi splits a sidecar name at each `.`, `-` and space, and reads the language from the
+    end. It reads `pt-BR` as Breton, `fr-CA` as Catalan and `zh-TW` as Twi.
 
 ## Custom font and style
 
@@ -424,7 +482,7 @@ unshackle dl --sub-font "Noto Sans" EXAMPLE 81234567
 ```
 
 `--sub-font` sets only the font name. The rest of the look comes from
-[`subtitle.ass_style`](#subtitle-configuration), a mapping of style fields. A field takes its
+[`subtitle.ass_style`](../reference/configuration/download.md#subtitle), a mapping of style fields. A field takes its
 [pysubs2 name](https://pysubs2.readthedocs.io/en/latest/api-reference.html#ssastyle-style-of-subtitles)
 (`primarycolor`) or its ASS name (`PrimaryColour`). Give sizes and margins for a 1080-line
 picture. unshackle writes a 1080-line canvas in the shape of the video, and the player scales
@@ -460,21 +518,73 @@ an anchor, and an unquoted number is not read as a colour.
 
 !!! note "Player settings"
     A player draws an ASS subtitle with its own style, so player options for text subtitles,
-    such as the mpv options `sub-font` and `sub-font-size`, no longer apply. The text size
+    such as the mpv options `sub-font` and `sub-font-size`, do not apply. The text size
     follows the height of the video, so on a wide video such as 1920x800 the text is smaller
     than on a 1920x1080 video.
 
 The font must be on your system or in [`directories.fonts`](../reference/configuration/directories.md),
 in a folder with the family name, for example `fonts/Noto Sans/NotoSans-Regular.ttf`. unshackle
-attaches it to the MKV, as described below.
+attaches the font files of that folder that the subtitle uses, as described below.
 
 ## Fonts for styled subtitles
 
-Styled SSA/ASS subtitles reference specific fonts by name. When unshackle muxes such a
-subtitle it scans it for the fonts it uses and attaches the matching font files to the
-Matroska output so the styling renders correctly on playback. If a referenced font is
-not available locally, unshackle logs the missing font names and suggests installing the
-relevant font packages.
+Styled SSA/ASS subtitles name their fonts. When unshackle muxes such a subtitle, it attaches
+the font files that the subtitle uses to the Matroska output, so that the text shows in the
+correct font on playback. Windows, Linux and macOS use the same rules. On Linux and macOS unshackle
+finds the installed TTF, OTF, TTC and OTC files, also through linked folders.
+
+- Only the `Dialogue` lines count. A line uses the font of its style, of each `\r` style and
+  of each `\fn` font in its override tags. A style that no line uses brings no font.
+- A family name, such as `Arial`, attaches the faces that the lines ask for: Regular, Bold,
+  Italic or Bold Italic. A `\b` or `\i` tag in a line adds both values for the fonts of that
+  line. When the family has no file for a face that a line asks for, unshackle attaches each
+  face of the family, and the subtitle renderer makes the missing face from one of them.
+- A full name or a PostScript name, such as `Arial Bold` or `Arial-BoldMT`, attaches the file
+  of that face only.
+- unshackle attaches each file once, for all subtitle tracks of a title. A collection (TTC or
+  OTC) can hold several families, and unshackle attaches the file once for all of them.
+- A font in a folder of `directories.fonts` comes first. A full name such as
+  `Noto Sans Bold` also finds the folder `Noto Sans`. When a name inside the font files of the
+  folder matches, unshackle attaches only the faces that the lines ask for. Otherwise it
+  attaches each font file of the folder.
+
+### Missing fonts
+
+When a font is not installed, unshackle attaches only a metric-compatible substitute: a font
+with the same character widths, which fontconfig puts in place of the missing font, so the
+subtitle renderer on Linux uses it. The substitutes are Liberation Sans or Arimo for Arial,
+Liberation Serif or Tinos for Times New Roman, Liberation Mono or Cousine for Courier New,
+Gelasio for Georgia, Carlito for Calibri and Caladea for Cambria. The case of the font name does
+not matter. The log names each substitute once.
+
+Some Arabic, Chinese, Vietnamese, Thai and Korean subtitles ask for a script font that few systems
+have: `Adobe Arabic`, `Arial Unicode MS`, `Noto Sans Thai` or `Noto Sans KR`. When one of these
+fonts is missing, unshackle makes small copies of the installed fonts that have the characters of
+the subtitle, such as Noto Sans Arabic, Noto Sans CJK, Segoe UI or Microsoft YaHei. Each copy holds
+only the characters that the subtitle uses and has the name that the subtitle asks for, because
+the subtitle renderer ignores a font with another name. unshackle writes the copies to the
+`directories.temp` folder, attaches them and deletes them after the mux. The installed fonts do
+not change. The log names the source fonts in one line. libass, the subtitle renderer of mpv, VLC and FFmpeg,
+shows the text with these copies.
+
+A copy takes the place of the real font on playback, also on a system that has the real font. If
+you have the real font, put it in a folder of `directories.fonts` with the family name, for example
+`fonts/Adobe Arabic/AdobeArabic-Regular.otf`. unshackle then attaches that font and makes no copy.
+When no installed font has some of the characters, unshackle logs a warning with the number of
+characters and shows the install advice.
+
+For each other missing font, unshackle logs a warning and attaches nothing. On playback, a system
+without the font shows the text in a fallback font. Where `apt` is on the `PATH`,
+unshackle shows the `apt install` command for the packages that give the missing fonts. On
+other systems it logs one line with the missing fonts that a free package gives.
+
+!!! tip "Install the missing fonts"
+    - Debian or Ubuntu: `sudo apt install ttf-mscorefonts-installer` installs Arial, Times New
+      Roman, Courier New, Georgia, Trebuchet MS, Verdana and the other core fonts.
+    - Debian or Ubuntu: `sudo apt install fonts-noto-core fonts-noto-cjk` installs the free fonts
+      that unshackle copies for Arabic, Thai, Chinese and Korean subtitles.
+    - WSL: Windows has the fonts in `C:\Windows\Fonts`. Link that folder into your font folder:
+      `ln -s /mnt/c/Windows/Fonts ~/.local/share/fonts/windows`.
 
 ## Subtitle configuration
 
@@ -492,19 +602,7 @@ subtitle:
   sidecar_format: srt
 ```
 
-| Key | Default | Values | Purpose |
-| --- | --- | --- | --- |
-| `strip_sdh` | `true` | `true` / `false` | Auto-generate a stripped non-SDH copy when a language has only an SDH track. |
-| `preserve_formatting` | `true` | `true` / `false` | Keep original WebVTT styling and layout during sanitization. When `false`, WebVTT is re-encoded more aggressively (merging identical cues, dropping empty ones). |
-| `conversion_method` | `auto` | `auto`, `subby`, `pysubs2`, `subtitleedit`, `pycaption` | Which conversion backend to prefer. `auto` ranks them per conversion. |
-| `sdh_method` | `auto` | `auto`, `subby`, `subtitleedit`, `filter-subs` | Engine used to strip hearing-impaired cues. |
-| `convert_before_strip` | `true` | `true` / `false` | Convert a subtitle to SRT before stripping SDH (for non-SubtitleEdit engines). |
-| `output_mode` | `mux` | `mux`, `sidecar`, `both` | Whether subtitles are embedded, written as sidecars, or both. |
-| `sidecar_format` | `srt` | a format name (e.g. `srt`, `vtt`) or `original` | Format used for sidecar files. |
-| `group_by` | `type` | `type`, `language` | Whether all tracks of one type stay together, or each language stays next to its own variants. |
-| `language_priority` | *(unset)* | a list of languages | Languages to sort to the top. The rest keep the default order. Nothing is removed. |
-| `dedupe_codecs` | *(unset)* | a list of codecs, e.g. `[VTT, STPP, WVTT]` | Keep one copy of a subtitle that the service sends in several codecs: the earliest listed codec wins. |
-| `ass_style` | *(unset)* | a mapping of pysubs2 style fields | The look of subtitles converted to ASS; makes ASS the default output format. See [custom font and style](#custom-font-and-style). |
+The [`subtitle` reference](../reference/configuration/download.md#subtitle) lists every config key of the block, with its type, default and values.
 
 ### Which settings to change
 
@@ -516,8 +614,9 @@ only when you want something the defaults do not do:
 | Every original style kept, with no re-encode at all | `--sub-format original`, and `sidecar_format: original` for sidecars |
 | The highest conversion fidelity, including colour | Install SubtitleEdit. `conversion_method` stays `auto` |
 | Music and lyric lines stripped along with the sound effects | `sdh_method: filter-subs` |
-| Lyric lines kept | `sdh_method: subby`, or install SubtitleEdit |
+| Lyric lines kept | `sdh_method: auto` (the default), or install SubtitleEdit |
 | No stripped copies made at all | `strip_sdh: false` |
+| Only plain subtitles, with no SDH or CC track in the file | `strip_sdh: replace` |
 | One copy of each subtitle when the service sends the same one in several codecs | `dedupe_codecs: [VTT, STPP, WVTT]` |
 | One backend for every conversion, whatever you install | `conversion_method: <backend>` |
 
@@ -530,8 +629,10 @@ Two keys read as if they control markup, and do not:
   markup in the file: [cue markup normalisation](#cue-markup-and-html-entities) runs
   either way.
 - **`convert_before_strip`** applies to SDH stripping, not to your output format. It
-  converts the working copy to SRT so a non-SubtitleEdit engine can read it. Turning it
-  off makes `subby` and `filter-subs` no-ops on anything that is not already SRT.
+  converts the working copy to SRT so `subby` and `filter-subs` can read it. Turning it
+  off leaves the SDH cues in anything that is not already SRT. A track with
+  [full-width brackets](../reference/configuration/download.md#full-width-brackets) is
+  converted all the same.
 
 !!! tip "SubtitleEdit is optional but recommended"
     Several high-fidelity paths (the best-quality conversions and the SubtitleEdit SDH
@@ -560,12 +661,11 @@ knowing when working with subtitle tracks in code:
   `RuntimeError` if all attempts fail.
 - **`strip_hearing_impaired()`**: removes SDH cues using the engine selected by
   `config.subtitle["sdh_method"]`.
-- **`reverse_rtl()`**: fixes right-to-left sentence-ending positioning with SubtitleEdit
-  (requires the binary).
 - **`parse(data, codec)`**: the central parser, returning a `pycaption.CaptionSet`. It
   handles the boxed DASH formats, SAMI, and the WebVTT repair helpers.
-- **`extract_fonts(text)`**: returns the set of font names referenced by an ASS/SSA
-  subtitle, used to decide which fonts to attach at mux time.
+- **`used_fonts(text)`**: returns a dict that maps each `(name, bold, italic)` face that the
+  `Dialogue` lines of an ASS/SSA subtitle can ask for to the characters of the lines that use
+  it. `dl` attaches the font files of these faces at mux time.
 
 The conversion backends (`SubtitleEditBackend`, `SubbyBackend`, `Pysubs2Backend`,
 `PycaptionBackend`) each have a small protocol (`is_available()`, `can_convert()`,

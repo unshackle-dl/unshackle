@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import logging
-import shutil
 from pathlib import Path
-from typing import Optional, Union
 from urllib.parse import urljoin
 
 from Cryptodome.Cipher import AES
@@ -26,7 +25,7 @@ TS_SYNC_CHECKS = 4
 class ClearKey:
     """AES-128 ClearKey (HLS) DRM system."""
 
-    def __init__(self, key: Union[bytes, str], iv: Optional[Union[bytes, str]] = None) -> None:
+    def __init__(self, key: bytes | str, iv: bytes | str | None = None) -> None:
         """
         Give the IV where possible. If you do not give an IV, unshackle sets it to
         \x00 of the same bit-size as the content key.
@@ -48,6 +47,7 @@ class ClearKey:
         self.key: bytes = key
         self.iv: bytes = iv
         self._warned_clear: bool = False
+        self._warned_unpad: bool = False
 
     def warn_clear(self, reason: str) -> None:
         """Warn once per track that unshackle passed a segment through undecrypted."""
@@ -56,11 +56,16 @@ class ClearKey:
             self._warned_clear = True
 
     def decrypt(self, path: Path) -> None:
-        """Decrypt a Track with AES-128 ClearKey (HLS) DRM."""
+        """Decrypt a Track with AES-128 ClearKey (HLS) DRM.
+
+        A segment that fails the PKCS7 unpad is kept as decrypted: some streams are block aligned with no padding.
+        """
         if not path or not path.exists():
             raise ValueError("Tried to decrypt a file that does not exist.")
 
         data = path.read_bytes()
+        if not data:
+            return
 
         if (
             len(data) % TS_PACKET_SIZE == 0
@@ -87,16 +92,20 @@ class ClearKey:
         try:
             decrypted = unpad(decrypted, AES.block_size)
         except ValueError:
-            pass
+            if not self._warned_unpad:
+                log.warning("ClearKey: PKCS7 unpad failed for %s, the key may be wrong.", path.name)
+                self._warned_unpad = True
 
         decrypted_path = path.with_suffix(f".decrypted{path.suffix}")
-        decrypted_path.write_bytes(decrypted)
-
-        path.unlink()
-        shutil.move(decrypted_path, path)
+        try:
+            decrypted_path.write_bytes(decrypted)
+            decrypted_path.replace(path)
+        finally:
+            with contextlib.suppress(OSError):
+                decrypted_path.unlink(missing_ok=True)
 
     @classmethod
-    def from_m3u_key(cls, m3u_key: Key, session: Optional[AnySession] = None) -> ClearKey:
+    def from_m3u_key(cls, m3u_key: Key, session: AnySession | None = None) -> ClearKey:
         """
         Load a ClearKey from an M3U(8) Playlist's EXT-X-KEY.
 
@@ -111,7 +120,7 @@ class ClearKey:
         if not isinstance(session, (Session, RnetSession, type(None))):
             raise TypeError(f"Expected session to be a {Session} or {RnetSession}, not a {type(session)}")
 
-        if not m3u_key.method.startswith("AES"):
+        if not m3u_key.method.startswith("AES") and m3u_key.method != "SAMPLE-AES":
             raise ValueError(f"Provided M3U Key is not an AES Clear Key, {m3u_key.method}")
         if not m3u_key.uri:
             raise ValueError("No URI in M3U Key, unable to get Key.")
@@ -142,9 +151,7 @@ class ClearKey:
             )
             res = session.get(url)
             res.raise_for_status()
-            if not res.content:
-                raise EOFError("Unexpected Empty Response by M3U Key URI.")
-            if len(res.content) < 16:
+            if len(res.content) != 16:
                 raise EOFError(f"Unexpected Length of Key ({len(res.content)} bytes) in M3U Key.")
             key = res.content
 

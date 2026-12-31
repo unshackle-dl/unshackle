@@ -1,4 +1,4 @@
-# Developer Dashboard
+# Server Dashboard
 
 The dashboard endpoints show the operator of a `serve` instance what the server is doing:
 version and uptime, request counts, live remote sessions, download jobs, and the recent
@@ -20,6 +20,9 @@ serve:
 ```
 
 Without `dashboard.key` the server does not register the routes, and they answer `404`.
+A config reload that removes the dashboard key closes the dashboard: the routes answer `404` and
+an open `/api/dashboard/events` connection ends. To add a dashboard key to a server that started
+without one, restart it.
 `serve --no-key` turns off user authentication only; the dashboard key stays required.
 Once the dashboard key is set, every `/api/dashboard/` request must carry it in
 `X-Secret-Key`.
@@ -44,10 +47,10 @@ All are `GET`, except the two `drain` routes.
 
 | Path | Returns |
 |------|---------|
-| `/api/dashboard/status` | Version, `code_hash`, bind host and port, `mode` (`full`, `api_only`, `remote_only`), uptime, `requests_total`, `requests_rejected` (401s), `requests_by_key` (label → count), `errors` (error counts by service tag, then by `error_code`), configured service count (the same services as `/api/dashboard/services`), session count, `max_sessions` (`null` when the operator configured no limit), `session_ttl`, job counts by status. `draining` is `true` while a drain is on. The service count includes services that failed to import - use `/api/dashboard/services` for the number that loaded. |
+| `/api/dashboard/status` | Version, `code_hash`, bind host and port, `mode` (`full`, `api_only`, `remote_only`), uptime, `requests_total`, `requests_rejected` (401s), `bytes_in` and `bytes_out` (request and response body bytes of all routes except `/api/dashboard/`, as sent on the wire, so after compression; `bytes_in` counts the bytes the server read, and none for a request refused with 401), `cpu_seconds` (CPU time of the serve process, all threads), `requests_by_key` (label → count), `errors` (error counts by service tag, then by `error_code`), configured service count (the same services as `/api/dashboard/services`), session count, `max_sessions` (`null` when the operator configured no limit), `session_ttl`, job counts by status. `draining` is `true` while a drain is on. The service count includes services that failed to import - use `/api/dashboard/services` for the number that loaded. |
 | `POST /api/dashboard/drain` | Starts a drain before a restart and returns the `/status` body. The server then refuses each new remote session, download job and job retry with `SERVER_DRAINING` (409). Open remote sessions and jobs continue, and each open remote session gets a warning in its service log, which the client shows to the user. Poll `/status` until `sessions` and the queued and downloading jobs are 0, then restart. The drain ends when the process stops. A second call changes nothing. |
 | `DELETE /api/dashboard/drain` | Cancels the drain and returns the `/status` body. The server accepts new work again. |
-| `/api/dashboard/sessions` | Every live remote session: `id`, `owner` (username or masked key), `creator_ip`, `service`, `title_id`, `titles`, `tracks`, `title` (the display name of the title the client is on: the last one it asked tracks for, else the first resolved title), `auth_status`, `auth_error`, `server_account` (the server profile lent to the remote session, else `null`), `server_cdm` (`false` when the client's own device licenses the remote session), `server_cdm_max_height` (the tallest video the server CDM licenses live, else `null`), `client`, `actions`, `created_at` and `last_accessed` (ISO 8601) with `created_ts` and `last_accessed_ts` (Unix epoch, the same clock as log `ts`), `age_seconds`, `idle_seconds`, `log_seq`. `client` is whatever the remote client sent as `client` in its session create request. The CLI sends `version`, `code_hash` (the commit the client runs, `null` when its source cannot be read), `platform` and `argv`. `argv` is the command line the user ran: proxy and URL userinfo, secret query parameters and credential values become `***`, home and install paths shorten as in the logs, and the line is cut at 3000 characters. An older client sends less or nothing and the field is `{}`. `log_seq` is the last sequence number in the remote session's service log - poll `/api/dashboard/sessions/{id}/logs` when it changes. `actions` is the session's request log, newest last, capped at 500: `ts`, `method`, `action` (`titles`, `tracks`, `segments`, `license`, `prompt`, …), `query`, `status`, `ms`, `bytes_in`, `bytes_out`. |
+| `/api/dashboard/sessions` | Every live remote session: `id`, `owner` (username or masked key), `creator_ip`, `service`, `title_id`, `titles`, `tracks`, `title` (the display name of the title the client is on: the last one it asked tracks for, else the first resolved title), `auth_status`, `auth_error`, `server_account` (the server profile lent to the remote session, else `null`), `server_cdm` (`false` when the client's own device licenses the remote session), `server_cdm_max_height` (the tallest video the server CDM licenses live, else `null`), `client`, `actions`, `created_at` and `last_accessed` (ISO 8601) with `created_ts` and `last_accessed_ts` (Unix epoch, the same clock as log `ts`), `age_seconds`, `idle_seconds`, `log_seq`. `client` is what the remote client sent as `client` in its session create request, or `{}` when that is over 4096 bytes of JSON. The server removes a `discord_id` that the client sent. On an API key with `shared: true`, the server sets `discord_id` to the `X-Client-Id` value of the create request. The CLI sends `version`, `code_hash` (the commit the client runs, `null` when its source cannot be read), `platform` and `argv`. `argv` is the command line the user ran: proxy and URL userinfo, secret query parameters and credential values become `***`, home and install paths shorten as in the logs, and the line is cut at 3000 characters. An older client sends less or nothing and the field is `{}`. `log_seq` is the last sequence number in the remote session's service log - poll `/api/dashboard/sessions/{id}/logs` when it changes. `actions` is the session's request log, newest last, capped at 500. It holds only the requests from the API key, address and, on a shared API key, `X-Client-Id` value that hold the remote session: `ts`, `method`, `action` (`titles`, `tracks`, `segments`, `license`, …), `query`, `status`, `ms`, `bytes_in`, `bytes_out`. |
 | `/api/dashboard/jobs` | Every download job with full detail, regardless of owner. Empty in `--remote-only` mode. |
 | `/api/dashboard/logs` | `{"seq": N, "records": [...]}`: the last 1000 log records. `?since=<seq>` returns only newer records; `?level=WARNING` sets the minimum level; `?logger=serve` keeps one logger and its children. `ts` is a Unix epoch in seconds. |
 | `/api/dashboard/cdm-logs` | `{"seq": N, "records": [...], "sessions": [...]}`: the last 5000 calls to the Widevine and PlayReady CDM device routes, and the open sessions of each device. `?since=<seq>` returns only newer records. See [CDM calls](#cdm-calls). |
@@ -69,13 +72,13 @@ characters of the API key.
 ## Event stream
 
 `/api/dashboard/events` sends a `stats` event (the same body as `/status`) on connect and
-then every 5 seconds, so the connection stays alive and the counters stay current. Between
-those it sends:
+then every 5 seconds, so the connection stays alive and the counters stay current. The server
+closes the connection when it stops. Between those it sends:
 
 | Event | Data |
 |-------|------|
 | `log` | One log record: `seq`, `ts`, `level`, `logger`, `msg`. |
-| `session` | `action` (`create`, `update` on every request the session makes and when titles or tracks load, or `delete`) plus the remote session summary. The `update` for a request carries that request as `action_entry` and has no `actions`: append it to the log you hold, capped at 500. Every other event is a complete snapshot with `actions`. A `delete` also carries `reason`: `closed` (the client ended it), `expired` (TTL sweep) or `evicted` (`max_sessions` reached). A session opened by `--skip-dl` can live only a few seconds, so a UI that wants history must keep its own record of these events. |
+| `session` | `action` (`create`, `update` on every request from the API key, address and, on a shared API key, `X-Client-Id` value that hold the remote session, and when titles or tracks load, or `delete`) plus the remote session summary. The `update` for a request carries that request as `action_entry` and has no `actions`: append it to the log you hold, capped at 500. Every other event is a complete snapshot with `actions`. A `delete` also carries `reason`: `closed` (the client ended it), `expired` (TTL sweep) or `evicted` (`max_sessions` reached). A session opened by `--skip-dl` can live only a few seconds, so a UI that wants history must keep its own record of these events. |
 | `job` | `event` (`queued`, `progress`, `status`, or the terminal status) plus the full job object. |
 | `service` | `action` (`staged`, `applied` or `failed`) and `tags`, the services it applies to. A `failed` action carries `errors` and an empty `tags`. Refetch `/api/dashboard/services` when one arrives, instead of polling for a reload. |
 
@@ -108,12 +111,12 @@ GET /api/dashboard/sessions/{session_id}/logs?since=12
 ```
 
 The field name is `records`, the same one `/api/dashboard/logs` uses, so one dashboard reads
-both logs the same way. Each record has the shape the client route `/api/session/{id}/logs`
-returns. `last_seq` is the buffer's own last sequence number, so an empty page still reports
+both logs the same way. Each record has the fields of a `log` message on the remote session
+channel. `last_seq` is the buffer's own last sequence number, so an empty page still reports
 the true value.
 
-Reading is a cursor read, not a drain: the client draining the same buffer still gets every
-record. It also does not refresh the remote session's idle timer, so polling a remote session here
+Reading is a cursor read, not a drain: the remote session channel still sends every record to
+the client. It also does not refresh the remote session's idle timer, so polling a remote session here
 never keeps it alive or makes it look active.
 
 !!! note "`log_seq` is a poll trigger, not a push"

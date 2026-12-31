@@ -1,18 +1,15 @@
 import logging
 import time
-from abc import ABCMeta, abstractmethod
-from collections.abc import Callable, Generator
+from abc import abstractmethod
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 if TYPE_CHECKING:
     from unshackle.core.api.input_bridge import InputBridge
-    from unshackle.core.drm.cbcs import SampleDecrypter
 
 import click
-import m3u8
 import requests
 from requests.adapters import HTTPAdapter, Retry
 from rich.padding import Padding
@@ -20,12 +17,12 @@ from rich.rule import Rule
 
 from unshackle.core.cacher import Cacher
 from unshackle.core.config import config
-from unshackle.core.console import console, prompt_user, show_notice
-from unshackle.core.constants import AnyTrack
+from unshackle.core.console import console, prompt_user, show_notice, show_qr
+from unshackle.core.constants import DownloadCancelled
 from unshackle.core.credential import Credential
-from unshackle.core.drm import DRM_T
-from unshackle.core.proxies.basic import Basic
+from unshackle.core.launch import launch_keys
 from unshackle.core.proxies.resolve import pick_proxy
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.search_result import SearchResult
 from unshackle.core.session import (
     BACKOFF_FACTOR,
@@ -36,15 +33,15 @@ from unshackle.core.session import (
     READ_TIMEOUT,
     RETRY_METHODS,
     STATUS_FORCELIST,
+    record_requests,
 )
-from unshackle.core.title_cacher import TitleCacher, get_account_hash
+from unshackle.core.title_cacher import TitleCacher
+from unshackle.core.title_source import TitleSource
 from unshackle.core.titles import Title_T, Titles_T, remap_titles
 from unshackle.core.tracks import Chapters, Tracks
-from unshackle.core.tracks.video import Video
-from unshackle.core.utilities import declared_kwargs
+from unshackle.core.tracks.video import HYBRID_BASE_RANGES, Video
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.ip_info import get_ip_info, verify_proxy_exit
-from unshackle.core.utils.redact import mask_proxy
 
 DEFAULT_TIMEOUT = (CONNECT_TIMEOUT, READ_TIMEOUT)
 
@@ -119,6 +116,9 @@ class TrackRequest:
     Attributes:
         codecs: Requested codecs from CLI. Empty list means no filter (accept any).
         ranges: Requested ranges from CLI. Defaults to [SDR].
+        best_available: `--best-available`: take the best variant when a requested one is missing.
+        generate_dv: `--generate-dv`: make Dolby Vision when a title has no DV track, or for an HDR10 or HDR10P
+            base alone.
     """
 
     codecs: list[Video.Codec] = field(default_factory=list)
@@ -127,44 +127,80 @@ class TrackRequest:
     generate_dv: bool = False
 
 
-def sanitize_proxy_for_log(uri: Optional[str], mask_host: bool = False) -> Optional[str]:
-    """
-    Sanitise a proxy URI for logs by masking any embedded userinfo (username/password).
-
-    ``serve`` sends these log lines to the client of a remote session, so the mask is
-    unconditional and debug mode never lifts it. ``mask_host`` hides the hostname as
-    well, for a proxy that came from the user-supplied ``Basic`` proxy provider.
-    """
-    if uri is None:
-        return None
-    if not isinstance(uri, str):
-        return str(uri)
-    return mask_proxy(uri, mask_host=mask_host, allow_debug=False)
-
-
 T = TypeVar("T")
 
 
-class Service(metaclass=ABCMeta):
+class Service(TitleSource):
     """The Service Base Class.
 
     A Service must define the abstract methods. The rest are optional overrides that fall back to the base
     implementation when a Service does not define them. The main flow operates the HTTP session and
     authentication methods first, then titles, then tracks and chapters. The license callbacks operate later
     still, during track download.
+
+    Attributes:
+        ALIASES: Other tags of the service, matched without case.
+        GEOFENCE: Region codes the service needs; empty means any region. With no `--proxy` and this machine
+            outside them, the service fetches a proxy to the first one that `GEOBLOCK` allows.
+        GEOBLOCK: Region codes where the service refuses to work; it works in every other region.
+        ANONYMOUS_SEARCH: `search()` needs no login, so a search skips the cookies and `authenticate()`.
+        ANONYMOUS_LIST_TITLES: `get_titles()` needs no login, so `dl --list-titles` and the list-titles endpoint skip the
+            cookies and `authenticate()`. Over `--remote` the login stays.
+        VAULT_TAG: The key vault namespace, when it is not the tag of the service, such as to share one vault.
+        AUTH_METHODS: The accepted logins (`"cookies"`, `"credentials"`); when None, the REST `/services`
+            endpoint reads them from `authenticate()`.
+        CLIENT_CONFIG: Config keys of a device identity that a remote client gives when its own device licenses;
+            the server does not give its own values of these keys to that remote session.
+        SERVER_DEVICE_OPTIONS: Service options that make the service call `cdm.lend_server_device()`. With one
+            set, a remote session keeps the server CDM and the first device that the server's `cdm` entry gives
+            for its height.
+        IDENTITY_CACHE: Cache key prefixes of state built from the device identity, never login state. When the
+            server's device licenses, a remote session keeps them on the server, per API key.
+        NO_SUBTITLES: The service has no subtitles; dl drops its subtitle tracks and skips the caption extraction.
+            `get_tracks()` can set it for one title.
+        ANIME: The catalogue is anime, so metadata lookups try AniList before the configured order.
+            `Title.anime` overrides it.
+        METADATA_PROVIDER: The metadata provider that lookups try first, such as `"tmdb"`. It never adds a
+            provider that `metadata_providers` leaves out. `Title.metadata_provider` overrides it.
+        DAILY: The catalogue is date-based, so dl names episodes by air date. `Title.daily` overrides it.
+        LICENSE_FIRST: Every run of the service licenses each track of a title before any track downloads, as with
+            `dl --license-first`, locally and over `--remote`. The user cannot turn it off; `--skip-dl` skips it.
+        cdm_client: The client kind the service uses, such as `"tv"` or `"web"`; it picks the device of a `cdm` entry
+            keyed by it. Set it when the service knows it: in `__init__`, `authenticate()` or `get_tracks()`.
+        cdm_clients: The client kinds the run can license with, in lower case, such as `("tv", "web")`: the client keys
+            of the `cdm` entry that the licence reads. Core sets it before `__init__` runs. Read it to pick a client
+            path, then set `cdm_client` to the kind of that path.
+        config (dict): The `config.yaml` of the service with the `services.<TAG>` block of `unshackle.yaml`
+            merged over it.
+        log (logging.Logger): A logger named after the service class.
+        session (requests.Session): The HTTP session from `get_session()`, with the proxy of the run.
+            Send every request through it.
+        cache (Cacher): A key/value `Cacher` for the service, such as for login tokens.
+        title_cache: The `TitleCacher` that `get_titles_cached` uses, per region and account.
+        cache_dir (Path): `config.directories.cache / <class name>`.
+        ctx (click.Context): The Click context of the run.
+        credential: The `Credential` that `authenticate()` gets, else None.
+        current_region (str | None): The two-letter region of the proxy exit or of this machine, else None.
+        track_request (TrackRequest): The `TrackRequest` from the CLI. A service can change it in its `__init__`.
     """
 
     ALIASES: tuple[str, ...] = ()
     GEOFENCE: tuple[str, ...] = ()
     GEOBLOCK: tuple[str, ...] = ()
-    ANIME: bool = False
-    DAILY: bool = False
     ANONYMOUS_SEARCH: bool = False
-    VAULT_TAG: Optional[str] = None
-    AUTH_METHODS: Optional[tuple[str, ...]] = None
+    ANONYMOUS_LIST_TITLES: bool = False
+    VAULT_TAG: str | None = None
+    AUTH_METHODS: tuple[str, ...] | None = None
     CLIENT_CONFIG: tuple[str, ...] = ()
     SERVER_DEVICE_OPTIONS: tuple[str, ...] = ()
     IDENTITY_CACHE: tuple[str, ...] = ()
+    cdm_client: str | None = None
+    cdm_clients: tuple[str, ...] = ()
+
+    def __new__(cls, ctx: click.Context | None = None, *args: Any, **kwargs: Any) -> Self:
+        service = super().__new__(cls)
+        service.cdm_clients = tuple(getattr(getattr(ctx, "obj", None), "cdm_clients", ()))
+        return service
 
     def __init__(self, ctx: click.Context) -> None:
         console.print(Padding(Rule(f"[rule.text]Service: {self.__class__.__name__}"), (1, 2)))
@@ -174,14 +210,15 @@ class Service(metaclass=ABCMeta):
         self.log = logging.getLogger(self.__class__.__name__)
 
         self.session = self.get_session()
+        record_requests(self.session)
         self.cache = Cacher(self.__class__.__name__)
-        self.title_cache = TitleCacher(self.__class__.__name__)
+        self.title_cache: TitleCacher = TitleCacher(self.__class__.__name__)
         self.cache_dir = config.directories.cache / self.__class__.__name__
 
         self.ctx = ctx
-        self.credential: Optional[Credential] = None
+        self.credential: Credential | None = None
         self.current_region = None
-        self._input_bridge: Optional[InputBridge] = None
+        self._input_bridge: InputBridge | None = None
 
         vcodec = ctx.parent.params.get("vcodec") if ctx.parent else None
         range_ = ctx.parent.params.get("range_") if ctx.parent else None
@@ -194,43 +231,10 @@ class Service(metaclass=ABCMeta):
             generate_dv=bool(generate_dv),
         )
 
-        whose = "the server's" if ctx.parent and ctx.parent.params.get("served") else "your"
+        keys = launch_keys(ctx)
+        whose = "the server's" if keys.get("served") else "your"
         if not ctx.parent or not ctx.parent.params.get("no_proxy"):
-            if ctx.parent:
-                proxy = ctx.parent.params["proxy"]
-                proxy_query = ctx.parent.params.get("proxy_query")
-                proxy_provider_name = ctx.parent.params.get("proxy_provider")
-            else:
-                proxy = None
-                proxy_query = None
-                proxy_provider_name = None
-
-            service_name = self.__class__.__name__
-            service_config_dict = config.services.get(service_name, {})
-            proxy_map = service_config_dict.get("proxy_map", {})
-
-            if proxy_map and proxy_query:
-                if proxy_provider_name:
-                    full_proxy_key = f"{proxy_provider_name}:{proxy_query}"
-                else:
-                    full_proxy_key = proxy_query
-
-                mapped_value = proxy_map.get(full_proxy_key)
-                if mapped_value:
-                    self.log.info(
-                        f"Found service-specific proxy mapping: {full_proxy_key} -> {sanitize_proxy_for_log(mapped_value)}"
-                    )
-                    try:
-                        proxy_provider, proxy = pick_proxy(ctx.obj.proxy_providers, mapped_value, proxy_provider_name)
-                        self.log.info(
-                            f"Using mapped proxy from {proxy_provider.__class__.__name__}: "
-                            f"{sanitize_proxy_for_log(proxy, mask_host=isinstance(proxy_provider, Basic))}"
-                        )
-                    except ValueError:
-                        self.log.warning(
-                            f"No provider could resolve mapped value '{sanitize_proxy_for_log(mapped_value)}', using default"
-                        )
-
+            proxy = ctx.parent.params["proxy"] if ctx.parent else None
             if not proxy:
                 with console.status("Checking if current region is Geoblocked...", spinner="dots"):
                     if self.GEOFENCE or self.GEOBLOCK:
@@ -241,8 +245,11 @@ class Service(metaclass=ABCMeta):
                             elif self.is_region_allowed(current_region):
                                 self.log.info("Service is not Geoblocked in your region")
                             elif not (fence_targets := [x for x in self.GEOFENCE if self.is_region_allowed(x)]):
-                                raise click.ClickException(
-                                    f"Service is not available in {whose} region ({current_region.upper()})"
+                                raise coded(
+                                    click.ClickException(
+                                        f"Service is not available in {whose} region ({current_region.upper()})"
+                                    ),
+                                    APIErrorCode.GEOFENCE,
                                 )
                             else:
                                 requested_proxy = fence_targets[0]
@@ -265,11 +272,18 @@ class Service(metaclass=ABCMeta):
                 self.session.proxies.update({"all": proxy})
                 if isinstance(self.session, requests.Session):
                     run_proxy.pin(self.session)
-                exit_region = verify_proxy_exit(self.session).get("country")
-                self.current_region = exit_region
-                if exit_region and any(x.lower() == exit_region.lower() for x in self.GEOBLOCK):
-                    raise click.ClickException(
-                        f"Service is not available in {whose} proxy's region ({exit_region.upper()})"
+                self.current_region = verify_proxy_exit(self.session).get("country")
+                region = (self.current_region or "").upper()
+                blocked = [x.upper() for x in self.GEOBLOCK or ()]
+                if region and region in blocked:
+                    raise coded(
+                        click.ClickException(f"Service is not available in {whose} proxy's region ({region})"),
+                        APIErrorCode.GEOFENCE,
+                    )
+                fence = [x.upper() for x in self.GEOFENCE or () if x.upper() not in blocked]
+                if region and fence and region not in fence:
+                    self.log.warning(
+                        f"Proxy exit region {region} is outside the regions of the service ({', '.join(fence)})"
                     )
             else:
                 try:
@@ -281,8 +295,13 @@ class Service(metaclass=ABCMeta):
 
         run_proxy.watch(type(self), run_proxy.proxy_of(self.session))
 
+    @property
+    def login_cookies(self) -> CookieJar | None:
+        """The HTTP session cookies, which dl saves to the profile's cookie file after each title."""
+        return self.session.cookies
+
     @classmethod
-    def is_region_allowed(cls, region: Optional[str]) -> bool:
+    def is_region_allowed(cls, region: str | None) -> bool:
         """True when an exit IP in `region` (two-letter region code, any case) can use the service.
 
         An unknown region (None or empty) is allowed, because there is nothing to compare.
@@ -331,19 +350,34 @@ class Service(metaclass=ABCMeta):
             held = {Tracks.signature(track) for track in all_tracks}
             all_tracks.add([track for track in tracks if Tracks.signature(track) not in held], warn_only=True)
 
-        codecs: Sequence[Optional[Video.Codec]] = self.track_request.codecs or [None]
+        codecs: Sequence[Video.Codec | None] = self.track_request.codecs or [None]
         ranges = self.track_request.ranges or [Video.Range.SDR]
 
         for range_val in ranges:
             if range_val == Video.Range.HYBRID:
                 for codec_val in codecs:
+                    hdr_error: ValueError | SystemExit | None = None
                     try:
                         hdr_tracks = fetch_fn(title, codec=codec_val, range_=Video.Range.HDR10)
                     except (ValueError, SystemExit) as e:
+                        hdr_error, hdr_tracks = e, Tracks()
+                    if not any(v.range in HYBRID_BASE_RANGES for v in hdr_tracks.videos):
+                        try:
+                            vivid_tracks = fetch_fn(title, codec=codec_val, range_=Video.Range.VIVID)
+                        except DownloadCancelled:
+                            raise
+                        except (Exception, SystemExit) as e:
+                            self.log.debug(f"No HDR Vivid manifest for HYBRID: {e!r}")
+                            vivid_tracks = Tracks()
+                        if any(v.range == Video.Range.VIVID for v in vivid_tracks.videos):
+                            if not hdr_error:
+                                merge(hdr_tracks)
+                            hdr_error, hdr_tracks = None, vivid_tracks
+                    if hdr_error:
                         if self.track_request.best_available:
-                            self.log.warning(f" - HDR10 not available for HYBRID, skipping ({e})")
+                            self.log.warning(f" - HDR10 not available for HYBRID, skipping ({hdr_error})")
                             continue
-                        raise
+                        raise hdr_error
                     merge(hdr_tracks)
 
                     try:
@@ -412,14 +446,14 @@ class Service(metaclass=ABCMeta):
         """
         return []
 
-    def authenticate(self, cookies: Optional[CookieJar] = None, credential: Optional[Credential] = None) -> None:
+    def authenticate(self, cookies: CookieJar | None = None, credential: Credential | None = None) -> None:
         """
         Authenticate the Service with Cookies and/or Credentials (Email/Username and Password).
 
         This is effectively a login() function. Any API calls or object initializations
         needing to be made, should be made here. unshackle operates this method before
-        any of the following abstract functions. The one exception is a search on a
-        Service that sets ``ANONYMOUS_SEARCH``, which does not operate this method.
+        any of the following abstract functions. The exceptions are a search on a Service
+        that sets ``ANONYMOUS_SEARCH`` and a title list on one that sets ``ANONYMOUS_LIST_TITLES``.
 
         You should avoid storing or using the Credential outside this function.
         Make any calls you need for any Cookies, Tokens, or such, then use those.
@@ -434,19 +468,20 @@ class Service(metaclass=ABCMeta):
 
         self.credential = credential
 
-    def request_input(self, prompt: str) -> str:
+    def request_input(self, prompt: str, qr: str | None = None) -> str:
         """Request interactive input from the user.
 
         Locally, prompts through the shared rich console so the prompt renders alongside
-        Live progress. A remote-dl session relays it through its :class:`InputBridge`, and a
+        Live progress. A remote session relays it through its :class:`InputBridge`, and a
         REST download job relays it through ``prompt_user`` to the job's ``input_prompt``.
+        *qr* is the text of a QR code for the user to scan; the terminal that asks the user draws it.
         """
         if self._input_bridge is not None:
-            return self._input_bridge.request_input(prompt)
-        return prompt_user(prompt)
+            return self._input_bridge.request_input(prompt, qr=qr)
+        return prompt_user(prompt, qr)
 
     def wait_for_approval(
-        self, message: str, check: Callable[[], Optional[T]], timeout: float, interval: float = 3.0
+        self, message: str, check: Callable[[], T | None], timeout: float, interval: float = 3.0, qr: str | None = None
     ) -> T:
         """Show ``message``, then call ``check`` until it returns a value.
 
@@ -454,9 +489,12 @@ class Service(metaclass=ABCMeta):
         ``check`` returns None while the approval is pending, and must return within a few
         seconds. Raises TimeoutError after ``timeout`` seconds, and RuntimeError when the
         remote session no longer exists. A REST download job shows ``message`` as its ``notice``.
+        *qr* is the text of a QR code for the user to scan; a remote client gets it with the log record of ``message``.
         """
-        self.log.info(message)
-        show_notice(message)
+        self.log.info(message, extra={"qr": qr})
+        if qr and self._input_bridge is None:
+            show_qr(qr)
+        show_notice(message, qr)
         deadline = time.monotonic() + timeout
         try:
             while True:
@@ -466,7 +504,7 @@ class Service(metaclass=ABCMeta):
                 if result is not None:
                     return result
                 if time.monotonic() + interval >= deadline:
-                    raise TimeoutError(f"No approval within {timeout:.0f}s")
+                    raise coded(TimeoutError(f"No approval within {timeout:.0f}s"), APIErrorCode.AUTH_FAILED)
                 time.sleep(interval)
         finally:
             show_notice(None)
@@ -481,85 +519,6 @@ class Service(metaclass=ABCMeta):
         unshackle displays the search results in the order yielded.
         """
         raise NotImplementedError(f"Search functionality has not been implemented by {self.__class__.__name__}")
-
-    def get_widevine_service_certificate(
-        self, *, challenge: bytes, title: Title_T, track: AnyTrack
-    ) -> Optional[Union[bytes, str]]:
-        """
-        Get the Widevine Service Certificate used for Privacy Mode.
-
-        :param challenge: The service challenge, providing this to a License endpoint should return the
-            privacy certificate that the service uses.
-        :param title: The current `Title` from get_titles that unshackle processes now. unshackle
-            gives this in case it holds data you need, for example for an HTTP request.
-        :param track: The current `Track` needing decryption. Provided for same reason as `title`.
-        :return: The Service Privacy Certificate as Bytes or a Base64 string. Do not Base64 Encode or
-            Decode the data, return as is to reduce unnecessary computations.
-        """
-
-    def get_widevine_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> Optional[Union[bytes, str]]:
-        """
-        Get a Widevine License message by sending a License Request (challenge).
-
-        This License message contains the encrypted content keys and will be
-        read by the Cdm and decrypted.
-
-        This is a very important request to get correct. A bad, unexpected, or missing
-        value in the request can cause the service to detect your CDM device.
-        The service can then ban, revoke, disable, or downgrade that device.
-
-        :param challenge: The license challenge from the Widevine CDM.
-        :param title: The current `Title` from get_titles that unshackle processes now. unshackle
-            gives this in case it holds data you need, for example for an HTTP request.
-        :param track: The current `Track` needing decryption. Provided for same reason as `title`.
-        :return: The License response as Bytes or a Base64 string. Do not Base64 Encode or
-            Decode the data, return as is to reduce unnecessary computations.
-        """
-
-    def get_playready_license(
-        self, *, challenge: bytes, title: Title_T, track: AnyTrack
-    ) -> Optional[Union[bytes, str]]:
-        """
-        Get a PlayReady License message by sending a License Request (challenge).
-
-        This License message contains the encrypted content keys and will be
-        read by the CDM and decrypted.
-
-        This is a very important request to get correct. A bad, unexpected, or missing
-        value in the request can cause the service to detect your CDM device.
-        The service can then ban, revoke, disable, or downgrade that device.
-
-        :param challenge: The license challenge from the PlayReady CDM.
-        :param title: The current `Title` from get_titles that unshackle processes now. unshackle
-            gives this in case it holds data you need, for example for an HTTP request.
-        :param track: The current `Track` needing decryption. Provided for same reason as `title`.
-        :return: The License response as Bytes or a Base64 string. Do not Base64 Encode or
-            Decode the data, return as is to reduce unnecessary computations.
-        """
-        return self.get_widevine_license(
-            **declared_kwargs(self.get_widevine_license, {"challenge": challenge, "title": title, "track": track})
-        )
-
-    def get_clearkey_license(
-        self, *, challenge: bytes, title: Title_T, track: AnyTrack
-    ) -> Optional[Union[bytes, str, dict]]:
-        """
-        Get a W3C ClearKey License (JWK Set) by sending a License Request (challenge).
-
-        Used for DASH `org.w3.clearkey` tracks. unshackle uses no CDM here: the challenge is
-        the W3C EME JSON license request, e.g. ``{"kids": ["<base64url>"], "type": "temporary"}``,
-        and the license is a JWK Set, e.g. ``{"keys": [{"kty": "oct", "k": "...", "kid": "..."}]}``.
-
-        :param challenge: The JSON license request bytes to POST to the license server.
-        :param title: The current `Title` from get_titles that unshackle processes now. unshackle
-            gives this in case it holds data you need, for example for an HTTP request.
-        :param track: The current `Track` needing decryption. Provided for same reason as `title`.
-        :return: The JWK Set license as a dict, JSON str, or raw bytes. Return None (the default)
-            to let the framework POST the challenge to the manifest-provided Laurl, if any.
-            Services with no license server can instead pre-populate the DRM object's
-            `signatures` in get_tracks.
-        """
-        return None
 
     @abstractmethod
     def get_titles(self) -> Titles_T:
@@ -576,7 +535,7 @@ class Service(metaclass=ABCMeta):
         This can be useful to store information on each title that you need later, like any sub-asset IDs, or such.
         """
 
-    def get_titles_cached(self, title_id: Optional[str] = None) -> Titles_T:
+    def get_titles_cached(self, title_id: str | None = None) -> Titles_T:
         """
         Cached wrapper around get_titles() to reduce redundant API calls.
 
@@ -590,14 +549,12 @@ class Service(metaclass=ABCMeta):
         Returns:
             Titles object (Movies, Series, or Album)
         """
+        identity = self.cache_identity()
         if title_id is None:
-            if hasattr(self, "title"):
-                title_id = self.title
-            elif hasattr(self, "title_id"):
-                title_id = self.title_id
-            else:
-                self.log.debug("Cannot determine title_id for caching, bypassing cache")
-                return self.apply_title_map(self.get_titles())
+            title_id = identity.title_id
+        if title_id is None:
+            self.log.debug("Cannot determine title_id for caching, bypassing cache")
+            return self.apply_title_map(self.get_titles())
 
         no_cache = False
         reset_cache = False
@@ -605,13 +562,11 @@ class Service(metaclass=ABCMeta):
             no_cache = self.ctx.parent.params.get("no_cache", False)
             reset_cache = self.ctx.parent.params.get("reset_cache", False)
 
-        account_hash = get_account_hash(self.credential)
-
         titles = self.title_cache.get_cached_titles(
             title_id=str(title_id),
             fetch_function=self.get_titles,
-            region=self.current_region,
-            account_hash=account_hash,
+            region=identity.region,
+            account_hash=identity.account_hash,
             no_cache=no_cache,
             reset_cache=reset_cache,
         )
@@ -675,66 +630,6 @@ class Service(metaclass=ABCMeta):
         You must not set Chapter names to "Chapter {n}" or such. If you (or the user)
         wants "Chapter {n}" style Chapter names (or similar) then they can use the config
         option `chapter_fallback_name`. For example, `"Chapter {i:02}"` for "Chapter 01".
-        """
-
-    def decrypts_samples(self, track: AnyTrack) -> bool:
-        """Whether this service decrypts the cbcs file of `track` after the download, through `get_sample_decrypter`."""
-        return False
-
-    def get_sample_decrypter(self, track: AnyTrack, entry: int) -> Union[bytes, "SampleDecrypter"]:
-        """The content key, or a `cbcs.SampleDecrypter`, for `stsd` entry `entry` (1-based) of `track`.
-
-        unshackle calls this only for a track `decrypts_samples` names. A remote session runs it on the
-        server, so a decrypter that needs a local process works for remote clients too.
-        """
-        raise NotImplementedError(f"{self.__class__.__name__} does not decrypt samples")
-
-    def on_segment_downloaded(self, track: AnyTrack, segment: Path) -> None:
-        """
-        Called when one of a Track's Segments has finished downloading.
-
-        Parameters:
-            track: The Track object that had a Segment downloaded.
-            segment: The Path to the downloaded Segment.
-        """
-
-    def on_track_downloaded(self, track: AnyTrack) -> None:
-        """
-        Called when a Track has finished downloading.
-
-        Parameters:
-            track: The downloaded Track object.
-        """
-
-    def on_track_decrypted(self, track: AnyTrack, drm: DRM_T, segment: Optional[m3u8.Segment] = None) -> None:
-        """
-        Called when a Track has finished decrypting.
-
-        Parameters:
-            track: The decrypted Track object.
-            drm: The DRM object it decrypted with.
-            segment: The decrypted HLS segment information. None for DASH and ISM tracks and
-                for an HLS track that merged during the download (merge_segments).
-        """
-
-    def on_track_repacked(self, track: AnyTrack) -> None:
-        """
-        Called when a Track has finished repacking.
-
-        Parameters:
-            track: The repacked Track object.
-        """
-
-    def on_track_multiplex(self, track: AnyTrack) -> None:
-        """
-        Called immediately before unshackle multiplexes a Track into a Container.
-
-        Note: Right now unshackle multiplexes only MKV containers. In the future
-        unshackle can also call this when it multiplexes to other containers like
-        MP4 with FFmpeg/mp4box.
-
-        Parameters:
-            track: The repacked Track object.
         """
 
 

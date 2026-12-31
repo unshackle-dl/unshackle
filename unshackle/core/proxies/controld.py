@@ -9,8 +9,11 @@ import socket
 import socketserver
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cached_property
-from typing import Optional
+from itertools import count
 from urllib.parse import urlsplit
 
 import requests
@@ -32,6 +35,7 @@ PREFIX = "unshackle-"
 SCHEME = "controld://"
 RESOLVER_ID = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 MAX_FORWARDERS = 64
+ACTIVITY = count()
 
 
 def doh_url(resolver: str) -> str:
@@ -151,6 +155,11 @@ def relay(source: socket.socket, sink: socket.socket) -> None:
             pass
 
 
+def dialled_itself(upstream: socket.socket) -> bool:
+    """True when the connection runs from one of this machine's addresses to the same address, such as its public IP."""
+    return upstream.getsockname()[0] == upstream.getpeername()[0]
+
+
 HOP_BY_HOP = (b"connection:", b"proxy-connection:", b"keep-alive:")
 
 
@@ -236,10 +245,17 @@ class Handler(socketserver.StreamRequestHandler):
             ip = self.server.resolver.resolve(host)
         except Exception as e:
             return self.refuse(host, port, str(e) or type(e).__name__)
+        from unshackle.core.tunnel import is_public_ip
+
+        if not is_public_ip(ip):
+            return self.refuse(host, port, f"Control D sent {host} to {ip}, which is not a public address")
         try:
             upstream = socket.create_connection((ip, port), timeout=HEAD_TIMEOUT)
         except OSError as e:
             return self.refuse(host, port, f"Control D sent {host} to {ip}, which did not answer: {e.strerror or e}")
+        if dialled_itself(upstream):
+            upstream.close()
+            return self.refuse(host, port, f"Control D sent {host} to {ip}, which is this machine")
 
         self.connection.settimeout(IDLE_TIMEOUT)
         upstream.settimeout(IDLE_TIMEOUT)
@@ -271,6 +287,30 @@ class LocalProxy(socketserver.ThreadingTCPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.resolver = resolver
         self.refused: set[tuple[str, str]] = set()
+        self.connections = 0
+        self.pins = 0
+        self.active = next(ACTIVITY)
+        self.lock = threading.Lock()
+
+    def touch(self, change: int = 0) -> None:
+        """Add `change` to the open connections and mark this forwarder as the most recently active."""
+        with self.lock:
+            self.connections += change
+            self.active = next(ACTIVITY)
+
+    def pin(self, change: int) -> None:
+        """Add `change` to the remote sessions that hold this forwarder's URI."""
+        with self.lock:
+            self.pins += change
+
+    def process_request_thread(
+        self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
+    ) -> None:
+        self.touch(1)
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.touch(-1)
 
     @property
     def uri(self) -> str:
@@ -281,6 +321,7 @@ FORWARDERS: dict[str, LocalProxy] = {}
 REGIONS: dict[str, str] = {}
 LOCATIONS: dict[str, str] = {}
 STATE = threading.Lock()
+PINNED: ContextVar[list[LocalProxy] | None] = ContextVar("controld_pinned", default=None)
 
 
 def forwarder(resolver: str) -> LocalProxy:
@@ -288,12 +329,48 @@ def forwarder(resolver: str) -> LocalProxy:
     url = doh_url(resolver)
     if url not in FORWARDERS:
         if len(FORWARDERS) >= MAX_FORWARDERS:
-            raise ValueError("Too many Control D resolvers in use in this process")
+            evict()
         server = LocalProxy(Resolver(url))
         threading.Thread(target=server.serve_forever, daemon=True, name="controld").start()
         FORWARDERS[url] = server
         log.debug(f"Listening on {server.uri}")
-    return FORWARDERS[url]
+    server = FORWARDERS[url]
+    server.touch()
+    if (held := PINNED.get()) is not None:
+        server.pin(1)
+        held.append(server)
+    return server
+
+
+@contextmanager
+def pinning(held: list[LocalProxy]) -> Iterator[None]:
+    """Pin each forwarder handed out in this block into `held`, so that evict() keeps it until unpin(held).
+
+    A thread started in the block does not inherit it.
+    """
+    token = PINNED.set(held)
+    try:
+        yield
+    finally:
+        PINNED.reset(token)
+
+
+def unpin(held: list[LocalProxy]) -> None:
+    """Release the pins of pinning(held)."""
+    while held:
+        held.pop().pin(-1)
+
+
+def evict() -> None:
+    """Shut down the least recently active forwarder that has no open connection and no pin. Hold STATE."""
+    idle = [(server.active, url) for url, server in FORWARDERS.items() if not server.connections and not server.pins]
+    if not idle:
+        raise ValueError("Too many Control D resolvers in use in this process")
+    server = FORWARDERS.pop(min(idle)[1])
+    log.debug(f"Closing the idle forwarder on {server.uri}")
+    server.shutdown()
+    server.server_close()
+    server.resolver.session.close()
 
 
 def local_proxy(uri: str) -> str:
@@ -304,11 +381,16 @@ def local_proxy(uri: str) -> str:
     API token. The client points the profile at the region; the server only resolves
     through it, from its own address.
     """
+    with STATE:
+        return forwarder(uri_resolver(uri)).uri
+
+
+def uri_resolver(uri: str) -> str:
+    """Get the resolver ID of a `controld://` proxy URI, without starting a forwarder."""
     resolver = urlsplit(uri).username or ""
     if not RESOLVER_ID.fullmatch(resolver):
         raise ValueError("A controld:// proxy needs a Control D resolver ID")
-    with STATE:
-        return forwarder(resolver.lower()).uri
+    return resolver.lower()
 
 
 def resolver_id(value: str) -> str:
@@ -324,9 +406,9 @@ class ControlD(Proxy):
         self,
         *,
         token: str,
-        profile: Optional[str] = None,
-        resolver: Optional[str] = None,
-        profiles: Optional[list[dict]] = None,
+        profile: str | None = None,
+        resolver: str | None = None,
+        profiles: list[dict] | None = None,
         max_profiles: int = 4,
     ) -> None:
         """
@@ -356,7 +438,7 @@ class ControlD(Proxy):
         self.configured = {x["profile"]: resolver_id(x["resolver"]) for x in pairs}
         self.max_profiles = max_profiles
         self.resolvers = dict(self.configured)
-        self.last_profile: Optional[str] = None
+        self.last_profile: str | None = None
 
     @cached_property
     def catalogue(self) -> list[dict]:
@@ -380,7 +462,7 @@ class ControlD(Proxy):
             log.warning(f"Could not read Control D's locations: {e}")
             return []
 
-    def location(self, query: str) -> Optional[str]:
+    def location(self, query: str) -> str | None:
         """Get the identifier of a Control D proxy location for a country or location code."""
         if not self.catalogue:
             self.catalogue = self.get_locations()
@@ -463,7 +545,7 @@ class ControlD(Proxy):
         log.info(f"Created profile {name} ({profile}) on the Control D account")
         return profile
 
-    def claim(self, query: str) -> Optional[str]:
+    def claim(self, query: str) -> str | None:
         """Point a profile at this region, unless one already is, and get its resolver ID. Hold STATE."""
         location = self.location(query)
         if not location:
@@ -485,13 +567,13 @@ class ControlD(Proxy):
         self.last_profile = profile
         return resolver
 
-    def get_proxy(self, query: str) -> Optional[str]:
+    def get_proxy(self, query: str) -> str | None:
         """Get the local HTTP proxy URI that resolves through Control D for this region."""
         with STATE:
             resolver = self.claim(query.lower())
             return forwarder(resolver).uri if resolver else None
 
-    def last_connection_display(self) -> Optional[str]:
+    def last_connection_display(self) -> str | None:
         """Name the location of the last claim, with the resolver ID masked, in place of the loopback URI."""
         location = LOCATIONS.get(self.last_profile or "")
         if not location:
@@ -500,7 +582,7 @@ class ControlD(Proxy):
         label = f"{location} - {city}" if city else location
         return f"({label}): {self.resolvers[self.last_profile][:4]}{REDACTED}@dns.controld.com"
 
-    def get_remote_proxy(self, query: str) -> Optional[str]:
+    def get_remote_proxy(self, query: str) -> str | None:
         """Get the `controld://` proxy URI for this region, for a server on another machine."""
         with STATE:
             resolver = self.claim(query.lower())

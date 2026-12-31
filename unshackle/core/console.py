@@ -4,17 +4,32 @@ import logging
 import math
 import shutil
 import sys
+import threading
+import time
 import unicodedata
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sized
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime
 from functools import lru_cache
+from itertools import pairwise
 from types import ModuleType
-from typing import IO, Any, Callable, Iterable, List, Literal, Mapping, Optional, Sized, TextIO, Union, cast
+from typing import IO, Any, Literal, Optional, TextIO, cast
 
 import rich.cells
 from rich import box
 from rich._log_render import FormatTimeCallable, LogRender
+from rich.cells import cell_len
 from rich.color import Color, blend_rgb
-from rich.console import Console, ConsoleOptions, ConsoleRenderable, HighlighterType, RenderableType, RenderResult
+from rich.console import (
+    Console,
+    ConsoleOptions,
+    ConsoleRenderable,
+    Group,
+    HighlighterType,
+    RenderableType,
+    RenderResult,
+)
+from rich.control import Control
 from rich.emoji import EmojiVariant
 from rich.highlighter import Highlighter, ReprHighlighter
 from rich.live import Live
@@ -23,6 +38,8 @@ from rich.measure import Measurement
 from rich.padding import Padding, PaddingDimensions
 from rich.panel import Panel
 from rich.progress import BarColumn, Task
+from rich.rule import Rule
+from rich.segment import ControlType, Segment, SegmentLines, Segments
 from rich.status import Status
 from rich.style import Style, StyleType
 from rich.table import Table
@@ -30,7 +47,7 @@ from rich.text import Text, TextType
 from rich.theme import Theme
 
 from unshackle.core.config import config
-from unshackle.core.themes import DEFAULT_THEME, PALETTES, apply_help_theme, resolve_palette
+from unshackle.core.themes import apply_help_theme, build_console_theme, load_active_theme
 
 
 class ComfyLogRenderer(LogRender):
@@ -38,12 +55,12 @@ class ComfyLogRenderer(LogRender):
         self,
         console: "Console",
         renderables: Iterable["ConsoleRenderable"],
-        log_time: Optional[datetime] = None,
-        time_format: Optional[Union[str, FormatTimeCallable]] = None,
+        log_time: datetime | None = None,
+        time_format: str | FormatTimeCallable | None = None,
         level: TextType = "",
-        path: Optional[str] = None,
-        line_no: Optional[int] = None,
-        link_path: Optional[str] = None,
+        path: str | None = None,
+        line_no: int | None = None,
+        link_path: str | None = None,
     ) -> "Table":
         from rich.containers import Renderables
 
@@ -56,7 +73,7 @@ class ComfyLogRenderer(LogRender):
         output.add_column(ratio=1, style="log.message", overflow="fold")
         if self.show_path and path:
             output.add_column(style="log.path")
-        row: List["RenderableType"] = []
+        row: list[RenderableType] = []
         if self.show_time:
             log_time = log_time or console.get_datetime()
             time_format = time_format or self.time_format
@@ -91,28 +108,28 @@ class ComfyLogRenderer(LogRender):
 class ComfyRichHandler(RichHandler):
     def __init__(
         self,
-        level: Union[int, str] = logging.NOTSET,
-        console: Optional[Console] = None,
+        level: int | str = logging.NOTSET,
+        console: Console | None = None,
         *,
         show_time: bool = True,
         omit_repeated_times: bool = True,
         show_level: bool = True,
         show_path: bool = True,
         enable_link_path: bool = True,
-        highlighter: Optional[Highlighter] = None,
+        highlighter: Highlighter | None = None,
         markup: bool = False,
         rich_tracebacks: bool = False,
-        tracebacks_width: Optional[int] = None,
+        tracebacks_width: int | None = None,
         tracebacks_extra_lines: int = 3,
-        tracebacks_theme: Optional[str] = None,
+        tracebacks_theme: str | None = None,
         tracebacks_word_wrap: bool = True,
         tracebacks_show_locals: bool = False,
-        tracebacks_suppress: Iterable[Union[str, ModuleType]] = (),
+        tracebacks_suppress: Iterable[str | ModuleType] = (),
         locals_max_length: int = 10,
         locals_max_string: int = 80,
-        log_time_format: Union[str, FormatTimeCallable] = "[%x %X]",
-        keywords: Optional[List[str]] = None,
-        log_renderer: Optional[LogRender] = None,
+        log_time_format: str | FormatTimeCallable = "[%x %X]",
+        keywords: list[str] | None = None,
+        log_renderer: LogRender | None = None,
     ) -> None:
         super().__init__(
             level=level,
@@ -138,6 +155,9 @@ class ComfyRichHandler(RichHandler):
         )
         if log_renderer:
             self._log_render = log_renderer
+
+
+REPR_HIGHLIGHTER = ReprHighlighter()
 
 
 class ComfyConsole(Console):
@@ -184,35 +204,35 @@ class ComfyConsole(Console):
     def __init__(
         self,
         *,
-        color_system: Optional[Literal["auto", "standard", "256", "truecolor", "windows"]] = "auto",
-        force_terminal: Optional[bool] = None,
-        force_jupyter: Optional[bool] = None,
-        force_interactive: Optional[bool] = None,
+        color_system: Literal["auto", "standard", "256", "truecolor", "windows"] | None = "auto",
+        force_terminal: bool | None = None,
+        force_jupyter: bool | None = None,
+        force_interactive: bool | None = None,
         soft_wrap: bool = False,
-        theme: Optional[Theme] = None,
+        theme: Theme | None = None,
         stderr: bool = False,
-        file: Optional[IO[str]] = None,
+        file: IO[str] | None = None,
         quiet: bool = False,
-        width: Optional[int] = None,
-        height: Optional[int] = None,
-        style: Optional[StyleType] = None,
-        no_color: Optional[bool] = None,
+        width: int | None = None,
+        height: int | None = None,
+        style: StyleType | None = None,
+        no_color: bool | None = None,
         tab_size: int = 8,
         record: bool = False,
         markup: bool = True,
         emoji: bool = True,
-        emoji_variant: Optional[EmojiVariant] = None,
+        emoji_variant: EmojiVariant | None = None,
         highlight: bool = True,
         log_time: bool = True,
         log_path: bool = True,
-        log_time_format: Union[str, FormatTimeCallable] = "[%X]",
-        highlighter: Optional["HighlighterType"] = ReprHighlighter(),
-        legacy_windows: Optional[bool] = None,
+        log_time_format: str | FormatTimeCallable = "[%X]",
+        highlighter: Optional["HighlighterType"] = REPR_HIGHLIGHTER,
+        legacy_windows: bool | None = None,
         safe_box: bool = True,
-        get_datetime: Optional[Callable[[], datetime]] = None,
-        get_time: Optional[Callable[[], float]] = None,
-        _environ: Optional[Mapping[str, str]] = None,
-        log_renderer: Optional[LogRender] = None,
+        get_datetime: Callable[[], datetime] | None = None,
+        get_time: Callable[[], float] | None = None,
+        _environ: Mapping[str, str] | None = None,
+        log_renderer: LogRender | None = None,
     ) -> None:
         super().__init__(
             color_system=color_system,
@@ -246,6 +266,28 @@ class ComfyConsole(Console):
         )
         if log_renderer:
             self._log_render = log_renderer
+        self._live_locks = threading.local()
+
+    def __enter__(self) -> "ComfyConsole":
+        """Hold the root live area's lock until this thread's outermost write ends, as a repaint does. A repaint by
+        the refresh thread between the render and the write of a print that changed the frame height leaves a stale
+        row."""
+        roots = self._live_stack[:1]
+        lock: AbstractContextManager[Any] = roots[0]._lock if roots else nullcontext()
+        lock.__enter__()
+        try:
+            super().__enter__()
+        except BaseException:
+            lock.__exit__(None, None, None)
+            raise
+        self._live_locks.__dict__.setdefault("held", []).append(lock)
+        return self
+
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
+        try:
+            super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self._live_locks.held.pop().__exit__(None, None, None)
 
     def status(  # type: ignore[override]
         self,
@@ -256,7 +298,7 @@ class ComfyConsole(Console):
         speed: float = 1.0,
         refresh_per_second: float = 12.5,
         pad: PaddingDimensions = (0, 5),
-    ) -> Union[Live, Status]:
+    ) -> Live | Status:
         """Display a comfy status and spinner.
 
         Args:
@@ -303,13 +345,17 @@ class ComfyConsole(Console):
         markup: bool = True,
         emoji: bool = True,
         password: bool = False,
-        stream: Optional[TextIO] = None,
+        stream: TextIO | None = None,
     ) -> str:
-        """Displays a prompt and waits for input from the user, temporarily pausing any active Live displays."""
+        """Displays a prompt and waits for input from the user, temporarily pausing any active Live displays.
+
+        A paused live forgets the height it drew, so its restart does not move up over the prompt and erase it.
+        """
         active_lives = list(self._live_stack)
 
-        for live in active_lives:
+        for live in reversed(active_lives):
             live.stop()
+            live._live_render._shape = None
 
         try:
             return super().input(
@@ -320,74 +366,378 @@ class ComfyConsole(Console):
                 stream=stream,
             )
         finally:
-            for live in reversed(active_lives):
+            for live in active_lives:
                 live.start()
 
 
-primary_scheme: dict[str, str] = resolve_palette(config.theme) or {}
-if not primary_scheme:
-    logging.getLogger("console").warning(
-        "Unknown theme %r, falling back to %s (available: %s)",
-        config.theme,
-        DEFAULT_THEME,
-        ", ".join(PALETTES),
-    )
-    primary_scheme = dict(PALETTES[DEFAULT_THEME])
+active_theme, (primary_scheme, theme_styles, theme_gradients) = load_active_theme(config.theme)
 apply_help_theme(primary_scheme)
-primary_scheme["none"] = primary_scheme["text"]
-primary_scheme["grey23"] = primary_scheme["black"]
-primary_scheme["magenta"] = primary_scheme["pink"]
-primary_scheme["bright_red"] = primary_scheme["red"]
-primary_scheme["bright_green"] = primary_scheme["green"]
-primary_scheme["bright_yellow"] = primary_scheme["yellow"]
-primary_scheme["bright_blue"] = primary_scheme["blue"]
-primary_scheme["bright_magenta"] = primary_scheme["pink"]
-primary_scheme["bright_cyan"] = primary_scheme["cyan"]
-if config.set_terminal_bg:
-    primary_scheme["none"] += f" on {primary_scheme['bg']}"
 
-custom_colors = {"ascii.art": primary_scheme["pink"]}
-if config.set_terminal_bg:
-    custom_colors["ascii.art"] += f" on {primary_scheme['bg']}"
+
+@contextmanager
+def use_gradients(gradients: dict[str, Any]) -> Iterator[None]:
+    """Draw with another theme's gradients for the duration, as `env theme NAME` does."""
+    global theme_gradients
+    saved, theme_gradients = theme_gradients, gradients
+    try:
+        yield
+    finally:
+        theme_gradients = saved
+
+
+@lru_cache(maxsize=32)
+def gradient_lut(stops: tuple[str, ...], size: int = 64, cyclic: bool = False) -> list[Style]:
+    """Blend colour stops into *size* evenly spaced styles. *cyclic* blends the last stop back into the first."""
+    colours = [Color.parse(stop).get_truecolor() for stop in stops]
+    if cyclic:
+        colours.append(colours[0])
+    if len(colours) == 1:
+        return [Style(color=Color.from_triplet(colours[0]))]
+    lut = []
+    for i in range(size):
+        t = i / (size - 1) * (len(colours) - 1)
+        n = min(int(t), len(colours) - 2)
+        lut.append(Style(color=Color.from_triplet(blend_rgb(colours[n], colours[n + 1], t - n))))
+    return lut
+
+
+class Gradient:
+    """Draw *renderable*, then recolour the cells drawn in *style*'s colour along the theme's *surface* gradient.
+
+    With *frame_only*, only the box-drawing characters on the outer edge change, so a panel's title and the lines inside
+    keep their colours, even a tree guide drawn in the border's colour. Each recoloured cell carries its place along the
+    gradient in its style's meta, so `slide_gradients` can animate the drawn lines.
+    """
+
+    def __init__(
+        self,
+        renderable: RenderableType,
+        surface: str,
+        style: StyleType,
+        frame_only: bool = False,
+        direction: str | None = None,
+    ) -> None:
+        self.renderable = renderable
+        self.surface = surface
+        self.style = style
+        self.frame_only = frame_only
+        self.direction = direction
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        stops = theme_gradients.get(self.surface)
+        if not stops:
+            yield self.renderable
+            return
+        colour = console.get_style(self.style).color
+        lines = console.render_lines(self.renderable, options, pad=False, new_lines=True)
+
+        def candidate(segment: Segment) -> bool:
+            return not segment.control and segment.style is not None and segment.style.color == colour
+
+        def characters(line: list[Segment]) -> Iterator[tuple[int, Segment, str]]:
+            x = 0
+            for segment in line:
+                for character in segment.text if candidate(segment) else [segment.text]:
+                    yield x, segment, character
+                    x += cell_len(character)
+
+        marks = [
+            (x, y, character)
+            for y, line in enumerate(lines)
+            for x, segment, character in characters(line)
+            if candidate(segment) and character.strip()
+        ]
+        cells = {(x, y) for x, y, _ in marks}
+        if self.frame_only:
+            boxes = [(x, y) for x, y, character in marks if "─" <= character <= "╿"]
+            ends = (min(y for _, y in boxes), max(y for _, y in boxes)) if boxes else ()
+            left: dict[int, int] = {}
+            right: dict[int, int] = {}
+            for x, y in boxes:
+                left[y], right[y] = min(left.get(y, x), x), max(right.get(y, x), x)
+            cells = {(x, y) for x, y in boxes if y in ends or x in (left[y], right[y])}
+        if not cells:
+            yield from (segment for line in lines for segment in line)
+            return
+        x0, y0 = min(x for x, _ in cells), min(y for _, y in cells)
+        direction = self.direction or theme_gradients.get("direction", "horizontal")
+
+        def distance(x: int, y: int) -> int:
+            return {"horizontal": x - x0, "vertical": y - y0}.get(direction, x - x0 + 2 * (y - y0))
+
+        span = max(distance(x, y) for x, y in cells) or 1
+        lut = gradient_lut(stops)
+
+        def recoloured() -> Iterator[Segment]:
+            for y, line in enumerate(lines):
+                for x, segment, character in characters(line):
+                    if candidate(segment) and (x, y) in cells:
+                        t = distance(x, y) / span
+                        tint = lut[round(t * (len(lut) - 1))] + Style(meta={"gradient": (self.surface, t)})
+                        yield Segment(character, (segment.style or Style.null()) + tint)
+                    elif candidate(segment):
+                        yield Segment(character, segment.style)
+                    else:
+                        yield segment
+
+        yield from Segment.simplify(recoloured())
+
+    def __rich_measure__(self, console: Console, options: ConsoleOptions) -> Measurement:
+        return Measurement.get(console, options, self.renderable)
+
+
+def slide_gradients(lines: list[list[Segment]], offset: float) -> list[list[Segment]]:
+    """Slide the gradient colours that `Gradient` drew into *lines* along by *offset* gradient lengths, looping the last
+    stop back into the first, so a sequence of offsets animates them. Other cells keep their colours."""
+    return [[_slid(segment, offset) for segment in line] for line in lines]
+
+
+def _slid(segment: Segment, offset: float) -> Segment:
+    mark = _gradient_mark(segment.style) if segment.style else None
+    stops = theme_gradients.get(mark[0]) if mark else None
+    if not mark or not stops or segment.style is None:
+        return segment
+    lut = gradient_lut(stops, cyclic=True)
+    return Segment(segment.text, segment.style + lut[round((mark[1] - offset) % 1 * (len(lut) - 1))])
+
+
+@lru_cache(maxsize=4096)
+def _gradient_mark(style: Style) -> tuple[str, float] | None:
+    """The surface and the place along it of a cell that `Gradient` coloured, or None."""
+    return style.meta.get("gradient") if style._meta else None
+
+
+class _Drawn:
+    """A renderable that draws *target* with Rich's own, unpatched *render* method."""
+
+    def __init__(self, render: Callable[..., RenderResult], target: Any) -> None:
+        self.render = render
+        self.target = target
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        return self.render(self.target, console, options)
+
+
+def _paint_with(
+    render: Callable[..., RenderResult], surface: str, style_attribute: str, direction: str | None = None
+) -> Callable[..., RenderResult]:
+    """Wrap a Rich class's render method so the theme's *surface* gradient colours its lines."""
+
+    def __rich_console__(self: Any, console: Console, options: ConsoleOptions) -> RenderResult:
+        if not theme_gradients.get(surface):
+            return render(self, console, options)
+        gradient = Gradient(_Drawn(render, self), surface, getattr(self, style_attribute), True, direction)
+        return gradient.__rich_console__(console, options)
+
+    return __rich_console__
+
+
+Rule.__rich_console__ = _paint_with(Rule.__rich_console__, "rule", "style", "horizontal")  # type: ignore[method-assign]
+
+_SYNC_BEGIN = Segments([Segment("\x1b[?2026h", None, [(ControlType.BELL,)])])
+_SYNC_END = Segments([Segment("\x1b[?2026l", None, [(ControlType.BELL,)])])
 
 
 class SyncLive(Live):
-    """Live that wraps each repaint in DEC 2026 begin/end-sync so the terminal draws it as one atomic frame."""
+    """Live that wraps each repaint, and each print while it runs, in DEC 2026 begin/end-sync, so the terminal draws
+    the frame as one."""
 
-    def refresh(self) -> None:
-        if not self.console.is_terminal:
-            super().refresh()
-            return
-        self.console.file.write("\x1b[?2026h")
-        try:
-            super().refresh()
-        finally:
-            self.console.file.write("\x1b[?2026l")
-            self.console.file.flush()
+    def process_renderables(self, renderables: list[ConsoleRenderable]) -> list[ConsoleRenderable]:
+        return self.synced(super().process_renderables(renderables))
+
+    def synced(self, renderables: list[ConsoleRenderable]) -> list[ConsoleRenderable]:
+        if not self.console.is_interactive or self.console.legacy_windows:
+            return renderables
+        return [_SYNC_BEGIN, *renderables, _SYNC_END]
+
+
+class PinnedLive(SyncLive):
+    """A root live area for a whole command: *header* at the top, the output under it, and the nested live areas
+    (spinners, progress bars) at the bottom. The gradients in the header and in the output under it move.
+
+    When the output no longer fits on the screen, the header and the output go to the scrollback as a still frame, as
+    a plain run would leave them. From then on only the nested live areas stay live and later output scrolls as usual.
+    """
+
+    LOOP_SECONDS = 4.0
+
+    def __init__(self, header: RenderableType, live_console: Console) -> None:
+        super().__init__(console=live_console, transient=True, refresh_per_second=20)
+        self.header = header
+        self.header_lines: tuple[int, list[list[Segment]]] = (-1, [])
+        self.kept: list[list[Segment]] = []
+        self.room = live_console.size.height
+        self.header_sent = False
+        self.started_at = time.monotonic()
+
+    @staticmethod
+    def wanted(live_console: Console) -> bool:
+        """Whether the terminal can show the moving header: interactive, with colour, and wide enough."""
+        colour = live_console.color_system is not None and not live_console.no_color
+        return live_console.is_interactive and colour and fits_terminal(live_console)
+
+    @property
+    def renderable(self) -> RenderableType:
+        return _PinnedScreen(self)
+
+    def process_renderables(self, renderables: list[ConsoleRenderable]) -> list[ConsoleRenderable]:
+        if not self.console.is_interactive:
+            return super().process_renderables(renderables)
+        if self.header_sent:
+            return super().process_renderables(renderables)
+        with self._lock:
+            printed = [renderable for renderable in renderables if not isinstance(renderable, Control)]
+            return self.synced([self._live_render.position_cursor(), _Capture(self, printed), self._live_render])
+
+    def head(self, options: ConsoleOptions) -> list[list[Segment]]:
+        """The header's lines, drawn once for each width."""
+        width, lines = self.header_lines
+        if width != options.max_width:
+            lines = self.console.render_lines(self.header, options, pad=False)
+            self.header_lines = (options.max_width, lines)
+        return lines
+
+    def flush(self) -> Iterator[RenderableType]:
+        """The header if it has not gone to the scrollback yet, then the kept lines. Both count as sent only after the
+        caller takes the last one, so an interrupt keeps them for stop."""
+        if not self.header_sent:
+            yield self.header
+        yield SegmentLines(self.kept, new_lines=True)
+        self.kept, self.header_sent = [], True
+
+    def stop(self) -> None:
+        """Stop the live area, then print what is still kept, so a prompt shows under it."""
+        super().stop()
+        with self._lock:
+            for renderable in self.flush():
+                self.console.print(renderable, crop=False)
+
+
+class _Capture:
+    """The output of one print while PinnedLive shows its header, kept in PinnedLive. When the kept lines no longer fit
+    under the header, it yields the header and them, which land above the live area. A repaint with no print also
+    checks the fit, because the nested live areas can grow."""
+
+    def __init__(self, live: PinnedLive, renderables: list[ConsoleRenderable]) -> None:
+        self.live = live
+        self.renderables = renderables
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        lines = [
+            line for renderable in self.renderables for line in console.render_lines(renderable, options, pad=False)
+        ]
+        with self.live._lock:
+            self.live.kept.extend(lines)
+            if self.live.header_sent or len(self.live.kept) > self.live.room:
+                yield from self.live.flush()
+
+
+class _PinnedScreen:
+    def __init__(self, live: PinnedLive) -> None:
+        self.live = live
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        offset = (time.monotonic() - self.live.started_at) / self.live.LOOP_SECONDS
+        head = [] if self.live.header_sent else self.live.head(options)
+        nested = [live.get_renderable() for live in console._live_stack[1:]]
+        foot = console.render_lines(Group(*nested), options, pad=False) if nested else []
+        room = self.live.room = console.size.height - len(head) - len(foot)
+        body = self.live.kept[-room:] if room > 0 else []
+        for line in slide_gradients([*head, *body], offset) + foot:
+            yield from Segment.adjust_line_length(line, options.max_width, pad=False)
+            yield Segment.line()
+
+
+PULSE_PERIOD = 40.0
+PULSE_SPEED = 15.0
+
+
+def fits_terminal(live_console: Console) -> bool:
+    """Whether the terminal is at least as wide as *live_console*. A live area that wraps leaves old frames behind,
+    because Rich moves the cursor up by the lines it drew, not by the rows the terminal used."""
+    return shutil.get_terminal_size((live_console.width, 0)).columns >= live_console.width
+
+
+def bar_gradients(palette: Mapping[str, str]) -> tuple[bool, list[Style] | None, list[Style]]:
+    """The progress bar colours of the gradients in use: whether they scroll, the fill (None without a `bar`
+    gradient) and the pulse, which without a `pulse` gradient blends *palette*'s dark_gray into its pink."""
+    scroll = theme_gradients.get("motion") == "scroll"
+    bar = theme_gradients.get("bar")
+    pulse = gradient_lut(theme_gradients.get("pulse") or (palette["dark_gray"], palette["pink"]))
+    return scroll, gradient_lut(bar, cyclic=scroll) if bar else None, pulse
 
 
 class GradientPulseBarColumn(BarColumn):
-    LUT_SIZE = 32
-
-    def __init__(self, *args: Any, pulse_period: float = 40.0, pulse_speed: float = 15.0, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        bar_width: int | None = None if config.wide_output else 40,
+        *args: Any,
+        pulse_period: float = PULSE_PERIOD,
+        pulse_speed: float = PULSE_SPEED,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(bar_width, *args, **kwargs)
         self.pulse_period = pulse_period
         self.pulse_speed = pulse_speed
-        lo = Color.parse(primary_scheme["dark_gray"]).triplet
-        hi = Color.parse(primary_scheme["pink"]).triplet
-        assert lo and hi
-        self._lut = [
-            Style(color=Color.from_triplet(blend_rgb(lo, hi, i / (self.LUT_SIZE - 1)))) for i in range(self.LUT_SIZE)
-        ]
+        self.scroll, self._fill_lut, self._lut = bar_gradients(primary_scheme)
 
     def render(self, task: Task) -> RenderableType:  # type: ignore[override]
         if task.started and task.total is not None:
-            return super().render(task)
+            if self._fill_lut is None or task.completed >= task.total:
+                return super().render(task)
+            fraction = min(1.0, max(0.0, task.completed / task.total)) if task.total else 1.0
+            offset = task.get_time() * self.pulse_speed if self.scroll else None
+            return _GradientFill(self._fill_lut, fraction, offset, self.bar_width, self.style)
         return _GradientPulse(self._lut, task.get_time() * self.pulse_speed, self.pulse_period, self.bar_width)
 
 
+def gradient_fill(
+    lut: list[Style],
+    fraction: float,
+    width: int,
+    offset: float | None,
+    back: StyleType | None,
+    ascii: bool = False,
+) -> Text:
+    """Draw a progress bar *fraction* full, with the gradient fixed along the bar or, given an *offset*, slid along it."""
+    full, half = divmod(int(width * 2 * fraction), 2)
+    bar = Text()
+    for i in range(full + half):
+        t = i / max(1, width - 1) if offset is None else (i - offset) / width % 1
+        character = ("-" if ascii else "━") if i < full else (" " if ascii else "╸")
+        bar.append(character, lut[round(t * (len(lut) - 1))])
+    remaining = width - full - half
+    if remaining and back is not None:
+        if not half and full:
+            bar.append(" " if ascii else "╺", back)
+            remaining -= 1
+        bar.append(("-" if ascii else "━") * remaining, back)
+    return bar
+
+
+class _GradientFill:
+    def __init__(
+        self, lut: list[Style], fraction: float, offset: float | None, width: int | None, back: StyleType
+    ) -> None:
+        self.lut = lut
+        self.fraction = fraction
+        self.offset = offset
+        self.width = width
+        self.back = back
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        width = min(self.width or options.max_width, options.max_width)
+        back = self.back if not console.no_color and console.color_system is not None else None
+        yield gradient_fill(
+            self.lut, self.fraction, width, self.offset, back, options.legacy_windows or options.ascii_only
+        )
+
+    def __rich_measure__(self, console: Console, options: ConsoleOptions) -> Measurement:
+        return Measurement(self.width, self.width) if self.width is not None else Measurement(4, options.max_width)
+
+
 class _GradientPulse:
-    def __init__(self, lut: list[Style], offset: float, period: float, width: Optional[int]) -> None:
+    def __init__(self, lut: list[Style], offset: float, period: float, width: int | None) -> None:
         self.lut = lut
         self.offset = offset
         self.period = period
@@ -395,11 +745,9 @@ class _GradientPulse:
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         width = min(self.width or options.max_width, options.max_width)
-        bar = Text()
         for i in range(width):
             fade = (math.cos((i - self.offset) * math.tau / self.period) + 1) / 2
-            bar.append("━", self.lut[int(fade * (len(self.lut) - 1))])
-        yield bar
+            yield Segment("━", self.lut[int(fade * (len(self.lut) - 1))])
 
     def __rich_measure__(self, console: Console, options: ConsoleOptions) -> Measurement:
         return Measurement(4, self.width or options.max_width)
@@ -432,9 +780,7 @@ def _cell_len(text: str, unicode_version: str) -> int:
     width = _rich_cell_len(text, unicode_version)
     if _JOINING_VIRAMAS.isdisjoint(text):
         return width
-    return width - sum(
-        prev in _JOINING_VIRAMAS and unicodedata.category(char) == "Lo" for prev, char in zip(text, text[1:])
-    )
+    return width - sum(prev in _JOINING_VIRAMAS and unicodedata.category(char) == "Lo" for prev, char in pairwise(text))
 
 
 rich.cells.get_character_cell_size = _cell_size
@@ -444,37 +790,30 @@ rich.cells.cached_cell_len.cache_clear()
 console = ComfyConsole(
     log_time=False,
     log_path=False,
-    width=80,
-    theme=Theme(
-        {
-            "bar.back": primary_scheme["dark_gray"],
-            "bar.complete": primary_scheme["pink"],
-            "bar.finished": primary_scheme["green"],
-            "bar.pulse": primary_scheme["pink"],
-            "black": primary_scheme["black"],
-            "inspect.async_def": f"italic {primary_scheme['cyan']}",
-            "progress.data.speed": "dark_orange",
-            "repr.number": f"bold not italic {primary_scheme['cyan']}",
-            "repr.number_complex": f"bold not italic {primary_scheme['cyan']}",
-            "rule.line": primary_scheme["dark_gray"],
-            "rule.text": primary_scheme["pink"],
-            "tree.line": primary_scheme["dark_gray"],
-            "status.spinner": primary_scheme["pink"],
-            "progress.spinner": primary_scheme["pink"],
-            **primary_scheme,
-            **custom_colors,
-        }
-    ),
+    width=None if config.wide_output else 80,
+    theme=build_console_theme(primary_scheme, theme_styles, config.set_terminal_bg),
     log_renderer=ComfyLogRenderer(show_time=False, show_path=False),
 )
 
 
+class _ListingPanel(Panel):
+    __rich_console__ = _paint_with(Panel.__rich_console__, "panel", "border_style")
+
+
 def listing_panel(renderable: RenderableType, title: str) -> Panel:
-    """Box a listing in the shared panel style, so every listing restyles from one place."""
-    return Panel(renderable, title=title, box=box.SQUARE, border_style="bright_black")
+    """Box a listing in the shared panel style, so every listing restyles from one place. Only these panels take the
+    theme's panel gradient: error and traceback panels keep their colours."""
+    return _ListingPanel(renderable, title=title, box=box.SQUARE, border_style="bright_black")
 
 
-def listing_table(title: Optional[str] = None, **kwargs: Any) -> Table:
+def title_rule(title: str) -> Rule:
+    """A rule whose title is shown as given: brackets and emoji codes in it are text, not markup."""
+    text = console.render_str(title, markup=False, emoji=False)
+    text.stylize("rule.text")
+    return Rule(text)
+
+
+def listing_table(title: str | None = None, **kwargs: Any) -> Table:
     """Assemble a table in the style of the rich-click help tables, so listings and help screens match."""
     kwargs.setdefault("box", box.HORIZONTALS)
     kwargs.setdefault("show_edge", False)
@@ -487,9 +826,9 @@ def listing_table(title: Optional[str] = None, **kwargs: Any) -> Table:
 def print_wide(renderable: RenderableType, pad: PaddingDimensions = (1, 3)) -> None:
     """Print a listing at the terminal width, indented like the rich-click help panels.
 
-    The shared console holds 80 columns to keep logs and progress compact. Long values such as paths
-    and URLs fold badly at that width, so this widens the console for one print and restores it after. It
-    restores ``_width``, because on a legacy Windows console the ``width`` property reads one column less.
+    Without ``wide_output`` the shared console holds 80 columns to keep logs and progress compact. Long values
+    such as paths and URLs fold badly at that width, so this widens the console for one print and restores it after.
+    It restores ``_width``, because on a legacy Windows console the ``width`` property reads one column less.
     """
     fixed_width = console._width
     console.width = max(console.width, shutil.get_terminal_size().columns - console.legacy_windows)
@@ -500,52 +839,95 @@ def print_wide(renderable: RenderableType, pad: PaddingDimensions = (1, 3)) -> N
 
 
 def print_listing(renderable: RenderableType) -> None:
-    """Print a listing at the terminal width when ``wide_output`` is on, else at the shared console width."""
-    if config.wide_output:
-        print_wide(renderable, (0, 5))
-    else:
-        console.print(Padding(renderable, (0, 5)))
+    """Print a listing at the shared console width, indented like the log lines."""
+    console.print(Padding(renderable, (0, 5)))
 
 
-_prompt_handler: Optional[Callable[[str], str]] = None
+_prompt_handler: Callable[[str, str | None], str] | None = None
 
 
-def set_prompt_handler(handler: Optional[Callable[[str], str]]) -> None:
+def set_prompt_handler(handler: Callable[[str, str | None], str] | None) -> None:
     """Route every :func:`prompt_user` call to *handler*, for a process with no terminal to prompt on."""
     global _prompt_handler
     _prompt_handler = handler
 
 
-def prompt_user(prompt: str) -> str:
-    """Ask the user for input on the shared console, themed and indented like the rest of the output."""
+def qr_text(data: str, indent: int = 5) -> Text:
+    """Draw *data* as a QR code in half blocks, dark on light whatever the theme, so a phone camera reads it."""
+    import segno
+
+    rows = [list(row) for row in segno.make_qr(data).matrix_iter(border=2)]
+    if len(rows) % 2:
+        rows.append([False] * len(rows[0]))
+    blocks = {(True, True): "\u2588", (True, False): "\u2580", (False, True): "\u2584", (False, False): " "}
+    text = Text()
+    for top, bottom in zip(rows[::2], rows[1::2], strict=True):
+        text.append(" " * indent)
+        text.append("".join(blocks[bool(t), bool(b)] for t, b in zip(top, bottom, strict=True)), style="black on white")
+        text.append("\n")
+    return text
+
+
+def read_qr_image(data: bytes) -> str | None:
+    """Give the text of the QR code in a PNG image, to pass as ``qr=``. None when the image holds no code that reads."""
+    from unshackle.core.utils.qr_read import read_qr_image
+
+    return read_qr_image(data)
+
+
+def show_qr(data: str) -> None:
+    """Draw *data* as a QR code on the shared console, unless a prompt handler stands in for the terminal.
+
+    Text longer than a QR code holds draws nothing: the prompt or notice beside it still shows.
+    """
+    from segno import DataOverflowError
+
     if _prompt_handler is not None:
-        return _prompt_handler(prompt)
+        return
+    try:
+        text = qr_text(data)
+    except DataOverflowError:
+        return
+    console.print(text, no_wrap=True, overflow="ignore", crop=False)
+
+
+def prompt_user(prompt: str, qr: str | None = None) -> str:
+    """Ask the user for input on the shared console, themed and indented like the rest of the output.
+
+    *qr* is drawn above the prompt as a QR code, for a login the user scans on a phone.
+    """
+    if _prompt_handler is not None:
+        return _prompt_handler(prompt, qr)
+    if qr:
+        show_qr(qr)
     indent = " " * 5
     body = Text(indent + prompt.rstrip("\n ").replace("\n", "\n" + indent), style="text")
     body.append("\n" + indent + "> ", style="rule.text")
     return console.input(body)
 
 
-_notice_handler: Optional[Callable[[Optional[str]], None]] = None
+_notice_handler: Callable[[str | None, str | None], None] | None = None
 
 
-def set_notice_handler(handler: Optional[Callable[[Optional[str]], None]]) -> None:
+def set_notice_handler(handler: Callable[[str | None, str | None], None] | None) -> None:
     """Route every :func:`show_notice` call to *handler*, for a process whose log output no user reads."""
     global _notice_handler
     _notice_handler = handler
 
 
-def show_notice(message: Optional[str]) -> None:
-    """Give *message* to the notice handler, or None to clear it. Without a handler this does nothing."""
+def show_notice(message: str | None, qr: str | None = None) -> None:
+    """Give *message* and its QR code text to the notice handler, or None to clear it. Without a handler this does nothing."""
     if _notice_handler is not None:
-        _notice_handler(message)
+        _notice_handler(message, qr)
 
 
 __all__ = (
     "ComfyLogRenderer",
     "ComfyRichHandler",
     "ComfyConsole",
+    "Gradient",
     "GradientPulseBarColumn",
+    "PinnedLive",
     "SyncLive",
     "console",
     "listing_panel",
@@ -553,7 +935,10 @@ __all__ = (
     "print_listing",
     "print_wide",
     "prompt_user",
+    "read_qr_image",
     "set_notice_handler",
     "set_prompt_handler",
     "show_notice",
+    "title_rule",
+    "use_gradients",
 )

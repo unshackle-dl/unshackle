@@ -8,12 +8,13 @@ matching **HTTP status**. This page documents that format and catalogues every e
 code the server can send.
 
 If you write a client against the API, read this page alongside the endpoint
-reference. Each endpoint lists the specific codes it raises, and this page gives the
+reference. The section of each endpoint names the specific codes it raises, and this page gives the
 meanings of those codes.
 
 !!! note "Where this comes from"
-    `unshackle/core/api/errors.py` defines the error format, and the wrapper
-    that turns raised errors into responses lives in `unshackle/core/api/routes.py`.
+    `unshackle/core/api/errors.py` defines the error format, `unshackle/core/remote_protocol.py`
+    defines the error codes, and the wrapper that turns raised errors into responses lives in
+    `unshackle/core/api/routes.py`.
     Nothing on this page is invented. It reflects the actual server behaviour.
 
 ## The standard error shape
@@ -62,8 +63,13 @@ For each error response, the server logs one `WARNING` line on the `api` logger:
 Error ref 7f3a2c: SERVICE_ERROR 422 POST /api/session/<id>/license service=EXAMPLE user=alice: Licence request failed: ...
 ```
 
+The line holds the first 2000 characters of the message. The reply holds the full message.
+
+On an API key with `shared: true`, `user` also gives the `X-Client-Id` value and the UTC time the request
+arrived: `user=tier1 member=<id> at=2026-12-16T17:00:00Z`.
+
 Search the server log for `Error ref <ref>`. The handler's traceback, when there is one,
-is directly above that line. The [developer dashboard](dashboard.md) log view also shows it.
+is directly above that line. The [server dashboard](dashboard.md) log view also shows it.
 
 ### The `details` object
 
@@ -116,19 +122,20 @@ while the server restarts.
 | `INVALID_SERVICE` | 400 | The named service is unknown, or is not permitted for your API key. |
 | `INVALID_PROXY` | 400 | The supplied proxy specification could not be resolved or is malformed, or the proxy failed the [exit check](../../guide/proxies-and-vpn.md#exit-check). |
 | `INVALID_PARAMETERS` | 400 | One or more download or query parameters failed validation (bad codec, bitrate, sort field, and so on). |
-| `AUTH_FAILED` | 401 | Authentication with the streaming service failed (bad credentials or cookies). |
+| `AUTH_FAILED` | 401 | Authentication with the streaming service failed (bad credentials or cookies). With status `424`, a `remote_services` server rejected the API key of this server. |
 | `FORBIDDEN` | 403 | The action is not allowed. Raised by server-side gates (per-key restrictions on CDM or credential overrides) and by remote session IP binding. |
 | `SERVER_CDM_CAPPED` | 403 | The server CDM does not license live above the `server_cdm_max_height` of the API key. `details.reason` is `server_cdm_max_height` (with `details.max_height`), `client_device`, for a remote session where the client's own device licenses, or `server_device`, for a remote session that runs on the server's device. A remote client licenses the track with its own device, except for `server_device`: then only its own vaults can supply the key. |
 | `GEOFENCE` | 403 | The title is not available in the applicable region. |
+| `CLIENT_OUTDATED` | 426 | The remote client is older than the server accepts: its create has no `session_id`, or it calls a service route of a remote session without the remote session channel. Update the client. |
 | `NOT_FOUND` | 404 | A requested resource (title, history entry, and so on) does not exist. |
 | `NO_CONTENT` | 404 | The request was valid but produced nothing: no matching titles, tracks, episodes, or keys. |
 | `JOB_NOT_FOUND` | 404 | The referenced download job does not exist. |
-| `SESSION_NOT_FOUND` | 404 | The remote-dl session does not exist or has expired. |
+| `SESSION_NOT_FOUND` | 404 | The remote session does not exist or has expired. |
 | `TRACK_NOT_FOUND` | 404 | A referenced track ID is not present in the remote session. |
 | `CONFLICT` | 409 | The target resource is in a state that disallows the action (retrying a running job, prioritising a non-queued job, clearing cache during an active download). |
-| `SERVER_DRAINING` | 409 | The server is about to restart and starts no new remote session or download job. Open work continues. Retryable after the restart. A `dl --remote` client waits for the restart and opens a new remote session. |
+| `SERVER_DRAINING` | 409 | The server is about to restart or stops, and starts no new remote session, remote login or download job. Open work continues. Retryable after the restart. A `dl --remote` client waits for the restart and opens a new remote session. |
 | `SERVICE_ERROR` | 422 | The streaming service's API returned an error, or the service does not support the requested operation, or the service code exited (`sys.exit`). |
-| `DRM_ERROR` | 422 | DRM or license acquisition failed. |
+| `DRM_ERROR` | 422 | DRM or licence acquisition failed. |
 | `RATE_LIMITED` | 429 | The streaming service is rate-limiting requests. Retryable. |
 
 !!! warning "Not every `429` is `RATE_LIMITED`"
@@ -147,7 +154,7 @@ while the server restarts.
 | `INTERNAL_ERROR` | 422 | An unexpected server-side error. This is the fallback for any exception the server could not categorise, and for an exception that no handler caught. |
 | `DOWNLOAD_ERROR` | 422 | The download process itself failed. |
 | `WORKER_ERROR` | 422 | The download worker subprocess errored out. |
-| `NETWORK_ERROR` | 424 | A network connectivity problem (connection, timeout, DNS, TLS). Retryable. |
+| `NETWORK_ERROR` | 424 | A network connectivity problem (connection, timeout, DNS, TLS, or a response body that ended early). Retryable. |
 | `SERVICE_UNAVAILABLE` | 424 | The service is temporarily unavailable or under maintenance. Retryable. |
 
 !!! note "Fallback status"
@@ -165,15 +172,23 @@ service yields `INVALID_SERVICE`. These carry a precise code, message, and often
 populated `details` object.
 
 **Categorised exceptions.** When an endpoint calls into a streaming service and an
-uncategorised exception bubbles up, the server runs it through a classifier that
-inspects the exception type and message and maps it to the most appropriate code.
-The classification is keyword-based, checked in order:
+exception that is not an `APIError` bubbles up, the server gives it a code in two steps:
+
+1. **The code the failure names.** An unshackle core failure states its own code: a region
+   check gives `GEOFENCE`, a proxy that fails gives `INVALID_PROXY`, a login that needs
+   an absent user gives `AUTH_FAILED`, and a DRM failure gives `DRM_ERROR`. A request that
+   fails on each retry gives `NETWORK_ERROR` for a connection fault or a body that ended early,
+   `RATE_LIMITED` for a `429` and `SERVICE_UNAVAILABLE` for a `503`. The server
+   reads this code first, so the wording of the message does not change it.
+2. **The keywords of the message.** A failure that names no code, such as the plain text
+   that a service raises, gets a code from the words in its message, checked in order:
 
 | If the error mentions... | It becomes | Retryable |
 |---|---|---|
+| `geofence`, `geoblock`, `geo-block`, `geolocation`, `region`, `not available in`, `territory` | `GEOFENCE` (403) | no |
+| `proxy` | `INVALID_PROXY` (400) | no |
 | `auth`, `login`, `credential`, `unauthorized`, `forbidden`, `token` | `AUTH_FAILED` (401) | no |
-| `connection`, `timeout`, `network`, `unreachable`, `socket`, `dns`, `resolve` (or `ConnectionError`, `TimeoutError`, `URLError`, `SSLError`) | `NETWORK_ERROR` (424) | yes |
-| `geofence`, `geoblock`, `region`, `not available in`, `territory` | `GEOFENCE` (403) | no |
+| `connection`, `timeout`, `network`, `unreachable`, `socket`, `dns`, `resolve`, `incompletebody`, `unexpectedeof` (or `ConnectionError`, `TimeoutError`, `URLError`, `SSLError`, `BodyError`) | `NETWORK_ERROR` (424) | yes |
 | `not found`, `404`, `does not exist`, `invalid id` | `NOT_FOUND` (404) | no |
 | `rate limit`, `too many requests`, `429`, `throttle` | `RATE_LIMITED` (429) | yes |
 | `drm`, `license`, `widevine`, `playready`, `decrypt` | `DRM_ERROR` (422) | no |
@@ -184,6 +199,10 @@ The classification is keyword-based, checked in order:
 Categorised errors include a `reason` tag inside `details` (such as
 `"network_connectivity"` or `"drm_failure"`) so a client can react without parsing
 the message text.
+
+**Licence and download worker failures.** The licence route of a remote session and a failed
+download worker use step 1 only. A failure that names no code gets `SERVICE_ERROR` on the
+licence route and `WORKER_ERROR` in a download job, whatever its message says.
 
 **Invalid JSON bodies.** If a `POST` endpoint receives a body that is not valid JSON,
 the server returns `INVALID_INPUT` (400) with the parse error in
@@ -225,9 +244,9 @@ body that uses an integer `status` and no `error_code` or `timestamp`.
 
 ## Late failures with status `200`
 
-The remote session `titles`, `tracks` and `license` routes send status `200` and the headers
+The remote session `titles`, `tracks`, `segments` and `license` routes send status `200` and the headers
 when the work takes longer than 30 seconds. They then send a newline every 30 seconds to keep
-the connection open. See [Slow responses](endpoints.md#slow-responses). A failure after that
+the connection open. See [Slow responses](remote-sessions.md#slow-responses). A failure after that
 time arrives as the standard error body, but with status `200`. The body has no field for the
 HTTP status that the error would otherwise have. `error_code` and `retryable` stay in the body.
 
@@ -287,7 +306,7 @@ For anyone writing a consumer of the API, a durable strategy is:
    HTTP status.
 
 !!! note "Reference consumer"
-    unshackle's own remote-download client treats any status of `400` or above as
+    unshackle's own remote session client treats any status of `400` or above as
     fatal, and a `200` body with `"status": "error"` and an `error_code` too: it logs
     `Server error [<error_code>]: <message>` and exits. It retries a request once,
     after one second, only when a `502`, `503` or `504` arrives with a body that is

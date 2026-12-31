@@ -7,16 +7,18 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Iterable
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, cast
 
 import click
 from click.core import ParameterSource
+from rich.text import Text
 
 from unshackle.core import binaries
 from unshackle.core.config import config
-from unshackle.core.constants import DEFAULT_SAMPLE
+from unshackle.core.constants import DEFAULT_SAMPLE, HELP_OPTIONS
 from unshackle.core.service import Service
 from unshackle.core.service_repo import DirtyServiceRepo, head, is_repo_spec, refresh_repo, resolve_service_repo
 from unshackle.core.utilities import import_module_by_path
@@ -361,7 +363,45 @@ def check_load_errors(tag: str | None = None) -> None:
         log.debug("%s", shadow)
 
 
-ROUTING_PARAMS = ("remote", "server")
+ROUTING_PARAMS = ("remote", "server", "local_proxy")
+
+
+def help_run() -> bool:
+    """Whether this run shows help, so that only it fetches or renders the help texts."""
+    return any(arg in HELP_OPTIONS for arg in sys.argv[1:])
+
+
+def config_help(tag: str, command: click.Command) -> Text | None:
+    """The ``dl:`` block of unshackle.yaml that gives each option of a service command a default, or None.
+
+    The config key is the parameter name, which the ``dl`` default_map matches. The block takes the styles of
+    the options panel from the help theme in force.
+    """
+    import rich_click.rich_click as styles
+
+    from unshackle.core.wire import enum_name
+
+    key, value, sep = styles.STYLE_OPTION, styles.STYLE_METAVAR, styles.STYLE_METAVAR_SEPARATOR
+    block = Text.assemble(("unshackle.yaml", styles.STYLE_OPTIONS_PANEL_TITLE_STYLE), ":\n  ", ("dl", key), ":\n    ")
+    block.append(tag, key).append(":")
+    empty = len(block)
+    for param in command.params:
+        if param.param_type_name != "option" or getattr(param, "hidden", False) or not param.name:
+            continue
+        if isinstance(param.type, click.types.BoolParamType):
+            values = ["true", "false"]
+        elif isinstance(param.type, click.Choice):
+            values = [enum_name(c) for c in param.type.choices]
+        else:
+            values = [f"<{param.type.name}>"]
+        block.append("\n      ").append(param.name, key).append(": ")
+        if param.multiple:
+            block.append("[", sep)
+        for i, v in enumerate(values):
+            block.append("|" if i else "", sep).append(v, value)
+        if param.multiple:
+            block.append("]", sep)
+    return block if len(block) > empty else None
 
 
 class Services(click.Group):
@@ -405,7 +445,7 @@ class Services(click.Group):
                 return [s["tag"] for s in remote_services]
             tags = Services.get_tags()
             for svc_cfg in config.remote_services.values():
-                for remote_tag in svc_cfg.get("services", {}).keys():
+                for remote_tag in (svc_cfg.get("services") or {}).keys():
                     if remote_tag not in tags:
                         tags.append(remote_tag)
             return tags
@@ -423,7 +463,7 @@ class Services(click.Group):
         routing = Services.routing(ctx, tag)
         remote = routing.get("remote") or (ctx.parent and ctx.parent.params.get("remote"))
         if remote:
-            return Services.make_remote_command(name, routing.get("server"))
+            return Services.with_config_help(ctx, name, Services.make_remote_command(name, routing.get("server")))
 
         ensure_loaded(tag)
         check_load_errors(tag)
@@ -434,8 +474,8 @@ class Services(click.Group):
             if not available_services:
                 raise click.ClickException(
                     f"There are no Services added yet, therefore the '{name}' Service could not be found."
-                )
-            raise click.ClickException(f"{e}, available: {', '.join(available_services)}")
+                ) from None
+            raise click.ClickException(f"{e}, available: {', '.join(available_services)}") from e
 
         if hasattr(service, "cli"):
             cli = service.cli
@@ -443,7 +483,7 @@ class Services(click.Group):
             doc = service.__doc__
             if doc and doc.strip() and cli.help in (None, "", doc):
                 cli.help = Services.docstring_help(doc)
-            return cli
+            return Services.with_config_help(ctx, name, cli)
 
         raise click.ClickException(f"Service '{tag}' has no 'cli' method configured.")
 
@@ -461,19 +501,32 @@ class Services(click.Group):
         return cmd_name, cmd, rest
 
     @staticmethod
+    def with_config_help(ctx: click.Context, name: str, cli: click.Command) -> click.Command:
+        """End the help of a ``dl`` help run with the service's config block; a service's own epilog wins.
+
+        The block takes the name as typed, because the ``dl`` default_map looks the service up by it.
+        ``search`` shares this group but has no dl config, and other runs skip the work.
+        """
+        if ctx.info_name == "dl" and not cli.epilog and help_run() and (block := config_help(name, cli)):
+            cli.epilog = cast(str, block)
+        return cli
+
+    @staticmethod
     def is_import(ctx: click.Context) -> bool:
         return bool(ctx.params.get("import_file") or (ctx.parent and ctx.parent.params.get("import_file")))
 
     @staticmethod
     def routing(ctx: click.Context, tag: str) -> dict[str, Any]:
-        """The ``remote`` and ``server`` values for one service: CLI/env, then ``services.<TAG>.dl``, then defaults.
+        """The ``ROUTING_PARAMS`` values for one service: CLI/env, then ``services.<TAG>.dl``, then defaults.
 
         Built from the parameter sources, never read back from ``ctx.params``: help and shell completion resolve
         every service on one context, so a value stored for one service must not route the next one.
-        An import never routes.
+        A config value keeps its default source, which tells ``require_alone_local_proxy`` it was not typed.
+        An import never routes: it turns off ``remote`` and ``server`` and leaves ``local_proxy`` to
+        ``require_alone_local_proxy``.
         """
         if Services.is_import(ctx):
-            return {}
+            return {"remote": False, "server": None}
         service_dl = (ci_get(config.services, tag) or {}).get("dl") or {}
         routing: dict[str, Any] = {}
         for param in ctx.command.params:
@@ -505,11 +558,14 @@ class Services(click.Group):
 
     @staticmethod
     def fetch_remote_services(server_name: str | None) -> list[dict] | None:
-        """Fetch the service list from the remote server (cached); None when it is unreachable."""
+        """Fetch the service list from the remote server (cached); None when it is unreachable.
+
+        The help texts come only for a run that shows help, as nothing else reads them.
+        """
         from unshackle.core.remote_service import remote_service_list, resolve_server
 
         resolve_server(server_name)
-        return remote_service_list(server_name)
+        return remote_service_list(server_name, lean=not help_run())
 
     @staticmethod
     def make_remote_command(name: str, server_name: str | None) -> click.Command:
@@ -552,6 +608,7 @@ class Services(click.Group):
             for param in cli_params:
                 if param.get("kind") == "option":
                     opts = param.get("opts", [f"--{param['name']}"])
+                    opts = [*opts, *(f" /{s}" for s in param.get("secondary_opts") or [])]
                     kwargs: dict = {}
                     if param.get("is_flag"):
                         kwargs["is_flag"] = True
@@ -564,7 +621,7 @@ class Services(click.Group):
                             kwargs["multiple"] = True
                     if param.get("help"):
                         kwargs["help"] = param["help"]
-                    remote_cli = click.option(*opts, **kwargs)(remote_cli)
+                    remote_cli = click.option(param["name"], *opts, **kwargs)(remote_cli)
 
         return remote_cli
 

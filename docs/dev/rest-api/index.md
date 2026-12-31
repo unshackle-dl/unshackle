@@ -1,19 +1,18 @@
-# REST API Overview
+# Server Overview
 
-unshackle ships with a built-in HTTP server. Alongside the command-line tool, you
-can operate `unshackle serve` and drive the same download engine over a REST API:
-searching services, listing titles and tracks, queueing downloads, watching live
-progress, and browsing history, all as JSON over HTTP.
+`unshackle serve` starts an HTTP server. The server can give the download engine of the
+command-line tool as a REST API, and your CDM devices to other machines. The
+[server modes](#server-modes) select which of the two it gives.
 
-This page explains what the API is for, how to start the server, where it listens,
-and how the endpoints are organised. Later pages cover each area in depth.
+This page is for the operator of the server. The other pages of this section tell you how
+to set the [API keys](authentication.md), how to watch the server from the
+[dashboard](dashboard.md), and how a [`dl --remote` client](../../guide/remote-sessions.md)
+connects to it.
 
-!!! info "Who this section is for"
-    The REST API is for people who make automation, dashboards, or remote
-    clients on top of unshackle. If you only download the occasional title, the
-    [command-line tool](../../guide/cli-reference.md) does everything the API does
-    and is simpler to use. Reach for the API when you want a long-running service, a
-    job queue, or a web front-end.
+!!! info "Pages for client developers"
+    To write a client for the REST API, start with the [REST API Quick Start](quickstart.md).
+    [Where to go next](#where-to-go-next) lists the other client pages. To download a title,
+    you do not need the server: the [command-line tool](../../guide/cli-reference.md) is simpler.
 
 ## What the API is for
 
@@ -28,10 +27,10 @@ calls you can script against:
 - **History and housekeeping**: read the log of finished jobs, inspect the server's
   effective (redacted) configuration, examine external tool versions, and clear caches
   or temp files.
-- **Remote-download sessions**: a thin local client can authenticate against a
-  service *on the server*, then pull titles, tracks, and segment info back, and proxy
+- **Remote sessions**: a thin local client can authenticate against a
+  service *on the server*, then pull titles, tracks, and segment info back, and relay
   DRM licensing. This is how one machine with the credentials and CDMs can serve
-  downloads to another. See [Remote Sessions](remote-sessions.md).
+  downloads to another. See the [remote session protocol](remote-sessions.md).
 
 Because every download runs as a queued job in a separate job worker process, the API is
 well suited to running unattended: submit work, come back later, and read the result.
@@ -56,21 +55,8 @@ pywidevine / pyplayready clients) in addition to the REST API.
 
 ### Common options
 
-The `serve` command accepts the following flags:
-
-| Option | Default | Effect |
-|---|---|---|
-| `-h`, `--host` | `127.0.0.1` | Address to bind to. Use `0.0.0.0` to accept connections from other machines. |
-| `-p`, `--port` | `8786` | Port to bind to. |
-| `--api-only` | off | Serve only the REST API, without the Widevine/PlayReady CDM HTTP endpoints. |
-| `--cdm-only` | off | Serve only the Widevine/PlayReady CDM HTTP endpoints, plus `/api/health` and the dashboard. No REST API, no remote sessions, no Swagger UI. Cannot be combined with `--api-only` or `--remote-only`. |
-| `--no-widevine` | off | Disable the Widevine CDM endpoints. Cannot be combined with `--api-only`. |
-| `--no-playready` | off | Disable the PlayReady CDM endpoints. Cannot be combined with `--api-only`. |
-| `--no-key` | off | Disable API-key authentication entirely; every request is allowed. |
-| `--remote-only` | off | Expose only the remote-session subset of routes. Implies `--api-only`. |
-| `--debug-api` | off | Include tracebacks and worker stderr in error responses. |
-| `--debug` | off | Enable debug-level logging. |
-| `--caddy` | off | Also launch [Caddy](https://caddyserver.com/) as a reverse proxy, using the `Caddyfile` in your user-config directory. |
+The [`serve` options](../../guide/cli-reference.md#serve) in the CLI reference give each flag, its
+default and the flags that you cannot use together.
 
 ```shell title="Serve the REST API only, on all interfaces"
 unshackle serve --api-only --host 0.0.0.0 --port 8786
@@ -98,8 +84,7 @@ The routes the server mounts depend on how you start the server:
 
 === "`--remote-only`"
 
-    The server mounts only the remote-session subset of routes (health, services, search,
-    and everything under `/api/session/*`). This mode implies `--api-only`, and the
+    The server mounts only the [remote session routes](remote-sessions.md#routes). This mode implies `--api-only`, and the
     interactive Swagger UI is **not** mounted.
 
 === "`--cdm-only`"
@@ -190,31 +175,23 @@ request and response in full.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/maintenance/clear-cache` | Clear the cache directory. |
+| `POST` | `/api/maintenance/clear-cache` | Clear the cache directory, except the completion archives. |
 | `POST` | `/api/maintenance/clear-temp` | Clear the temp directory. |
 | `POST` | `/api/maintenance/refresh-services` | `git pull` each configured service repository and re-import the services that changed. |
 
-### Remote-download sessions
+### Remote sessions
+
+The `/api/session/*`, `/api/tunnel` and `/api/tunnel/check` routes carry the remote sessions of
+`dl --remote`. The [remote session protocol](remote-sessions.md#routes) lists each route.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/session/create` | Start a server-side, authenticated service session. |
-| `GET` | `/api/session/{session_id}` | Remote session info and time-to-live. |
-| `DELETE` | `/api/session/{session_id}` | Tear down a session. |
-| `GET` | `/api/session/{session_id}/titles` | Titles for the session's title ID. |
-| `POST` | `/api/session/{session_id}/tracks` | Tracks (with URLs) for a chosen title. |
-| `POST` | `/api/session/{session_id}/segments` | Per-track segment/download details. |
-| `POST` | `/api/session/{session_id}/segment_filter` | Server-side HLS segment filter results for one track. |
-| `POST` | `/api/session/{session_id}/samples` | Server-side cbcs sample decryption for one track. |
-| `POST` | `/api/session/{session_id}/license` | Proxy or server-side DRM licensing. |
-| `POST` | `/api/session/{session_id}/keys/bad` | Report a server-vault content key that did not decrypt. |
-| `GET` | `/api/session/{session_id}/logs` | Drain the service's server-side log output. |
-| `GET` | `/api/session/{session_id}/prompt` | Poll for interactive auth status/prompt. |
-| `POST` | `/api/session/{session_id}/prompt` | Submit an answer to an auth prompt. |
+| `GET` | `/api/remote/logins` | The logins of a [relayed](endpoints.md#remote-services-relay) list call that wait on you. |
+| `POST` | `/api/remote/logins/{login_id}/input` | Answer the prompt of such a login. |
 
 !!! note "Remote-only routes"
-    The health, services, search, and `/api/session/*` routes are the ones exposed
-    when the server runs with `--remote-only`. Everything else (downloads, jobs,
+    A server that runs with `--remote-only` exposes only the
+    [remote session routes](remote-sessions.md#routes) and the dashboard routes. Everything else (downloads, jobs,
     history, config, maintenance) is only available in the full or `--api-only` modes.
 
 ## Authentication in one line
@@ -236,7 +213,7 @@ the full model, including per-key service allowlists.
 
 <div class="grid cards" markdown>
 
-- **[Quick Start](quickstart.md)**: start the server, set an API key, and operate your
+- **[REST API Quick Start](quickstart.md)**: start the server, set an API key, and operate your
   first end-to-end download over the API.
 - **[Authentication](authentication.md)**: the `X-Secret-Key` header, `--no-key`,
   per-key service allowlists, and CORS.
@@ -244,8 +221,8 @@ the full model, including per-key service allowlists.
   shape, endpoint by endpoint.
 - **[Job Lifecycle](job-lifecycle.md)**: how a download moves from `queued` to a
   terminal state, live progress, cancellation, and retries.
-- **[Remote Sessions](remote-sessions.md)**: the `/api/session/*` flow for driving a
-  service from a thin remote client.
+- **[Remote Session Protocol](remote-sessions.md)**: the routes, login states,
+  licensing modes and message shapes of a remote session.
 - **[Error Responses](errors.md)**: the standard error envelope, error codes, and
   their HTTP statuses.
 

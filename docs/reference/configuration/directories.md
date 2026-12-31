@@ -18,13 +18,15 @@ directories:
 |-----|------|---------|:-----------:|---------|
 | `downloads` | path | `<repo>/downloads` | Yes | Default output directory for finished files. |
 | `temp` | path | `<repo>/temp` | Yes | Temporary working files during download/decrypt/mux. |
-| `cache` | path | `<data>/cache` | Yes | Generic cache, title cache, and the update-check store. |
+| `cache` | path | `<data>/cache` | Yes | Generic cache, title cache, the [completion archive](download.md#completion-archive), the update-check store, and the binaries that a zip DRM plugin extracts. |
 | `cookies` | path | `<data>/cookies` | Yes | Per-service cookie files (and VPN cookie files). |
 | `logs` | path | `<data>/logs` | Yes | Log files. |
 | `exports` | path | `<data>/exports` | Yes | Export JSON files. |
-| `wvds` | path | `<data>/WVDs` | Yes | Widevine device files (`.wvd`). |
-| `prds` | path | `<data>/PRDs` | Yes | PlayReady device files (`.prd`). |
+| `wvds` | path | `<data>/WVDs` | Yes | WVD files (Widevine devices, `.wvd`). |
+| `prds` | path | `<data>/PRDs` | Yes | PRD files (PlayReady devices, `.prd`). |
+| `plugins` | path | `unshackle/plugins` | Yes | DRM plugins: zip files or folders (see [DRM plugins](../../guide/drm-and-cdm.md#drm-plugins)). |
 | `dcsl` | path | `<data>/DCSL` | Yes | DCSL data. |
+| `themes` | path | `<data>/themes/custom` | Yes | Your [theme files](../../guide/themes.md) (`<name>.yaml`). |
 | `commands` | path | `unshackle/commands` | Yes | CLI command modules. |
 | `services` | list \| path | `[unshackle/services]` | Yes | Service search paths and/or remote repo specs (see below). |
 | `vaults` | path | `unshackle/vaults` | Yes | Vault backend modules. |
@@ -99,7 +101,7 @@ each value verbatim (no path processing). It fills in braced fields like `{time}
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
 | `log` | str | `"unshackle_{name}_{time}.log"` | Written under `directories.logs`. |
-| `debug_log` | str | `"unshackle_debug_{service}_{time}.jsonl"` | Structured debug log, under `directories.logs`. |
+| `debug_log` | str | `"unshackle_debug_{service}_{time}.jsonl"` | Structured debug log, under `directories.logs`. With `{time}`, each run gets its own file: unshackle adds `-2`, `-3`, and so on to a name in use. Without it, each run appends to the same file. |
 | `config` | str | `"config.yaml"` | Per-service config file, under that service's directory. |
 | `root_config` | str | `"unshackle.yaml"` | The main config filename itself. |
 | `chapters` | str | `"Chapters_{title}_{random}.txt"` | Under `directories.temp`. |

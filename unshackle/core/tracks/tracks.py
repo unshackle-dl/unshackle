@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import math
@@ -8,15 +9,16 @@ import re
 import subprocess
 import threading
 import time
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from itertools import product
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional, Sequence, Union
+from typing import Any
 
 from langcodes import Language
 from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn, TimeRemainingColumn
-from rich.table import Table
+from rich.table import Column, Table
 from rich.tree import Tree
 
 from unshackle.core import binaries
@@ -34,7 +36,7 @@ from unshackle.core.tracks.track import (
     has_mp4_only_audio_entry,
     prepare_for_mp4box,
 )
-from unshackle.core.tracks.video import Video
+from unshackle.core.tracks.video import HDR10_RANGES, HYBRID_BASE_RANGES, Video, same_frame_rate
 from unshackle.core.utilities import (
     FPS,
     is_close_match,
@@ -52,13 +54,15 @@ MP4BOX_PROGRESS = re.compile(r"\((\d{1,3})/100\)")
 MP4BOX_OPEN_FAILED = re.compile(r"error while opening|Error opening file|Invalid IsoMedia File", re.I)
 
 
+def quality_heights(video: Video) -> set[int]:
+    """Every ``-q`` height that selects a track: its height, the height from a 16:9 width, its standard resolution."""
+    width_height = int(video.width * 9 / 16) if video.width else None
+    return {r for r in (video.height, width_height, standard_resolution(video.width, video.height)) if r}
+
+
 def at_resolution(video: Video, res: int) -> bool:
-    """Whether a track has this height, this height from a 16:9 width, or this standard resolution (a padded encode)."""
-    return (
-        video.height == res
-        or bool(video.width and int(video.width * 9 / 16) == res)
-        or standard_resolution(video.width, video.height) == res
-    )
+    """Whether ``-q res`` selects a track; a padded encode matches by its standard resolution."""
+    return video.height == res or res in quality_heights(video)
 
 
 def video_rank(video: Video) -> tuple[int, bool, float, int]:
@@ -71,7 +75,7 @@ def video_rank(video: Video) -> tuple[int, bool, float, int]:
     )
 
 
-def pick_video(candidates: list[Video], worst: bool) -> Optional[Video]:
+def pick_video(candidates: list[Video], worst: bool) -> Video | None:
     """The best candidate by ``video_rank``, or with ``worst`` the lowest bitrate of the lowest resolution.
 
     ``worst`` prefers 2D and counts a track with no bitrate or no size as the highest. A full tie goes to the
@@ -86,7 +90,7 @@ def pick_video(candidates: list[Video], worst: bool) -> Optional[Video]:
     return max(candidates, key=video_rank, default=None)
 
 
-def video_language_groups(videos: list[Video], requests: Optional[list[str]], exact: bool) -> list[Optional[set[str]]]:
+def video_language_groups(videos: list[Video], requests: list[str] | None, exact: bool) -> list[set[str] | None]:
     """The tag sets to pick one video from each: one per request, or one per tag when ``requests`` is None.
 
     A request that matches several regional tags (en-AU, en-GB) is one set, so it gives one video. With no
@@ -103,7 +107,7 @@ def select_videos(
     qualities: Sequence[int],
     ranges: Sequence[Video.Range],
     codecs: Sequence[Video.Codec],
-    requests: Optional[list[str]],
+    requests: list[str] | None,
     exact: bool,
     worst: bool,
 ) -> list[Video]:
@@ -158,9 +162,9 @@ def remux_vvc(source: Path) -> Path:
     with video no player decodes, so the codec ID FFmpeg wrote is checked.
     """
     if not binaries.FFMPEG:
-        raise EnvironmentError('FFmpeg executable "ffmpeg" was not found but is required to mux H.266.')
+        raise OSError('FFmpeg executable "ffmpeg" was not found but is required to mux H.266.')
     output = config.directories.temp / f"vvcmux_{source.stem}_{os.getpid()}_{threading.get_ident()}.mkv"
-    cmd: list[Union[str, Path]] = [binaries.FFMPEG, "-nostdin", "-y", "-i", source, "-map", "0:v", "-map", "0:a?"]
+    cmd: list[str | Path] = [binaries.FFMPEG, "-nostdin", "-y", "-i", source, "-map", "0:v", "-map", "0:a?"]
     cmd += ["-map_metadata", "-1", "-fflags", "+bitexact", "-c", "copy", output]
     run_step(
         cmd,
@@ -177,7 +181,21 @@ def remux_vvc(source: Path) -> Path:
     return output
 
 
-def mp4_track_count(moov: Optional[bytes]) -> int:
+def mkvmerge_value(text: str) -> str:
+    """``text``, with a space before it when it has the form of an option.
+
+    mkvmerge also obeys a general option, such as ``--gui-mode``, where it is the value of another option. The
+    next argument then takes its place, so it can become an input file.
+    """
+    return f" {text}" if re.fullmatch(r"-[a-zA-Z?]|--[a-z][\w-]*", text) else text
+
+
+MP4_AUDIO_GROUP = 1
+MP4_SUBTITLE_GROUP = 3
+MP4_UNSUPPORTED_SUBTITLES = (".ass", ".ssa")
+
+
+def mp4_track_count(moov: bytes | None) -> int:
     """How many tracks ``MP4Box -add`` takes from a file: each ``trak`` of its moov, or 1 for a file with none."""
     return sum(1 for kind, _, _ in children(moov or b"", 8) if kind == b"trak") or 1
 
@@ -192,17 +210,15 @@ class Tracks:
 
     def __init__(
         self,
-        *args: Union[
-            Tracks, Sequence[Union[AnyTrack, Chapter, Chapters, Attachment]], Track, Chapter, Chapters, Attachment
-        ],
-        manifest_url: Optional[str] = None,
+        *args: Tracks | Sequence[AnyTrack | Chapter | Chapters | Attachment] | Track | Chapter | Chapters | Attachment,
+        manifest_url: str | None = None,
     ) -> None:
         self.videos: list[Video] = []
         self.audio: list[Audio] = []
         self.subtitles: list[Subtitle] = []
         self.chapters = Chapters()
         self.attachments: list[Attachment] = []
-        self.manifest_url: Optional[str] = manifest_url
+        self.manifest_url: str | None = manifest_url
 
         if args:
             self.add(args)
@@ -215,9 +231,7 @@ class Tracks:
 
     def __add__(
         self,
-        other: Union[
-            Tracks, Sequence[Union[AnyTrack, Chapter, Chapters, Attachment]], Track, Chapter, Chapters, Attachment
-        ],
+        other: Tracks | Sequence[AnyTrack | Chapter | Chapters | Attachment] | Track | Chapter | Chapters | Attachment,
     ) -> Tracks:
         self.add(other)
         return self
@@ -250,7 +264,8 @@ class Tracks:
             if lines
         )
 
-    def tree(self, add_progress: bool = False) -> tuple[Tree, list[Callable[..., None]]]:
+    def tree(self, add_progress: bool = False, music: bool = False) -> tuple[Tree, list[Callable[..., None]]]:
+        """The track listing; ``music`` shows the bit depth and sample rate of each audio track."""
         all_tracks = [*list(self), *self.chapters, *self.attachments]
 
         progress_callables = []
@@ -263,6 +278,8 @@ class Tracks:
                 track_type_plural = track_type.__name__ + ("s" if track_type != Audio and num_tracks != 1 else "")
                 tracks_tree = tree.add(f"[repr.number]{num_tracks}[/] {track_type_plural}")
                 for track in tracks:
+                    text = track.line(resolution=True) if music and isinstance(track, Audio) else str(track)
+                    label = escape(text[6:])
                     if add_progress and track_type not in (Chapter, Attachment):
                         progress = Progress(
                             SpinnerColumn(finished_text=""),
@@ -270,7 +287,9 @@ class Tracks:
                             "•",
                             TimeRemainingColumn(compact=True, elapsed_when_finished=True),
                             "•",
-                            TextColumn("[progress.data.speed]{task.fields[downloaded]}"),
+                            TextColumn(
+                                "[progress.data.speed]{task.fields[downloaded]}", table_column=Column(min_width=11)
+                            ),
                             console=console,
                             speed_estimate_period=10,
                         )
@@ -306,11 +325,11 @@ class Tracks:
 
                         progress_callables.append(update_track_progress)
                         track_table = Table.grid()
-                        track_table.add_row(escape(str(track)[6:]), style="text2")
+                        track_table.add_row(label, style="text2")
                         track_table.add_row(progress)
                         tracks_tree.add(track_table)
                     else:
-                        tracks_tree.add(escape(str(track)[6:]), style="text2")
+                        tracks_tree.add(label, style="text2")
 
             if track_type is Subtitle:
                 seen_cc: set[str] = set()
@@ -339,7 +358,7 @@ class Tracks:
 
         return tree, progress_callables
 
-    def exists(self, by_id: Optional[str] = None, by_url: Optional[Union[str, list[str]]] = None) -> bool:
+    def exists(self, by_id: str | None = None, by_url: str | list[str] | None = None) -> bool:
         """Examine whether a track already exists, by various methods."""
         if by_id:
             return any(x.id == by_id for x in self)
@@ -349,14 +368,12 @@ class Tracks:
 
     def add(
         self,
-        tracks: Union[
-            Tracks,
-            Sequence[Union[Tracks, Sequence[Any], Track, Chapter, Chapters, Attachment]],
-            Track,
-            Chapter,
-            Chapters,
-            Attachment,
-        ],
+        tracks: Tracks
+        | Sequence[Tracks | Sequence[Any] | Track | Chapter | Chapters | Attachment]
+        | Track
+        | Chapter
+        | Chapters
+        | Attachment,
         warn_only: bool = False,
     ) -> None:
         """Add a provided track to its appropriate array.
@@ -417,8 +434,11 @@ class Tracks:
                 track.codec,
                 track.channels,
                 track.joc,
+                track.atmos,
                 track.descriptive,
                 track.bitrate,
+                track.bit_depth,
+                track.sample_rate,
                 track.name,
             )
         return type(track), str(track.language), track.codec, track.forced, track.sdh, track.cc, track.name
@@ -452,9 +472,7 @@ class Tracks:
                 best[variant(sub)] = min(best.get(variant(sub), rank[sub.codec]), rank[sub.codec])
         self.subtitles = [s for s in self.subtitles if s.codec not in rank or rank[s.codec] == best[variant(s)]]
 
-    def sort_videos(
-        self, by_language: Optional[Sequence[Union[str, Language]]] = None, exact_match: bool = False
-    ) -> None:
+    def sort_videos(self, by_language: Sequence[str | Language] | None = None, exact_match: bool = False) -> None:
         """Sort video tracks by standard resolution, 2D before 3D, then bitrate, and optionally language.
 
         The standard resolution puts a 3840x1606 and a 3840x1610 crop in one 2160p group, ordered by bitrate.
@@ -476,8 +494,8 @@ class Tracks:
 
     def sort_audio(
         self,
-        by_language: Optional[Sequence[Union[str, Language]]] = None,
-        codec_priority: Optional[Sequence[str]] = None,
+        by_language: Sequence[str | Language] | None = None,
+        codec_priority: Sequence[str] | None = None,
         exact_match: bool = False,
     ) -> None:
         """Sort audio tracks by bitrate, codec priority, Atmos, descriptive, and optionally language."""
@@ -502,9 +520,9 @@ class Tracks:
 
     def sort_subtitles(
         self,
-        by_language: Optional[Sequence[Union[str, Language]]] = None,
-        type_priority: Optional[Sequence[str]] = None,
-        group_by: Optional[str] = None,
+        by_language: Sequence[str | Language] | None = None,
+        type_priority: Sequence[str] | None = None,
+        group_by: str | None = None,
         exact_match: bool = False,
     ) -> None:
         """
@@ -573,6 +591,12 @@ class Tracks:
     def select_subtitles(self, x: Callable[[Subtitle], bool]) -> None:
         self.subtitles = list(filter(x, self.subtitles))
 
+    def drop(self, ids: set[str]) -> None:
+        """Remove the video, audio and subtitle tracks whose id is in ``ids``."""
+        self.select_video(lambda t: str(t.id) not in ids)
+        self.select_audio(lambda t: str(t.id) not in ids)
+        self.select_subtitles(lambda t: str(t.id) not in ids)
+
     def filter(self, predicate: Callable[[AnyTrack], bool]) -> Tracks:
         """Return a new Tracks with tracks filtered by predicate, preserving metadata."""
         new_tracks = Tracks(manifest_url=self.manifest_url)
@@ -600,18 +624,38 @@ class Tracks:
 
     @staticmethod
     def partition_hybrid_videos(
-        videos: list[Video], non_hybrid_ranges: list[Video.Range]
+        videos: list[Video], non_hybrid_ranges: list[Video.Range], rpu_only: Sequence[Video] = ()
     ) -> tuple[list[Video], list[Video]]:
         """Split videos into hybrid-ingredient candidates and the standalone-deliverable pool.
 
-        HDR10/HDR10+/DV tracks are hybrid ingredients. They only enter the standalone
+        HDR10/HDR10+/VIVID/DV tracks are hybrid ingredients. They only enter the standalone
         pool when the user explicitly requested their range alongside HYBRID, so for
         example `-r HYBRID` muxes only the hybrid while `-r HYBRID,HDR10P` also delivers
         HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
+        A track in ``rpu_only`` never enters the standalone pool.
+        A VIVID track to build on must be HEVC, PQ and of the frame rate of a DV track, with no HEVC
+        HDR10 or HDR10+ track in the title: those always have the PQ base that the hybrid needs. Call it
+        before a filter by height, or a VIVID track that another height rules out counts as a base.
         """
-        ingredient_ranges = (Video.Range.HDR10, Video.Range.HDR10P, Video.Range.DV)
+        ingredient_ranges = (*HYBRID_BASE_RANGES, Video.Range.DV)
         hybrid_candidates = [v for v in videos if v.range in ingredient_ranges and not v.stereo]
-        non_hybrid = [v for v in videos if v.range not in ingredient_ranges or v.range in non_hybrid_ranges]
+        hevc = (Video.Codec.HEVC, None)
+        dv_rates = [v.fps for v in hybrid_candidates if v.range == Video.Range.DV] or [None]
+        has_pq_base = any(v.range in HDR10_RANGES and v.codec in hevc for v in hybrid_candidates)
+
+        def usable(v: Video) -> bool:
+            if v.range != Video.Range.VIVID or v.finished_hybrid:
+                return True
+            if has_pq_base or v.hlg_base or v.codec not in hevc:
+                return False
+            return any(same_frame_rate(v.fps, rate) for rate in dv_rates)
+
+        hybrid_candidates = [v for v in hybrid_candidates if usable(v)]
+        non_hybrid = [
+            v
+            for v in videos
+            if v not in rpu_only and (v.range not in ingredient_ranges or v.range in non_hybrid_ranges)
+        ]
         return hybrid_candidates, non_hybrid
 
     @staticmethod
@@ -628,18 +672,24 @@ class Tracks:
                 video.hybrid_base_only = True
 
     def select_hybrid(
-        self, tracks: list[Video], quality: list[int], worst: bool = False, generate_dv: bool = False
+        self,
+        tracks: list[Video],
+        quality: list[int],
+        worst: bool = False,
+        generate_dv: bool = False,
+        rpu_only: Sequence[Video] = (),
     ) -> Callable[[Video], bool]:
         """A filter for the hybrid ingredients of each resolution. It sets ``native_hybrid`` on every track.
 
-        A track that already carries DV and an HDR10 or HDR10+ base (DV+HDR10P, HDR10+DV, HDR10P+DV) is a finished
+        A track that already carries DV and a PQ base (DV+HDR10P, HDR10+DV, HDR10P+DV, VIVID+DV) is a finished
         hybrid, so its resolution takes that track and no base. One that carries HDR10+ comes first. The other
         resolutions get a base only when a DV track can give it an RPU, or with ``generate_dv``. Each pick follows
-        ``pick_video``, and the DV track is the lowest one, the best of that height.
+        ``pick_video``, and the DV track is the lowest one, the best of that height. One with the frame rate of a base
+        comes first, and ``generate_dv`` takes no other one. A track in ``rpu_only`` is never the hybrid of its resolution.
         """
         natives = {}
         for res in quality:
-            candidates = [v for v in tracks if v.finished_hybrid and at_resolution(v, res)]
+            candidates = [v for v in tracks if v.finished_hybrid and v not in rpu_only and at_resolution(v, res)]
             if candidates:
                 with_hdr10plus = [v for v in candidates if v.carries_hdr10plus]
                 natives[res] = pick_video(with_hdr10plus or candidates, worst)
@@ -651,9 +701,8 @@ class Tracks:
         else:
             quality = [res for res in quality if res not in natives]
 
-        base_ranges = (Video.Range.HDR10P, Video.Range.HDR10)
         base_tracks = []
-        for range_type in base_ranges:
+        for range_type in HYBRID_BASE_RANGES:
             base_tracks = [
                 v
                 for v in tracks
@@ -671,9 +720,13 @@ class Tracks:
                 base_selected.append(chosen)
 
         lowest_dv = None
-        if dv_tracks and (base_selected or not natives):
-            lowest_height = min(v.height or 0 for v in dv_tracks)
-            lowest_dv = pick_video([v for v in dv_tracks if (v.height or 0) == lowest_height], worst=False)
+        sources = [v for v in dv_tracks if any(same_frame_rate(v.fps, base.fps) for base in base_selected)]
+        if not sources and not (generate_dv and base_selected):
+            sources = dv_tracks
+        if sources and (base_selected or not natives):
+            lowest_height = min(v.height or 0 for v in sources)
+            lowest = [v for v in sources if (v.height or 0) == lowest_height]
+            lowest_dv = pick_video([v for v in lowest if v.native_hybrid] or lowest, worst=False)
 
         def select(x: Video) -> bool:
             if x in base_selected or x.native_hybrid:
@@ -720,7 +773,7 @@ class Tracks:
         return original_tag(language, exact) if language else ""
 
     @staticmethod
-    def first_match_index(tracks: Sequence[AnyTrack], language: Optional[str]) -> Optional[int]:
+    def first_match_index(tracks: Sequence[AnyTrack], language: str | None) -> int | None:
         """The index of the first track that `language` asks for, matched against every track at once.
 
         Matching the whole list lets the RFC 4647 string preference pick en-US over en.
@@ -733,10 +786,10 @@ class Tracks:
     @staticmethod
     def default_subtitle_index(
         subtitles: Sequence[Subtitle],
-        language: Optional[str],
+        language: str | None,
         types: Sequence[str],
-        audio_language: Optional[Language] = None,
-    ) -> Optional[int]:
+        audio_language: Language | None = None,
+    ) -> int | None:
         """The index of the first subtitle of the first type in `types` that a track has.
 
         `language` limits the choice to the tracks it asks for. With no `types`, or no track
@@ -761,13 +814,27 @@ class Tracks:
         """The earliest ``sample_start`` of the video and audio tracks, which a sample mux uses as time zero."""
         return min((t.sample_start for t in (*self.videos, *self.audio)), default=0.0)
 
+    def muxable_subtitles(self) -> list[Subtitle]:
+        """The subtitles to mux: mkvmerge and MP4Box refuse a file with no text, so one is left out with a warning."""
+        kept = []
+        for st in self.subtitles:
+            if st.path and st.path.exists() and not st.path.read_bytes().removeprefix(codecs.BOM_UTF8).strip():
+                logging.getLogger("Tracks").warning(
+                    f"Subtitle {st.get_track_name() or st.language} has no text, leaving it out of the mux"
+                )
+            else:
+                kept.append(st)
+        return kept
+
     def _mux_mp4(
         self,
         title: str,
         delete: bool = True,
-        progress: Optional[partial] = None,
-        skip_subtitles: bool = False,
-        output_path: Optional[Path] = None,
+        progress: partial | None = None,
+        subtitles: Sequence[Subtitle] | None = None,
+        output_path: Path | None = None,
+        default_subtitle: Subtitle | None = None,
+        default_audio: Audio | None = None,
     ) -> tuple[Path, int, list[str]]:
         """
         Multiplex the Tracks into an MP4 Container with MP4Box.
@@ -777,7 +844,9 @@ class Tracks:
         forced, hearing-impaired and original flags, holds no attachments at all, and leaves
         out a subtitle it has no format for rather than mangling it. Losing those beats
         shipping audio no player can name or a 3D film as 2D. ``-for-test`` drops the dates and
-        the GPAC version tag; ``tkhd`` restores the flags it clears on a non-MP4 input.
+        the GPAC version tag; ``tkhd`` restores the flags it clears on a non-MP4 input. The audio and the
+        subtitles each share one alternate group, in which the mux enables only ``default_audio`` and
+        ``default_subtitle``: the MP4 form of the Matroska default flag.
 
         Returns the same (path, returncode, errors) shape as the Matroska mux.
         """
@@ -794,10 +863,10 @@ class Tracks:
         cleaned: list[Path] = []
         track_id = 0
 
-        for track in [*self.videos, *self.audio, *([] if skip_subtitles else self.subtitles)]:
+        for track in [*self.videos, *self.audio, *(self.subtitles if subtitles is None else subtitles)]:
             if not track.path or not track.path.exists():
                 raise ValueError(f"{track.__class__.__name__} Track must be downloaded before muxing...")
-            if isinstance(track, Subtitle) and track.path.suffix.lower() in (".ass", ".ssa"):
+            if isinstance(track, Subtitle) and track.path.suffix.lower() in MP4_UNSUPPORTED_SUBTITLES:
                 log_event(
                     "mux_mp4_subtitle_skipped",
                     level="WARNING",
@@ -807,19 +876,31 @@ class Tracks:
                 continue
             events.emit(events.Types.TRACK_MULTIPLEX, track=track)
 
-            candidate = config.directories.temp / f"mp4mux_{track.id}_{os.getpid()}_{threading.get_ident()}.mp4"
+            candidate = config.directories.temp / f"mp4mux_{track.file_id}_{os.getpid()}_{threading.get_ident()}.mp4"
             source = prepare_for_mp4box(track.path, candidate, track.id)
             if source == candidate:
                 cleaned.append(candidate)
 
             delay = round((track.sample_start - sample_base) * 1000) if config.sample else 0
             moov = read_top_level_box(source, b"moov")
-            flags = "" if moov else ":tkhd=enable,movie,preview:ID=-1"
-            cl.extend(["-add", f"{source}:lang={track.mux_language}{flags}" + (f":delay={delay}" if delay else "")])
+            if isinstance(track, (Audio, Subtitle)):
+                group, default = (
+                    (MP4_AUDIO_GROUP, default_audio)
+                    if isinstance(track, Audio)
+                    else (MP4_SUBTITLE_GROUP, default_subtitle)
+                )
+                enable = "enable," if track is default else ""
+                flags = f"{'' if moov else ':ID=-1'}:group={group}:tkhd={enable}movie,preview"
+            else:
+                flags = "" if moov else ":tkhd=enable,movie,preview:ID=-1"
+            only = f"#{'video' if isinstance(track, Video) else 'audio'}" if track.data.get("own_stream_only") else ""
+            cl.extend(
+                ["-add", f"{source}{only}:lang={track.mux_language}{flags}" + (f":delay={delay}" if delay else "")]
+            )
             name = "" if isinstance(track, Video) else (track.get_track_name() or "")
             if name:
                 names.extend(["-name", f"{track_id + 1}={name}"])
-            track_id += mp4_track_count(moov)
+            track_id += 1 if only else mp4_track_count(moov)
 
         if not track_id:
             raise ValueError("No tracks provided, at least one track must be provided.")
@@ -944,17 +1025,18 @@ class Tracks:
         self,
         title: str,
         delete: bool = True,
-        progress: Optional[partial] = None,
+        progress: partial | None = None,
         audio_expected: bool = True,
-        title_language: Optional[Language] = None,
+        title_language: Language | None = None,
         skip_subtitles: bool = False,
-        output_path: Optional[Path] = None,
+        output_path: Path | None = None,
     ) -> tuple[Path, int, list[str]]:
         """
         Multiplex all the Tracks into a Matroska Container file.
 
         A failed mux does not raise. mkvmerge's exit code and error lines come back alongside the
-        output path, and the caller must examine them.
+        output path, and the caller must examine them. An audio track with ``data["audio_variant"]`` gets the
+        default flag only when no unmarked track can take it.
 
         Parameters:
             title: Set the Matroska Container file title. Usually displayed in players
@@ -987,15 +1069,55 @@ class Tracks:
                     video.needs_repack = True
                     video.data["audio_language"] = lang_code
 
+        default_language = config.muxing.get("default_language") or {}
+        preferred_video_lang = valid_language(default_language.get("video"))
+        preferred_audio_lang = valid_language(default_language.get("audio"))
+        preferred_subtitle_lang = valid_language(default_language.get("subtitle"))
+
+        preferred_video_idx = self.first_match_index(self.videos, preferred_video_lang)
+        ranked = sorted(self.audio, key=lambda at: bool(at.data.get("audio_variant")))
+        preferred_audio_idx = self.first_match_index(ranked, preferred_audio_lang)
+        if preferred_audio_idx is not None:
+            default_audio: Audio | None = ranked[preferred_audio_idx]
+        else:
+            default_audio = next((at for at in ranked if at.is_original_lang), ranked[0] if ranked else None)
+        default_audio_lang = default_audio.language if default_audio else None
+
+        subtitle_types = []
+        for value in as_list(config.muxing.get("default_subtitle_type") or []):
+            kind = "sdh" if str(value).lower() == "cc" else str(value).lower()
+            if kind in ("forced", "normal", "sdh"):
+                subtitle_types.append(kind)
+            else:
+                logging.getLogger("Tracks").warning("%r is not a subtitle type, ignoring it", value)
+
+        def default_flags(subtitles: Sequence[Subtitle]) -> list[bool]:
+            idx = self.default_subtitle_index(subtitles, preferred_subtitle_lang, subtitle_types, default_audio_lang)
+            return [
+                i == idx
+                if idx is not None
+                else bool(st.forced and default_audio_lang and is_close_match(st.language, [default_audio_lang]))
+                for i, st in enumerate(subtitles)
+            ]
+
+        subtitles = [] if skip_subtitles else self.muxable_subtitles()
         if any(v.stereo for v in self.videos) or any(
             at.path and at.path.exists() and has_mp4_only_audio_entry(at.path) for at in self.audio
         ):
+            mp4_subtitles = [
+                st for st in subtitles if not (st.path and st.path.suffix.lower() in MP4_UNSUPPORTED_SUBTITLES)
+            ]
             return self._mux_mp4(
                 title=title,
                 delete=delete,
                 progress=progress,
-                skip_subtitles=skip_subtitles,
+                subtitles=subtitles,
                 output_path=output_path,
+                default_audio=default_audio,
+                default_subtitle=next(
+                    (st for st, default in zip(mp4_subtitles, default_flags(mp4_subtitles), strict=True) if default),
+                    None,
+                ),
             )
 
         if not binaries.MKVToolNix:
@@ -1017,39 +1139,9 @@ class Tracks:
             cl.extend(["--split", f"parts:{start:.3f}s-{end:.3f}s"])
 
         if config.muxing.get("set_title", True):
-            cl.extend(["--title", title])
+            cl.extend(["--title", mkvmerge_value(title)])
 
-        default_language = config.muxing.get("default_language") or {}
-        preferred_video_lang = valid_language(default_language.get("video"))
-        preferred_audio_lang = valid_language(default_language.get("audio"))
-        preferred_subtitle_lang = valid_language(default_language.get("subtitle"))
-
-        preferred_video_idx = self.first_match_index(self.videos, preferred_video_lang)
-        preferred_audio_idx = self.first_match_index(self.audio, preferred_audio_lang)
-        if preferred_audio_idx is not None:
-            default_audio: Optional[Audio] = self.audio[preferred_audio_idx]
-        else:
-            default_audio = next(
-                (at for at in self.audio if at.is_original_lang), self.audio[0] if self.audio else None
-            )
-        default_audio_lang = default_audio.language if default_audio else None
-
-        subtitle_types = []
-        for value in as_list(config.muxing.get("default_subtitle_type") or []):
-            kind = "sdh" if str(value).lower() == "cc" else str(value).lower()
-            if kind in ("forced", "normal", "sdh"):
-                subtitle_types.append(kind)
-            else:
-                logging.getLogger("Tracks").warning("%r is not a subtitle type, ignoring it", value)
-        preferred_subtitle_idx = (
-            None
-            if skip_subtitles
-            else self.default_subtitle_index(
-                self.subtitles, preferred_subtitle_lang, subtitle_types, default_audio_lang
-            )
-        )
-
-        remuxed: list[Path] = []
+        cleaned: list[Path] = []
         for i, vt in enumerate(self.videos):
             if not vt.path or not vt.path.exists():
                 raise ValueError("Video Track must be downloaded before muxing...")
@@ -1067,7 +1159,7 @@ class Tracks:
             source = vt.path
             if vt.codec == Video.Codec.VVC and source.suffix.lower() != ".mkv":
                 source = remux_vvc(source)
-                remuxed.append(source)
+                cleaned.append(source)
 
             ids = file_track_ids(source)
             v = ids.get("video", 0)
@@ -1104,7 +1196,9 @@ class Tracks:
                 )
 
             a = ids.get("audio")
-            if vt.data.get("audio_language") and a is not None:
+            if vt.data.get("own_stream_only"):
+                video_args.append("--no-audio")
+            elif vt.data.get("audio_language") and a is not None:
                 video_args.extend(
                     [
                         "--language",
@@ -1118,46 +1212,44 @@ class Tracks:
 
             cl.extend(video_args + ["(", str(source), ")"])
 
-        for i, at in enumerate(self.audio):
+        for at in self.audio:
             if not at.path or not at.path.exists():
                 raise ValueError("Audio Track must be downloaded before muxing...")
             events.emit(events.Types.TRACK_MULTIPLEX, track=at)
             if preferred_audio_idx is not None:
-                audio_default = i == preferred_audio_idx
+                audio_default = at is default_audio
             else:
-                audio_default = at.is_original_lang
+                audio_default = at.is_original_lang and (at is default_audio or not at.data.get("audio_variant"))
+            own_only = bool(at.data.get("own_stream_only"))
+            a = file_track_ids(at.path).get("audio", 0) if own_only else 0
             cl.extend(
                 [
                     "--track-name",
-                    f"0:{at.get_track_name() or ''}",
+                    f"{a}:{at.get_track_name() or ''}",
                     "--language",
-                    f"0:{at.mux_language}",
+                    f"{a}:{at.mux_language}",
                     "--default-track",
-                    f"0:{audio_default}",
+                    f"{a}:{audio_default}",
                     "--visual-impaired-flag",
-                    f"0:{at.descriptive}",
+                    f"{a}:{at.descriptive}",
                     "--original-flag",
-                    f"0:{at.is_original_lang}",
+                    f"{a}:{at.is_original_lang}",
                     "--compression",
-                    "0:none",
+                    f"{a}:none",
                     *sample_sync(at.sample_start),
+                    *(["--no-video"] if own_only else []),
                     "(",
                     str(at.path),
                     ")",
                 ]
             )
 
-        if not skip_subtitles:
-            for i, st in enumerate(self.subtitles):
+        if subtitles:
+            subtitle_defaults = default_flags(subtitles)
+            for i, st in enumerate(subtitles):
                 if not st.path or not st.path.exists():
                     raise ValueError("Text Track must be downloaded before muxing...")
                 events.emit(events.Types.TRACK_MULTIPLEX, track=st)
-                if preferred_subtitle_idx is not None:
-                    default = i == preferred_subtitle_idx
-                else:
-                    default = bool(
-                        st.forced and default_audio_lang and is_close_match(st.language, [default_audio_lang])
-                    )
                 cl.extend(
                     [
                         "--track-name",
@@ -1169,9 +1261,9 @@ class Tracks:
                         "--forced-track",
                         f"0:{st.forced}",
                         "--default-track",
-                        f"0:{default}",
+                        f"0:{subtitle_defaults[i]}",
                         "--hearing-impaired-flag",
-                        f"0:{st.sdh}",
+                        f"0:{st.kind == 'sdh'}",
                         "--original-flag",
                         f"0:{st.is_original_lang}",
                         "--compression",
@@ -1200,11 +1292,11 @@ class Tracks:
             cl.extend(
                 [
                     "--attachment-description",
-                    attachment.description or "",
+                    mkvmerge_value(attachment.description or ""),
                     "--attachment-mime-type",
-                    attachment.mime_type,
+                    mkvmerge_value(attachment.mime_type),
                     "--attachment-name",
-                    attachment.name,
+                    mkvmerge_value(attachment.name),
                     "--attach-file",
                     str(attachment.path.resolve()),
                 ]
@@ -1255,6 +1347,11 @@ class Tracks:
         )
 
         try:
+            if any(arg.startswith("@") for arg in full_command[1:]):
+                options_path = config.directories.temp / f"mkvmerge_{os.getpid()}_{threading.get_ident()}.json"
+                cleaned.append(options_path)
+                options_path.write_text(json.dumps(full_command[1:]), encoding="utf-8")
+                full_command = [full_command[0], f"@{options_path}"]
             errors = []
             warnings = []
             mux_start_time = time.monotonic()
@@ -1307,7 +1404,7 @@ class Tracks:
         finally:
             if chapters_path:
                 chapters_path.unlink()
-            for path in remuxed:
+            for path in cleaned:
                 path.unlink(missing_ok=True)
             if delete:
                 for track in self:

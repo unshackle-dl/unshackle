@@ -37,13 +37,13 @@ at a title and it will:
 | Media types | Movies, TV series/seasons/episodes, and music albums/tracks |
 | Manifests | DASH, HLS, and Smooth Streaming (ISM) |
 | DRM | Widevine and PlayReady, with ClearKey support |
-| Video | AVC, HEVC, VC-1, VP8, VP9, AV1; SDR, HLG, HDR10, HDR10+, HDR Vivid, Dolby Vision, and Dolby Vision **hybrid** merging |
-| Audio | AAC, AC-3, E-AC-3, AC-4, Opus, Vorbis, DTS, DTS-X, ALAC, FLAC, MP3; Dolby Atmos handling; per-channel-layout selection |
+| Video | AVC, HEVC, VVC, VC-1, VP8, VP9, AV1, LCEVC; SDR, HLG, HDR10, HDR10+, HDR Vivid, Dolby Vision, and Dolby Vision **hybrid** merging |
+| Audio | AAC, AC-3, E-AC-3, AC-4, Opus, Vorbis, DTS, DTS-X, DTS-HD, MPEG-H, Audio Vivid, ALAC, FLAC, MP3, PCM; Dolby Atmos handling; per-channel-layout selection |
 | Subtitles | SRT, WebVTT, ASS/SSA, TTML and more, with optional SDH stripping and format conversion |
 | Key vaults | SQLite, MySQL, and HTTP/API vaults to store and share content keys |
 | Proxies | Basic proxies plus Control D, NordVPN, ProtonVPN, Surfshark, Windscribe, ExpressVPN, Gluetun, and Hola providers |
 | Services | A plugin API for the service modules you write. unshackle includes none |
-| Automation | A REST API with a job queue, live progress, history, and remote-download sessions |
+| Automation | A REST API with a job queue, live progress, history, and [remote sessions](guide/remote-sessions.md) |
 
 ## Installation at a glance
 
@@ -99,16 +99,16 @@ unshackle dl -q 1080 -l en EXAMPLE 81234567
 
 The `dl` command carries all the quality, language, and output flags. The service
 tag (`EXAMPLE` above) selects which streaming service to talk to, and unshackle passes
-the value after it to that service. See the [Quickstart](getting-started/quickstart.md)
+the value after it to that service. See the [Quick Start](getting-started/quickstart.md)
 to go from a fresh install to your first file.
 
 ## Where to go next
 
 - **[Installation](getting-started/installation.md)**. Install unshackle and the external tools it depends on.
-- **[Quickstart](getting-started/quickstart.md)**. Configure `unshackle.yaml` and do your first download.
+- **[Quick Start](getting-started/quickstart.md)**. Configure `unshackle.yaml` and do your first download.
 - **[Downloading](guide/downloading.md)**. The full `dl` command guide: quality, codecs, languages, track selection, and output.
 - **[Configuration](getting-started/configuration-file.md)**. Where `unshackle.yaml` lives, the directory layout, and how to edit values. Full config key list in the [Configuration Reference](reference/configuration/index.md).
-- **[REST API](dev/rest-api/index.md)**. Operate the `serve` HTTP server and drive downloads programmatically.
+- **[Server Overview](dev/rest-api/index.md)**. Operate the `serve` HTTP server and drive downloads programmatically.
 
 !!! tip "Getting help"
     Operate `unshackle --help` or `unshackle dl --help` at any time. The community

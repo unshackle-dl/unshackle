@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import html
 import logging
 import re
-import shutil
 import struct
 import urllib.parse
-from contextlib import ExitStack, closing, suppress
 from pathlib import Path
-from typing import Any, BinaryIO, Optional, Union
+from typing import Any, BinaryIO
 
 import requests
 from langcodes import Language, tag_is_valid
@@ -19,11 +16,9 @@ from pywidevine.pssh import PSSH
 from requests import Session
 
 from unshackle.core.config import config
-from unshackle.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, AnyTrack
+from unshackle.core.constants import DOWNLOAD_LICENCE_ONLY, AnyTrack
 from unshackle.core.drm import DRM_T, PlayReady, Widevine
-from unshackle.core.drm.verify import decrypt_track
-from unshackle.core.events import events
-from unshackle.core.manifests.dash import RollingMerge, append_segment, missing_language
+from unshackle.core.manifests.dash import DASH, missing_language
 from unshackle.core.manifests.ism_init import (
     build_init_segment,
     parse_codec_private_data_vui,
@@ -31,10 +26,20 @@ from unshackle.core.manifests.ism_init import (
     read_per_sample_iv_size,
     read_track_id,
 )
+from unshackle.core.manifests.segment_pipeline import (
+    append_segment,
+    check_merged,
+    complete_track,
+    fetch_segments,
+    license_drm,
+    merge_downloaded,
+    text_subtitle_bytes,
+)
 from unshackle.core.session import RnetSession
-from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Track, Tracks, Video, resume
-from unshackle.core.tracks.track import assert_fragments_decrypted
-from unshackle.core.utilities import log_event, try_ensure_utf8
+from unshackle.core.tracks import Audio, DownloadContext, Subtitle, Track, Tracks, Video
+from unshackle.core.tracks.segment_store import DownloadMode, SegmentStore
+from unshackle.core.tracks.track import iter_top_level_boxes
+from unshackle.core.utilities import log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.redact import safe_display_url
 from unshackle.core.utils.xml import load_xml
@@ -42,6 +47,16 @@ from unshackle.core.utils.xml import load_xml
 AUDIO_TAG_FOURCC = {"255": "AACL", "65534": "EC-3"}
 
 FOURCC_MIME = {"H264": "avc1", "H265": "hvc1", "HEVC": "hvc1", "AACL": "mp4a", "AACH": "mp4a", "AACP": "mp4a"}
+
+
+def first_iv_size(path: Path) -> int:
+    """The per-sample IV size of the first fragment of a merged output, which the merge read from fragment 0."""
+    for box_type, offset, size in iter_top_level_boxes(path):
+        if box_type == b"moof":
+            with path.open("rb") as f:
+                f.seek(offset)
+                return read_per_sample_iv_size(f.read(size)) or 8
+    return 8
 
 
 class ISM:
@@ -54,7 +69,7 @@ class ISM:
         self.url = url
 
     @classmethod
-    def from_url(cls, url: str, session: Optional[Union[Session, RnetSession]] = None, **kwargs: Any) -> "ISM":
+    def from_url(cls, url: str, session: Session | RnetSession | None = None, **kwargs: Any) -> ISM:
         if not url:
             raise requests.URLRequired("ISM manifest URL must be provided")
         if not session:
@@ -74,7 +89,7 @@ class ISM:
         return cls(load_xml(res.content), url)
 
     @classmethod
-    def from_text(cls, text: str, url: str) -> "ISM":
+    def from_text(cls, text: str, url: str) -> ISM:
         if not text:
             raise ValueError("ISM manifest text must be provided")
         if not url:
@@ -105,7 +120,7 @@ class ISM:
         return drm
 
     @staticmethod
-    def get_video_range_and_fps(fourcc: str, codec_private_data: str) -> tuple[Video.Range, Optional[float]]:
+    def get_video_range_and_fps(fourcc: str, codec_private_data: str) -> tuple[Video.Range, float | None]:
         """Derive colour range and fps from the SPS VUI in CodecPrivateData,
         since Smooth manifests carry neither as attributes. Range soft-fails to
         SDR. fps is None for non-HEVC codecs and VUIs without timing info."""
@@ -126,9 +141,7 @@ class ISM:
         return ISM.get_video_range_and_fps(fourcc, codec_private_data)[0]
 
     @staticmethod
-    def init_segment(
-        track: AnyTrack, session_drm: Optional[DRM_T], first_segment: Optional[bytes] = None
-    ) -> Optional[bytes]:
+    def init_segment(track: AnyTrack, session_drm: DRM_T | None, first_segment: bytes | None = None) -> bytes | None:
         ism = track.data.get("ism") if isinstance(getattr(track, "data", None), dict) else None
         if not ism:
             return None
@@ -151,7 +164,7 @@ class ISM:
             except LookupError:
                 language = "und"
 
-        kid: Optional[bytes] = None
+        kid: bytes | None = None
         if session_drm is not None:
             kid_uuid = next(iter(getattr(session_drm, "kids", None) or []), None)
             if kid_uuid is not None:
@@ -214,7 +227,7 @@ class ISM:
             )
             return None
 
-    def to_tracks(self, language: Optional[Union[str, Language]] = None) -> Tracks:
+    def to_tracks(self, language: str | Language | None = None) -> Tracks:
         if (self.manifest.get("IsLive") or "").upper() == "TRUE":
             raise ValueError("Live Smooth Streaming manifests are not supported")
         tracks = Tracks()
@@ -328,6 +341,7 @@ class ISM:
                             is_original_lang=bool(language and track_lang and str(track_lang) == str(language)),
                             bitrate=ql.get("Bitrate"),
                             channels=Audio.channels_from_count(ql.get("Channels")),
+                            sample_rate=DASH.get_sample_rate(ql.get("SamplingRate")),
                             extra={"atmos": True} if (ql.get("HasAtmos") or "").lower() == "true" else None,
                             descriptor=Track.Descriptor.ISM,
                             drm=drm,
@@ -376,15 +390,9 @@ class ISM:
         save_path = ctx.save_path
         save_dir = ctx.save_dir
         progress = ctx.progress
-        proxy = ctx.proxy
-        max_workers = ctx.max_workers
-        adaptive = ctx.adaptive_workers
-        processes = ctx.download_processes
-        license_widevine = ctx.license_widevine
-        cdm = ctx.cdm
 
-        if proxy:
-            session.proxies.update({"all": proxy})
+        if ctx.proxy:
+            session.proxies.update({"all": ctx.proxy})
 
         segments: list[str] = track.data["ism"]["segments"]
         segment_times: list[int] = track.data["ism"].get("segment_times") or []
@@ -393,20 +401,8 @@ class ISM:
             segments = segments[kept]
             track.data["ism"]["fragment_times"] = segment_times[kept]
 
-        session_drm = None
-        if track.drm:
-            session_drm = track.get_drm_for_cdm(cdm)
-            if isinstance(session_drm, (Widevine, PlayReady)):
-                try:
-                    if not license_widevine:
-                        raise ValueError("license_widevine func must be supplied to use DRM")
-                    progress(downloaded="LICENSING")
-                    license_widevine(session_drm)
-                    progress(downloaded="[yellow]LICENSED")
-                except Exception:
-                    DOWNLOAD_CANCELLED.set()
-                    progress(downloaded="[red]FAILED")
-                    raise
+        session_drm = track.get_drm_for_cdm(ctx.cdm)
+        license_drm(track, session_drm, ctx)
 
         if DOWNLOAD_LICENCE_ONLY.is_set():
             progress(downloaded="[yellow]SKIPPED")
@@ -414,31 +410,11 @@ class ISM:
 
         progress(total=len(segments))
 
-        downloader = track.downloader
-
         use_rolling_merge = config.merge_segments and not isinstance(track, Subtitle)
-        can_resume = config.continue_downloads and not use_rolling_merge
 
         assert isinstance(track.url, str)
-        digest = resume.fingerprint(track.url, [(url, None) for url in segments])
-        if not (can_resume and resume.reusable(save_dir, digest)):
-            shutil.rmtree(save_dir, ignore_errors=True)
-        save_dir.mkdir(parents=True, exist_ok=True)
-        if can_resume:
-            resume.write_sidecar(save_dir, digest)
-
-        downloader_args: dict[str, Any] = dict(
-            urls=[{"url": url} for url in segments],
-            output_dir=save_dir,
-            filename="{i:0%d}.mp4" % len(str(len(segments))),
-            headers=session.headers,
-            cookies=session.cookies,
-            proxy=proxy,
-            max_workers=max_workers,
-            session=session,
-            adaptive=adaptive,
-            processes=processes,
-        )
+        store = SegmentStore(track, save_dir)
+        store.open(track.url, [(url, None) for url in segments], mode=DownloadMode(rolling_merge=use_rolling_merge))
 
         log_event(
             "manifest_ism_download_start",
@@ -455,171 +431,53 @@ class ISM:
             },
         )
 
-        iv_size = 8
+        is_text_subtitle = (
+            not session_drm
+            and isinstance(track, Subtitle)
+            and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
+        )
+        iv_size = first_iv_size(save_path) if store.cursor and session_drm else 8
+        head = not store.cursor
 
         def append_ism(dst: BinaryIO, segment_file: Path) -> None:
-            """Write one fragment; segment 0 also synthesises the init box the fragments lack."""
-            nonlocal iv_size
-            if int(segment_file.stem) == 0:
+            """Write one fragment; the first fragment of the output also synthesises the init box the fragments lack."""
+            nonlocal iv_size, head
+            if head:
+                head = False
                 segment_data = segment_file.read_bytes()
-                init_segment = ISM.init_segment(track, session_drm, segment_data)
-                if init_segment:
+                if init_segment := ISM.init_segment(track, session_drm, segment_data):
                     dst.write(init_segment)
-                iv_size = (read_per_sample_iv_size(segment_data) if session_drm else None) or 8
-                dst.write(piff_senc_to_cenc(segment_data, iv_size) if session_drm else segment_data)
+                if session_drm:
+                    iv_size = read_per_sample_iv_size(segment_data) or 8
+                    segment_data = piff_senc_to_cenc(segment_data, iv_size)
+                elif is_text_subtitle:
+                    segment_data = text_subtitle_bytes(segment_data)
+                dst.write(segment_data)
             elif session_drm:
                 dst.write(piff_senc_to_cenc(segment_file.read_bytes(), iv_size))
             else:
-                append_segment(dst, segment_file, is_text_subtitle=False)
+                append_segment(dst, segment_file, is_text_subtitle)
 
-        merger: Optional[RollingMerge] = None
-        try:
-            with ExitStack() as stack:
-                if use_rolling_merge:
-                    output = stack.enter_context(open(save_path, "wb"))
-                    merger = RollingMerge(output, append_ism)
-                stream = stack.enter_context(closing(downloader(**downloader_args)))
-                for status_update in stream:
-                    file_downloaded = status_update.get("file_downloaded")
-                    if file_downloaded:
-                        events.emit(events.Types.SEGMENT_DOWNLOADED, track=track, segment=file_downloaded)
-                        if merger:
-                            merger.add(int(file_downloaded.stem), file_downloaded)
-                    else:
-                        downloaded = status_update.get("downloaded")
-                        if downloaded and downloaded.endswith("/s"):
-                            status_update["downloaded"] = f"ISM {downloaded}"
-                        progress(**status_update)
-        except BaseException:
-            if merger:
-                save_path.unlink(missing_ok=True)
-            raise
-
-        if not save_dir.exists():
-            error_msg = f"Output directory does not exist: {save_dir}"
-            log_event(
-                "manifest_ism_download_output_missing",
-                level="ERROR",
-                message=error_msg,
-                context={
-                    "track_id": getattr(track, "id", None),
-                    "track_type": track.__class__.__name__,
-                    "save_dir": str(save_dir),
-                    "save_path": str(save_path),
-                    "downloader": "requests",
-                },
-            )
-            raise FileNotFoundError(error_msg)
-
-        for control_file in save_dir.glob("*.!dev"):
-            control_file.unlink(missing_ok=True)
-
-        if merger and merger.merged != len(segments):
-            error_msg = f"Rolling merge appended {merger.merged} of {len(segments)} segments: {save_dir}"
-            log_event(
-                "manifest_ism_rolling_merge_incomplete",
-                level="ERROR",
-                message=error_msg,
-                context={
-                    "track_id": getattr(track, "id", None),
-                    "track_type": track.__class__.__name__,
-                    "save_dir": str(save_dir),
-                    "merged": merger.merged,
-                    "total_segments": len(segments),
-                    "downloader": "requests",
-                },
-            )
-            save_path.unlink(missing_ok=True)
-            raise FileNotFoundError(error_msg)
-
-        segments_to_merge = [] if merger else [x for x in sorted(save_dir.iterdir()) if x.is_file()]
-
-        log_event(
-            "manifest_ism_download_complete",
-            level="DEBUG",
-            message="ISM download complete, preparing to merge",
-            context={
-                "track_id": getattr(track, "id", None),
-                "track_type": track.__class__.__name__,
-                "save_dir": str(save_dir),
-                "save_dir_exists": save_dir.exists(),
-                "segments_found": merger.merged if merger else len(segments_to_merge),
-                "segment_files": [f.name for f in segments_to_merge[:10]],
-                "rolling_merge": merger is not None,
-                "downloader": "requests",
-            },
+        merger, _ = fetch_segments(
+            track,
+            ctx,
+            session,
+            "ISM",
+            [{"url": url} for url in segments],
+            save_dir,
+            f"{{i:0{len(str(len(segments)))}}}.mp4",
+            store,
+            rolling=use_rolling_merge,
+            append=append_ism,
         )
 
-        if not segments_to_merge and not merger:
-            error_msg = f"No segment files found in output directory: {save_dir}"
-            all_contents = list(save_dir.iterdir()) if save_dir.exists() else []
-            log_event(
-                "manifest_ism_download_no_segments",
-                level="ERROR",
-                message=error_msg,
-                context={
-                    "track_id": getattr(track, "id", None),
-                    "track_type": track.__class__.__name__,
-                    "save_dir": str(save_dir),
-                    "directory_contents": [str(p) for p in all_contents],
-                    "downloader": "requests",
-                },
-            )
-            raise FileNotFoundError(error_msg)
+        if merger:
+            store.merging()
+            check_merged(merger, len(segments), track, ctx, "ISM")
+        else:
+            merge_downloaded(track, ctx, "ISM", store, None, append_ism)
 
-        if not merger:
-            is_text_subtitle = (
-                not session_drm
-                and isinstance(track, Subtitle)
-                and track.codec not in (Subtitle.Codec.fVTT, Subtitle.Codec.fTTML)
-            )
-            progress(downloaded="Merging", completed=0, total=len(segments_to_merge))
-            with open(save_path, "wb") as f:
-                first_segment = segments_to_merge[0].read_bytes() if segments_to_merge else None
-                init_segment = ISM.init_segment(track, session_drm, first_segment)
-                if init_segment:
-                    f.write(init_segment)
-                iv_size = (read_per_sample_iv_size(first_segment) if session_drm and first_segment else None) or 8
-                for index, segment_file in enumerate(segments_to_merge):
-                    if is_text_subtitle:
-                        segment_data = first_segment if index == 0 and first_segment else segment_file.read_bytes()
-                        segment_data = try_ensure_utf8(segment_data)
-                        segment_data = (
-                            segment_data.decode("utf8")
-                            .replace("&lrm;", html.unescape("&lrm;"))
-                            .replace("&rlm;", html.unescape("&rlm;"))
-                            .encode("utf8")
-                        )
-                        f.write(segment_data)
-                    elif session_drm:
-                        segment_data = first_segment if index == 0 and first_segment else segment_file.read_bytes()
-                        f.write(piff_senc_to_cenc(segment_data, iv_size))
-                    elif index == 0 and first_segment:
-                        f.write(first_segment)
-                    else:
-                        with open(segment_file, "rb") as src:
-                            shutil.copyfileobj(src, f, 1024 * 1024)
-                    with suppress(OSError):
-                        segment_file.unlink()
-                    progress(advance=1)
-
-        track.path = save_path
-        events.emit(events.Types.TRACK_DOWNLOADED, track=track)
-
-        if session_drm:
-            progress(downloaded="Decrypting", completed=0, total=None)
-            decrypt_track(session_drm, save_path, license_widevine)
-            assert_fragments_decrypted(save_path)
-            track.drm = None
-            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=session_drm, segment=None)
-            progress(downloaded="Decrypted", completed=100, total=100)
-
-        try:
-            save_dir.rmdir()
-        except OSError:
-            shutil.rmtree(save_dir, ignore_errors=True)
-        resume.clear_sidecar(save_dir)
-        progress(downloaded="Downloaded")
+        complete_track(track, ctx, session_drm)
 
 
 __all__ = ("ISM",)

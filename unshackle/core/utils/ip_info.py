@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 import requests
 
 from unshackle.core.cacher import Cacher
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utils import run_proxy
 
 CACHE_KEY = "ip_info_v4"
@@ -17,7 +19,7 @@ REQUEST_TIMEOUT = 10
 
 GEO_CACHE_KEYS = ("ip", "country", "country_code")
 
-Fetcher = Callable[[requests.Session], Optional[dict]]
+Fetcher = Callable[[requests.Session], dict | None]
 
 log = logging.getLogger("ip_info")
 
@@ -37,7 +39,7 @@ def normalize(
     as_name: str = "",
     continent_code: str = "",
     timezone: str = "",
-) -> Optional[dict]:
+) -> dict | None:
     """Assemble the canonical IP-info dict, or None if no country code is present."""
     code = country_code.strip()
     if not code:
@@ -56,7 +58,7 @@ def normalize(
     }
 
 
-def parse_ipinfo_lite(data: dict) -> Optional[dict]:
+def parse_ipinfo_lite(data: dict) -> dict | None:
     asn = (data.get("asn") or "").strip()
     as_name = (data.get("as_name") or "").strip()
     return normalize(
@@ -69,7 +71,7 @@ def parse_ipinfo_lite(data: dict) -> Optional[dict]:
     )
 
 
-def parse_ipinfo(data: dict) -> Optional[dict]:
+def parse_ipinfo(data: dict) -> dict | None:
     return normalize(
         country_code=data.get("country") or "",
         ip=data.get("ip") or "",
@@ -80,7 +82,7 @@ def parse_ipinfo(data: dict) -> Optional[dict]:
     )
 
 
-def parse_ip_api_in(data: dict) -> Optional[dict]:
+def parse_ip_api_in(data: dict) -> dict | None:
     asn = (data.get("asn") or "").strip()
     org_name = (data.get("organization") or "").strip()
     return normalize(
@@ -96,7 +98,7 @@ def parse_ip_api_in(data: dict) -> Optional[dict]:
     )
 
 
-def lookup_session(source: Optional[requests.Session]) -> requests.Session:
+def lookup_session(source: requests.Session | None) -> requests.Session:
     """
     Assemble a plain, retry-free `requests` HTTP session for IP geolocation.
 
@@ -117,7 +119,7 @@ def lookup_session(source: Optional[requests.Session]) -> requests.Session:
     return sess
 
 
-def json_or_raise(response: requests.Response) -> Optional[dict]:
+def json_or_raise(response: requests.Response) -> dict | None:
     """Raise RateLimited on 429, return parsed JSON on 200, else None."""
     if response.status_code == 429:
         raise RateLimited()
@@ -132,19 +134,19 @@ def json_or_raise(response: requests.Response) -> Optional[dict]:
 def fetch_ipinfo_lite(token: str) -> Fetcher:
     headers = {"Authorization": f"Bearer {token}"}
 
-    def fetch(session: requests.Session) -> Optional[dict]:
+    def fetch(session: requests.Session) -> dict | None:
         payload = json_or_raise(session.get("https://api.ipinfo.io/lite/me", headers=headers, timeout=REQUEST_TIMEOUT))
         return parse_ipinfo_lite(payload) if payload else None
 
     return fetch
 
 
-def fetch_ipinfo(session: requests.Session) -> Optional[dict]:
+def fetch_ipinfo(session: requests.Session) -> dict | None:
     payload = json_or_raise(session.get("https://ipinfo.io/json", timeout=REQUEST_TIMEOUT))
     return parse_ipinfo(payload) if payload else None
 
 
-def fetch_ip_api_in(session: requests.Session) -> Optional[dict]:
+def fetch_ip_api_in(session: requests.Session) -> dict | None:
     """ip-api.in has no /me endpoint, so get the IP from ipify first, then look it up."""
     ip_resp = session.get("https://api.ipify.org", timeout=REQUEST_TIMEOUT)
     if ip_resp.status_code == 429:
@@ -176,9 +178,12 @@ def purge_stale_cache() -> None:
     from unshackle.core.config import config
 
     global_dir = config.directories.cache / "global"
-    for stale in global_dir.glob("ip_info_v*.json"):
-        if stale.stem != CACHE_KEY:
-            stale.unlink(missing_ok=True)
+    try:
+        for stale in global_dir.glob("ip_info_v*.json"):
+            if stale.stem != CACHE_KEY:
+                stale.unlink(missing_ok=True)
+    except OSError as e:
+        log.debug(f"Superseded IP info cache files cannot be deleted: {e.strerror}")
 
 
 def load_provider_state(cacher: Cacher) -> dict[str, Any]:
@@ -186,12 +191,12 @@ def load_provider_state(cacher: Cacher) -> dict[str, Any]:
 
 
 def get_ip_info(
-    session: Optional[requests.Session] = None,
+    session: requests.Session | None = None,
     *,
     cached: bool = False,
-    errors: Optional[list[Exception]] = None,
+    errors: list[Exception] | None = None,
     require: tuple[str, ...] = (),
-) -> Optional[dict]:
+) -> dict | None:
     """
     Look up IP/geolocation info through ipinfo.io (Lite when `ipinfo_api_key` configured)
     with fallback to ip-api.in.
@@ -217,11 +222,11 @@ def get_ip_info(
     cache = None
     if cached:
         purge_stale_cache()
-        cache = Cacher("global").get(CACHE_KEY)
+        cache = Cacher("global").get_refetchable(CACHE_KEY, log)
         if cache and not cache.expired and cache.data:
             return cache.data
 
-    state_cache = Cacher("global").get(PROVIDER_STATE_KEY)
+    state_cache = Cacher("global").get_refetchable(PROVIDER_STATE_KEY, log)
     state = load_provider_state(state_cache)
     now = time.time()
 
@@ -241,7 +246,7 @@ def get_ip_info(
             entry = state.setdefault(name, {})
             entry["rate_limited_at"] = now
             entry["rate_limit_count"] = entry.get("rate_limit_count", 0) + 1
-            state_cache.set(state, expiration=RATE_LIMIT_COOLDOWN)
+            state_cache.set_refetchable(state, RATE_LIMIT_COOLDOWN, log)
             continue
         except Exception as e:
             log.debug(f"Provider {name} failed with exception: {e}")
@@ -257,10 +262,10 @@ def get_ip_info(
         log.debug(f"Successfully got IP info from provider: {name}")
 
         if name in state and state[name].pop("rate_limited_at", None) is not None:
-            state_cache.set(state, expiration=RATE_LIMIT_COOLDOWN)
+            state_cache.set_refetchable(state, RATE_LIMIT_COOLDOWN, log)
 
         if cache is not None:
-            cache.set({k: normalized.get(k, "") for k in GEO_CACHE_KEYS}, expiration=CACHE_TTL)
+            cache.set_refetchable({k: normalized.get(k, "") for k in GEO_CACHE_KEYS}, CACHE_TTL, log)
 
         return normalized
 
@@ -286,11 +291,17 @@ def verify_proxy_exit(session: requests.Session) -> dict:
         if len(errors) < len(build_providers()):
             log.warning("No geolocation API returned the proxy exit IP, so the exit IP check does not occur")
             return {}
-        raise ConnectionError(f"Proxy check failed: no IP lookup got through the proxy ({type(errors[-1]).__name__})")
+        raise coded(
+            ConnectionError(f"Proxy check failed: no IP lookup got through the proxy ({type(errors[-1]).__name__})"),
+            APIErrorCode.INVALID_PROXY,
+        )
     exit_ip = info.get("ip")
     server_ip = (get_ip_info(cached=True) or {}).get("ip")
     if exit_ip and server_ip == exit_ip and (get_ip_info() or {}).get("ip") == exit_ip:
-        raise ConnectionError(
-            "Proxy check failed: the proxy exit IP is the IP of this machine, so traffic does not go through the proxy."
+        raise coded(
+            ConnectionError(
+                "Proxy check failed: the proxy exit IP is the IP of this machine, so traffic does not go through the proxy."
+            ),
+            APIErrorCode.INVALID_PROXY,
         )
     return info

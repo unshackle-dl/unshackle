@@ -5,18 +5,27 @@ from __future__ import annotations
 import json
 import re
 from pathlib import PureWindowsPath
-from typing import Optional
 
 MAX_CACHE_KEY_DEPTH = 8
-MAX_SESSION_CACHE_KEYS = 64
+MAX_SESSION_CACHE_KEYS = 256
+MAX_SESSION_CACHE_BYTES = 16 * 1024 * 1024
+LOG_VALUE_LIMIT = 2000
+
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+CONTROL_CHARS_BUT_LF = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 
 
-def sanitize_log(value: object) -> str:
-    """Sanitise a value for safe logging by removing newlines and control characters."""
-    return str(value).replace("\n", "").replace("\r", "").replace("\x00", "")
+def strip_controls(value: object) -> str:
+    """Remove control characters, and so ANSI escapes and newlines, from a value of any length."""
+    return CONTROL_CHARS.sub("", str(value))
 
 
-def safe_cache_key(key: object) -> Optional[str]:
+def sanitize_log(value: object, keep_lines: bool = False) -> str:
+    """``strip_controls`` cut at ``LOG_VALUE_LIMIT``; with ``keep_lines`` a whole text that keeps its newlines."""
+    return CONTROL_CHARS_BUT_LF.sub("", str(value)) if keep_lines else strip_controls(value)[:LOG_VALUE_LIMIT]
+
+
+def safe_cache_key(key: object) -> str | None:
     """Return a relative posix path for a peer-supplied cache key, or None if it escapes its directory.
 
     unshackle writes each cache key as ``<key>.json`` inside a fixed directory, and a key may

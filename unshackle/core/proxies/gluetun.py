@@ -7,12 +7,13 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Optional
+from typing import Any
 
 import requests
 
 from unshackle.core import binaries
 from unshackle.core.proxies.proxy import Proxy
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.utilities import get_country_code, get_country_name, get_debug_logger, log_event
 from unshackle.core.utils import run_proxy
 from unshackle.core.utils.ip_info import get_ip_info
@@ -155,12 +156,12 @@ class Gluetun(Proxy):
 
     def __init__(
         self,
-        providers: Optional[dict] = None,
+        providers: dict | None = None,
         base_port: int = 8888,
         auto_cleanup: bool = True,
         container_prefix: str = "unshackle-gluetun",
-        auth_user: Optional[str] = None,
-        auth_password: Optional[str] = None,
+        auth_user: str | None = None,
+        auth_password: str | None = None,
         verify_ip: bool = True,
         **kwargs: Any,
     ) -> None:
@@ -185,7 +186,7 @@ class Gluetun(Proxy):
             verify_ip: Automatically make sure that the IP and region are correct after connection (default: True)
         """
         if not binaries.Docker:
-            raise RuntimeError("Docker not found, the Gluetun proxy needs it")
+            raise coded(RuntimeError("Docker not found, the Gluetun proxy needs it"), APIErrorCode.INVALID_PROXY)
 
         self.providers = providers or {}
         self.base_port = base_port
@@ -223,7 +224,7 @@ class Gluetun(Proxy):
         provider_count = len(self.providers)
         return f"Gluetun ({provider_count} provider{['s', ''][provider_count == 1]})"
 
-    def get_proxy(self, query: str) -> Optional[str]:
+    def get_proxy(self, query: str) -> str | None:
         """
         Get an HTTP proxy URI for a Gluetun VPN connection.
 
@@ -354,7 +355,7 @@ class Gluetun(Proxy):
             self.remove_container(container_name)
             if query_key in self.active_containers:
                 del self.active_containers[query_key]
-            raise RuntimeError(f"Failed to create Gluetun container: {e}")
+            raise coded(RuntimeError(f"Failed to create Gluetun container: {e}"), APIErrorCode.INVALID_PROXY) from e
 
     def cleanup(self) -> None:
         """Stop and remove all managed Gluetun containers."""
@@ -396,7 +397,7 @@ class Gluetun(Proxy):
                 success=True,
             )
 
-    def get_connection_info(self, query: str) -> Optional[dict]:
+    def get_connection_info(self, query: str) -> dict | None:
         """
         Get connection info for a proxy query.
 
@@ -569,7 +570,7 @@ class Gluetun(Proxy):
             log.error(f"Docker pull failed: {result.stderr}")
             return False
         except subprocess.TimeoutExpired:
-            raise RuntimeError(f"Timed out pulling Docker image '{image}'")
+            raise RuntimeError(f"Timed out pulling Docker image '{image}'") from None
 
     def create_container(
         self,
@@ -577,9 +578,9 @@ class Gluetun(Proxy):
         port: int,
         provider_name: str,
         provider_config: dict,
-        country: Optional[str] = None,
-        city: Optional[str] = None,
-        hostname: Optional[str] = None,
+        country: str | None = None,
+        city: str | None = None,
+        hostname: str | None = None,
     ) -> None:
         """
         Make and start a Gluetun Docker container.
@@ -588,7 +589,7 @@ class Gluetun(Proxy):
         to Docker with --env-file, never as "-e KEY=VALUE" arguments, so the credentials stay out of
         process listings. unshackle overwrites and deletes the file once "docker run" returns.
         """
-        start_time = time.time()
+        start_time = time.monotonic()
 
         log_event(
             "gluetun_container_create_start",
@@ -734,9 +735,9 @@ class Gluetun(Proxy):
                     message=f"Docker run timed out for {container_name}",
                     context={"container_name": container_name},
                     success=False,
-                    duration_ms=(time.time() - start_time) * 1000,
+                    duration_ms=(time.monotonic() - start_time) * 1000,
                 )
-                raise RuntimeError("Docker run command timed out")
+                raise RuntimeError("Docker run command timed out") from None
 
             if result.returncode != 0:
                 error_msg = result.stderr or "unknown error"
@@ -750,7 +751,7 @@ class Gluetun(Proxy):
                         "stderr": error_msg,
                     },
                     success=False,
-                    duration_ms=(time.time() - start_time) * 1000,
+                    duration_ms=(time.monotonic() - start_time) * 1000,
                 )
                 raise RuntimeError(f"Docker run failed: {error_msg}")
 
@@ -769,7 +770,7 @@ class Gluetun(Proxy):
                     "container_id": result.stdout.strip()[:12] if result.stdout else None,
                 },
                 success=True,
-                duration_ms=(time.time() - start_time) * 1000,
+                duration_ms=(time.monotonic() - start_time) * 1000,
             )
         finally:
             if env_file_path:
@@ -820,7 +821,7 @@ class Gluetun(Proxy):
         except (subprocess.TimeoutExpired, FileNotFoundError):
             return False
 
-    def get_existing_container_info(self, container_name: str) -> Optional[dict]:
+    def get_existing_container_info(self, container_name: str) -> dict | None:
         """
         Find whether a container exists in Docker, and get its info.
 
@@ -907,7 +908,7 @@ class Gluetun(Proxy):
         Returns:
             True if container is ready, False if it failed or timed out
         """
-        start_time = time.time()
+        start_time = time.monotonic()
         last_error = None
 
         log_event(
@@ -917,7 +918,7 @@ class Gluetun(Proxy):
             context={"container_name": container_name, "timeout": timeout},
         )
 
-        while time.time() - start_time < timeout:
+        while time.monotonic() - start_time < timeout:
             try:
                 if not self.is_container_running(container_name):
                     exit_info = self.get_container_exit_info(container_name)
@@ -945,7 +946,7 @@ class Gluetun(Proxy):
 
                     if proxy_ready and vpn_ready:
                         time.sleep(1)
-                        duration_ms = (time.time() - start_time) * 1000
+                        duration_ms = (time.monotonic() - start_time) * 1000
                         log_event(
                             "gluetun_container_ready",
                             level="INFO",
@@ -986,7 +987,7 @@ class Gluetun(Proxy):
         if last_error:
             self._last_wait_error = last_error
 
-        duration_ms = (time.time() - start_time) * 1000
+        duration_ms = (time.monotonic() - start_time) * 1000
         log_event(
             "gluetun_container_wait_timeout",
             level="ERROR",
@@ -1001,7 +1002,7 @@ class Gluetun(Proxy):
         )
         return False
 
-    def get_container_exit_info(self, container_name: str) -> Optional[dict]:
+    def get_container_exit_info(self, container_name: str) -> dict | None:
         """Get exit information for a stopped container."""
         try:
             result = subprocess.run(
@@ -1053,7 +1054,7 @@ class Gluetun(Proxy):
             RuntimeError: If the IP resolves to a country other than the expected one, which aborts
                 at once with no further retries, or if verification still fails after every retry
         """
-        start_time = time.time()
+        start_time = time.monotonic()
 
         if query_key not in self.active_containers:
             return
@@ -1093,7 +1094,7 @@ class Gluetun(Proxy):
                             expected_code = expected_code.upper()
 
                             if actual_country != expected_code:
-                                duration_ms = (time.time() - start_time) * 1000
+                                duration_ms = (time.monotonic() - start_time) * 1000
                                 log_event(
                                     "gluetun_verify_mismatch",
                                     level="ERROR",
@@ -1121,7 +1122,7 @@ class Gluetun(Proxy):
                             self.active_containers[query_key]["ip_city"] = ip_info.get("city")
                             self.active_containers[query_key]["ip_org"] = ip_info.get("org")
 
-                        duration_ms = (time.time() - start_time) * 1000
+                        duration_ms = (time.monotonic() - start_time) * 1000
                         log_event(
                             "gluetun_verify_success",
                             level="INFO",
@@ -1165,7 +1166,7 @@ class Gluetun(Proxy):
             except Exception:
                 pass
 
-        duration_ms = (time.time() - start_time) * 1000
+        duration_ms = (time.monotonic() - start_time) * 1000
         log_event(
             "gluetun_verify_failed",
             level="ERROR",

@@ -9,9 +9,10 @@ import subprocess
 import time
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any
 
 from unshackle.core import binaries
+from unshackle.core.config import config
 from unshackle.core.tracks.track import (
     MPEGH_SAMPLE_ENTRIES,
     Track,
@@ -19,6 +20,9 @@ from unshackle.core.tracks.track import (
     prepare_for_mp4box,
 )
 from unshackle.core.utils.subprocess import log_tool_run, run_step
+
+if TYPE_CHECKING:
+    from unshackle.core.tracks.chapters import Chapters
 
 log = logging.getLogger("Audio")
 
@@ -100,7 +104,7 @@ class Audio(Track):
             raise ValueError(f"The MIME '{mime}' is not a supported Audio Codec")
 
         @staticmethod
-        def from_ts(stream_type: int, registration: bytes) -> Optional[Audio.Codec]:
+        def from_ts(stream_type: int, registration: bytes) -> Audio.Codec | None:
             """The codec an MPEG-TS PMT entry names by its registration descriptor or ``stream_type``, else None."""
             if registration in (b"AVSA", b"av3a"):
                 return Audio.Codec.AV3A
@@ -109,7 +113,7 @@ class Audio(Track):
             )
 
         @staticmethod
-        def from_ffprobe(codec_name: str, profile: str = "") -> Optional[Audio.Codec]:
+        def from_ffprobe(codec_name: str, profile: str = "") -> Audio.Codec | None:
             """Map an FFprobe ``codec_name`` to a codec, or None for one core does not name."""
             if codec_name.startswith("pcm_"):
                 return Audio.Codec.PCM
@@ -130,11 +134,13 @@ class Audio(Track):
     def __init__(
         self,
         *args: Any,
-        codec: Optional[Audio.Codec] = None,
-        bitrate: Optional[Union[str, int, float]] = None,
-        channels: Optional[Union[str, int, float]] = None,
-        joc: Optional[int] = None,
-        descriptive: Union[bool, int] = False,
+        codec: Audio.Codec | None = None,
+        bitrate: str | int | float | None = None,
+        channels: str | int | float | None = None,
+        joc: int | None = None,
+        descriptive: bool | int = False,
+        bit_depth: int | None = None,
+        sample_rate: int | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -150,6 +156,8 @@ class Audio(Track):
                 not supported. All numbers and strings will be cast to float.
             joc: The number of Joint-Object-Coding Channels/Objects in the audio track.
             descriptive: Mark this audio as being descriptive audio for the blind.
+            bit_depth: Bits per sample, e.g. 24. A manifest rarely states it, so a service sets it.
+            sample_rate: Samples per second in Hz, e.g. 96000.
 
         Note: If codec, bitrate, channels, or joc is not specified some checks may be
         skipped or assume a value. Specifying as much information as possible is highly
@@ -165,6 +173,10 @@ class Audio(Track):
             raise TypeError(f"Expected channels to be a {str}, {int}, or {float}, not {channels!r}")
         if not isinstance(joc, (int, type(None))):
             raise TypeError(f"Expected joc to be a {int}, not {joc!r}")
+        if not isinstance(bit_depth, (int, type(None))):
+            raise TypeError(f"Expected bit_depth to be a {int}, not {bit_depth!r}")
+        if not isinstance(sample_rate, (int, type(None))):
+            raise TypeError(f"Expected sample_rate to be a {int}, not {sample_rate!r}")
         if not isinstance(descriptive, (bool, int)) or (isinstance(descriptive, int) and descriptive not in (0, 1)):
             raise TypeError(f"Expected descriptive to be a {bool} or bool-like {int}, not {descriptive!r}")
 
@@ -173,40 +185,17 @@ class Audio(Track):
         try:
             self.bitrate = int(math.ceil(float(bitrate))) if bitrate else None
         except (ValueError, TypeError) as e:
-            raise ValueError(f"Expected bitrate to be a number or float, {e}")
+            raise ValueError(f"Expected bitrate to be a number or float, {e}") from None
 
         try:
             self.channels = self.parse_channels(channels) if channels else None
         except (ValueError, NotImplementedError) as e:
-            raise ValueError(f"Expected channels to be a number, float, or a string, {e}")
+            raise ValueError(f"Expected channels to be a number, float, or a string, {e}") from None
 
         self.joc = joc
         self.descriptive = bool(descriptive)
-
-    def to_dict(self) -> dict[str, Any]:
-        data = super().to_dict()
-        data.update(
-            {
-                "codec": self.codec.name if self.codec else None,
-                "bitrate": self.bitrate,
-                "channels": self.channels,
-                "joc": self.joc,
-                "descriptive": self.descriptive,
-            }
-        )
-        return data
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Audio:
-        kwargs = Track.base_kwargs_from_dict(data)
-        return cls(
-            **kwargs,
-            codec=Audio.Codec[data["codec"]] if data.get("codec") else None,
-            bitrate=data.get("bitrate"),
-            channels=data.get("channels"),
-            joc=data.get("joc"),
-            descriptive=data.get("descriptive", False),
-        )
+        self.bit_depth = bit_depth or None
+        self.sample_rate = sample_rate or None
 
     @property
     def atmos(self) -> bool:
@@ -218,6 +207,10 @@ class Audio(Track):
         return False
 
     def __str__(self) -> str:
+        return self.line()
+
+    def line(self, resolution: bool = False) -> str:
+        """The track line of the listing; ``resolution`` adds the bit depth and sample rate."""
         return " | ".join(
             filter(
                 None,
@@ -236,6 +229,7 @@ class Audio(Track):
                         )
                     ),
                     f"{self.bitrate // 1000} kb/s" if self.bitrate else None,
+                    self.resolution_label(self.bit_depth, self.sample_rate) if resolution else None,
                     self.get_track_name(),
                     ", ".join(self.edition) if self.edition else None,
                     self.note,
@@ -244,7 +238,13 @@ class Audio(Track):
         )
 
     @staticmethod
-    def parse_channels(channels: Union[str, int, float]) -> Union[float, str]:
+    def resolution_label(bit_depth: int | None, sample_rate: int | None) -> str:
+        """The bit depth and sample rate in the form music services show, e.g. "24-bit / 96 kHz"; "" for neither."""
+        parts = [f"{bit_depth}-bit" if bit_depth else "", f"{sample_rate / 1000:g} kHz" if sample_rate else ""]
+        return " / ".join(filter(None, parts))
+
+    @staticmethod
+    def parse_channels(channels: str | int | float) -> float | str:
         """
         Converts a Channel string to a float representing the audio channel layout.
         E.g. "3" -> "3.0", "2.1" -> "2.1", ".1" -> "0.1".
@@ -269,7 +269,7 @@ class Audio(Track):
         return float(channels)
 
     @staticmethod
-    def dolby_channel_layout(mask: int) -> Union[float, str]:
+    def dolby_channel_layout(mask: int) -> float | str:
         """Channel layout of a Dolby DASH channel configuration mask, e.g. 0xF801 -> 5.1."""
         counts = {"main": 0, "lfe": 0, "height": 0}
         for bit, (count, kind) in enumerate(DOLBY_CHANNEL_BITS):
@@ -280,7 +280,7 @@ class Audio(Track):
         return float(f"{counts['main']}.{counts['lfe']}")
 
     @staticmethod
-    def channels_from_count(count: Union[str, int, None]) -> Union[float, str, None]:
+    def channels_from_count(count: str | int | None) -> float | str | None:
         """
         Channel layout for a bare number of channels, as HLS CHANNELS, Smooth Streaming and most DASH schemes give it.
 
@@ -292,7 +292,7 @@ class Audio(Track):
         return COUNT_CHANNEL_LAYOUTS.get(int(count), float(count))
 
     @staticmethod
-    def channel_total(channels: Union[str, int, float]) -> float:
+    def channel_total(channels: str | int | float) -> float:
         """
         Total number of channels in either channel form, so a caller can compare both.
 
@@ -338,11 +338,15 @@ class Audio(Track):
             return {}
         return stream
 
-    def to_music_container(self, start: float = 0.0, duration: Optional[float] = None) -> None:
+    def to_music_container(
+        self, start: float = 0.0, duration: float | None = None, *, chapters: Chapters | None = None
+    ) -> None:
         """Remux the track into the container of the codec FFprobe reads from the file, cut to the sample window.
 
         The declared codec is used only when FFprobe cannot read the file. Every failure raises and keeps the
         downloaded file. Audio Vivid raises: FFprobe reads it as MP3, and no music container carries it.
+        `chapters` are on the title timeline; the file gets the ones in its window. FLAC, Ogg and WAV get
+        none: FFmpeg writes no chapters into FLAC or WAV, and none into Ogg when the track has no tags.
         """
         if not self.path or not self.path.exists():
             raise ValueError("Cannot remux a Track that has not been downloaded.")
@@ -358,23 +362,45 @@ class Audio(Track):
             raise ValueError(f"Sample window starts at {start:.0f}s, after the {stream['duration']:.0f}s track ends")
 
         source = self.path
-        if self.codec in MP4BOX_CODECS or has_mp4_only_audio_entry(source):
-            output = self.mp4box_music_container(source, start, duration)
-        else:
-            output = self.ffmpeg_music_container(source, stream, start, duration)
+        mp4box = self.codec in MP4BOX_CODECS or has_mp4_only_audio_entry(source)
+        chapter_file = None
+        if chapters:
+            remaining = stream.get("duration", 0) - start
+            length = duration or remaining
+            if duration and remaining > 0:
+                length = min(duration, remaining)
+            path = source.with_name(f"{source.stem}_chapters.txt")
+            try:
+                window = chapters.window(self.sample_start + start, length, config.chapter_fallback_name)
+                if window:
+                    text = window.dumps() if mp4box else window.ffmetadata(length)
+                    path.write_text(text, encoding="utf-8", newline="\n")
+                    chapter_file = path
+            except Exception as e:  # noqa: BLE001
+                path.unlink(missing_ok=True)
+                log.warning(f"Chapters skipped for audio track {self.id}: {e}")
+        try:
+            if mp4box:
+                output = self.mp4box_music_container(source, start, duration, chapter_file)
+            else:
+                output = self.ffmpeg_music_container(source, stream, start, duration, chapter_file)
+        finally:
+            if chapter_file:
+                chapter_file.unlink(missing_ok=True)
         source.unlink()
         self.path = output
 
     def ffmpeg_music_container(
-        self, source: Path, stream: dict[str, Any], start: float, duration: Optional[float]
+        self, source: Path, stream: dict[str, Any], start: float, duration: float | None, chapters: Path | None = None
     ) -> Path:
         """Remux with FFmpeg. FLAC is encoded, never copied: FFmpeg's FLAC muxer writes a real sample count
         only from an encoder. Float PCM and PCM above 24 bits go to WAV: FLAC has no float samples, and FFmpeg
         writes 32-bit FLAC only as an experimental feature. 16- and 24-bit float, which FFmpeg cannot write,
         widen to 32-bit float. DTS goes to Matroska, because FFmpeg writes it into
-        MP4 with an mp4a sample entry. Only AAC, ALAC and AC-3 take the ipod muxer (the M4A brand)."""
+        MP4 with an mp4a sample entry. Only AAC, ALAC and AC-3 take the ipod muxer (the M4A brand).
+        `chapters` is an FFmpeg metadata file. A plain `-map_metadata -1` would also drop the chapter titles."""
         if not binaries.FFMPEG:
-            raise EnvironmentError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
+            raise OSError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
 
         sample_fmt = stream.get("sample_fmt")
         lossless_pcm = (
@@ -409,11 +435,16 @@ class Audio(Track):
                 *(["-ss", f"{start:.3f}"] if start > 0 else []),
                 "-i",
                 source,
+                *(["-f", "ffmetadata", "-i", str(chapters)] if chapters else []),
                 *(["-t", str(duration)] if duration else []),
                 "-map",
                 "0:a:0",
-                "-map_metadata",
+                "-map_metadata:g",
                 "-1",
+                "-map_metadata:s",
+                "-1",
+                "-map_chapters",
+                "1" if chapters else "-1",
                 "-fflags",
                 "+bitexact",
                 "-flags:a",
@@ -426,10 +457,16 @@ class Audio(Track):
         )
         return output
 
-    def mp4box_music_container(self, source: Path, start: float, duration: Optional[float]) -> Path:
-        """Rewrite the track as an unfragmented .m4a with MP4Box, for the codecs FFmpeg cannot write into MP4."""
+    def mp4box_music_container(
+        self, source: Path, start: float, duration: float | None, chapters: Path | None = None
+    ) -> Path:
+        """Rewrite the track as an unfragmented .m4a with MP4Box, for the codecs FFmpeg cannot write into MP4.
+
+        `chapters` is an OGM chapter file, added after the cut as Nero chapters only: GPAC writes no QuickTime
+        chapter track into an audio-only file.
+        """
         if not binaries.MP4Box:
-            raise EnvironmentError(f"MP4Box (GPAC) not found, the {getattr(self.codec, 'value', None)} remux needs it")
+            raise OSError(f"MP4Box (GPAC) not found, the {getattr(self.codec, 'value', None)} remux needs it")
         candidate = source.with_name(f"{source.stem}_init.mp4")
         output = source.with_name(f"{source.stem}_music.m4a")
         try:
@@ -460,9 +497,15 @@ class Audio(Track):
             raise
         finally:
             candidate.unlink(missing_ok=True)
+        if chapters:
+            try:
+                run_step([binaries.MP4Box, "-for-test", "-chap", chapters, output], label="music MP4Box chapters")
+            except RuntimeError as e:
+                log.debug(e)
+                log.warning(f"Chapters skipped for audio track {self.id}: MP4Box -chap failed")
         return output
 
-    def get_track_name(self) -> Optional[str]:
+    def get_track_name(self) -> str | None:
         """Return the base Track Name."""
         track_name = super().get_track_name() or ""
         flag = self.descriptive and "Descriptive"
@@ -486,7 +529,7 @@ FFPROBE_CODECS: dict[str, Audio.Codec] = {
     "mpegh_3d_audio": Audio.Codec.MPEGH,
 }
 
-COPY_CONTAINERS: dict[Optional[Audio.Codec], str] = {
+COPY_CONTAINERS: dict[Audio.Codec | None, str] = {
     Audio.Codec.OPUS: ".opus",
     Audio.Codec.OGG: ".ogg",
     Audio.Codec.MP3: ".mp3",

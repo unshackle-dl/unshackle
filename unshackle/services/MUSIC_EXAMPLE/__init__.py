@@ -4,7 +4,7 @@ import re
 from collections.abc import Generator
 from datetime import datetime
 from http.cookiejar import CookieJar
-from typing import Any, Optional
+from typing import Any
 
 import click
 
@@ -69,7 +69,7 @@ class MUSIC_EXAMPLE(Service):
     """
 
     ALIASES = ("MUSICEX", "MUSICDOMAIN")
-    GEOFENCE = ("US", "UK")
+    GEOFENCE = ("US", "GB")
     TITLE_RE = (
         r"^(?:https?://(?:www\.)?musicdomain\.com/)?(?P<kind>track|album|playlist|artist)/(?P<content_id>[^/?#]+)"
     )
@@ -103,9 +103,9 @@ class MUSIC_EXAMPLE(Service):
 
 
         if self.config is None:
-            raise EnvironmentError("config.yaml is missing for this service.")
+            raise OSError("config.yaml is missing for this service.")
 
-    def authenticate(self, cookies: Optional[CookieJar] = None, credential: Optional[Credential] = None) -> None:
+    def authenticate(self, cookies: CookieJar | None = None, credential: Credential | None = None) -> None:
         super().authenticate(cookies, credential)
 
         self.session.headers.update({"user-agent": self.config["client"][self.device]["user_agent"]})
@@ -116,7 +116,7 @@ class MUSIC_EXAMPLE(Service):
             self.log.info(" + Using cached tokens")
         else:
             if not credential:
-                raise EnvironmentError("Service requires Credentials.")
+                raise OSError("Service requires Credentials.")
             token = self.session.post(
                 url=self.config["endpoints"]["login"],
                 data={"username": credential.username, "password": credential.password},
@@ -271,6 +271,8 @@ class MUSIC_EXAMPLE(Service):
             artwork_url=first_text(track.get("artworkUrl"), release.get("artworkUrl")) or None,
             data={
                 "quality": first_text(track.get("qualityLabel")),
+                "bit_depth": track.get("bitDepth"),
+                "sample_rate": track.get("sampleRate"),
                 "duration": duration_seconds(track.get("durationMs")),
                 "hires": track.get("hires"),
                 "lossless": track.get("lossless"),
@@ -285,7 +287,7 @@ class MUSIC_EXAMPLE(Service):
             },
         )
 
-    def get_lyrics(self, track: dict) -> Optional[str]:
+    def get_lyrics(self, track: dict) -> str | None:
         response = self.session.get(
             url=self.config["endpoints"]["lyrics"].format(track_id=track["id"]),
             params={"token": self.token},
@@ -300,8 +302,8 @@ class MUSIC_EXAMPLE(Service):
         This is the whole music contract. Do not pick the best format here: hand the
         framework every option the account can fetch and let its normal audio
         selection (-a/--acodec, --abitrate, sort_audio, select_best_audio) choose.
-        Since Audio has no bit_depth or sample_rate, `bitrate` is what separates a
-        24-bit FLAC from a 16-bit FLAC, and it is what sort_audio ranks them by.
+        `bitrate` is what sort_audio ranks two FLAC options by; `bit_depth` and
+        `sample_rate` tell the user which is the 24-bit one.
 
         MIGRATING FROM THE OLD MODEL: a music service used to return exactly one Audio
         track and do its own quality fallback inside an overridden Audio.download().
@@ -330,7 +332,8 @@ class MUSIC_EXAMPLE(Service):
                     codec=Audio.Codec.from_mime(stream["mime"]),
                     bitrate=stream["bitrate"],
                     channels=stream.get("channels", 2),
-                    name=first_text(stream.get("qualityLabel")) or None,
+                    bit_depth=stream.get("bitDepth"),
+                    sample_rate=stream.get("sampleRate"),
                     language=title.language or "und",
                     is_original_lang=True,
                     descriptor=Audio.Descriptor.URL,

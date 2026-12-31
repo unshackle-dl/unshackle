@@ -45,6 +45,11 @@ each metadata provider can answer with, see
     `anilist` is last in the default order. It only answers for anime and returns nothing for
     anything else, so it is harmless there. Move it earlier if you mostly download anime.
 
+    A service can name the metadata provider its catalogue resolves through. unshackle then tries
+    that provider first, also ahead of an order that you set. This only changes the order: a
+    metadata provider that `metadata_providers` leaves out stays out. For an anime title the
+    service's metadata provider comes first and `anilist` second.
+
     The order applies to a title search and to a direct lookup of an ID you give with
     `--tmdb`, `--imdb`, `--tvdb`, or `--anilist`. A supplied ID always goes to the providers
     that read that kind of ID, and it never falls back to a title search.
@@ -61,6 +66,9 @@ each metadata provider can answer with, see
     side, unshackle falls back in the order english → romaji → native. It takes the first one
     that is set, so you always get a title.
 
+    A title search compares your query with all three titles. A romaji query thus finds a work
+    when the title that this option picks is the English one.
+
 !!! note "What `disable_metadata` turns off"
     With `disable_metadata: true`, unshackle never contacts a metadata provider on its own.
     The title search is dead, and that includes the keyless `imdb` metadata provider. Titles, years and
@@ -76,9 +84,7 @@ each metadata provider can answer with, see
     did not ask for.
 
 !!! note "The `imdb` provider needs no key"
-    It replaces the earlier `imdbapi` metadata provider, which read a third-party mirror
-    (api.tiffara.com) and needed the `imdb_api_enabled` switch. That option is gone: delete it
-    from your config, where it is now ignored.
+    It needs no `imdb_api_enabled` switch either.
 
 !!! tip "A different order per title kind"
     Give a map instead of one list when the best source differs by kind. TVDB is strongest on
@@ -145,8 +151,8 @@ calls.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `theme` | str | `catppuccin-mocha` | Named colour theme for all CLI output: banner, logs, progress bars, and help screens. One of `catppuccin-mocha` (aliases `default`, `catppuccin`, `mocha`), `dracula`, `nord`, `gruvbox`, `one-dark` (alias `onedark`), `tokyo-night` (alias `tokyonight`), `monokai`, `flexoki`, `solarized-dark` (alias `solarized`). Case-insensitive; underscores work in place of hyphens. Unknown names fall back to the default with a warning. Preview them all with `unshackle env theme`. |
-| `wide_output` | bool | `false` | Print the `dl` title and track listings at the terminal width. When `false`, they fold at 80 columns, the width that logs and progress bars always use. |
+| `theme` | str | `unshackle` | Colour theme for all CLI output: banner, logs, progress bars, and help screens. The shipped themes are `unshackle`, `unshackle-animated`, `rainbow`, `nord`, `catppuccin-mocha`, `dracula`, `flexoki`, `gruvbox`, `monokai`, `one-dark`, `solarized-dark` and `tokyo-night`. Some have other names, for example `default` for `unshackle`; see [Themes](../../guide/themes.md#when-unshackle-does-not-use-a-theme). Any other name is a theme file in [`directories.themes`](directories.md). Case-insensitive; underscores work in place of hyphens. An unknown name or a theme file that is not valid falls back to `unshackle` with a warning. List the themes with `unshackle env theme`. See [Themes](../../guide/themes.md). |
+| `wide_output` | bool | `false` | Print all console output (rules, logs, listings and progress bars) at the terminal width. The download and mux progress bars fill the line. When `false`, the output folds at 80 columns and these bars are 40 cells wide. The `env` listings use the terminal width and uncaught tracebacks use 80 columns, whatever the value. |
 
 ---
 
@@ -156,8 +162,9 @@ calls.
 |-----|------|---------|-------------|
 | `redact_paths` | bool | `true` | Mask install-root / venv / home prefixes in logged paths (`<unshackle>`, `<venv>`, `~`). Set `false` to show full paths. |
 | `debug` | bool | `false` | Global debug mode. |
-| `debug_keys` | bool | `false` | Log decryption keys. |
-| `debug_requests` | bool | `false` | Log HTTP requests. |
+| `debug_keys` | bool | `false` | Log content keys. |
+| `debug_requests` | bool | `false` | The one switch that writes an `http_request` entry for each HTTP attempt to the JSON debug log, and the request and response bodies as files in a folder beside it; `-d` and `debug` alone write neither. With `-d` it also keeps the HTTP library logs in the console. See [Debugging HTTP traffic](../../guide/troubleshooting.md#debug-requests). |
+| `debug_requests_body_limit` | int | `0` | The maximum number of bytes of a body file of `debug_requests`. `0` or unset records the full body. unshackle cuts a longer body and records its full size. |
 | `set_terminal_bg` | bool | `false` | Append the theme's background colour to output styling. |
 
 !!! note "Effect of `set_terminal_bg`"
@@ -175,6 +182,11 @@ calls.
     Passwords, tokens, cookies, and session tokens are **always** redacted regardless of this
     setting, and KIDs, content key counts, and other metadata are always logged either way.
 
+!!! danger "The body folder of `debug_requests` holds secrets"
+    With `debug_requests` on, unshackle writes the request and response bodies as sent and received to files in a
+    folder beside the JSONL file (`unshackle_debug_*/`), with no redaction. They hold passwords, tokens, cookies,
+    content keys and account data. Keep the folder on your computer. Never attach it to a report.
+
 ---
 
 ## Deprecated & removed keys { #deprecated-removed-keys }
@@ -184,4 +196,4 @@ calls.
 | `curl_impersonate` | **Deprecated** → use [`network`](network.md) | Emits a `DeprecationWarning`; still honoured only if `network` is absent. |
 | `downloader` | **Deprecated** | Any value other than `"requests"` emits a `DeprecationWarning`; the value is otherwise ignored (the unified requests downloader is always used). |
 | `scene_naming` | **Removed** | If set to any non-null value, unshackle exits with an error directing you to configure [`output_template`](output.md) instead. |
-| `imdb_api_enabled` | **Removed** | Ignored. It gated the old `imdbapi` provider, which the keyless [`imdb`](#external-api-keys) provider replaces. Safe to delete from your config. |
+| `imdb_api_enabled` | **Removed** | Ignored. Safe to delete from your config. |
