@@ -76,6 +76,11 @@ WINDOW_CHECKS = ThreadPoolExecutor(6, thread_name_prefix="window-check")
 """Runs the FFmpeg decodes of the windows of every key check of the run, so tracks that end together share it."""
 
 
+def decode_checked(drm: Any) -> bool:
+    """True for a DRM whose licence content keys get a decode check too: a bridged track or a plugin DRM a licence fills."""
+    return bool(getattr(drm, "bridged", False)) or plugin_licensed(drm)
+
+
 def no_cdm_source(tracks: list[AnyTrack], server_types: Any = None) -> str | None:
     """Where the server content keys of ``tracks`` come from when no CDM licenses them; None when a CDM licenses one
     of them or none is encrypted.
@@ -247,13 +252,31 @@ class ContentKeyResolver:
                 drm.decrypt(path)
             return
 
+        by_plugin = plugin_licensed(drm)
+        key_checked = decode_checked(drm)
+
+        def refuse(kid: UUID) -> None:
+            """Delete the output and stop the track for the content key of ``kid``."""
+            path.unlink(missing_ok=True)
+            name = drm.label if isinstance(drm, CustomDRM) else "licence"
+            raise wrong_key(name, kid, getattr(track, "id", path.name))
+
         def relicense(bad: dict[UUID, str], kids: dict[UUID, KeySource]) -> None:
+            """Get a licence again for ``bad``. Over a server key source, a decode-checked track stops with ``refuse`` when
+            no other source has a content key: the ledger gets the same bad pair again, or the server cannot license."""
             nonlocal keys
-            keys = self._relicense(drm, keys, bad, kids, licence, track_kid)
+            try:
+                keys = self._relicense(drm, keys, bad, kids, licence, track_kid)
+            except (click.ClickException, ValueError) as e:
+                if not (key_checked and self.source is not None):
+                    raise
+                self.log.debug(f"No other content key for {path.name}: {e!r}")
+                refuse(min(bad))
 
         # a decrypted file holds the output of a wrong key of a KID it uses, which the stale pass below downloads again
         used = set() if decrypt else set(cipher_map.windows) if cipher_map else set(keys)
-        keys = self._replace_wrong(drm, keys, licence, track_kid, used)
+        if licence and (known_bad := [kid for kid in self._flagged(keys) if kid not in used]):
+            relicense({kid: self._drop(keys, kid) for kid in known_bad}, {})
 
         named = [*(getattr(drm, "kids", None) or []), *getattr(drm, "fragment_kids", ())]
         unkeyed = [kid for kid in dict.fromkeys(named) if kid not in keys]
@@ -270,12 +293,10 @@ class ContentKeyResolver:
             found = {kid: self.vaults.source_of(kid, key) for kid, key in keys.items()}
             return {kid: source for kid, source in found.items() if source is not None}
 
-        by_plugin = plugin_licensed(drm)
-        bridged = bool(getattr(drm, "bridged", False)) or by_plugin
         vaulted = getattr(drm, "vaulted", True)
         backup = path.with_name(path.name + ".enc")
         backup.unlink(missing_ok=True)  # a killed run leaves one behind; its bytes may not match
-        checking = bool((vault_kids() or bridged) and decrypt and binaries.FFMPEG)
+        checking = bool((vault_kids() or key_checked) and decrypt and binaries.FFMPEG)
         if checking:
             try:
                 os.link(path, backup)
@@ -292,7 +313,7 @@ class ContentKeyResolver:
             A bridged DRM's licence key counts only when its KID is in ``decoded``.
             """
             sourced = vault_kids()
-            licence_kids = (kid for kid in keys if (kid in decoded if bridged else kid not in sourced))
+            licence_kids = (kid for kid in keys if (kid in decoded if key_checked else kid not in sourced))
             return {**dict.fromkeys(licence_kids), **passed}
 
         def window_decodes(start: float, end: float) -> bool:
@@ -322,19 +343,13 @@ class ContentKeyResolver:
                 return {kid: vault for kid, vault in kids.items() if kid in windows}
             return kids
 
-        def refuse(kid: UUID) -> None:
-            """Delete the output and stop the track for the content key of ``kid``."""
-            path.unlink(missing_ok=True)
-            name = drm.label if isinstance(drm, CustomDRM) else "licence"
-            raise wrong_key(name, kid, getattr(track, "id", path.name))
-
         def refuse_bad_licence_keys() -> set[UUID]:
             """Stop a bridged or licensed plugin track whose licence key does not decode; flag the pair.
 
             A multi-DRM licence server can issue a PlayReady or Widevine content key that is not the FairPlay one,
             and a plugin decrypter can report no error for a wrong key. Returns the KIDs that the check decoded.
             """
-            if not (bridged and binaries.FFMPEG and path.exists()):
+            if not (key_checked and binaries.FFMPEG and path.exists()):
                 return set()
             sourced = vault_kids()
             licensed = judged_kids({kid: None for kid in real_kids(drm) if kid in keys and kid not in sourced})
@@ -434,6 +449,8 @@ class ContentKeyResolver:
                     raise verify.DownloadAgain(
                         f"Another content key replaced {len(bad)} that did not decode {path.name}"
                     )
+                if key_checked and not passes_left(done):
+                    refuse(min(bad))
                 path.unlink()
                 os.link(backup, path)
                 relicense(bad, kids)
@@ -487,16 +504,10 @@ class ContentKeyResolver:
         return keys
 
     def _replace_wrong(
-        self,
-        drm: DRM_T,
-        keys: dict[UUID, str],
-        licence: Callable | None,
-        track_kid: UUID | None,
-        keep: frozenset[UUID] | set[UUID] = frozenset(),
+        self, drm: DRM_T, keys: dict[UUID, str], licence: Callable | None, track_kid: UUID | None
     ) -> dict[UUID, str]:
-        """Drop each content key, but those of ``keep``, that another track proved wrong in this run and license again
-        for it; the keys."""
-        known_bad = [kid for kid in self._flagged(keys) if kid not in keep]
+        """Drop each content key that another track proved wrong in this run and license again for it; the keys."""
+        known_bad = self._flagged(keys)
         if not (known_bad and licence):
             return keys
         return self._relicense(drm, keys, {kid: self._drop(keys, kid) for kid in known_bad}, {}, licence, track_kid)
@@ -518,7 +529,7 @@ class ContentKeyResolver:
         turns, so the second one finds the verdict, or the replaced key in the run cache, and tests nothing.
         """
         keys = getattr(drm, "content_keys", None)
-        if not keys or not binaries.FFMPEG or plugin_licensed(drm) or getattr(drm, "bridged", False):
+        if not keys or not binaries.FFMPEG or decode_checked(drm):
             return
 
         named = (kids | {track_kid}) - {None} if kids else set()
@@ -551,7 +562,11 @@ class ContentKeyResolver:
         self.vaults.wait_writes()
 
     def take_server_keys(self, title: Title_T) -> None:
-        """Put the KeyBatch of the server key source on the tracks of ``title``, drop the null keys, then cache the rest."""
+        """Put the KeyBatch of the server key source on the tracks of ``title``, drop the null keys, then cache the rest.
+
+        ``--cdm-only`` trusts a server vault key, but a DRM whose licence keys get a decode check keeps the server vault
+        as its source, so a content key that fails the check goes back to the server and a new one replaces it.
+        """
         source = self.source
         if source is None:
             return
@@ -578,11 +593,13 @@ class ContentKeyResolver:
         )
         if not self.cdm_only:
             self._prefer_vault_keys(server_vault, title, vault_keys)
-            for track in title.tracks:
-                for drm in track.drm or []:
-                    for kid, key in getattr(drm, "content_keys", {}).items():
-                        if server_vault is not None and (kid, key) in vault_keys:
-                            self.vaults.supplied(kid, key, server_vault)
+        if server_vault is not None:
+            for drm in (drm for track in title.tracks for drm in track.drm or []):
+                if self.cdm_only and not decode_checked(drm):
+                    continue
+                for kid, key in getattr(drm, "content_keys", {}).items():
+                    if (kid, key) in vault_keys:
+                        self.vaults.supplied(kid, key, server_vault)
         self._cache_resolved_keys(title, vault_keys)
 
     def install_keys(self, batch: KeyBatch, title: Title_T) -> None:
@@ -990,10 +1007,9 @@ class ContentKeyResolver:
                 drop_null_keys(drm)
                 drm.content_keys.update(from_vaults)
                 licensed = {k: v for k, v in drm.content_keys.items() if k not in from_vaults}
-                checked_later = getattr(drm, "bridged", False) or plugin_licensed(drm)
                 if vaulted:
                     self.LICENSE_KEY_CACHE.update(drm.content_keys)
-                    self.vaults.licensed(licensed, track, None if checked_later else self.server_vault)
+                    self.vaults.licensed(licensed, track, None if decode_checked(drm) else self.server_vault)
 
             if track_kid and track_kid not in drm.content_keys:
                 msg = f"No Content Key for KID {track_kid.hex} was returned in the License"
@@ -1241,7 +1257,7 @@ class ContentKeyResolver:
                 for kid, key in drm.content_keys.items():
                     if (
                         server_vault is not None
-                        and not cdm_only
+                        and (not cdm_only or decode_checked(drm))
                         and kid in answer.vault_kids
                         and answer.keys[kid] == key
                     ):

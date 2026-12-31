@@ -213,7 +213,7 @@ Keep only certain track types, or skip certain track types.
 
 | Flag | Description |
 |---|---|
-| `--cdm-only` | Read no key vault, and get each content key that the run does not already hold from a licence. Over `--remote`, your own CDM licenses each track, and the run uses neither the server CDM nor the server vault. A run with no local CDM fails, and so does a remote session on the server's device. The exception is a [DRM plugin](drm-and-cdm.md#drm-plugins) run whose plugin licenses through the service: the server CDM licenses it. |
+| `--cdm-only` | Read no key vault, and get each content key that the run does not already hold from a licence. Over `--remote`, your own CDM licenses each track, and the run uses neither the server CDM nor the server vault. A run with no local CDM fails, and so does a remote session on the server's device. The exception is a [DRM plugin](drm-and-cdm.md#drm-plugins) run whose plugin licenses through the service: the server vault or the server CDM gives its content keys. |
 | `--vaults-only` | Get no licence. A content key that no key vault, export or earlier track gives fails the title. With both flags, the last one wins. |
 | `--cdm <name>` | Use the named CDM device for this run, and ignore the `cdm` config mapping, its quality and Widevine/PlayReady entries included. Over `--remote`, that device licenses the remote session, not the server CDM. |
 | `--skip-dl` | Skip the download but still retrieve keys. |

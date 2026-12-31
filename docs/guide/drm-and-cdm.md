@@ -699,7 +699,8 @@ merged file once. The README of each plugin gives its device files, its tools an
 
   With `--cdm-only` over `--remote`, a run of the flag, or of such a service, needs no device on this machine when
   its plugin licenses through the service: the server CDM licenses the plugin and sends the content keys. The
-  client reads no key vault, but the key vault of the server can answer first. When the server does not give
+  client reads no key vault, but the key vault of the server can answer first. A content key from it that does not
+  decode goes back to the server, which flags it and licenses again. When the server does not give
   the remote session its CDM, or the plugin needs a device and this machine has none, the run stops with
   `--cdm-only over --remote needs a local CDM for <TAG>`. A run with a plugin device licenses with that device.
 - **Devices:** a plugin device file is `<name><suffix>`, with the suffix that the plugin sets. A plugin
