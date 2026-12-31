@@ -454,12 +454,15 @@ def service_details(tag: str) -> dict[str, Any]:
     service_data["anonymous_search"] = bool(getattr(service_module, "ANONYMOUS_SEARCH", False))
     if sole_drm := getattr(service_module, "SOLE_DRM", None):
         service_data["sole_drm"] = sole_drm
-    if flags := {
-        plugin.dl_flag: plugin.id
+    drm_plugins = [
+        plugin
         for plugin_id in (*getattr(service_module, "PLUGIN_DRMS", ()), sole_drm)
-        if (plugin := plugins.flagged(plugin_id))
-    }:
+        if (plugin := plugins.get(plugin_id))
+    ]
+    if flags := {plugin.dl_flag: plugin.id for plugin in drm_plugins if plugin.dl_flag}:
         service_data["plugin_flags"] = flags
+    if drm_types := {plugin.id: plugin.drm_type for plugin in drm_plugins if plugin.drm_type}:
+        service_data["plugin_drm_types"] = drm_types
     service_data["has_drm"] = (
         getattr(service_module, "get_widevine_license", None) is not _BaseService.get_widevine_license
         or getattr(service_module, "get_playready_license", None) is not _BaseService.get_playready_license
@@ -3501,7 +3504,7 @@ async def dashboard_services(request: web.Request) -> web.Response:
                   description: >
                     The `/api/services` catalogue fields (help, url, title_regex, cli_params,
                     needs_auth, auth_methods, has_search, anonymous_search, has_drm, client_config, sole_drm,
-                    plugin_flags).
+                    plugin_flags, plugin_drm_types).
                     A service with no loaded module, or whose catalogue entry fails, gets only
                     help, url and title_regex, all null.
       '401':

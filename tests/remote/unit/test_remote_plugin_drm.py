@@ -12,6 +12,7 @@ import click
 import pytest
 
 import unshackle.core.cdm as cdm_mod
+from tests.core.test_claimed_key_tag import CLAIMED
 from tests.drm_plugins import EXAMPLE, FLAGGED, OTHER, ExampleDevice
 from tests.remote.sessions import launch_session
 from tests.remote.unit.test_server_vault_push import NO_DEVICE, cdm_only_client
@@ -123,6 +124,21 @@ def test_the_service_list_gives_the_dl_flag_of_each_declared_plugin_the_server_l
     assert routes.service_details("EXAMPLE")["plugin_flags"] == {"other-word": "example"}
     assert routes.without_help(routes.service_details("EXAMPLE"))["plugin_flags"] == {"other-word": "example"}
     assert "plugin_flags" not in routes.service_details("OTHER")
+
+
+def test_the_service_list_gives_the_drm_type_of_each_declared_plugin_that_has_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(routes, "SERVICE_DETAILS", {})
+    monkeypatch.setattr(
+        plugins, "PLUGINS", {"claimed": dataclasses.replace(CLAIMED, drm_type="FairPlay"), "other": OTHER}
+    )
+    declared = {"EXAMPLE": ("claimed", "other", "absent"), "OTHER": ("other",)}
+    monkeypatch.setattr(routes.Services, "load", lambda tag: type(tag, (Service,), {"PLUGIN_DRMS": declared[tag]}))
+
+    assert routes.service_details("EXAMPLE")["plugin_drm_types"] == {"claimed": "FairPlay"}
+    assert routes.without_help(routes.service_details("EXAMPLE"))["plugin_drm_types"] == {"claimed": "FairPlay"}
+    assert "plugin_drm_types" not in routes.service_details("OTHER")
 
 
 @pytest.fixture

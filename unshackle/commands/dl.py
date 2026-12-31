@@ -852,6 +852,7 @@ class dl:
     title_source: TitleSource | None = None
     followed_client: str | None = None
     plugin_drm: str | None = None
+    server_drm_types: Any = None
 
     def find_custom_font(self, font_name: str) -> list[Path]:
         """
@@ -1825,6 +1826,10 @@ class dl:
 
         self.cdm_override = ctx.params.get("cdm_name")
         self.plugin_drm = self.run_plugin_drm(ctx)
+        if self.is_remote:
+            self.server_drm_types = Services.remote_entry(ctx.params.get("server"), self.service).get(
+                "plugin_drm_types"
+            )
         if self.plugin_drm and not ctx.params.get("plugin_drm") and ctx.params.get("all_drm"):
             ctx.params["all_drm"] = False
             self.log.warning(f"--all-drm is ignored: {self.service} licenses with one DRM plugin only")
@@ -2715,7 +2720,7 @@ class dl:
                 self.cdm = cdm_type_stub(server_cdm_type)
                 if self._remote_service.key_arrival is KeyArrival.EXPORT:
                     self.log.info("Using keys from the export; no CDM required")
-                elif source := no_cdm_source([*title.tracks.videos, *title.tracks.audio]):
+                elif source := no_cdm_source([*title.tracks.videos, *title.tracks.audio], self.server_drm_types):
                     self.log.info(f"Using {source}; no local CDM required")
                 else:
                     self.log.info(f"Using server CDM ({cdm_label(self.cdm)}); no local CDM required")

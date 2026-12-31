@@ -76,12 +76,13 @@ WINDOW_CHECKS = ThreadPoolExecutor(6, thread_name_prefix="window-check")
 """Runs the FFmpeg decodes of the windows of every key check of the run, so tracks that end together share it."""
 
 
-def no_cdm_source(tracks: list[AnyTrack]) -> str | None:
+def no_cdm_source(tracks: list[AnyTrack], server_types: Any = None) -> str | None:
     """Where the server content keys of ``tracks`` come from when no CDM licenses them; None when a CDM licenses one
     of them or none is encrypted.
 
     An HLS track whose ``drm_preference`` names a plugin that claims EXT-X-KEY tags counts as that plugin, before
-    those tags give it a DRM object. A plugin this client has not loaded (the server's) counts by its id. A
+    those tags give it a DRM object. A plugin this client has not loaded (the server's) counts by the DRM type that
+    ``server_types`` (the ``plugin_drm_types`` of the server's service entry) gives its id, else by its id. A
     whole-file cipher and a plugin that holds its content key give no label.
     """
     labels: set[str | None] = set()
@@ -90,7 +91,9 @@ def no_cdm_source(tracks: list[AnyTrack]) -> str | None:
         if preference and preference not in DRM_PREFERENCE_TYPES:
             plugin = plugins.get(preference)
             if plugin is None or plugin.keyformats:
-                labels.add((plugin.drm_type or plugin.label) if plugin else preference)
+                served = server_types.get(preference) if isinstance(server_types, dict) else None
+                unloaded = served if served in plugins.DRM_TYPES else preference
+                labels.add((plugin.drm_type or plugin.label) if plugin else unloaded)
                 continue
         for drm in track.drm or []:
             if not isinstance(drm, (ClearKeyCTR, CustomDRM)):

@@ -92,6 +92,19 @@ def test_a_plugin_preference_the_client_has_not_loaded_names_the_plugin_id(monke
 
 
 @pytest.mark.parametrize(
+    ("server_types", "label"),
+    [({"claimed": "FairPlay"}, "FairPlay"), ({"claimed": "Made up"}, "claimed"), (["claimed"], "claimed")],
+    ids=["known_type", "unknown_type", "not_a_mapping"],
+)
+def test_a_plugin_the_client_has_not_loaded_shows_the_drm_type_of_the_server_only_when_core_knows_it(
+    monkeypatch: pytest.MonkeyPatch, server_types: object, label: str
+) -> None:
+    monkeypatch.setattr(plugins, "PLUGINS", {})
+
+    assert no_cdm_source(tracks("claimed", "claimed"), server_types) == f"server {label} licensing"
+
+
+@pytest.mark.parametrize(
     ("arrival", "source"), [(KeyArrival.EXPORT, "export"), (KeyArrival.SERVER, "server")], ids=["export", "server"]
 )
 def test_the_content_keys_line_names_the_export_or_the_server(
