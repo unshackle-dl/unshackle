@@ -427,7 +427,7 @@ def perform_download(
     from unshackle.core.launch import launch
     from unshackle.core.run_plan import RunStopped, api_plan
 
-    ctx = api_plan(params, client_sent_keys(params)).context(dl.cli, service)
+    ctx = api_plan({**params, "service": service}, client_sent_keys(params)).context(dl.cli, service)
     ctx.params["speed_limit"] = speed_limit
     launch(ctx, {"client_argv": f"{relay_label(params)} download job {job_id}"})
     dl_instance = dl(ctx=ctx, proxy_providers=job_providers(params), **ctx.params)

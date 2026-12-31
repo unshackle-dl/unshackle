@@ -686,7 +686,9 @@ async def search(request: web.Request) -> web.Response:
                 description: Force disable all proxy use (default - false)
               dl_params:
                 type: object
-                description: The dl track selection, in the same form as on `/api/session/create`.
+                description: >-
+                  The dl track selection, in the same form as on `/api/session/create`. With remote, plugin_drm can
+                  also be a plugin that the remote server lists for the service in plugin_flags.
               credentials:
                 type: object
                 additionalProperties: true
@@ -955,8 +957,9 @@ async def list_tracks(request: web.Request) -> web.Response:
               dl_params:
                 type: object
                 description: |
-                  The dl track selection (lang, v_lang, a_lang, s_lang, acodec, forced_subs, exact_lang), in the same
-                  form as on `/api/session/create`. The service reads it from `ctx.parent.params`.
+                  The dl track selection (lang, v_lang, a_lang, s_lang, acodec, forced_subs, exact_lang, plugin_drm), in
+                  the same form as on `/api/session/create`. The service reads it from `ctx.parent.params`. With
+                  remote, plugin_drm can also be a plugin that the remote server lists for the service in plugin_flags.
               credentials:
                 type: object
                 additionalProperties: true
@@ -1342,7 +1345,8 @@ async def download(request: web.Request) -> web.Response:
                 description: >-
                   The id of a DRM plugin of this server to license with, as the dl flag of that plugin does. The
                   service must have a licence path for it. The server refuses a plugin that it has not loaded with
-                  INVALID_PARAMETERS. Only the request body sets it: the server ignores it in serve and in
+                  INVALID_PARAMETERS. With remote, the id can also be a plugin that the remote server lists for the
+                  service in plugin_flags. Only the request body sets it: the server ignores it in serve and in
                   services.<TAG>.dl.
               export:
                 type: boolean

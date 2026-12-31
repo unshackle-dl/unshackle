@@ -143,6 +143,26 @@ def test_a_job_takes_plugin_drm_from_its_body_only(server, monkeypatch, serve, s
     assert admit({"plugin_drm": "exampledrm"}).params["plugin_drm"] == "exampledrm"
 
 
+@pytest.mark.parametrize(("plugin_drm", "admitted"), [("madeup", True), ("typo", False)])
+def test_a_relayed_job_takes_a_plugin_drm_that_the_remote_server_lists_for_the_service(
+    server, monkeypatch, plugin_drm, admitted
+):
+    from tests.core.test_run_plan import LISTED, relay_list
+
+    async def relay(data, request):
+        return "box", {"tag": "EXAMPLE"}, {**data, "service": "EXAMPLE"}
+
+    monkeypatch.setattr(handlers, "relay_target", relay)
+    relay_list(monkeypatch, LISTED)
+    body = {"remote": "box", "plugin_drm": plugin_drm}
+    if admitted:
+        assert admit(body).params["plugin_drm"] == "madeup"
+        return
+    with pytest.raises(APIError) as e:
+        admit(body)
+    assert e.value.error_code is APIErrorCode.INVALID_PARAMETERS
+
+
 def test_a_relayed_job_does_not_read_the_local_service_defaults(server, monkeypatch):
     async def relay(data, request):
         return "box", {"tag": "EXAMPLE"}, {**data, "service": "EXAMPLE"}

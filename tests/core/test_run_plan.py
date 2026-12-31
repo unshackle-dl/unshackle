@@ -5,16 +5,17 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import click
 import pytest
 from click.core import ParameterSource
 
 from tests.drm_plugins import EXAMPLE, FLAGGED
 from unshackle.commands.dl import apply_service_dl_overrides, dl
-from unshackle.core import plugins
-from unshackle.core.api.errors import categorize_exception
+from unshackle.core import plugins, remote_service
+from unshackle.core.api.errors import APIError, categorize_exception
 from unshackle.core.config import config
 from unshackle.core.dl_options import FORWARDED_DL_PARAMS
-from unshackle.core.remote_protocol import APIErrorCode
+from unshackle.core.remote_protocol import APIErrorCode, coded
 from unshackle.core.run_plan import (
     SESSION_DL_KEYS,
     PlanError,
@@ -284,3 +285,69 @@ def test_a_plugin_drm_reaches_a_job_and_a_served_service_only_when_this_machine_
         with pytest.raises(PlanError, match="^No loaded DRM plugin with a dl flag has the id ") as e:
             plan()
         assert categorize_exception(e.value).error_code is APIErrorCode.INVALID_PARAMETERS
+
+
+def relay_list(monkeypatch: pytest.MonkeyPatch, listed: Any) -> None:
+    """No plugin on this machine, and a remote server ``box`` that answers ``listed`` (raised when it is an exception)."""
+
+    def fetch(server: str | None, lean: bool = False) -> Any:
+        if isinstance(listed, Exception):
+            raise listed
+        return listed
+
+    monkeypatch.setattr(plugins, "PLUGINS", {})
+    monkeypatch.setattr(config, "remote_services", {"box": {}})
+    monkeypatch.setattr(remote_service, "remote_service_list", fetch)
+
+
+LISTED = [{"tag": "EXAMPLE", "plugin_flags": {"word": "madeup"}}]
+RELAYED = {"remote": "box", "service": "EXAMPLE", "plugin_drm": "madeup"}
+
+
+def test_a_relayed_plugin_drm_passes_when_the_remote_server_lists_it_for_the_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    relay_list(monkeypatch, LISTED)
+    assert api_plan(RELAYED).params["plugin_drm"] == "madeup"
+    plan = served_plan({"dl_params": {"plugin_drm": "madeup"}}, relay=("box", "example"))
+    assert plan.params["plugin_drm"] == "madeup"
+
+
+@pytest.mark.parametrize(
+    ("listed", "data"),
+    [
+        (LISTED, {**RELAYED, "plugin_drm": "typo"}),
+        (LISTED, {**RELAYED, "service": "OTHER"}),
+        (LISTED, {**RELAYED, "remote": None}),
+        ([{"tag": "EXAMPLE", "plugin_flags": ["madeup"]}], RELAYED),
+        ([{"tag": "EXAMPLE", "plugin_flags": {"word": 1}}], {**RELAYED, "plugin_drm": True}),
+    ],
+    ids=["unlisted_id", "other_service", "not_relayed", "flags_not_a_mapping", "id_not_text"],
+)
+def test_a_relayed_plugin_drm_that_the_remote_server_does_not_list_is_refused(
+    monkeypatch: pytest.MonkeyPatch, listed: Any, data: dict[str, Any]
+) -> None:
+    relay_list(monkeypatch, listed)
+    with pytest.raises(
+        PlanError, match="^No DRM plugin with the id |^No loaded DRM plugin with a dl flag has the id "
+    ) as e:
+        api_plan(data)
+    assert "\n" not in e.value.message
+    assert categorize_exception(e.value).error_code is APIErrorCode.INVALID_PARAMETERS
+
+
+@pytest.mark.parametrize(
+    ("listed", "code"),
+    [
+        (None, APIErrorCode.SERVICE_UNAVAILABLE),
+        (coded(click.ClickException("rejected"), APIErrorCode.AUTH_FAILED), APIErrorCode.AUTH_FAILED),
+    ],
+    ids=["unreachable", "key_refused"],
+)
+def test_a_failed_remote_list_gives_the_relay_error_and_not_a_refusal_of_the_plugin(
+    monkeypatch: pytest.MonkeyPatch, listed: Any, code: APIErrorCode
+) -> None:
+    relay_list(monkeypatch, listed)
+    with pytest.raises(APIError) as e:
+        api_plan(RELAYED)
+    assert (e.value.error_code, e.value.http_status) == (code, 424)

@@ -190,13 +190,14 @@ def served_parent(
     proxy: str | None,
     profile: str | None = None,
     flat: AbstractSet[str] = frozenset(),
+    relay: tuple[str, str] | None = None,
 ) -> click.Context:
     """The parent context of a served service, with the dl options of :func:`served_plan` for the request ``data``.
 
     A dl option value that the plan refuses is a ``400 INVALID_PARAMETERS``.
     """
     try:
-        plan = served_plan(data, proxy, profile, flat)
+        plan = served_plan(data, proxy, profile, flat, relay)
     except PlanError as e:
         raise APIError(APIErrorCode.INVALID_PARAMETERS, e.message) from None
     return served_context(obj, plan, keys)
@@ -476,7 +477,7 @@ class RequestCache:
         await SessionStore.remove_cache_dirs([self.tag])
 
 
-def remote_list(name: Any) -> list[dict]:
+def remote_list(name: Any, lean: bool = False) -> list[dict]:
     """The services of a configured ``remote_services`` server; an APIError for an unknown or unreachable one.
 
     A server that rejects this server's API key is a 424 AUTH_FAILED, not a 401: the caller's own key is valid.
@@ -489,7 +490,7 @@ def remote_list(name: Any) -> list[dict]:
     if not isinstance(name, str) or name not in (config.remote_services or {}):
         raise APIError(APIErrorCode.INVALID_PARAMETERS, f"Unknown remote server: {sanitize_log(str(name))}")
     try:
-        services = remote_service_list(name)
+        services = remote_service_list(name, lean)
     except click.ClickException as e:
         raise APIError(getattr(e, "error_code", APIErrorCode.AUTH_FAILED), e.message, http_status=424) from None
     if services is None:
@@ -557,6 +558,7 @@ def relay_service(
         {"client_argv": relay_label(data)},
         proxy_param,
         profile,
+        relay=(server, data["service"]),
     )
     ctx = click.Context(click.Command(data["service"]), parent=parent_ctx, obj=parent_ctx.obj)
     # this process is long-lived and serves local services too, so the remote's overrides stay out of config

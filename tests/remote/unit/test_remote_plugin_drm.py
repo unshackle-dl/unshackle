@@ -13,6 +13,7 @@ import pytest
 
 import unshackle.core.cdm as cdm_mod
 from tests.core.test_claimed_key_tag import CLAIMED
+from tests.core.test_run_plan import relay_list
 from tests.drm_plugins import EXAMPLE, FLAGGED, OTHER, ExampleDevice
 from tests.remote.sessions import launch_session
 from tests.remote.unit.test_server_vault_push import NO_DEVICE, cdm_only_client
@@ -227,6 +228,54 @@ def test_a_refused_remote_list_stops_the_parse_with_its_own_error(server_list: l
         remote_parse(["--remote", "--other-word", "EXAMPLE", "t"])
 
     assert not isinstance(e.value, click.NoSuchOption)
+
+
+@pytest.fixture
+def relayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No plugin on this machine, and a remote server ``box`` that lists the plugin ``example`` for EXAMPLE."""
+    relay_list(monkeypatch, [{"tag": "EXAMPLE", "plugin_flags": {"other-word": "example"}}])
+
+
+@pytest.mark.usefixtures("relayed")
+def test_a_relay_gives_its_remote_service_the_plugin_that_the_remote_server_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import unshackle.core.remote_service as remote_service
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(handlers, "resolve_handler_proxy", lambda *a: (None, []))
+    monkeypatch.setattr(remote_service, "make_remote_service", lambda ctx, *a, **k: seen.update(ctx.parent.params))
+    data = {"remote": "box", "service": "EXAMPLE", "dl_params": {"plugin_drm": "example"}}
+
+    handlers.relay_service(data, "box", None, "t")
+
+    assert seen["plugin_drm"] == "example"
+    with pytest.raises(APIError, match="^No DRM plugin with the id 'typo'") as e:
+        handlers.relay_service({**data, "dl_params": {"plugin_drm": "typo"}}, "box", None, "t")
+    assert e.value.error_code is APIErrorCode.INVALID_PARAMETERS
+
+
+@pytest.mark.usefixtures("relayed")
+def test_the_worker_of_a_relayed_job_plans_the_plugin_that_the_remote_server_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import unshackle.commands.dl as dl_module
+    from unshackle.core.api import download_manager
+
+    class Built(Exception):
+        pass
+
+    class FakeDl:
+        cli = dl.cli
+
+        def __init__(self, ctx: click.Context, **kwargs: object) -> None:
+            raise Built(ctx.params)
+
+    monkeypatch.setattr(dl_module, "dl", FakeDl)
+    with pytest.raises(Built) as e:
+        download_manager.perform_download("job-1", "EXAMPLE", "t1", {"remote": "box", "plugin_drm": "example"})
+
+    assert (e.value.args[0]["plugin_drm"], e.value.args[0]["server"]) == ("example", "box")
 
 
 def test_a_plugin_device_of_the_session_leaves_the_server_device_order_to_the_tracks(

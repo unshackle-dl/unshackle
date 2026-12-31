@@ -930,6 +930,9 @@ an alias, and your allowlist applies to it. A `--remote-only` server does not re
 - When the server stops, a list call that waits on the login of a new remote session, or starts one,
   gets `SERVER_DRAINING` (409). A call that opens a lost remote session again can be cut too:
   `list-titles` then gets `SERVER_DRAINING`, and `list-tracks` that or `SERVICE_ERROR` (422).
+- `plugin_drm` (flat on `/api/download`, in `dl_params` on a list call) can name a DRM plugin that the
+  remote server lists for the service in `plugin_flags`, also when this server does not load that plugin. An id
+  that neither this server loads nor the remote server lists is `400 INVALID_PARAMETERS`.
 - An optional `client_name` names your client on the dashboard of the remote server as
   `serve (<client_name>)`.
 - A relayed search opens no remote session. The server sends its own credentials, cookies and cache

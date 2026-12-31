@@ -179,10 +179,12 @@ def check_options(params: Mapping[str, Any]) -> None:
             raise PlanError("Unable to run hybrid mode: dovi_tool not found")
 
 
-def cast_plan(params: Mapping[str, Any], sent: Collection[str]) -> RunPlan:
+def cast_plan(params: Mapping[str, Any], sent: Collection[str], relay: tuple[str, str] | None = None) -> RunPlan:
     """The run plan of ``params`` by API name, cast by the dl click types but not checked by :func:`check_options`.
 
-    A value counts as typed on the command line when its API name is in ``sent``.
+    A value counts as typed on the command line when its API name is in ``sent``. ``plugin_drm`` names a loaded
+    plugin with a dl flag, or for a ``relay`` (remote server, service tag) a plugin that the remote server lists for
+    the service, as the CLI takes the flag. A failed remote list raises the relay error of ``handlers.remote_list``.
     """
     from unshackle.commands.dl import dl
 
@@ -191,8 +193,19 @@ def cast_plan(params: Mapping[str, Any], sent: Collection[str]) -> RunPlan:
     except click.BadParameter as e:
         raise PlanError(e.message) from None
     cast.update(cdm_name=params.get("cdm"), remote=bool(params.get("remote")), server=params.get("remote"))
-    if cast["plugin_drm"] is not None and not plugins.flagged(cast["plugin_drm"]):
-        raise PlanError(f"No loaded DRM plugin with a dl flag has the id {str(cast['plugin_drm'])[:64]!r}")
+    if (plugin_id := cast["plugin_drm"]) is not None and not plugins.flagged(plugin_id):
+        shown = repr(str(plugin_id)[:64])
+        if relay is None:
+            raise PlanError(f"No loaded DRM plugin with a dl flag has the id {shown}")
+        from unshackle.core.api.handlers import remote_list
+        from unshackle.core.remote_service import find_remote_service
+
+        flags = (find_remote_service(remote_list(relay[0], lean=True), relay[1]) or {}).get("plugin_flags")
+        if not isinstance(plugin_id, str) or not isinstance(flags, dict) or plugin_id not in flags.values():
+            raise PlanError(
+                f"No DRM plugin with the id {shown} is loaded here or listed by remote server "
+                f"{relay[0]!r} for {relay[1]!r}"
+            )
     sources = {
         name: ParameterSource.COMMANDLINE if PLAN_API_NAMES.get(name, name) in sent else ParameterSource.DEFAULT
         for name in cast
@@ -204,9 +217,11 @@ def api_plan(params: Mapping[str, Any], client_keys: Collection[str] | None = No
     """The checked run plan of a REST API job from its parameters, by API name.
 
     A value counts as typed on the command line when its API name is in ``client_keys`` (every parameter when None),
-    so a service's ``dl`` config replaces only the values the client did not send.
+    so a service's ``dl`` config replaces only the values the client did not send. A job with ``remote`` is a relay to
+    that server of its ``service``.
     """
-    plan = cast_plan(params, params.keys() if client_keys is None else client_keys)
+    relay = (params["remote"], params.get("service") or "") if params.get("remote") else None
+    plan = cast_plan(params, params.keys() if client_keys is None else client_keys, relay)
     check_options(plan.params)
     return plan
 
@@ -245,13 +260,17 @@ def session_request(params: Mapping[str, Any], service_params: dict[str, Any]) -
 
 
 def served_plan(
-    data: Mapping[str, Any], proxy: str | None = None, profile: str | None = None, flat: Collection[str] = ()
+    data: Mapping[str, Any],
+    proxy: str | None = None,
+    profile: str | None = None,
+    flat: Collection[str] = (),
+    relay: tuple[str, str] | None = None,
 ) -> RunPlan:
     """The run plan of a served service from a request in the remote session wire form, with the server's ``proxy``.
 
     A flat ``SESSION_DL_KEYS`` key counts as :func:`service_options` reads it: with ``service_params``, or when in
     ``flat``. ``no_proxy`` counts by truth value, as the server's proxy gate reads it. :func:`check_options` does not
-    run, because dl runs on the client.
+    run, because dl runs on the client. ``relay`` is as in :func:`cast_plan`.
     """
     forwarded = raw if isinstance(raw := data.get("dl_params"), dict) else {}
     params = {key: forwarded[key] for key, _ in FORWARDED_DL_PARAMS if key in forwarded}
@@ -265,7 +284,7 @@ def served_plan(
         params["proxy"] = proxy
     if profile is not None:
         params["profile"] = profile
-    plan = cast_plan(params, params.keys())
+    plan = cast_plan(params, params.keys(), relay)
     if any(height <= 0 for height in plan.params["quality"]):
         raise PlanError(f"Invalid quality: every height must be above 0, not {data['quality']!r}")
     return plan
