@@ -3424,12 +3424,17 @@ HEVC; a title whose HDR10/HDR10+/HDR Vivid tracks are all in another codec fails
 If the hybrid step fails for one resolution, unshackle logs an error, skips that resolution
 and goes on with the other resolutions of the title. When no hybrid file at all was made,
 the title fails.</p>
-<p>A track that is <code>DV+HDR10P</code>, <code>HDR10+DV</code>, <code>HDR10P+DV</code> or <code>VIVID+DV</code> in <code>--list</code> already carries Dolby Vision and
+<p>A track that is <code>DV+HDR10</code>, <code>DV+HDR10P</code>, <code>HDR10+DV</code>, <code>HDR10P+DV</code> or <code>VIVID+DV</code> in <code>--list</code> already carries Dolby Vision and
 an HDR10, HDR10+ or PQ HDR Vivid base, so it is already a hybrid. At a resolution that has one, <code>-r HYBRID</code> selects it
 (when it also matches <code>-vb</code> or <code>-vb-range</code>) and muxes it as it is, with no base track and no dovi_tool step. A track that carries HDR10+
 comes first, then the highest bitrate (the lowest with <code>--worst</code>). The other resolutions get a
 hybrid that unshackle makes. With no <code>-q</code>, the tallest HEVC base or finished hybrid sets the
 resolution, also when the title has a taller Dolby Vision track.</p>
+<p>With <code>-r DV</code> beside <code>-r HYBRID</code>, a <code>DV+HDR10</code> or <code>DV+HDR10P</code> track is the DV file. At its resolution,
+unshackle makes the hybrid from an HDR10+, HDR10 or HDR Vivid base and the RPU of that track. The
+resolution gets no made hybrid when the base has a different frame rate or there is no base: then the
+DV track is also the hybrid and the run writes one file. An <code>HDR10+DV</code> or <code>HDR10P+DV</code> track at that
+resolution is the hybrid.</p>
 <p>To keep an HDR10+ deliverable <em>alongside</em> the hybrid, request both ranges:
 <code>-r HYBRID,HDR10P</code>. <code>-r HYBRID</code> on its own muxes only the merged hybrid.</p>
 <p>For its RPU, <code>-r HYBRID</code> downloads the lowest DV track. When the run also delivers a 2D HEVC DV track,
