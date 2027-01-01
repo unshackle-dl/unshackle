@@ -10876,7 +10876,8 @@ track twice.</p>
 pool when the user explicitly requested their range alongside HYBRID, so for
 example <code>-r HYBRID</code> muxes only the hybrid while <code>-r HYBRID,HDR10P</code> also delivers
 HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
-A track in <code>rpu_only</code> never enters the standalone pool.
+A track in <code>rpu_only</code> never enters the standalone pool, and neither does a composite finished
+hybrid (HDR10+DV): it is only the hybrid, and its range takes another track.
 A VIVID track to build on must be HEVC, PQ and of the frame rate of a DV track, with no HEVC
 HDR10 or HDR10+ track in the title: those always have the PQ base that the hybrid needs. Call it
 before a filter by height, or a VIVID track that another height rules out counts as a base.</p>
