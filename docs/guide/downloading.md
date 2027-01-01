@@ -175,12 +175,22 @@ MP4, see [3D output](output-and-naming.md#3d-output).
     and goes on with the other resolutions of the title. When no hybrid file at all was made,
     the title fails.
 
-    A track that is `DV+HDR10P`, `HDR10+DV`, `HDR10P+DV` or `VIVID+DV` in `--list` already carries Dolby Vision and
+    A track that is `DV+HDR10`, `DV+HDR10P`, `HDR10+DV`, `HDR10P+DV` or `VIVID+DV` in `--list` already carries Dolby Vision and
     an HDR10, HDR10+ or PQ HDR Vivid base, so it is already a hybrid. At a resolution that has one, `-r HYBRID` selects it
     (when it also matches `-vb` or `-vb-range`) and muxes it as it is, with no base track and no dovi_tool step. A track that carries HDR10+
     comes first, then the highest bitrate (the lowest with `--worst`). The other resolutions get a
     hybrid that unshackle makes. With no `-q`, the tallest HEVC base or finished hybrid sets the
     resolution, also when the title has a taller Dolby Vision track.
+
+    With `-r DV` beside `-r HYBRID`, a `DV+HDR10` or `DV+HDR10P` track is the DV file. At its resolution,
+    unshackle makes the hybrid from an HDR10+, HDR10 or HDR Vivid base and the RPU of that track. The
+    resolution gets no made hybrid when the base has a different frame rate or there is no base: then the
+    DV track is also the hybrid and the run writes one file. An `HDR10+DV` or `HDR10P+DV` track at that
+    resolution is the hybrid.
+
+    An `HDR10+DV`, `HDR10P+DV` or `VIVID+DV` track is only the hybrid. With its range also in `-r`, for
+    example `-r HYBRID,HDR10`, the HDR10 file comes from a different HDR10 track. A title with no such
+    track gets no separate HDR10 file.
 
     To keep an HDR10+ deliverable *alongside* the hybrid, request both ranges:
     `-r HYBRID,HDR10P`. `-r HYBRID` on its own muxes only the merged hybrid.

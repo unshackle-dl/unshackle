@@ -144,6 +144,15 @@ def test_select_hybrid_takes_the_rpu_from_a_finished_hybrid_of_the_lowest_height
     assert ids(list(filter(Tracks().select_hybrid(tracks, [1080, 540]), tracks))) == {"hdr10-1080", "dvp-540"}
 
 
+def test_select_hybrid_takes_a_dv_track_with_an_hdr10_base_and_no_base_track() -> None:
+    H = Video.Codec.HEVC
+    dv81 = make_video("dv81-2160", range_=Video.Range.DV, height=2160, bitrate=19_000_000, codec=H)
+    dv81.hdr10_base = True
+    tracks = [dv81, make_video("hdr10-2160", range_=Video.Range.HDR10, height=2160, bitrate=19_000_000, codec=H)]
+    chosen = list(filter(Tracks().select_hybrid(tracks, [2160]), tracks))
+    assert ids(chosen) == {"dv81-2160"} and chosen[0].native_hybrid
+
+
 def dv_hdr10(track_id: str, height: int, bitrate: int, range_: Video.Range = Video.Range.HDR10) -> Video:
     video = make_video(track_id, range_=range_, height=height, bitrate=bitrate, codec=Video.Codec.HEVC)
     video.dv_compatible_bitstream = True

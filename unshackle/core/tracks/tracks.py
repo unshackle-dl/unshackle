@@ -642,7 +642,8 @@ class Tracks:
         pool when the user explicitly requested their range alongside HYBRID, so for
         example `-r HYBRID` muxes only the hybrid while `-r HYBRID,HDR10P` also delivers
         HDR10+. A 3D track is never an ingredient: dovi_tool does not handle a second view.
-        A track in ``rpu_only`` never enters the standalone pool.
+        A track in ``rpu_only`` never enters the standalone pool, and neither does a composite finished
+        hybrid (HDR10+DV): it is only the hybrid, and its range takes another track.
         A VIVID track to build on must be HEVC, PQ and of the frame rate of a DV track, with no HEVC
         HDR10 or HDR10+ track in the title: those always have the PQ base that the hybrid needs. Call it
         before a filter by height, or a VIVID track that another height rules out counts as a base.
@@ -664,7 +665,9 @@ class Tracks:
         non_hybrid = [
             v
             for v in videos
-            if v not in rpu_only and (v.range not in ingredient_ranges or v.range in non_hybrid_ranges)
+            if v not in rpu_only
+            and (v.range not in ingredient_ranges or v.range in non_hybrid_ranges)
+            and not (v.finished_hybrid and v.range != Video.Range.DV)
         ]
         return hybrid_candidates, non_hybrid
 
@@ -706,18 +709,39 @@ class Tracks:
         worst: bool = False,
         generate_dv: bool = False,
         rpu_only: Sequence[Video] = (),
+        delivers_dv: bool = False,
     ) -> Callable[[Video], bool]:
         """A filter for the hybrid ingredients of each resolution. It sets ``native_hybrid`` on every track.
 
-        A track that already carries DV and a PQ base (DV+HDR10P, HDR10+DV, HDR10P+DV, VIVID+DV) is a finished
+        A track that already carries DV and a PQ base (DV+HDR10, DV+HDR10P, HDR10+DV, HDR10P+DV, VIVID+DV) is a finished
         hybrid, so its resolution takes that track and no base. One that carries HDR10+ comes first. The other
         resolutions get a base only when a DV track can give it an RPU, or with ``generate_dv``. Each pick follows
         ``pick_video``, and the DV track is the lowest one, the best of that height. One with the frame rate of a base
         comes first, and ``generate_dv`` takes no other one. A track in ``rpu_only`` is never the hybrid of its resolution.
+        With ``delivers_dv`` (the run also writes a DV file), an HEVC range-DV finished hybrid is not the hybrid of a
+        resolution that has a composite finished hybrid, or whose base of the first range has its frame rate.
         """
         natives = {}
         for res in quality:
             candidates = [v for v in tracks if v.finished_hybrid and v not in rpu_only and at_resolution(v, res)]
+            if delivers_dv and candidates:
+                bases = [
+                    v
+                    for v in tracks
+                    if v.range in HYBRID_BASE_RANGES and v.codec in (Video.Codec.HEVC, None) and at_resolution(v, res)
+                ]
+                plain = sorted(
+                    (v for v in bases if not v.finished_hybrid), key=lambda v: HYBRID_BASE_RANGES.index(v.range)
+                )
+                base = pick_video([v for v in plain if v.range == plain[0].range], worst) if plain else None
+                composite = any(v.finished_hybrid for v in bases)
+                candidates = [
+                    v
+                    for v in candidates
+                    if v.range != Video.Range.DV
+                    or v.codec != Video.Codec.HEVC
+                    or not (composite or (base and same_frame_rate(v.fps, base.fps)))
+                ]
             if candidates:
                 with_hdr10plus = [v for v in candidates if v.carries_hdr10plus]
                 natives[res] = pick_video(with_hdr10plus or candidates, worst)

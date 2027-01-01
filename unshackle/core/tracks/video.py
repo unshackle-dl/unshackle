@@ -357,7 +357,7 @@ class Video(Track):
     def finished_hybrid(self) -> bool:
         """Whether the track carries DV and an HDR10, HDR10+ or PQ HDR Vivid base, so ``-r HYBRID`` needs no build."""
         if self.range == Video.Range.DV:
-            return self.hdr10plus
+            return self.hdr10plus or self.hdr10_base
         return self.dv_compatible_bitstream and self.range in HYBRID_BASE_RANGES and not self.hlg_base
 
     @property

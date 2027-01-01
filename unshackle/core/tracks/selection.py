@@ -312,6 +312,7 @@ class TrackSelection:
                 video_requests = None if {"best", "all"} & set(effective_video_lang) else processed_video_lang
 
                 has_hybrid = any(r == Video.Range.HYBRID for r in range_)
+                delivers_dv = Video.Range.DV in range_
                 non_hybrid_ranges: list[Video.Range] = [r for r in range_ if r != Video.Range.HYBRID]
                 effective_quality = self.quality
                 hybrid_pool, non_hybrid_tracks = Tracks.partition_hybrid_videos(
@@ -341,6 +342,7 @@ class TrackSelection:
                                 worst=self.worst,
                                 generate_dv=self.generate_dv,
                                 rpu_only=rpu_only,
+                                delivers_dv=delivers_dv,
                             )
                             hybrid_selected = list(filter(hybrid_filter, hybrid_pool))
 
@@ -405,6 +407,7 @@ class TrackSelection:
                             worst=self.worst,
                             generate_dv=self.generate_dv,
                             rpu_only=rpu_only,
+                            delivers_dv=delivers_dv,
                         )
                         hybrid_selected = list(filter(hybrid_filter, hybrid_candidate_tracks))
                         for res in hybrid_quality:
